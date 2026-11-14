@@ -583,6 +583,19 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         var keyHex = pub.ToHex();
         var reg = ControlFraming.Deserialize(incoming.Payload) as Register;
 
+        // The per-client record test, evaluated TWICE: once before the gate and once inside it. An identity can stop
+        // being current in between — a join-link re-issue (#197) rotates the node key, a revoke flips the record — and
+        // the superseded handshake must then be refused exactly like an unknown key instead of binding a member the
+        // other identity would have to share an address with.
+        string? RecordRefusal() =>
+            _clientLookup(keyNodeId) is not { } rec
+                ? "unknown client key — add it via the web ui"
+                : rec.Revoked
+                    ? $"client revoked ({rec.ClientId})"
+                    : !string.Equals(rec.PubKeyHex, keyHex, StringComparison.OrdinalIgnoreCase)
+                        ? $"key mismatch for client {rec.ClientId}"
+                        : null;
+
         string? refuse;
         if (reg is null)
         {
@@ -596,28 +609,20 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             refuse = $"single-network server — network '{reg.Network}' is not hosted";
         }
-        else if (_clientLookup(keyNodeId) is not { } rec)
-        {
-            refuse = "unknown client key — add it via the web ui";
-        }
-        else if (rec.Revoked)
-        {
-            refuse = $"client revoked ({rec.ClientId})";
-        }
-        else if (!string.Equals(rec.PubKeyHex, keyHex, StringComparison.OrdinalIgnoreCase))
-        {
-            refuse = $"key mismatch for client {rec.ClientId}";
-        }
         else
         {
-            refuse = null;
+            refuse = RecordRefusal();
         }
 
         if (refuse is null)
         {
             lock (_gate) // check-and-advance in one step: two copies of one m1 racing each other cannot both pass
             {
-                if (_lastHandshakeTs.TryGetValue(keyNodeId, out var last) && !Tai64N.IsAfter(incoming.Timestamp, last))
+                if ((refuse = RecordRefusal()) is not null)
+                {
+                    // The identity was rotated or revoked while this handshake was in flight — nothing binds.
+                }
+                else if (_lastHandshakeTs.TryGetValue(keyNodeId, out var last) && !Tai64N.IsAfter(incoming.Timestamp, last))
                 {
                     refuse = "replayed or stale handshake (timestamp not newer than the last accepted one)";
                 }

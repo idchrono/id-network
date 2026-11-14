@@ -105,16 +105,41 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
 // Fixed sub-paths; any other second segment is an id (client id, backup file name, release version).
 const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "logs/download", "security/status", "security/totp"]);
 
-function route(s: DemoState, method: string, url: URL, b: Body): Reply {
+export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
     const seg = url.pathname.split("/").slice(2).map(decodeURIComponent); // after "/api/"
     const [res, a] = seg;
     const key = `${method} ${res}` + (a === undefined ? "" : "/" + (NAMED.has(`${res}/${a}`) ? a : ":id"));
+
+    // #197: POST /api/clients/{id}/join-link — the re-issue. A joined device is replaced only with the explicit intent,
+    // exactly like the server: the row goes offline on the same identity fields and its previous token reads "replaced";
+    // a never-connected device just gets a fresh live token for its unused config.
+    if (method === "POST" && res === "clients" && seg[2] === "join-link") {
+        const client = s.clients.find((c) => c.clientId === a);
+        if (!client) return [404, { error: `unknown client '${a}'` }];
+        if (client.everConnected === true && b.replace !== true) {
+            return [409, { error: "the device has already connected — its current config is in use; regenerate its join link from the device row, where the replacement is confirmed" }];
+        }
+
+        const token = hex(24);
+        s.joinLinks.set(token, null);
+        const expires = new Date(Date.now() + 15 * 60_000).toISOString();
+        let answer = client;
+        if (client.everConnected === true) {
+            const previous = s.deviceLinks.get(client.clientId);
+            if (previous) s.joinLinks.set(previous, "replaced"); // the old link dies with the identity
+            s.deviceLinks.set(client.clientId, token);
+            answer = { ...client, online: false, transport: null, lastSeenUtc: null };
+            s.clients = s.clients.map((c) => (c.clientId === client.clientId ? answer : c));
+        }
+        return [201, { client: answer, joinLink: `https://${s.address.host}/join/${token}`, joinExpiresAtUtc: expires }];
+    }
+
     switch (key) {
         case "GET clients":
             return [200, { clients: s.clients }];
         case "POST clients": {
             const name = String(b.name ?? "new-device");
-            const client = { clientId: "c" + (s.clients.length + 1).toString().padStart(3, "0"), name, nodeIdHex: hex(16), online: false, overlayIp: `10.77.0.${s.clients.length + 2}`, createdAtUtc: new Date().toISOString(), clientVersion: null };
+            const client = { clientId: "c" + (s.clients.length + 1).toString().padStart(3, "0"), name, nodeIdHex: hex(16), online: false, overlayIp: `10.77.0.${s.clients.length + 2}`, createdAtUtc: new Date().toISOString(), clientVersion: null, everConnected: false };
             s.clients.push(client);
             const exp = new Date(Date.now() + 15 * 60_000).toISOString();
             // #106: the real path format (ClientsEndpoints.cs CreatedLink) — /join/{token}, 201, and the token is a

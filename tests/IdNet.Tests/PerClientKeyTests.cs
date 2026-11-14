@@ -164,6 +164,35 @@ public class PerClientKeyTests
     }
 
     [Fact]
+    public async Task Registration_Refused_When_The_Record_Stops_Resolving_Between_Admission_And_Binding()
+    {
+        // #197: a join-link re-issue can persist while the old identity's handshake is already in flight. The in-gate
+        // re-check must refuse that handshake, so a superseded identity never binds a member (it would otherwise hold an
+        // overlay IP the rotated identity is about to reuse). The lookup delegate returns the record once — the pre-gate
+        // admission — and nothing from then on, which is exactly what the rotation's persist leaves behind.
+        using var cts = new CancellationTokenSource(Budget);
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("rotating-phone", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var log = new ConcurrentQueue<string>();
+        var lookups = 0;
+
+        await using var server = new CoordinationServer(new NetworkStore(null).Snapshot(), serverKey, tcpPort: 0, udpPort: 0,
+            clientLookup: nodeId => clients.FindByNodeId(nodeId) is { } rec && Interlocked.Increment(ref lookups) == 1 ? rec : null,
+            persistAssignedIp: clients.SetAssignedIp,
+            assignedIps: clients.GetAssignedIps(),
+            log: (_, m) => log.Enqueue(m));
+        server.Start();
+
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, kp, serverPub, cfg.Network, "rotating-phone", cts.Token);
+
+        await AssertDroppedSilentlyAsync(conn, reg, rej);
+        Assert.Empty(server.SnapshotMembers()); // nothing bound, no address reserved for the dead identity
+        Assert.True(await WaitForLogAsync(log, "refused silently — unknown client key"), "the in-gate re-check must log why");
+    }
+
+    [Fact]
     public async Task Revoked_Record_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);

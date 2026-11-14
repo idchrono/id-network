@@ -129,6 +129,9 @@ function countdownText(joinExpiresAtUtc: string): { text: string; expired: boole
 // silently burned the link and re-adding hit 409. Button, Escape and backdrop all arrive through Modal's onClose,
 // so ONE guarded handler gates all three through the kit Confirm (ClientsTable's revoke is the pattern); an
 // already-expired link is worthless, so that closes unwarned. The wording points at the task-05 re-issue button.
+// #197: a card opened by the Devices row's confirmed replacement carries `replaced` — the previous config no longer
+// works and the device is offline until it imports this link (the row's confirm already spelled the consequence out;
+// the card says it once more because the card is what gets handed to the person re-importing).
 const LINK_LOST_WARNING =
     "This card holds the one-time join link — closing it now loses it, and the link stops working. Regenerate the link on the device row for a fresh one, or add the device again.";
 
@@ -138,7 +141,7 @@ const LINK_LOST_WARNING =
 // reaches the toast: client App.tsx's copyText thunk is the precedent for toasting either outcome (plan #81 item 5).
 type CopyLinkProps = CopyButtonProps & { onClick: () => void };
 
-export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
+export function DeviceAddedCard({ resp, replaced = false }: { resp: AddClientResponse; replaced?: boolean }) {
     const { api, toast, closeModal, openModal } = useAdmin();
     const ask = useConfirm();
     const name = (resp.client && resp.client.name) || "device"; // app.js:399 — guards a missing client object too
@@ -199,6 +202,12 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
         // labelling <h2>, and with no inline error p the footer carries only the buttons.
         <Modal title={"device added — " + name} onClose={guardedClose}>
             <p>One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device.</p>
+            {replaced && (
+                // #197: the destructive replacement's own statement — the row confirm is gone once the card is open.
+                <Text tone="warn">
+                    The previous config for {name} no longer works — the device is offline until it imports this link. Its name and overlay IP are unchanged.
+                </Text>
+            )}
             <MonoBlock>{joinLink}</MonoBlock> {/* kit pre.cfg box: monospace + selectable, tap to copy on mobile (app.js:401) */}
             {/* plan #155: the kit QrCode primitive owns the drawing and the white scanning square */}
             <QrCode value={joinLink} label="join link QR" />

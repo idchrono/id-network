@@ -249,6 +249,57 @@ public class ProxyServiceTests
     }
 
     [Fact]
+    public async Task ReplaceAllowedDeviceNodeId_Moves_The_Entry_And_Persists()
+    {
+        // #197: a join-link re-issue rotates the node id; the selected-mode allow-list must follow it, or the device
+        // silently loses proxy access while keeping its overlay IP.
+        await using var f = new Fixture();
+        f.Service.UpdateConfig(allowMode: ProxyAllowMode.Selected, allowedDevices: [NodeA.ToUpperInvariant(), NodeB]);
+        const string NodeNew = "11111111111111111111111111111111";
+
+        Assert.True(f.Service.ReplaceAllowedDeviceNodeId(NodeA, NodeNew));
+
+        Assert.Equal(new[] { NodeNew, NodeB }, f.Service.Config.AllowedDevices); // position kept, casing normalized
+        Assert.DoesNotContain(NodeA, f.Service.Config.AllowedDevices);
+
+        await using var reloaded = new ProxyService(f.Dir.Path, () => [.. f.Members], f.Clients); // the file is the truth
+        Assert.Equal(new[] { NodeNew, NodeB }, reloaded.Config.AllowedDevices);
+    }
+
+    [Fact]
+    public async Task ReplaceAllowedDeviceNodeId_Is_A_No_Op_When_The_Old_Id_Is_Not_Listed()
+    {
+        await using var f = new Fixture();
+        f.Service.UpdateConfig(allowMode: ProxyAllowMode.Selected, allowedDevices: [NodeB]);
+        var path = System.IO.Path.Combine(f.Dir.Path, "proxy.json");
+        var before = File.ReadAllText(path);
+
+        Assert.False(f.Service.ReplaceAllowedDeviceNodeId(NodeA, "11111111111111111111111111111111"));
+
+        Assert.Equal(before, File.ReadAllText(path)); // a no-op must not rewrite the file
+        Assert.Equal(new[] { NodeB }, f.Service.Config.AllowedDevices);
+    }
+
+    [Fact]
+    public async Task Authorizer_Accepts_The_Rotated_Node_Id_Once_The_Allow_List_Moved()
+    {
+        await using var f = new Fixture();
+        f.Service.UpdateConfig(allowMode: ProxyAllowMode.Selected, allowedDevices: [NodeA]);
+        var laptop = f.Clients.GetClients().Single(c => c.Name == "laptop");
+
+        var cfg = f.Clients.RotateClientIdentity(laptop.ClientId, "vps.example.com"); // keeps the overlay IP
+        Assert.NotNull(cfg.NodeKeyHex);
+        var rotated = f.Clients.GetClients().Single(c => c.ClientId == laptop.ClientId);
+        f.Members.RemoveAll(m => m.NodeIdHex == NodeA); // the host's rotation wiring evicts the old identity
+
+        Assert.Null(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.2"))); // the stale allow-list still names the old id
+        f.Service.ReplaceAllowedDeviceNodeId(NodeA, rotated.NodeIdHex);
+        var peer = f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.2"));
+        Assert.NotNull(peer);
+        Assert.Equal((rotated.NodeIdHex, "laptop"), (peer!.DeviceId, peer.Name));
+    }
+
+    [Fact]
     public async Task Authorizer_Rejects_Unknown_Revoked_And_The_Exit_Node()
     {
         await using var f = new Fixture();

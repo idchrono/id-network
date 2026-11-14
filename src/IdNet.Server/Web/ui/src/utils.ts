@@ -16,3 +16,8 @@ export function detectReleaseStamp(segments: string[]): string | null {
     if (RELEASE_STAMP.test(segments[1] || "")) return segments[1];
     return null;
 }
+
+// The server's embedded mesh node is a client record too, but it is not a device: the proxy never authorizes it and its
+// identity must never be rotated (#197) — its name is `exit-node`, or `exit-node-<8 hex>` after a registration collision.
+export const EXIT_NODE_NAME = "exit-node";
+export const isEmbeddedExitNode = (name: string): boolean => name === EXIT_NODE_NAME || name.startsWith(EXIT_NODE_NAME + "-");

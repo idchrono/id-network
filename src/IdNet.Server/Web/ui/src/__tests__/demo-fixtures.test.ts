@@ -3,20 +3,30 @@
 // This suite fails when a fixture drifts from the contract, when the seed stops being deterministic, or when a switch
 // stops producing the state the mock captures rely on.
 import { describe, expect, it } from "vitest";
-import { createDemoState, dashboardFor } from "../../demo/fixtures";
+import { createDemoState, dashboardFor, type DemoState } from "../../demo/fixtures";
+import { route } from "../../demo/plugin";
 
 const query = (s: string): URLSearchParams => new URLSearchParams(s);
 
 describe("demo fixtures follow the wire shapes", () => {
     const s = createDemoState();
 
-    it("GET /api/clients: 30 devices with the fields the table renders", () => {
-        expect(s.clients).toHaveLength(30);
+    it("GET /api/clients: 30 joined devices plus one never-connected row, with the fields the table renders", () => {
+        expect(s.clients).toHaveLength(31);
         for (const c of s.clients) {
             expect(c.clientId).toMatch(/^c\d{3}$/);
             expect(typeof c.name).toBe("string");
-            expect(typeof c.overlayIp).toBe("string");
+            expect(typeof c.everConnected).toBe("boolean");
         }
+        // #197: the joined rows keep an address and the joined bit; the never-connected row carries neither.
+        for (const c of s.clients.filter((c) => c.everConnected !== false)) {
+            expect(typeof c.overlayIp).toBe("string");
+            expect(c.everConnected).toBe(true);
+        }
+        const waiting = s.clients.filter((c) => c.everConnected === false);
+        expect(waiting).toHaveLength(1);
+        expect(waiting[0].overlayIp).toBeUndefined();
+        expect(waiting[0].lastSeenUtc).toBeUndefined();
         expect(s.clients.some((c) => c.online)).toBe(true);
         expect(s.clients.some((c) => c.revoked)).toBe(true);
         expect(s.clients.some((c) => c.gateway)).toBe(true);
@@ -124,5 +134,47 @@ describe("the IDNET_UI_DEMO_* switches reach the mock's states", () => {
         expect(none.downloads.staging).toEqual([]);
         expect(none.backups.backups).toEqual([]);
         expect(none.backups.config.intervalHours).toBeGreaterThan(0); // the settings still render
+    });
+});
+
+describe("the demo answers the join-link rotate route (#197)", () => {
+    const call = (s: DemoState, path: string, body: Record<string, unknown>) => route(s, "POST", new URL(`http://demo${path}`), body);
+    const tokenOf = (body: unknown): string => String((body as { joinLink: string }).joinLink).split("/join/")[1]!;
+
+    it("refuses a joined device without the explicit replacement intent", () => {
+        const s = createDemoState();
+        const [status, body] = call(s, "/api/clients/c003/join-link", {});
+        expect(status).toBe(409);
+        expect(JSON.stringify(body)).toContain("already connected");
+        expect(s.clients.find((c) => c.clientId === "c003")?.everConnected).toBe(true);
+        expect(s.joinLinks.get("demo-device-link")).toBeNull(); // nothing burned by a refusal
+    });
+
+    it("replaces a joined device: offline, same name/IP, previous token replaced, a fresh token live", () => {
+        const s = createDemoState();
+        const before = s.clients.find((c) => c.clientId === "c003")!;
+        const [status, body] = call(s, "/api/clients/c003/join-link", { replace: true });
+        expect(status).toBe(201);
+        const after = s.clients.find((c) => c.clientId === "c003")!;
+        expect(after.online).toBe(false);
+        expect(after.lastSeenUtc).toBeNull();
+        expect(after.everConnected).toBe(true);
+        expect([after.name, after.overlayIp]).toEqual([before.name, before.overlayIp]);
+        expect(s.joinLinks.get("demo-device-link")).toBe("replaced");
+        expect(s.joinLinks.get(tokenOf(body))).toBeNull(); // the new link is live
+    });
+
+    it("re-mints for a never-connected row without flipping its state", () => {
+        const s = createDemoState();
+        const waiting = s.clients.find((c) => c.everConnected === false)!;
+        const [status, body] = call(s, `/api/clients/${waiting.clientId}/join-link`, { replace: true });
+        expect(status).toBe(201);
+        expect(s.joinLinks.get(tokenOf(body))).toBeNull();
+        expect(s.clients.find((c) => c.clientId === waiting.clientId)?.everConnected).toBe(false);
+    });
+
+    it("answers 404 for an unknown client", () => {
+        const s = createDemoState();
+        expect(call(s, "/api/clients/c-ghost/join-link", { replace: true })[0]).toBe(404);
     });
 });

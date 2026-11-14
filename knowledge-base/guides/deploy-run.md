@@ -207,8 +207,12 @@ device's X25519 node key, stores the record, and shows a **one-time join link**
 
 Treat the link like the old config file — credential material, never log it. An expired/used link of a device that
 has **never connected** is recoverable: **regenerate join link** on its Devices row (burns the old link, fresh
-working one — plan [#81](https://github.com/idchrono/id-network/issues/81), [contract](../server/web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-a-join-link-plan-81-iclientadminrotateclientidentity));
-an already-connected device keeps the old answer — revoke it and add it again.
+working one — plan [#81](https://github.com/idchrono/id-network/issues/81), [contract](../server/web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-or-replace-a-join-link-81-197-iclientadminrotateclientidentity)).
+Since plan [#197](https://github.com/idchrono/id-network/issues/197) the same action also recovers a device that has
+**already connected** and lost its config (wiped phone, reinstalled OS, leaked config): the row asks first, then replaces
+the device's identity — the previous config stops working immediately (its next handshake is refused), the live session
+is dropped, and the device stays offline until it imports the new link, while its `clientId`, name and overlay IP (and
+its selected-mode proxy allow-list entry) are kept. There is no need to revoke and re-add.
 
 ## 4. Join a node (on each device, Linux)
 
