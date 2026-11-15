@@ -98,11 +98,17 @@ public sealed class WinTun : ITun
             throw new Exception("Wintun adapters are Windows-only (is this running on Windows?)");
         }
 
-        // Fail fast with an actionable message instead of a DllNotFoundException from deep in the P/Invoke layer:
-        // wintun.dll must sit next to the executable (scripts/build.ps1 fetches it; manual install = drop the file there).
-        if (!NativeLibrary.TryLoad("wintun.dll", out _))
+        // Fail fast with an actionable message instead of a DllNotFoundException from deep in the P/Invoke layer.
+        // Probe the exe directory AND the single-file extraction directories: a published one-file build embeds the DLL
+        // and extracts it outside the app directory, which a bare NativeLibrary.TryLoad("wintun.dll") does not search
+        // (spec #215 follow-up — a fresh installed service failed here although wintun.dll was inside the exe).
+        var candidates = WintunLocator.Candidates(AppContext.BaseDirectory, WintunLocator.DefaultNativeSearchDirectories());
+        if (!candidates.Any(path => NativeLibrary.TryLoad(path, out _)) && !NativeLibrary.TryLoad(WintunLocator.FileName, out _))
         {
-            throw new Exception("wintun.dll not found — put it next to idnet-client-win.exe (scripts/build.ps1 downloads it, or take wintun-<arch>.dll from a Wintun 0.14.x release)");
+            throw new Exception(
+                $"wintun.dll not found — looked in the app directory and the single-file extraction directories ({string.Join("; ", candidates)}). " +
+                "A local build has it next to idnet-client-win.exe (scripts/build.ps1); install-service copies it into the install dir, " +
+                "or take wintun-<arch>.dll from a Wintun 0.14.x release.");
         }
 
         // Reuse-first: WintunOpenAdapter leaves the adapter in place when closed; a created one is removed by close.

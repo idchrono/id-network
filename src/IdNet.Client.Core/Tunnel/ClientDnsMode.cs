@@ -35,8 +35,8 @@ public static class ClientDnsModes
     };
 
     /// <summary>Strict parse (the API's validation): null when the value is not one of the two names — a stored
-    /// <c>tunnel-doh</c>/<c>gateway</c> is a removed name, so it reads as <see cref="Default"/> through ParseOrDefault; so does
-    /// the retired <c>direct-doh</c> name (plan dns-forwarding #135): only the migration alias below resolves it.</summary>
+    /// <c>tunnel-doh</c>/<c>gateway</c> or any other retired name (dns-forwarding #135's renamed one included) is
+    /// unknown, so it reads as <see cref="Default"/> through ParseOrDefault — the #5 end state, nothing is migrated.</summary>
     public static ClientDnsMode? TryParse(string? value) => value?.Trim().ToLowerInvariant() switch
     {
         DnsForwarding => ClientDnsMode.DnsForwarding,
@@ -46,12 +46,6 @@ public static class ClientDnsModes
 
     /// <summary>Tolerant parse (stored profiles): missing or unknown values read as <see cref="Default"/>.</summary>
     public static ClientDnsMode ParseOrDefault(string? value) => TryParse(value) ?? Default;
-
-    /// <summary>One-time migration alias (plan dns-forwarding #135): the retired <c>direct-doh</c> name, read ONLY by the
-    /// settings migration (it rewrites the file under the new names immediately). With
-    /// <c>RoutingSettings.MigrateLegacyLocked</c> this is the unit #134 deletes — nothing else may ever call it.</summary>
-    internal static ClientDnsMode? TryParseMigrationAlias(string? value) =>
-        value?.Trim().ToLowerInvariant() == "direct-doh" ? ClientDnsMode.DnsForwarding : null;
 
     /// <summary>True for the one mode that runs the forwarder and redirects system DNS through it — the check every
     /// "a forwarding mode" branch uses, so <see cref="ClientDnsMode.System"/> can never fall into one.</summary>

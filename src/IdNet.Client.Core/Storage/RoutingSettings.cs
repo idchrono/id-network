@@ -1,11 +1,11 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Storage;
 
@@ -82,7 +82,6 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        MigrateLegacy(_path); // the one-time dns-forwarding rename (plan dns-forwarding #135) — before anything reads the file
         (_localSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _direct, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled, _internetFilter) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         ApplyFilterLocked();
@@ -693,7 +692,6 @@ public sealed class RoutingSettings : IDisposable
     {
         lock (_gate)
         {
-            MigrateLegacy(_path); // a hand edit can re-land the retired names — the migration rewrites them the same one-time way
             var fresh = TryLoadAll(_path);
             if (fresh is null)
             {
@@ -721,56 +719,6 @@ public sealed class RoutingSettings : IDisposable
             // settled change too — one Changed per settled reload (the early return above on a failed read fires nothing).
             Changed?.Invoke();
         }
-    }
-
-    /// <summary>The one-time dns-forwarding migration (plan dns-forwarding #135; issue #134 tracks deleting this method and
-    /// <see cref="ClientDnsModes.TryParseMigrationAlias"/> — together they are the whole old-key tolerance): a routing.json
-    /// still carrying <c>"DnsMode": "direct-doh"</c> and/or a <c>DohProviders</c> key is rewritten once with the new names —
-    /// the mode through the migration alias, the list under its new key, entries verbatim — atomically (tmp + move, the
-    /// <see cref="WriteFile"/> shape) before any parse reads it, so the first load sees the new shapes and every later load
-    /// sees a file with no old names. A file without either marker is never touched; a corrupt/unreadable file migrates
-    /// nothing (the load keeps its last-good rules), a failed rewrite leaves the old names to read as unknown (= defaults),
-    /// exactly like any removed name would.</summary>
-    private static void MigrateLegacy(string path)
-    {
-        try
-        {
-            if (!File.Exists(path))
-            {
-                return;
-            }
-
-            if (JsonNode.Parse(File.ReadAllText(path))?.AsObject() is not { } root)
-            {
-                return;
-            }
-
-            var legacyMode = root["DnsMode"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : null;
-            ClientDnsMode? mapped = ClientDnsModes.TryParseMigrationAlias(legacyMode);
-            var needsMode = mapped is not null;
-            var needsList = root["DohProviders"] is not null;
-            if (!needsMode && !needsList)
-            {
-                return;
-            }
-
-            if (needsList)
-            {
-                root["DnsProviders"] = root["DohProviders"]!.DeepClone(); // key rename only — entries survive verbatim for the load filter
-                root.Remove("DohProviders");
-            }
-
-            if (needsMode)
-            {
-                root["DnsMode"] = mapped!.Value.ToWire();
-            }
-
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, root.ToJsonString());
-            File.Move(tmp, path, overwrite: true);
-            AppLog.Info("routing.json migrated to dns-forwarding names (#134 tracks removing the migration)");
-        }
-        catch (Exception) { /* corrupt or unwritable — nothing to migrate; the caller's load applies its last-good rules */ }
     }
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. Absent or
@@ -943,14 +891,10 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
     private static void WriteFile(string path, FileShape shape)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(shape));
-        File.Move(tmp, path, overwrite: true);
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
-        }
+        // #211: state dir 0700, file BORN 0600 through the shared secret writer (atomic tmp+move) — the old
+        // after-move chmod exposed the published file at umask mode until it ran, and skipped Android.
+        ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(shape));
     }
 
     /// <summary>Save-time validation: patterns must be non-empty, within the length cap and compilable; gateways must

@@ -878,8 +878,8 @@ public class RoutingSettingsTests
     [Fact]
     public void Stored_Empty_Dns_Providers_Read_Back_Empty_Across_Reloads() // #138: an explicitly saved empty chain is a configured choice…
     {
-        // …and BOTH fresh-load paths — the plain load and the retired-key migration — must keep it empty instead of
-        // letting it collapse into the never-set default chain (the engine degrades on it; see ClientDnsModesTests).
+        // …and the fresh load must keep it empty instead of letting it collapse into the never-set default chain
+        // (the engine degrades on it; see ClientDnsModesTests).
         var path = TempPath();
         try
         {
@@ -889,11 +889,6 @@ public class RoutingSettingsTests
                 Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
                 Assert.Empty(r.DnsProviders); // a fresh process reads the configured zero back as zero…
             }
-
-            File.WriteAllText(path, """{"DnsMode":"direct-doh","DohProviders":[]}"""); // the retired shape: the migration clones it verbatim…
-            using var legacy = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, legacy.DnsMode); // …the alias maps the mode…
-            Assert.Empty(legacy.DnsProviders);                                              // …and the empty list stays empty
         }
         finally
         {
@@ -991,81 +986,26 @@ public class RoutingSettingsTests
         }
     }
 
-    // ---- the one-time dns-forwarding migration (plan dns-forwarding #135; #134 deletes it with the alias) -----
+    // ---- retired dns-forwarding names read as never-set (plan dns-forwarding #135 renamed them; #134 deleted the one-time migration) ----
 
     [Fact]
-    public void Legacy_Direct_Doh_File_Migrates_On_First_Load_And_Is_Rewritten_Once()
+    public void File_Carrying_Retired_Dns_Names_Reads_As_Never_Set_And_The_Next_Save_Drops_Them()
     {
         var path = TempPath();
         try
         {
-            File.WriteAllText(path, """{"DnsMode":"direct-doh","DohProviders":["cloudflare","google"],"LocalSubnets":["10.9.8.0/24"]}""");
+            File.WriteAllText(path, """{"DnsMode":"direct-doh","DohProviders":["cloudflare","192.168.1.1"],"LocalSubnets":["10.9.8.0/24"]}""");
             using var r = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode); // the retired name reads through the migration alias…
-            Assert.Equal(["cloudflare", "google"], r.DnsProviders);                   // …and the retired list key rides over verbatim
-            Assert.Equal(["10.9.8.0/24"], r.LocalSubnets);                            // …the other slots survive the rewrite untouched
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);            // the retired mode name is unknown — reads as the default, nothing is migrated (#5)
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders);            // the retired list key is an unknown key — never-set, so the default chain
+            Assert.Equal(["10.9.8.0/24"], r.LocalSubnets);                                 // the other slots read normally
 
-            var raw = File.ReadAllText(path); // the file is rewritten once, under the new names
-            Assert.Contains("\"DnsMode\":\"dns-forwarding\"", raw);
-            Assert.Contains("\"DnsProviders\":[\"cloudflare\",\"google\"]", raw);
-            Assert.DoesNotContain("direct-doh", raw);
-            Assert.DoesNotContain("\"DohProviders\"", raw);
-
-            using var reloaded = new RoutingSettings(path); // a second load sees only the new shapes — and cannot rewrite again
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, reloaded.DnsMode);
-            Assert.Equal(["cloudflare", "google"], reloaded.DnsProviders);
-            Assert.Equal(raw, File.ReadAllText(path));
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Migration_Carries_A_Plain_Entry_From_The_Legacy_List_Verbatim() // the spec's AC 1 exact case, with the #135 grammar in place
-    {
-        var path = TempPath();
-        try
-        {
-            File.WriteAllText(path, """{"DnsMode":"direct-doh","DohProviders":["cloudflare","192.168.1.1"]}""");
-            using var r = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
-            Assert.Equal(["cloudflare", "192.168.1.1"], r.DnsProviders); // the plain entry survives migration AND the load filter
-            var raw = File.ReadAllText(path);
-            Assert.Contains("\"DnsProviders\":[\"cloudflare\",\"192.168.1.1\"]", raw); // rewritten once, new key, entry kept
-            Assert.DoesNotContain("direct-doh", raw);
-            Assert.DoesNotContain("\"DohProviders\"", raw);
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Migration_Covers_Mode_Without_List_And_Skips_Files_Without_Old_Names()
-    {
-        var path = TempPath();
-        try
-        {
-            File.WriteAllText(path, """{"DnsMode":"direct-doh"}"""); // the retired mode alone migrates; the list stays never-set (= defaults)
-            using var r = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
-            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders);
-            Assert.DoesNotContain("direct-doh", File.ReadAllText(path));
-
-            File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":["google"]}"""); // a current file: bytes stay byte-identical — no rewrite
-            var before = File.ReadAllText(path);
-            using var fresh = new RoutingSettings(path);
-            Assert.Equal(["google"], fresh.DnsProviders);
-            Assert.Equal(before, File.ReadAllText(path));
+            Assert.Contains("direct-doh", File.ReadAllText(path)); // a load never rewrites the file — it stays as an old build left it
+            r.SetLocalSubnets(["10.9.8.0/24"]); // the next save rewrites the store's normalized shape: unknown keys vanish for good
+            var saved = File.ReadAllText(path);
+            Assert.DoesNotContain("direct-doh", saved);
+            Assert.DoesNotContain("\"DohProviders\"", saved);
+            Assert.DoesNotContain("\"DnsMode\"", saved); // never-set modes save no key at all
         }
         finally
         {
@@ -1856,5 +1796,20 @@ public class RoutingSettingsTests
         }
 
         Assert.True(reloaded(), "the watcher did not reload the hand edit in time");
+    }
+
+    [Fact]
+    public void Saved_Routing_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        const UnixFileMode secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        var path = TempPath();
+        new RoutingSettings(path).SetLocalSubnets(["10.0.0.0/8"]);
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // #211: born 0600, not published at umask mode and chmod'd after
     }
 }

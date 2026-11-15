@@ -227,6 +227,88 @@ public class ReleasePublishCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task Downloads_dir_comes_from_the_installed_unit_when_the_flag_is_absent()
+    {
+        var release = ReleaseDir();
+        WriteArtifact(release, "idnet-client-linux-x64", "linux-bytes");
+        var served = Path.Combine(_dir, "served-dl");
+        var stale = Path.Combine(_dir, "staging-dl");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => file == "systemctl" && args.Count > 1 && args[0] == "cat"
+                ? new ProcessResult(0,
+                    $"[Service]\nUser=idnet\nEnvironment=IDNET_DATA_DIR=/var/lib/idnet IDNET_DL_DIR={served}\n" +
+                    $"ExecStart=/usr/local/bin/idnet-server --data /var/lib/idnet --dl --dl-dir {stale}\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+
+        var (code, stdout, stderr) = await Publish(Command(runner), new PublishReleaseOptions { Directory = release, Version = Stamp });
+
+        Assert.Equal(0, code);
+        Assert.True(File.Exists(Path.Combine(served, "manifest.json")), stdout + stderr);
+        Assert.False(Directory.Exists(stale));
+        Assert.Contains(served, stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecStart_dl_dir_is_used_when_the_unit_environment_has_none()
+    {
+        var release = ReleaseDir();
+        WriteArtifact(release, "idnet-client-win.exe", "win-bytes");
+        var served = Path.Combine(_dir, "exec-dl");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => file == "systemctl" && args.Count > 1 && args[0] == "cat"
+                ? new ProcessResult(0, $"[Service]\nExecStart=/usr/local/bin/idnet-server --dl-dir \"{served}\" --data /var/lib/idnet\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+
+        var (code, _, stderr) = await Publish(Command(runner), new PublishReleaseOptions { Directory = release, Version = Stamp });
+
+        Assert.Equal(0, code);
+        Assert.True(File.Exists(Path.Combine(served, "manifest.json")), stderr);
+    }
+
+    [Fact]
+    public async Task The_explicit_dl_dir_flag_wins_over_the_unit()
+    {
+        var release = ReleaseDir();
+        WriteArtifact(release, "idnet-client-linux-x64", "linux-bytes");
+        var served = Path.Combine(_dir, "served-dl");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => file == "systemctl" && args.Count > 1 && args[0] == "cat"
+                ? new ProcessResult(0, $"[Service]\nEnvironment=IDNET_DL_DIR={served}\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+
+        var (code, _, _) = await Publish(Command(runner), new PublishReleaseOptions { Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp });
+
+        Assert.Equal(0, code);
+        Assert.True(File.Exists(Path.Combine(DownloadsDir(), "manifest.json")));
+        Assert.False(Directory.Exists(served));
+    }
+
+    [Fact]
+    public void Unit_parsers_read_the_environment_and_the_exec_flags()
+    {
+        const string unit = "[Service]\nUser=idnet\nEnvironment=IDNET_DATA_DIR=/var/lib/idnet\n" +
+                            "Environment=\"IDNET_DL_DIR=/srv/my dl\" IDNET_WEB_TRUST_PROXY=10.0.0.0/8\n" +
+                            "ExecStart=/usr/local/bin/idnet-server --data /var/lib/idnet --web 8787 --dl-dir \"/srv/dl two\"\n";
+
+        Assert.Equal("/srv/my dl", ReleasePublishCommand.UnitEnvironmentValue(unit, "IDNET_DL_DIR"));
+        Assert.Equal("/srv/dl two", ReleasePublishCommand.UnitArgument(unit, "--dl-dir"));
+        Assert.Equal("/var/lib/idnet", ReleasePublishCommand.UnitArgument(unit, "--data"));
+        Assert.Equal("idnet", ReleasePublishCommand.UnitUser(unit));
+        Assert.Null(ReleasePublishCommand.UnitArgument(unit, "--watch"));
+
+        Assert.Equal("/srv/my dl", ReleasePublishCommand.DownloadsDirFromUnit(unit));
+        Assert.Equal("/srv/idnet-downloads", ReleasePublishCommand.DownloadsDirFromUnit("[Service]\nExecStart=/x --data /srv/data\n"));
+        Assert.Null(ReleasePublishCommand.DownloadsDirFromUnit("[Service]\nExecStart=/x --dl\n"));
+        Assert.Null(ReleasePublishCommand.DownloadsDirFromUnit(null));
+    }
+
+    [Fact]
     public void Parser_maps_flags_and_requires_a_directory()
     {
         var (options, error) = ReleasePublishCommand.Parse(

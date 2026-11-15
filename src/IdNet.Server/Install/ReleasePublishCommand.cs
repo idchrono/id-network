@@ -97,8 +97,11 @@ public sealed class ReleasePublishCommand
         usage: idnet-server publish-release <release-dir> [--dl-dir DIR] [--version STAMP] [--data DIR] [--dry-run]
         publishes the canonical artifacts of a release directory (build.sh --release) into the downloads dir:
         per-platform retention, merged manifest.json, nothing-changed skip. The version comes from
-        <release-dir>/.release-stamp when --version is omitted. The manifest is signed with the data dir's
-        update-sign-key.json (minted 0600 on first publish; --data/IDNET_DATA_DIR must point at the server's data dir).
+        <release-dir>/.release-stamp when --version is omitted. The downloads dir is --dl-dir, else
+        $IDNET_DL_DIR, else the installed unit's IDNET_DL_DIR / --dl-dir (the unit written by
+        install-service), so running this from the staging dir publishes where the service serves.
+        The manifest is signed with the data dir's update-sign-key.json (minted 0600 on first publish;
+        --data/IDNET_DATA_DIR must point at the server's data dir).
         """;
 
     /// <summary>Publishes the directory. Returns 0 (published or nothing changed), 1 (kernel refusal/storage failure), 2 (usage).</summary>
@@ -133,9 +136,16 @@ public sealed class ReleasePublishCommand
             return 2;
         }
 
+        // Where the artifacts actually go. The flag and the environment win; otherwise read the INSTALLED unit —
+        // `IDNET_DL_DIR` first, then ExecStart's `--dl-dir`, then the sibling of `--data`. Without this a run from the
+        // staging dir (/opt/idnet, as the one-command wrapper and the deploy guide do) silently published into
+        // /opt/idnet/idnet-downloads while the service served /var/lib/idnet-downloads — the server updated, the
+        // clients' manifest stayed old (spec #215 follow-up).
+        var unitText = ReadUnitText();
         var downloadsDir = o.DownloadsDir
             ?? Environment.GetEnvironmentVariable("IDNET_DL_DIR")
-            ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(o.DataDir ?? Environment.GetEnvironmentVariable("IDNET_DATA_DIR") ?? "./data")) ?? ".", "idnet-downloads");
+            ?? DownloadsDirFromUnit(unitText)
+            ?? SiblingDownloadsDir(o.DataDir ?? Environment.GetEnvironmentVariable("IDNET_DATA_DIR"));
 
         if (o.DryRun)
         {
@@ -177,12 +187,12 @@ public sealed class ReleasePublishCommand
 
             var manifest = publisher.Publish(version, expectedManifestJson: null);
             stdout.WriteLine($"published v{version} to {downloadsDir} — latest is {manifest.Latest ?? version}");
-            RestoreOwnership(downloadsDir, stdout);
+            RestoreOwnership(downloadsDir, unitText, stdout);
             // Spec #210: the minted/rotated private key has to end up OWNED BY THE SERVER USER too — a root-owned 0600 key is a
             // server that cannot sign or announce its updates. 0600 is preserved; only ownership travels.
             if (File.Exists(keyPath))
             {
-                RestoreOwnership(keyPath, stdout);
+                RestoreOwnership(keyPath, unitText, stdout);
             }
 
             return 0;
@@ -293,32 +303,170 @@ public sealed class ReleasePublishCommand
         }
     }
 
-    private void RestoreOwnership(string downloadsDir, TextWriter stdout)
+    /// <summary>The installed unit's text (`systemctl cat <unit>.service`), or null when systemd/the unit is
+    /// unavailable — a read-only probe used for the downloads-dir and ownership resolution.</summary>
+    internal string? ReadUnitText()
+    {
+        try
+        {
+            var cat = Process.Run("systemctl", ["cat", UnitName + ".service"]);
+            return cat.ExitCode == 0 ? cat.StandardOutput : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Resolves the downloads dir the installed unit actually serves: <c>Environment=…IDNET_DL_DIR=…</c> first,
+    /// then the <c>--dl-dir</c> argument in <c>ExecStart</c>, then the sibling of its <c>--data</c>. Null when the unit
+    /// has none of those (a hand-written unit, or no unit at all) — the caller then falls back to the historical
+    /// sibling-of-<c>./data</c> default.</summary>
+    internal static string? DownloadsDirFromUnit(string? unitText)
+    {
+        if (string.IsNullOrWhiteSpace(unitText))
+        {
+            return null;
+        }
+
+        var configured = UnitEnvironmentValue(unitText, "IDNET_DL_DIR");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return configured;
+        }
+
+        var dlDir = UnitArgument(unitText, "--dl-dir");
+        if (!string.IsNullOrWhiteSpace(dlDir))
+        {
+            return dlDir;
+        }
+
+        var dataDir = UnitArgument(unitText, "--data");
+        return string.IsNullOrWhiteSpace(dataDir) ? null : SiblingDownloadsDir(dataDir);
+    }
+
+    /// <summary>The value of <c>IDNET_DL_DIR</c> on any <c>Environment=</c> line (systemd allows several assignments
+    /// per line; quoting is unwrapped), or null.</summary>
+    internal static string? UnitEnvironmentValue(string unitText, string key)
+    {
+        foreach (var raw in unitText.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith("Environment=", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (var assignment in Tokenize(line["Environment=".Length..]))
+            {
+                if (assignment.StartsWith(key + "=", StringComparison.Ordinal))
+                {
+                    return assignment[(key.Length + 1)..];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The value after a flag in <c>ExecStart=</c> (<c>--flag value</c> or <c>--flag=value</c>), or null.</summary>
+    internal static string? UnitArgument(string unitText, string flag)
+    {
+        foreach (var raw in unitText.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith("ExecStart=", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var tokens = Tokenize(line["ExecStart=".Length..]);
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i] == flag)
+                {
+                    return i + 1 < tokens.Count ? tokens[i + 1] : null;
+                }
+
+                if (tokens[i].StartsWith(flag + "=", StringComparison.Ordinal))
+                {
+                    return tokens[i][(flag.Length + 1)..];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The unit's <c>User=</c> (null when absent).</summary>
+    internal static string? UnitUser(string? unitText)
+    {
+        if (unitText is null)
+        {
+            return null;
+        }
+
+        foreach (var raw in unitText.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("User=", StringComparison.Ordinal) && line.Length > 5)
+            {
+                return line[5..].Trim();
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The historical default: <c>&lt;parent of the data dir&gt;/idnet-downloads</c> (data defaults to ./data).</summary>
+    internal static string SiblingDownloadsDir(string? dataDir) =>
+        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir ?? "./data")) ?? ".", "idnet-downloads");
+
+    /// <summary>Minimal systemd-style tokenizer: whitespace splits, double quotes group (no escape processing — unit
+    /// values the installers write are simple paths).</summary>
+    private static IReadOnlyList<string> Tokenize(string text)
+    {
+        var tokens = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var quoted = false;
+        foreach (var c in text)
+        {
+            if (c == '"')
+            {
+                quoted = !quoted;
+                continue;
+            }
+
+            if (!quoted && char.IsWhiteSpace(c))
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+
+                continue;
+            }
+
+            current.Append(c);
+        }
+
+        if (current.Length > 0)
+        {
+            tokens.Add(current.ToString());
+        }
+
+        return tokens;
+    }
+
+    private void RestoreOwnership(string downloadsDir, string? unitText, TextWriter stdout)
     {
         if (!(IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
         {
             return;
         }
 
-        var user = "idnet";
-        try
-        {
-            var cat = Process.Run("systemctl", ["cat", UnitName + ".service"]);
-            if (cat.ExitCode == 0)
-            {
-                foreach (var line in cat.StandardOutput.Split('\n'))
-                {
-                    if (line.StartsWith("User=", StringComparison.Ordinal) && line.Length > 5)
-                    {
-                        user = line[5..].Trim();
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // best effort: fall back to the installer's default service account
-        }
+        var user = UnitUser(unitText) ?? "idnet";
 
         try
         {

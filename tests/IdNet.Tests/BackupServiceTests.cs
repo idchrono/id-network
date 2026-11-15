@@ -451,4 +451,28 @@ public class BackupServiceTests
             await Task.Delay(10);
         }
     }
+
+    [Fact]
+    public async Task Archive_And_Manifest_Are_Born_0600_And_The_Part_Stream_Is_Created_Tight()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var svc = new BackupService(td.Path);
+        var info = await svc.CreateAsync();
+
+        if (!OperatingSystem.IsWindows())
+        {
+            // #211: a rename preserves the creation mode, so the final 0600 proves the .part was born 0600 — the archive
+            // carries web-token/server-key.json and must never sit at umask mode during or after the build.
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(td.Path, "backups", info.FileName)));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(td.Path, "backups.json")));
+        }
+
+        // The creation options themselves (#211): the .part FileStream is created 0600 via UnixCreateMode under the
+        // !IsWindows() guard — Android included — instead of being chmod'd after the archive completed.
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, BackupService.PartStreamOptions().UnixCreateMode);
+        }
+    }
 }

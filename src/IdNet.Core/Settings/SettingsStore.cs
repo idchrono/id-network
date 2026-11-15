@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
 
 namespace IdNet.Core.Settings;
@@ -144,23 +145,16 @@ public sealed class SettingsStore
         _ => throw new ArgumentOutOfRangeException(nameof(level), level, null),
     };
 
-    private void PersistLocked() // atomic tmp+move repo convention: a reader never sees a partial file, a crash never truncates settings
+    private void PersistLocked() // the secret writer (#211): atomic tmp+move, file born 0600 — a reader never sees a partial file, a crash never truncates settings
     {
         try
         {
-            var dir = Path.GetDirectoryName(_path);
-            if (dir is not null)
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             var root = new JsonObject
             {
                 ["version"] = CurrentVersion,
                 ["settings"] = (JsonObject)_settings.DeepClone(), // snapshot: concurrent Sets after this point must not leak into these bytes
             };
-            File.WriteAllText(_path + ".tmp", root.ToJsonString(DiskJson) + "\n");
-            File.Move(_path + ".tmp", _path, overwrite: true); // rename is atomic on POSIX — same convention as NetworkStore/ClientStore
+            ServiceFiles.WriteSecretFile(_path, root.ToJsonString(DiskJson) + "\n");
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries the whole document */ }
     }

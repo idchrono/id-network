@@ -72,22 +72,9 @@ public sealed class ClientDnsModesTests
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("tunnel-doh")); // old stored values read as the new default
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("gateway"));
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("split"));
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("direct-doh")); // …and reads as system tolerantly — only the migration alias resolves it
+        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("direct-doh")); // …and reads as system tolerantly — like any removed name, nothing resolves it (#134)
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault(null));
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.Default);
-    }
-
-    [Fact]
-    public void Migration_Alias_Resolves_The_Retired_Name_Only_Through_Itself()
-    {
-        // The one-time migration reader (plan dns-forwarding #135, deleted with RoutingSettings.MigrateLegacyLocked per #134):
-        // it maps the retired storage name for the settings migration and nothing else.
-        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.TryParseMigrationAlias("direct-doh"));
-        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.TryParseMigrationAlias(" DIRECT-DOH "));
-        Assert.Null(ClientDnsModes.TryParseMigrationAlias("dns-forwarding")); // new names are not the alias's business
-        Assert.Null(ClientDnsModes.TryParseMigrationAlias("system"));
-        Assert.Null(ClientDnsModes.TryParseMigrationAlias("tunnel-doh"));
-        Assert.Null(ClientDnsModes.TryParseMigrationAlias(null));
     }
 
     // ---- DnsServer: no plaintext fallback ---------------------------------------------------------------------------------

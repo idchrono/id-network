@@ -109,13 +109,15 @@ manifest logic; the old monolithic deploy scripts stay retired. The same steps b
 ssh root@vps mkdir -p /opt/idnet
 scp -r release/. root@vps:/opt/idnet/               # the server binary + the client release directory
 ssh root@vps 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
-ssh root@vps 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet'
+ssh root@vps 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet --dl-dir /var/lib/idnet-downloads'
 # optional default-deny host firewall (run open-firewall.sh on the target over ssh stdin):
 ssh root@vps 'sudo sh -s' < scripts/open-firewall.sh
 ```
 
-`--release` builds one Linux RID per run; a second `--release -r linux-arm64` pass into the same directory adds that
-client (the `.release-stamp` merges both). Re-running `install-service` updates the binary in place and keeps the data
+`publish-release` writes where the service serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the
+installed unit, so a run from the staging directory cannot land in a side folder; pass the flag explicitly when the
+unit is not on this host. `--release` builds one Linux RID per run; a second `--release -r linux-arm64` pass into the
+same directory adds that client (the `.release-stamp` merges both). Re-running `install-service` updates the binary in place and keeps the data
 directory, the unit and the token env file.
 
 Open **TCP and UDP 7443** (control and data) in your cloud provider's firewall. The admin UI listens on
@@ -185,7 +187,7 @@ is rewritten rather than wrapped, and styles come from primitives — no page-le
 ## Using the network
 
 ```bash
-ssh user@nas.default.idnet      # by name (with the direct-doh DNS mode)
+ssh user@nas.default.idnet      # by name (with the dns-forwarding DNS mode)
 ping 100.64.0.7                 # or by overlay IP, always
 idnet-client-linux peers        # every member's name, IP and status
 ```
@@ -196,8 +198,8 @@ idnet-client-linux peers        # every member's name, IP and status
 - **Exit nodes**: the server's built-in exit carries unmatched traffic; add more with
   `idnet-client-linux --config <link> --exit-node` on a Linux (or macOS) host you trust, and steer apps or domains to
   them. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md).
-- **DNS**: `system` (default) touches nothing — reach peers by IP; `direct-doh` makes `*.idnet` names resolve
-  system-wide and sends other lookups over DoH from this machine. See
+- **DNS**: `system` (default) touches nothing — reach peers by IP; `dns-forwarding` makes `*.idnet` names resolve
+  system-wide and sends other lookups over DoH (and plain DNS, per your ordered forwarder list) from this machine. See
   [client DNS modes](knowledge-base/features/system-dns/client-dns-modes.md).
 - **Per-peer access rules**: an optional, sender-side allow/block layer per peer and port. See
   [accessing peers](knowledge-base/guides/mesh-access.md).

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IdNet.Core.Coordination;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Storage;
 
@@ -74,6 +75,7 @@ public static class ProfileStore
         FileShape? shape = null;
         if (File.Exists(path))
         {
+            SelfHealMode(path); // #211: the file carries the device's private node key — a 0644 leftover from an older build must not stay readable, and Save is not guaranteed to run
             try { shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path)); }
             catch (JsonException) { /* corrupt -> empty list below */ }
         }
@@ -89,11 +91,32 @@ public static class ProfileStore
     public static void Save(List<Profile> profiles, string? activeId, string? path = null)
     {
         path ??= DefaultPath;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId), new JsonSerializerOptions { WriteIndented = false }));
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
+        // #211: the state dir is 0700 and the file is BORN 0600 through the shared secret writer — atomic tmp+move, and its
+        // !IsWindows guard covers Android (the old IsLinux||IsMacOS||IsAndroid chmod-after ran only once the whole file
+        // already existed at umask mode).
+        ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(new FileShape(profiles, activeId), new JsonSerializerOptions { WriteIndented = false }));
+    }
+
+    /// <summary>Best-effort 0600 on a more permissive existing store file at load (#211, same posture as the token-file
+    /// self-heal): each platform without mode bits skips it, a failing chmod never breaks the load.</summary>
+    private static void SelfHealMode(string path)
+    {
+        if (OperatingSystem.IsWindows())
         {
-            try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
+            return;
+        }
+
+        try
+        {
+            if ((File.GetUnixFileMode(path) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) != 0)
+            {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+        }
+        catch
+        {
+            // best effort — loading the profiles stands regardless of the mode
         }
     }
 
