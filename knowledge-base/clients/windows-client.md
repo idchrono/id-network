@@ -162,9 +162,11 @@ idnet-client-win --config 'https://admin.example.com/join/AbC…'       # one-ti
 starts skip the re-import and reconnect via the store's desired-state restore. `idnet-client-win.exe install-service
 [--join URL|FILE]` (or the one command from the server's `/downloads/` page) installs it: a **LocalSystem** service
 (`sc.exe create`, auto-start; LocalSystem is elevated, which Wintun + routing require), binary copied to
-`C:\Program Files\idnet\` (the published exe is one file — wintun.dll is embedded and self-extracted). The service's
-arguments are written into an ACL-restricted `service-args.json` beside the exe, so a join URL never touches the SCM
-ImagePath. A re-run updates the exe and restarts the service without rewriting `service-args.json`;
+`C:\Program Files\idnet\`. The published exe is one file with `wintun.dll` embedded and self-extracted, and the
+installer also copies a `wintun.dll` it finds (a local `build.ps1` output ships one beside the exe; a single-file run
+has the extracted copy) into the install dir, so the driver loader always finds it next to the exe — the probe checks
+the app directory **and** the single-file extraction directories. The service's arguments are written into an
+ACL-restricted `service-args.json` beside the exe, so a join URL never touches the SCM ImagePath. A re-run updates the exe and restarts the service without rewriting `service-args.json`;
 `uninstall-service [--purge-data]` removes it. See [install and update](../features/client-updates/install-service.md).
 The exe
 itself is the service process: binPath is just `"<exe>" --service`, and `--service` enters the Win32 SCM dispatcher

@@ -585,6 +585,10 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// <summary>The pause between STOPPED polls — replaced with a no-op in tests.</summary>
     internal Action? StopPause { get; set; }
 
+    /// <summary>Where the single-file host extracted native libraries (production: the AppContext data; tests inject a
+    /// temp dir). Used to locate <c>wintun.dll</c> for the copy beside the installed exe.</summary>
+    internal Func<IEnumerable<string>>? NativeSearchDirectoriesProvider { get; set; }
+
     private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
 
     private string CurrentVersion => (CurrentVersionProvider ?? (() => AppVersion.Current))();
@@ -613,6 +617,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                 $"+ copy '{source}' -> '{target}'",
                 $"+ write '{ServiceArgsPath(installDir)}' = {string.Join(' ', serviceArgs)}",
                 $"+ write empty '{WebTokenPath(installDir)}'",
+                $"+ copy '{WintunLocator.FileName}' beside the installed exe (from the build output or the single-file extraction dir, when present)",
                 $"+ {ScLine(CreateArguments(target))}",
                 $"+ {ScLine(SplitArguments(RecoveryFailureArguments(ServiceName)))}",
                 $"+ {ScLine(SplitArguments(RecoveryFailureFlagArguments(ServiceName)))}",
@@ -641,6 +646,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                         File.WriteAllBytes(WebTokenPath(installDir), []);
                     }
 
+                    CopyWintunBeside(source, installDir);
                     RunSc(SplitArguments(RecoveryFailureArguments(ServiceName)), bestEffort: true);
                     RunSc(SplitArguments(RecoveryFailureFlagArguments(ServiceName)), bestEffort: true);
                     var repairStart = RunSc(["start", ServiceName]);
@@ -692,13 +698,16 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                     return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
                 }
 
+                var wintun = CopyWintunBeside(source, installDir);
                 var startError = RunSc(["start", ServiceName]);
                 if (startError is not null)
                 {
                     return Task.FromResult(ServiceInstallResult.Fail(startError));
                 }
 
-                lines.Add($"updated to v{CurrentVersion} and restarted {ServiceName}.");
+                lines.Add(wintun is null
+                    ? $"updated to v{CurrentVersion} and restarted {ServiceName} (no wintun.dll to copy — a published one-file build embeds it)."
+                    : $"updated to v{CurrentVersion} and restarted {ServiceName} (wintun.dll refreshed).");
                 return Task.FromResult(ServiceInstallResult.Success([.. lines]));
             }
 
@@ -706,6 +715,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             // the service fills in, then the service + its recovery actions.
             Directory.CreateDirectory(installDir);
             File.Copy(source, target, overwrite: true);
+            var wintunPath = CopyWintunBeside(source, installDir);
             ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
             File.WriteAllBytes(WebTokenPath(installDir), []);
             var createError = RunSc(CreateArguments(target));
@@ -733,6 +743,10 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             }
 
             lines.Add($"installed {target} and started {ServiceName} as LocalSystem.");
+            if (wintunPath is not null)
+            {
+                lines.Add($"wintun   : {wintunPath}");
+            }
             lines.AddRange([
                 $"status : sc.exe query {ServiceName}",
                 $"stop   : sc.exe stop {ServiceName}",
@@ -896,6 +910,34 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         {
             return null;
         }
+    }
+
+    /// <summary>The <c>wintun.dll</c> to place beside the installed exe: the source exe's sibling (local
+    /// <c>build.ps1</c> layout) or the single-file build's extracted copy; null when neither exists.</summary>
+    private string? LocateWintun(string sourceExecutable)
+    {
+        var directories = NativeSearchDirectoriesProvider?.Invoke() ?? WintunLocator.DefaultNativeSearchDirectories();
+        var sourceDirectory = Path.GetDirectoryName(sourceExecutable) ?? AppContext.BaseDirectory;
+        return WintunLocator.Candidates(sourceDirectory, directories).FirstOrDefault(File.Exists);
+    }
+
+    /// <summary>Copies the located <c>wintun.dll</c> next to the installed exe (the layout the driver loader and the
+    /// published single-file build both accept). Returns the destination, or null when no DLL was found.</summary>
+    private string? CopyWintunBeside(string sourceExecutable, string installDir)
+    {
+        var located = LocateWintun(sourceExecutable);
+        if (located is null)
+        {
+            return null;
+        }
+
+        var destination = Path.Combine(installDir, WintunLocator.FileName);
+        if (!ServiceFiles.SamePath(located, destination))
+        {
+            File.Copy(located, destination, overwrite: true);
+        }
+
+        return destination;
     }
 
     private string? RunSc(IReadOnlyList<string> args, bool bestEffort = false)
