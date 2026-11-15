@@ -205,7 +205,7 @@ describe("backups page form", () => {
 
         const intro = [...document.querySelectorAll("p")].find((p) => p.textContent?.includes("Restoring"));
         expect(intro).toBeDefined();
-        expect(intro!.textContent).toContain("./scripts/deploy-server.sh <host> --restore <archive>.tar.gz");
+        expect(intro!.textContent).toContain("sudo idnet-server restore <archive>.tar.gz");
     });
 
     // plan #92 — the archives table's sha-256 cell is the kit ShaCell: 16-char prefix shown, one click copies

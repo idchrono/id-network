@@ -90,12 +90,23 @@ dotnet test  IdNet.slnx -c Release
 
 ### 2. Deploy the server
 
-Any Linux host reachable from the internet works — a small VPS is the usual choice. One SSH command builds, uploads,
-installs the systemd unit and starts it:
+Any Linux host reachable from the internet works — a small VPS is the usual choice. Build the release locally, copy it
+to the host, then let the server binary install itself and publish the client artifacts (spec #215 — there is no deploy
+script any more):
 
 ```bash
-./scripts/deploy-server.sh root@vps --firewall    # --firewall: default-deny host firewall allowing ssh + idnet ports
+./scripts/build.sh --release --out release          # server + desktop clients under their canonical names
+ssh root@vps mkdir -p /opt/idnet
+scp -r release/. root@vps:/opt/idnet/               # the server binary + the client release directory
+ssh root@vps 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
+ssh root@vps 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet'
+# optional default-deny host firewall (run open-firewall.sh on the target over ssh stdin):
+ssh root@vps 'sudo sh -s' < scripts/open-firewall.sh
 ```
+
+`--release` builds one Linux RID per run; a second `--release -r linux-arm64` pass into the same directory adds that
+client (the `.release-stamp` merges both). Re-running `install-service` updates the binary in place and keeps the data
+directory, the unit and the token env file.
 
 Open **TCP and UDP 7443** (control and data) in your cloud provider's firewall. The admin UI listens on
 `127.0.0.1:8787` only — reach it over SSH:
@@ -120,8 +131,10 @@ with a QR code (single-use, valid 10 minutes — the link is the credential). Th
 | Windows | `idnet-client-win.exe --config "<link>"` from an elevated terminal |
 
 Each desktop client runs a local web UI at `http://127.0.0.1:8788/` (token printed at startup) for profiles,
-connection, devices, traffic rules, logs and diagnostics. To run headless as a service:
-`install-service-linux.sh desktop`, `install-service-macos.sh` or `install-service-windows.ps1`.
+connection, devices, traffic rules, logs and diagnostics. To install or update a desktop client as a service, use the one command the server's **`/downloads/`** page shows
+(https only) — it verifies the release and runs the client's own installer. The underlying verbs are
+`idnet-client-linux install-service`, `idnet-client-mac install-service` and `idnet-client-win.exe install-service`
+(add `--join '<link>'` on a first install); `uninstall-service [--purge-data]` removes it.
 
 **Revoke** in the admin UI disconnects a device and refuses it from then on.
 

@@ -335,7 +335,7 @@ action and replaces the card with the fresh link (keyed on the new token so the 
 validates interval / keep / directory **inline before the PATCH** (same bounds, operator words — the number inputs'
 min/max don't fire outside a `<form>`), a 409 "a backup is already running" from **Create now** keeps the button
 disabled (a backup *is* running) until a `running:false` payload lands, and the page intro now **names the restore
-command** (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz`). The proxies section (on the Access page) warns before saving, not
+command** (`sudo idnet-server restore <archive>.tar.gz` on the host). The proxies section (on the Access page) warns before saving, not
 after: either protocol enabled without a complete username + password pair, or a port outside an integer
 1024..65535, gets an inline line beside the control ("saving now will not start the proxy"), and a dim hint says a
 forgotten password is simply replaced — saving a new one, the server never asks for the previous password. The
@@ -736,11 +736,12 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
 - The `Completed` event (result + optional error) drives the web UI's SSE toast; the UI refetches
   `GET /api/backups` after.
 
-**Restore is a deploy-side operation, not a server API**: `scripts/deploy-server.sh <host> --restore FILE`
-uploads the archive over ssh stdin — stop the unit, **safety-copy** the data dir to `/var/lib/idnet.pre-restore-<stamp>`,
-extract the archive into it, fix ownership (the service user from the installed unit), start. Restoring an *older*
+**Restore is a host-side operation, not a server API**: copy the archive to the host and run
+`sudo idnet-server restore <archive>.tar.gz` — stop the unit, **safety-copy** the data dir to
+`/var/lib/idnet.pre-restore-<stamp>`, extract the archive into it, fix ownership (the service user from the installed
+unit), start. Restoring an *older*
 backup is supported (it is just a newer copy of an older state). Since plan #82 the Backups page intro names the
-command (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz` with the effect spelled out) — the UI still
+command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) — the UI still
 does not restore, it just stops leaving the operator guessing where restoring happens. See
 [deploy-run.md](../guides/deploy-run.md).
 

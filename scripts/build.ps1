@@ -96,5 +96,5 @@ if ($FrameworkDependent) { Write-Host "portable binaries (.NET runtime required 
 Write-Host "  $outDir\idnet-client-win.exe   (+ wintun.dll — keep them together)"
 Write-Host ""
 Write-Host "run:    idnet-client-win --config FILE|URL ...            (elevated; or install as a service:"
-Write-Host "        scripts/install-service-windows.ps1, and make join links clickable with"
+Write-Host "        idnet-client-win.exe install-service, and make join links clickable with"
 Write-Host "        scripts/url-scheme-windows.ps1)"

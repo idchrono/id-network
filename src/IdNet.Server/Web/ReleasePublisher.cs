@@ -47,12 +47,12 @@ public sealed class LastReleaseDeleteException(string version)
     : InvalidOperationException($"refusing to delete {version}: it is the only published release on disk");
 
 /// <summary>500-style: every check passed but the underlying disk operation failed — e.g. an artifact tree rsynced in
-/// by deploy-server.sh under another user, which the service user cannot recursively delete. The message carries the
+/// by an external publishing step under another user, which the service user cannot recursively delete. The message carries the
 /// OS reason so the admin UI shows WHY instead of a bare 500.</summary>
 public sealed class PublishStorageException(string message, Exception inner) : IOException(message, inner);
 
 /// <summary>
-/// The release-publishing kernel (plan release-upload-web-ui, Approach 1): what <c>deploy-server.sh publish_clients</c>
+/// The release-publishing kernel (plan release-upload-web-ui, Approach 1): what the retired deploy script's publish step
 /// does with rsync + jq + a bash prune, done in-process from an admin upload. Staging (<see cref="Stage"/>) streams an
 /// artifact into <c>&lt;dl-dir&gt;/.staging-&lt;version&gt;/&lt;name&gt;</c> computing SHA-256 on the fly; <see cref="Publish"/>
 /// moves the staging dir atomically into <c>&lt;dl-dir&gt;/&lt;version&gt;/</c>, retains one latest copy per platform across
@@ -68,10 +68,10 @@ public sealed class PublishStorageException(string message, Exception inner) : I
 /// debris (plan #83 item 7); what survives is inventory-able via <see cref="EnumerateStaging"/>.</remarks>
 public class ReleasePublisher
 {
-    /// <summary>The whitelist ported from <c>deploy-server.sh ARTIFACT_NAMES</c> — the array order is also the artifact order inside a manifest entry (the order <c>write_manifest</c> emits).</summary>
+    /// <summary>The whitelist of client artifact names — the array order is also the artifact order inside a manifest entry (the order <c>write_manifest</c> emits).</summary>
     public static readonly IReadOnlyList<string> ArtifactNames = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk"];
 
-    /// <summary>The <c>platform_of</c> mapping from <c>deploy-server.sh</c>, verbatim. An unknown name maps to null → rejected.</summary>
+    /// <summary>The artifact-name → platform mapping, verbatim from the retired deploy script. An unknown name maps to null → rejected.</summary>
     public static string? PlatformOf(string name) => name switch
     {
         "idnet-client-linux-x64" => "linux-x64",
@@ -82,7 +82,7 @@ public class ReleasePublisher
         _ => null,
     };
 
-    /// <summary>Release-stamp shape from <c>deploy-server.sh</c> (<c>date +%Y.%m.%d.%H%M%S</c>): lexicographically sortable, so name order is chronological. A stamp must match this AND <see cref="DownloadsCatalog.IsSafeName"/>.</summary>
+    /// <summary>Release-stamp shape (<c>date +%Y.%m.%d.%H%M%S</c>): lexicographically sortable, so name order is chronological. A stamp must match this AND <see cref="DownloadsCatalog.IsSafeName"/>.</summary>
     public static bool IsReleaseStamp(string version) =>
         ReleaseStampPattern.IsMatch(version) && DownloadsCatalog.IsSafeName(version); // digits and dots can't trip IsSafeName — belt and braces, and the plan's AC names it explicitly
 
@@ -454,7 +454,7 @@ public class ReleasePublisher
         return found;
     }
 
-    // ---- manifest merge (the deploy-server.sh jq port) -------------------------------------
+    // ---- manifest merge (the retired deploy script's jq port) -------------------------------------
 
     /// <summary>Per-platform retention (plan #132, replaces the keep-newest-3 dirs prune): stamps sort chronologically, so a newest→oldest walk with first-claim on every whitelisted artifact file name IS the one-latest-copy-per-platform rule — the newest dir carrying a name keeps it, older copies of that name are deleted, and a version dir left without files is removed. Names outside the whitelist (release evidence, strays) are never named for deletion; they keep their dir alive, and the merged manifest drops whatever entries lose all their artifacts anyway. The freshly published dir always sorts newest once stale stamps are rejected before the move (plan #132), so a publish never loses its own bytes.</summary>
     /// <returns>The surviving version dir names.</returns>

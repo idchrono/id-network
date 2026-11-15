@@ -95,7 +95,7 @@ export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse
 
     return (
         <Panel title="backups" subtitle="the data-directory snapshots and their retention">
-            <p>The server snapshots its data directory on a schedule — a full credential dump, so treat every archive as a secret. Restoring one is a host-side operation, not this ui. From a checkout of this repo run <span className="mono">{"./scripts/deploy-server.sh <host> --restore <archive>.tar.gz"}</span>.</p>
+            <p>The server snapshots its data directory on a schedule — a full credential dump, so treat every archive as a secret. Restoring one is a host-side operation, not this ui: copy the archive to the host and run <span className="mono">{"sudo idnet-server restore <archive>.tar.gz"}</span>.</p>
             <details>
                 <summary>What the restore does, and where archives live</summary>
                 Archives are kept for the retention below and can be downloaded or deleted here. The restore stops the service,

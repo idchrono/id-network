@@ -1,5 +1,5 @@
 #!/bin/sh
-# Default-deny host firewall for an idnet server — the TARGET side of scripts/deploy-server.sh --firewall,
+# Default-deny host firewall for an idnet server, streamed to the target over ssh stdin:
 # which pipes this file to the target over ssh stdin (POSIX sh: no bash needed on the target).
 #
 #   sh scripts/open-firewall.sh --tcp PORT --udp PORT [options]

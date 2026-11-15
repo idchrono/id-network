@@ -5,7 +5,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>ReleasePublisher (plan release-upload-web-ui, task 01): the publishing kernel ported from deploy-server.sh — staging, streamed SHA-256, atomic move, manifest merge + per-platform retention (plan #132), rollback delete, and the staging-leftover inventory + startup prune (plan #83 item 7). Driven against temp dirs, no ASP.NET involved (the DownloadsCatalogTests convention).</summary>
+/// <summary>ReleasePublisher (plan release-upload-web-ui, task 01): the publishing kernel ported from the retired deploy script — staging, streamed SHA-256, atomic move, manifest merge + per-platform retention (plan #132), rollback delete, and the staging-leftover inventory + startup prune (plan #83 item 7). Driven against temp dirs, no ASP.NET involved (the DownloadsCatalogTests convention).</summary>
 public class ReleasePublisherTests
 {
     private static string TempDir() => Path.Combine(Path.GetTempPath(), $"idnet-pub-{Guid.NewGuid():N}");

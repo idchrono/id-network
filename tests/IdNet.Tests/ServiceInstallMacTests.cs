@@ -1,0 +1,267 @@
+using System.IO;
+using IdNet.Client.Mac;
+using IdNet.Client.Platform;
+using IdNet.Core.Install;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>The macOS side of the self-installing client (spec #215): plist rendering without a token, first install,
+/// in-place update, the version guard, non-root refusal, dry run and uninstall — temp dirs plus a recording runner, so
+/// launchd is never touched off a Mac.</summary>
+public class ServiceInstallMacTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("idnet-install-mac-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); } catch { /* best effort */ }
+    }
+
+    private sealed class RecordingRunner : IProcessRunner
+    {
+        public List<(string File, string[] Args)> Calls { get; } = [];
+
+        public Func<string, IReadOnlyList<string>, ProcessResult?>? Respond { get; set; }
+
+        public ProcessResult Run(string fileName, IReadOnlyList<string> args, string? standardInput = null)
+        {
+            Calls.Add((fileName, [.. args]));
+            return Respond?.Invoke(fileName, args) ?? new ProcessResult(0, "", "");
+        }
+
+        public IReadOnlyList<string[]> Launchctl() =>
+            Calls.Where(c => c.File == "launchctl").Select(c => c.Args).ToList();
+    }
+
+    private string Source()
+    {
+        var path = Path.Combine(_dir, "source", "idnet-client-mac");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!File.Exists(path))
+        {
+            File.WriteAllText(path, "mac-binary");
+        }
+
+        return path;
+    }
+
+    private string Prefix()
+    {
+        var p = Path.Combine(_dir, "bin");
+        Directory.CreateDirectory(p);
+        return p;
+    }
+
+    private string PlistPath()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "launchd"));
+        return Path.Combine(_dir, "launchd", MacPlatform.LaunchDaemonLabel + ".plist");
+    }
+
+    private MacPlatform Platform(RecordingRunner runner, string version = "2026.11.15.160000")
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "launchd"));
+        return new MacPlatform
+        {
+            PlistDirectoryOverride = Path.Combine(_dir, "launchd"),
+            EtcIdnetDirectoryOverride = Path.Combine(_dir, "etc-idnet"),
+            SysctlConfPathOverride = Path.Combine(_dir, "sysctl.conf"),
+            StateDirectoryProvider = () => Path.Combine(_dir, "state"),
+            IsRootProbe = () => true,
+            ServiceRunner = runner,
+            CurrentVersionProvider = () => version,
+            ExecutablePathProvider = () => Source(),
+        };
+    }
+
+    private string Target(string prefix) => Path.Combine(prefix, MacPlatform.InstalledBinaryName);
+
+    [Fact]
+    public async Task Dry_run_prints_the_plist_and_changes_nothing()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, DryRun = true }, CancellationToken.None);
+
+        Assert.True(result.Ok);
+        Assert.Contains(result.Lines, l => l.Contains("<key>Label</key>", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains("launchctl bootstrap", StringComparison.Ordinal));
+        Assert.Empty(runner.Calls);
+        Assert.False(File.Exists(PlistPath()));
+        Assert.False(File.Exists(Target(prefix)));
+    }
+
+    [Fact]
+    public async Task Fresh_install_writes_the_tokenless_plist_copies_the_binary_and_bootstraps()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, Join = "https://vpn.example.com/join/abc" }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("mac-binary", File.ReadAllText(Target(prefix)));
+        var plist = File.ReadAllText(PlistPath());
+        Assert.Contains("<string>network.idnet.mac</string>", plist, StringComparison.Ordinal);
+        Assert.Contains($"<string>{Target(prefix)}</string>", plist, StringComparison.Ordinal);
+        Assert.Contains("<string>--config</string>", plist, StringComparison.Ordinal);
+        Assert.Contains("<string>https://vpn.example.com/join/abc</string>", plist, StringComparison.Ordinal);
+        Assert.DoesNotContain("web-token", plist, StringComparison.OrdinalIgnoreCase);
+
+        var calls = runner.Launchctl();
+        var bootstrap = Assert.Single(calls);
+        Assert.Equal(["bootstrap", "system", PlistPath()], bootstrap);
+        Assert.Contains(result.Lines, l => l.Contains("idnet-client-mac.err.log", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Update_bootouts_replaces_and_bootstraps_without_rewriting_the_plist()
+    {
+        var prefix = Prefix();
+        var platform = Platform(new RecordingRunner());
+        const string pinned = "<plist>hand-pinned</plist>\n";
+        File.WriteAllText(PlistPath(), pinned);
+        File.WriteAllText(Target(prefix), "old-mac");
+
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+        platform.ServiceRunner = runner;
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("mac-binary", File.ReadAllText(Target(prefix)));
+        Assert.Equal(pinned, File.ReadAllText(PlistPath()));
+        Assert.Equal(["bootout", "bootstrap"], runner.Launchctl().Select(c => c[0]));
+        Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Same_version_is_up_to_date_and_a_downgrade_refuses()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "old-mac");
+
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-mac v2026.11.15.160000\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+        var platform = Platform(runner);
+
+        var same = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+        Assert.True(same.Ok);
+        Assert.Contains(same.Lines, l => l.Contains("already up to date", StringComparison.Ordinal));
+        Assert.Empty(runner.Launchctl());
+
+        var newerRunner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-mac v2026.12.01.000000\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+        var refused = await Platform(newerRunner).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+        Assert.False(refused.Ok);
+        Assert.Contains("refusing to downgrade", refused.Error!, StringComparison.Ordinal);
+        Assert.Empty(newerRunner.Launchctl());
+    }
+
+    [Fact]
+    public async Task Exit_node_appends_ip_forwarding_once_and_applies_it()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(Path.Combine(_dir, "sysctl.conf"), "net.inet.ip.forwarding=1\n");
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, ExitNode = true }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("net.inet.ip.forwarding=1\n", File.ReadAllText(Path.Combine(_dir, "sysctl.conf"))); // appended once, not duplicated
+        Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.Contains("net.inet.ip.forwarding=1"));
+        Assert.Contains("<string>--exit-node</string>", File.ReadAllText(PlistPath()), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_failed_replace_bootstraps_the_old_daemon_and_says_so()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+
+        var prefix = Prefix();
+        var platform = Platform(new RecordingRunner());
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "old-mac");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+        platform.ServiceRunner = runner;
+        File.SetUnixFileMode(prefix, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+            Assert.False(result.Ok);
+            Assert.Contains("daemon was restarted", result.Error!, StringComparison.Ordinal);
+            Assert.Equal(["bootout", "bootstrap"], runner.Launchctl().Select(c => c[0]));
+            Assert.Equal("old-mac", File.ReadAllText(Target(prefix)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(prefix, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public async Task Non_root_refuses_and_writes_nothing()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        platform.IsRootProbe = () => false;
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("root", result.Error!, StringComparison.Ordinal);
+        Assert.Empty(runner.Calls);
+        Assert.False(File.Exists(PlistPath()));
+    }
+
+    [Fact]
+    public async Task Uninstall_removes_the_daemon_and_keeps_state_unless_purged()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "mac-binary");
+        Directory.CreateDirectory(Path.Combine(_dir, "state"));
+        Directory.CreateDirectory(Path.Combine(_dir, "etc-idnet"));
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+
+        var kept = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+        Assert.True(kept.Ok, kept.Error);
+        Assert.False(File.Exists(PlistPath()));
+        Assert.False(File.Exists(Target(prefix)));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "state")));
+        Assert.Contains(runner.Launchctl(), c => c[0] == "bootout");
+
+        File.WriteAllText(PlistPath(), "<plist/>");
+        var purged = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix, PurgeData = true }, CancellationToken.None);
+        Assert.True(purged.Ok, purged.Error);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "state")));
+        Assert.False(Directory.Exists(Path.Combine(_dir, "etc-idnet")));
+    }
+}

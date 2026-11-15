@@ -6,6 +6,7 @@ using IdNet.Client.Platform;
 using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
 using IdNet.Core;
+using IdNet.Core.Install;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
@@ -602,7 +603,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
 
-    /// <summary>The launchd label of this binary's LaunchDaemon — scripts/install-service-macos.sh installs it under exactly this name; kickstart must address the same label or it would restart a ghost.</summary>
+    /// <summary>The launchd label of this binary's LaunchDaemon — the product installer registers it under exactly this name; kickstart must address the same label or it would restart a ghost.</summary>
     internal const string LaunchDaemonLabel = "network.idnet.mac";
 
     /// <summary>The <c>launchctl</c> arguments that kill the running daemon job and start it again from its plist in one step (plan client-auto-update) — so a crashed run converges too. Pure: tests assert the exact command without touching launchd.</summary>
@@ -672,6 +673,354 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         }
 
         return null; // installed + restart triggered — the old instance exits itself as part of this
+    }
+
+    // ---- service install / uninstall (spec #215) --------------------------------------------------------------
+
+    /// <summary>The canonical installed name — the product installs every macOS client under exactly this name, so the
+    /// self-update's kickstart label keeps addressing the same daemon.</summary>
+    internal const string InstalledBinaryName = "idnet-client-mac";
+
+    /// <summary>Where the plist goes (a temp dir in tests).</summary>
+    internal string PlistDirectory => PlistDirectoryOverride ?? LaunchDaemon.Directory;
+
+    internal string? PlistDirectoryOverride { get; set; }
+
+    /// <summary>The shared <c>/etc/idnet</c> directory the old installer kept optional config in (purged by
+    /// <c>uninstall-service --purge-data</c>).</summary>
+    internal string EtcIdnetDirectory => EtcIdnetDirectoryOverride ?? "/etc/idnet";
+
+    internal string? EtcIdnetDirectoryOverride { get; set; }
+
+    /// <summary>The shared sysctl config the exit-gateway role appends its forwarding line to (a temp path in tests).</summary>
+    internal string SysctlConfPath => SysctlConfPathOverride ?? "/etc/sysctl.conf";
+
+    internal string? SysctlConfPathOverride { get; set; }
+
+    /// <summary>The client's per-machine state directory (<see cref="ConfigPaths.Directory"/>) — a seam for tests.</summary>
+    internal Func<string>? StateDirectoryProvider { get; set; }
+
+    /// <summary>Whether this process runs as root (production: <see cref="Environment.IsPrivilegedProcess"/>).</summary>
+    internal Func<bool>? IsRootProbe { get; set; }
+
+    /// <summary>This binary's build stamp — <see cref="AppVersion.Current"/> in production; a pinned value in tests.</summary>
+    internal Func<string>? CurrentVersionProvider { get; set; }
+
+    /// <summary>The runner behind every launchctl/helper call — tests record instead of executing.</summary>
+    internal IProcessRunner? ServiceRunner { get; set; }
+
+    private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
+
+    private string StateDirectory => (StateDirectoryProvider ?? (() => ConfigPaths.Directory))();
+
+    private string CurrentVersion => (CurrentVersionProvider ?? (() => AppVersion.Current))();
+
+    private string LabelFor(ServiceUninstallOptions o) => LabelFor(o.UnitOverride);
+
+    private string LabelFor(ServiceInstallOptions o) => LabelFor(o.UnitOverride);
+
+    private string LabelFor(string? unitOverride) =>
+        string.IsNullOrWhiteSpace(unitOverride) ? LaunchDaemonLabel : unitOverride!;
+
+    private string PlistFor(string label) => Path.Combine(PlistDirectory, label + ".plist");
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> InstallServiceAsync(ServiceInstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var label = LabelFor(o);
+        var prefix = string.IsNullOrWhiteSpace(o.Prefix) ? "/usr/local/bin" : o.Prefix!;
+        var target = Path.Combine(prefix, InstalledBinaryName);
+        var plistPath = PlistFor(label);
+        var serviceArgs = ServiceInstallArgs.Build(o);
+        var descriptor = new ServiceDescriptor
+        {
+            Name = label,
+            Description = "idnet desktop client (macOS)",
+            ExecPath = target,
+            ExecArgs = serviceArgs,
+            StandardOutPath = "/var/log/idnet-client-mac.out.log",
+            StandardErrorPath = "/var/log/idnet-client-mac.err.log",
+            ExitTimeOut = 10,
+        };
+        var plistText = LaunchDaemon.RenderPlist(descriptor);
+        var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+        if (source is null || !File.Exists(source))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads"));
+        }
+
+        if (o.DryRun)
+        {
+            var plan = new List<string>
+            {
+                $"+ install -m 0755 '{source}' '{target}'",
+                $"+ write {plistPath}:",
+            };
+            plan.AddRange(plistText.TrimEnd('\n').Split('\n').Select(l => "    " + l));
+            if (o.ExitNode)
+            {
+                plan.Add($"+ append {SysctlConfPath} -> net.inet.ip.forwarding=1 && sysctl -w net.inet.ip.forwarding=1");
+            }
+
+            plan.Add($"+ launchctl bootout system/{label} (best effort) && launchctl bootstrap system {plistPath}");
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as root (use sudo), or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            if (File.Exists(plistPath))
+            {
+                // UPDATE IN PLACE: plist and its arguments stay untouched (spec #215).
+                var installed = ReadInstalledVersion(target);
+                var comparison = installed is null ? 1 : AppVersion.Compare(CurrentVersion, installed);
+                if (installed is not null && comparison < 0 && !o.Force)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail($"refusing to downgrade: the installed client is v{installed}, this binary is v{CurrentVersion} — pass --force to reinstall"));
+                }
+
+                if (installed is not null && comparison == 0 && !o.Force)
+                {
+                    return Task.FromResult(ServiceInstallResult.Success(
+                        $"already up to date (v{installed}) — nothing to do",
+                        $"status: sudo launchctl print system/{label}"));
+                }
+
+                lines.Add($"stopping {label}");
+                var stopError = RunServiceTool("launchctl", ["bootout", $"system/{label}"], bestEffort: true);
+                if (stopError is not null)
+                {
+                    lines.Add($"note: {stopError} — continuing");
+                }
+
+                var replaceError = SelfInstall.ReplaceExecutable(source, target);
+                if (replaceError is not null)
+                {
+                    var restartAfterFailure = Bootstrap(label);
+                    var suffix = restartAfterFailure is null
+                        ? "the previous binary was kept and the daemon was restarted."
+                        : $"the daemon could not be restarted — run 'sudo launchctl bootstrap system {PlistFor(label)}'.";
+                    return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
+                }
+
+                var bootstrapError = Bootstrap(label);
+                if (bootstrapError is not null)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail(bootstrapError));
+                }
+
+                var exitError = EnsureExitNodePersistence(o.ExitNode);
+                if (exitError is not null)
+                {
+                    lines.Add($"note: {exitError}"); // the update itself succeeded; forwarding may not survive a reboot
+                }
+
+                lines.Add($"updated to v{CurrentVersion} and restarted {label}.");
+                return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+            }
+
+            ServiceFiles.CopyExecutable(source, target);
+            ServiceFiles.EnsureDirectory(PlistDirectory);
+            File.WriteAllText(plistPath, plistText);
+            var exitPersistError = EnsureExitNodePersistence(o.ExitNode);
+            if (exitPersistError is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(exitPersistError));
+            }
+
+            var startError = Bootstrap(label);
+            if (startError is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(startError));
+            }
+
+            lines.Add($"installed {target} and loaded {label} as root.");
+            lines.AddRange([
+                $"status : sudo launchctl print system/{label}",
+                $"logs   : sudo tail -f /var/log/idnet-client-mac.err.log",
+                $"stop   : sudo launchctl bootout system/{label}",
+                "remove : sudo idnet-client-mac uninstall-service",
+                o.WebPort is { } port
+                    ? $"web ui : open http://127.0.0.1:{port}/ — the generated token is printed to /var/log/idnet-client-mac.err.log on start"
+                    : "web ui : disabled (--web off)",
+            ]);
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"install failed: {ex.Message}"));
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> UninstallServiceAsync(ServiceUninstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var label = LabelFor(o);
+        var prefix = string.IsNullOrWhiteSpace(o.Prefix) ? "/usr/local/bin" : o.Prefix!;
+        var target = Path.Combine(prefix, InstalledBinaryName);
+        var plistPath = PlistFor(label);
+
+        if (o.DryRun)
+        {
+            var plan = new List<string>
+            {
+                $"+ launchctl bootout system/{label} (best effort)",
+                $"+ rm -f {plistPath}",
+                $"+ rm -f {target}",
+                o.PurgeData ? $"+ rm -rf {EtcIdnetDirectory} {StateDirectory}" : $"+ keep {StateDirectory} (pass --purge-data to delete it)",
+            };
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as root (use sudo), or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            RunServiceTool("launchctl", ["bootout", $"system/{label}"], bestEffort: true);
+            if (File.Exists(plistPath))
+            {
+                File.Delete(plistPath);
+            }
+
+            if (File.Exists(target))
+            {
+                File.Delete(target);
+            }
+
+            lines.Add($"removed {label} and {target}.");
+            if (o.PurgeData)
+            {
+                TryDeleteDirectory(EtcIdnetDirectory);
+                TryDeleteDirectory(StateDirectory);
+                lines.Add($"purged {EtcIdnetDirectory} and {StateDirectory}.");
+            }
+            else
+            {
+                lines.Add($"kept {StateDirectory} — pass --purge-data to delete it.");
+            }
+
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"uninstall failed: {ex.Message}"));
+        }
+    }
+
+    /// <summary>Persists IPv4 forwarding for the exit-gateway role (<c>--exit-node</c>): appends the line to the shared
+    /// <c>/etc/sysctl.conf</c> once (macOS has no sysctl.d) and applies it at runtime, best effort — what the retired
+    /// installer did.</summary>
+    private string? EnsureExitNodePersistence(bool exitNode)
+    {
+        if (!exitNode)
+        {
+            return null;
+        }
+
+        try
+        {
+            var existing = File.Exists(SysctlConfPath) ? File.ReadAllText(SysctlConfPath) : "";
+            if (!existing.Split('\n').Any(l => l.Trim() == "net.inet.ip.forwarding=1"))
+            {
+                var dir = Path.GetDirectoryName(SysctlConfPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                File.AppendAllText(SysctlConfPath, "net.inet.ip.forwarding=1\n");
+            }
+        }
+        catch (Exception ex)
+        {
+            return $"could not persist ip forwarding in {SysctlConfPath}: {ex.Message}";
+        }
+
+        RunServiceTool("sysctl", ["-w", "net.inet.ip.forwarding=1"], bestEffort: true);
+        return null;
+    }
+
+    /// <summary>Bootstraps the daemon, falling back to the legacy <c>launchctl load -w</c> (the old installer's chain).</summary>
+    private string? Bootstrap(string label)
+    {
+        var plistPath = PlistFor(label);
+        var bootstrap = RunServiceTool("launchctl", ["bootstrap", "system", plistPath], bestEffort: true);
+        if (bootstrap is null)
+        {
+            return null;
+        }
+
+        var load = RunServiceTool("launchctl", ["load", "-w", plistPath]);
+        return load is null ? null : $"{bootstrap}; legacy fallback: {load}";
+    }
+
+    private string? ReadInstalledVersion(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var result = Runner.Run(path, ["--version"]);
+            if (result.ExitCode != 0)
+            {
+                return null;
+            }
+
+            var token = result.StandardOutput.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            return token is { Length: > 1 } && token[0] == 'v' ? token[1..] : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? RunServiceTool(string fileName, IReadOnlyList<string> args, bool bestEffort = false)
+    {
+        try
+        {
+            var result = Runner.Run(fileName, args);
+            if (result.ExitCode == 0)
+            {
+                return null;
+            }
+
+            var detail = string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput.Trim() : result.StandardError.Trim();
+            return $"{fileName} {string.Join(' ', args)} failed: {detail}";
+        }
+        catch (Exception ex)
+        {
+            return bestEffort ? $"{fileName} unavailable ({ex.Message})" : $"{fileName} failed: {ex.Message}";
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // best effort — the printed line names what remains
+        }
     }
 
     private static void RunTool(string fileName, string arguments) // throws with stderr when it fails (cf. NetConfig.RunIpc — one helper so both fail the same way)

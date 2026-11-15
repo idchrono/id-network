@@ -22,5 +22,8 @@
   <ItemGroup>
     <!-- The UI ships inside the binary (single-file deploy stays intact; no web/ folder next to the exe). -->
     <EmbeddedResource Include="Web\static\**\*" />
+    <!-- Installer templates (spec #215) live OUTSIDE Web/static: ui-build.sh wipes that directory when it rebuilds
+         the SPA bundles, so committed bootstraps would vanish on every UI build. Embedded, never served raw. -->
+    <EmbeddedResource Include="Web\installers\**\*" />
   </ItemGroup>
 </Project>

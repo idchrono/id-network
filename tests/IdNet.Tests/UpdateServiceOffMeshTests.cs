@@ -8,7 +8,7 @@ using IdNet.Core.Updates;
 namespace IdNet.Tests;
 
 /// <summary>Shared manifest builder for the update tests: one release marked latest with the given artifacts, serialized through the
-/// shared wire model — exactly what deploy-server.sh serves at manifest.json.</summary>
+/// shared wire model — exactly what the server publishes at manifest.json.</summary>
 internal static class TestManifests
 {
     public static string Json(string version, params (string Platform, string File, string Sha)[] artifacts) => new DownloadsManifest

@@ -348,13 +348,15 @@ tunnel by default (all of this host's traffic routes through the mesh's advertis
 starts skip the re-import (a deleted profile stays deleted across restarts and self-updates, a one-time link is burned once)
 and reconnect via the store's desired-state restore. On a failed
 initial connect it **stays up** — the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting.
-`scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
-(`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
-(restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-client-mac, --config, FILE, …]`,
-`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. It uses the
-`artifacts/idnet-client-mac` binary (osx-arm64 only), building it first if absent. `--remove` boots the daemon out and
-removes the plist. Re-running with `--config` updates in place: a daemon left loaded by an earlier install is booted out
-first, then re-registered against the updated plist + freshly installed binary (on fresh installs that bootout is a no-op).
+The client installs itself: `idnet-client-mac install-service [--join URL|FILE]` (or the one command from the server's
+`/downloads/` page) writes a root **LaunchDaemon** (`/Library/LaunchDaemons/network.idnet.mac.plist`, label
+`network.idnet.mac`) with `RunAtLoad` + `KeepAlive` (restart-on-exit, like systemd `Restart=always`),
+`ProgramArguments = [idnet-client-mac, --join…]` (the join link becomes `--config` in the daemon's arguments),
+`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. The plist
+carries **no admin token** (#211) — the token comes from the daemon's own state/console log. A re-run updates the
+binary in place (bootout → replace → bootstrap) and never rewrites the plist; `--exit-node` appends
+`net.inet.ip.forwarding=1` to `/etc/sysctl.conf` once; `uninstall-service [--purge-data]` boots it out and removes the
+plist. See [install and update](../features/client-updates/install-service.md).
 
 The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
 `idnet-client-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or

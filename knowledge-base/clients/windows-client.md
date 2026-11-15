@@ -21,8 +21,8 @@ sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
-  - id: install-service-windows
-    resource: scripts/install-service-windows.ps1
+  - id: install-service
+    resource: src/IdNet.Client.Windows/WinPlatform.cs
     title: LocalSystem service installer (install/update/remove path, service-args.json + web-token.txt ACL, binPath "<exe>" --service, SCM recovery)
   - id: service-runtime
     resource: src/IdNet.Client.Windows/ServiceRuntime.cs
@@ -159,10 +159,14 @@ idnet-client-win --config 'https://admin.example.com/join/AbC…'       # one-ti
 
 `--config` (a bare positional works too) is the whole setup — same as Linux/macOS, bootstrap-only included
 ([#205](https://github.com/idchrono/id-network/issues/205)): imported into an empty profile store on first boot; later
-starts skip the re-import and reconnect via the store's desired-state restore. `scripts/install-service-windows.ps1
---Config FILE|URL` installs it: a **LocalSystem** service (`New-Service`, auto-start; LocalSystem is elevated, which Wintun
-+routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. A file `-Config` path is resolved
-to absolute before it is embedded (the service's CWD is `C:\Windows\System32`); a URL passes through unchanged. The exe
+starts skip the re-import and reconnect via the store's desired-state restore. `idnet-client-win.exe install-service
+[--join URL|FILE]` (or the one command from the server's `/downloads/` page) installs it: a **LocalSystem** service
+(`sc.exe create`, auto-start; LocalSystem is elevated, which Wintun + routing require), binary copied to
+`C:\Program Files\idnet\` (the published exe is one file — wintun.dll is embedded and self-extracted). The service's
+arguments are written into an ACL-restricted `service-args.json` beside the exe, so a join URL never touches the SCM
+ImagePath. A re-run updates the exe and restarts the service without rewriting `service-args.json`;
+`uninstall-service [--purge-data]` removes it. See [install and update](../features/client-updates/install-service.md).
+The exe
 itself is the service process: binPath is just `"<exe>" --service`, and `--service` enters the Win32 SCM dispatcher
 (`ServiceRuntime` — `StartServiceCtrlDispatcher`, an own-process service), which reports START_PENDING → RUNNING and runs
 the shared client host as the payload. SCM STOP/PRESHUTDOWN/SHUTDOWN cancel the host's stop token, so a service stop runs

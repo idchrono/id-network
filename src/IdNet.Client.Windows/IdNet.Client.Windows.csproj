@@ -6,7 +6,7 @@
          API routing. Profiles, the tunnel engine, the CLI and the web UI are shared with the Linux/Mac clients, so
          the binaries only differ where the operating system does. The same binary doubles as a headless Windows
          service: started with a config argument (a join link or saved file) it connects immediately — nothing else to
-         set up (scripts/install-service-windows.ps1 installs it).
+         set up (`install-service` registers it).
 
          TFM note: this deliberately targets plain net10.0 (inherited from Directory.Build.props) like the Mac/Linux
          clients, NOT net10.0-windows — every Windows API here is reached through P/Invoke with explicit struct

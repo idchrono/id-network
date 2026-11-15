@@ -200,6 +200,23 @@ public interface IClientPlatform
 
     /// <summary>The install + restart half of a self-update (plan client-auto-update): replace this process's own executable with the hash-verified artifact at <paramref name="stagedFile"/> and bring the new version back up. Linux/macOS write `<exe>.new` next to the install path, chmod it 0755 and rename over the original — atomic on one filesystem, so a crash never leaves a half-written binary; Windows renames the running exe aside to `<exe>.old` (deleted at the next start) and copies under the original name. The restart goes through the service manager when this machine runs as one — systemd `restart <basename>.service`, launchd `kickstart -k system/network.idnet.mac`, or a stop/start of the <c>idnet-client-win</c> service — otherwise the new binary is re-exec'd/relaunched with exactly the args that started this process. Returns null once installed and the restart triggered (the old instance exits itself, so nothing must follow a successful call); non-null = human-readable actionable error when the install path cannot be written by this user (names what's missing + points at the server's public /downloads page) — surfaced verbatim by the web layer.</summary>
     Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct);
+
+    // ---- service install/uninstall (spec #215) ---------------------------------------------------------------
+
+    /// <summary>Installs this binary as the OS service, or updates the existing install in place (spec #215): a fresh
+    /// install copies the executable to the platform's canonical path, writes the unit/plist/service definition from the
+    /// shared renderers, registers and starts it; an existing service is stopped, its binary atomically replaced and the
+    /// service started again — its unit/service arguments are deliberately NOT rewritten, so a hand-pinned
+    /// <c>--web</c>/<c>--exit-node</c>/<c>--config</c> survives an update. Never downgrades (older binaries refuse unless
+    /// <see cref="ServiceInstallOptions.Force"/>); <see cref="ServiceInstallOptions.DryRun"/> prints the plan and touches
+    /// nothing; a non-root/non-admin run refuses. Default: this platform cannot self-install.</summary>
+    Task<ServiceInstallResult> InstallServiceAsync(ServiceInstallOptions options, CancellationToken ct) =>
+        Task.FromResult(ServiceInstallResult.Fail($"{Name} cannot install a service — install it manually from your idnet server's /downloads page"));
+
+    /// <summary>Removes the service and its executable, keeping the client's state unless
+    /// <see cref="ServiceUninstallOptions.PurgeData"/> is set (spec #215).</summary>
+    Task<ServiceInstallResult> UninstallServiceAsync(ServiceUninstallOptions options, CancellationToken ct) =>
+        Task.FromResult(ServiceInstallResult.Fail($"{Name} cannot uninstall a service — remove it manually"));
 }
 
 /// <summary>The platform used when a <see cref="DesktopApp"/> is built without one — tests and any host that only

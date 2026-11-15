@@ -75,6 +75,12 @@ public static class ClientHost
                 // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
                 case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
+                // spec #215: install this binary as the OS service / update the installed one in place, and remove it.
+                // Dispatched before the host starts: the installer must work on a machine where nothing is running, with
+                // no web UI, no instance lock and no config.
+                case "install-service": return await ServiceCommand.InstallAsync(o.Platform, o.Binary, args, Console.Out, Console.Error);
+                case "uninstall-service": return await ServiceCommand.UninstallAsync(o.Platform, o.Binary, args, Console.Out, Console.Error);
+
                 case "-h":
                 case "--help":
                     Console.WriteLine(o.Usage);

@@ -784,7 +784,7 @@ staging is cleaned so nothing is left on disk); `409` when the version is alread
 the single-flight gate, the stamp is **older than the newest published release** (`version … is older than the newest
 published release …`), or the staged artifacts are **identical to the published ones** (`staged artifacts are
 identical to the published ones — nothing to publish` — SHA-256 vs each platform's retained latest, manifest ∩ disk;
-deploy-server.sh's `--publish-clients` gate skips such a publish client-side for the same reason). The two
+`idnet-server publish-release` applies the same gate before staging). The two
 plan-#132 `409`s preserve the staging dir and every existing byte; every rejection leaves catalog, manifest and
 `<dl-dir>` byte-identical.
 
@@ -797,8 +797,8 @@ empty. Bad stamp → `400`; version not published → `404`; the delete would re
 (≥1 must survive, or none when the catalog is already empty). A failing DISK operation on any of the three write
 routes (recursive delete over a tree owned by another user, unwritable dl dir, manifest rewrite failure) answers `500`
 with `{ "error": "<what failed>: <OS reason>" }` (`PublishStorageException`) — never a bare bodyless 500; the live shape
-was an rsync-published tree from deploy-server.sh owned by the ssh user instead of the unit's service user (fixed: the
-script now chowns `<dl-dir>` back to `User=` after publishing).
+was an externally rsync-published tree owned by the ssh user instead of the unit's service user (`publish-release`
+now chowns `<dl-dir>` back to `User=` after publishing).
 
 ### GET / PUT /api/downloads/source — public update source
 

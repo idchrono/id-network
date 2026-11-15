@@ -74,20 +74,20 @@ describe("public downloads page", () => {
 
         stub.succeedWith(MANIFEST);
         fireEvent.click(view.container.querySelector("#downloads-retry") as HTMLButtonElement);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
 
-        const headings = [...view.container.querySelectorAll("section.ui-panel .ui-panel-title h3")].map((h) => h.textContent);
+        const headings = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) .ui-panel-title h3")].map((h) => h.textContent);
         expect(headings[0]).toContain("2026.11.05-1812"); // sorted newest-first despite the manifest order
         expect(headings[1]).toContain("2026.11.03-0901");
-        const badges = [...view.container.querySelectorAll("section.ui-panel .badge")]; // the latest stamp carries the badge
+        const badges = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) .badge")]; // the latest stamp carries the badge
         expect(badges).toHaveLength(1);
         expect(badges[0].textContent).toBe("latest");
         expect(badges[0].closest(".ui-panel-head")?.textContent).toContain("2026.11.05-1812");
-        const hrefs = [...view.container.querySelectorAll("section.ui-panel a")].map((a) => a.getAttribute("href"));
+        const hrefs = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) a")].map((a) => a.getAttribute("href"));
         expect(hrefs).toContain("/downloads/2026.11.05-1812/idnet-2026.11.05-1812-windows-x64.zip");
         expect(view.container.querySelector("#downloads-error")).toBeNull(); // the error is replaced by the catalog
         // regression guard: a // comment inside the row JSX once shipped as visible text — a row holds elements, never bare text
-        const strays = [...view.container.querySelectorAll("section.ui-panel tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
+        const strays = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
         expect(strays).toHaveLength(0);
     });
 
@@ -95,9 +95,9 @@ describe("public downloads page", () => {
         const stub = stubFetch();
         stub.succeedWith(MANIFEST);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
 
-        const sections = [...view.container.querySelectorAll("section.ui-panel")];
+        const sections = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")];
         expect(sections[0].querySelector(".ui-panel-title h3")?.textContent).toContain("2026.11.05-1812"); // the lead is the release resolveLatest marked…
         expect(sections[0].querySelector(".badge")?.textContent).toBe("latest"); // …with its badge, above the fold
         expect(sections[0].closest("details")).toBeNull(); // the latest is never collapsed
@@ -119,7 +119,7 @@ describe("public downloads page", () => {
         const stub = stubFetch();
         stub.succeedWith(MANIFEST);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
 
         const full = "b".repeat(64); // the lead release's linux-x64 artifact from MANIFEST
         const cell = [...view.container.querySelectorAll("td.sha")].find((td) => td.getAttribute("title") === full) as HTMLTableCellElement;
@@ -146,6 +146,53 @@ describe("public downloads page", () => {
         await waitFor(() => expect(view.container.textContent).toContain("nothing published yet"));
 
         expect(view.container.querySelector("#downloads-error")).toBeNull();
+    });
+});
+
+// Spec #215: the one-command install block. Over https the page offers a copyable command per OS built from its own
+// origin; over http it must offer none (a piped script over cleartext is unverifiable code execution).
+describe("public downloads — install block", () => {
+    async function mount(secure: boolean) {
+        const stub = stubFetch();
+        stub.succeedWith(MANIFEST);
+        const view = render(<Downloads secureOverride={secure} />);
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
+        return view;
+    }
+
+    it("over https renders three OS rows whose commands carry this page's origin", async () => {
+        const view = await mount(true);
+        const panel = view.container.querySelector("#downloads-install-panel") as HTMLElement;
+        expect(panel).not.toBeNull();
+        expect(view.container.querySelector("#downloads-install-insecure")).toBeNull();
+
+        const labels = [...panel.querySelectorAll(".row-label")].map((l) => l.textContent);
+        expect(labels[0]).toContain("Linux");
+        expect(labels[1]).toContain("macOS");
+        expect(labels[2]).toContain("Windows");
+
+        const base = encodeURIComponent(`${window.location.origin}/downloads/`);
+        const unix = `curl -fsSL '${window.location.origin}/downloads/install.sh?base=${base}' | sudo sh`;
+        const commands = [...panel.querySelectorAll("pre.cfg")].map((p) => p.textContent);
+        expect(commands).toEqual([unix, unix, `irm '${window.location.origin}/downloads/install.ps1?base=${base}' | iex`]);
+    });
+
+    it("over http offers no command, only the https hint", async () => {
+        const view = await mount(false);
+        expect(view.container.querySelector("#downloads-install")).toBeNull();
+        expect(view.container.querySelector("#downloads-install-insecure")?.textContent).toContain("only over https");
+        expect(view.container.textContent).not.toContain("install.sh?base=");
+    });
+
+    it("the copy button puts the whole command on the clipboard", async () => {
+        const writeText = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64", clipboard: { writeText } });
+        const view = await mount(true);
+
+        fireEvent.click(view.container.querySelector("#downloads-install button") as HTMLButtonElement);
+
+        const base = encodeURIComponent(`${window.location.origin}/downloads/`);
+        expect(writeText).toHaveBeenCalledWith(`curl -fsSL '${window.location.origin}/downloads/install.sh?base=${base}' | sudo sh`);
     });
 });
 
@@ -180,7 +227,7 @@ describe("public downloads — visitor platform mark + install note", () => {
         const stub = stubFetch();
         stub.succeedWith(PLATFORMS);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(1));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(1));
         return view;
     }
 
@@ -212,7 +259,7 @@ describe("public downloads — visitor platform mark + install note", () => {
         const view = await mountCatalog();
 
         expect(markedPlatforms(view.container)).toEqual([]); // degrade to no mark, not a wrong one
-        expect(view.container.querySelector("#downloads-install-note")?.textContent).toContain("chmod +x");
+        expect(view.container.querySelector("#downloads-install-note")).toBeNull(); // the static note is replaced by the install block (spec #215)
     });
 
     it("an iPhone visitor is never marked as a Mac despite the 'like Mac OS X' in its UA", async () => {
@@ -222,15 +269,15 @@ describe("public downloads — visitor platform mark + install note", () => {
         expect(markedPlatforms(view.container)).toEqual([]); // no iOS artifact ships — the spoofed Mac UA must not hit the osx-arm64 row
     });
 
-    it("the install note sits under the download controls and adapts to the detected platform", async () => {
+    it("the install block replaces the old note and leads the release tables", async () => {
         stubNavigator("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36", "Win32");
         const view = await mountCatalog();
 
-        const note = view.container.querySelector("#downloads-install-note");
-        expect(note).not.toBeNull();
-        expect(note?.textContent).toContain(".exe"); // the win-x64 note says run the exe, not chmod
         expect(markedPlatforms(view.container)).toEqual(["win-x64"]);
-        const section = view.container.querySelector("section.ui-panel") as HTMLElement;
-        expect(section.compareDocumentPosition(note as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under the table, not above it
+        const install = view.container.querySelector("#downloads-install-panel") as HTMLElement;
+        expect(install).not.toBeNull();
+        expect(view.container.querySelector("#downloads-install-note")).toBeNull();
+        const release = view.container.querySelector("section.ui-panel:not(#downloads-install-panel)") as HTMLElement;
+        expect(install.compareDocumentPosition(release) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // the one-command install comes first
     });
 });

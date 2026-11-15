@@ -61,6 +61,15 @@ public static class CliUsage
         ]),
         (false, "connect [profile-name]", ["ask the running instance to connect now, with that profile when given"]),
         (false, "disconnect", ["stop the running instance's mesh session — the app and its web UI keep running"]),
+        (false, "install-service …",
+        [
+            "install this client as a system service (systemd unit / LaunchDaemon / Windows service)",
+            "or update the installed one in place — --join, --web, --exit-node, --auto-update, --dry-run",
+        ]),
+        (false, "uninstall-service …",
+        [
+            "remove the service and binary; --purge-data also deletes this client's state",
+        ]),
         (false, "cleanup-routing",
         [
             "remove full-tunnel / proxy-mode ip rules and the DNS-redirection iptables",

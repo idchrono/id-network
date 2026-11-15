@@ -18,7 +18,7 @@ namespace IdNet.Core.Net;
 /// node does not full-tunnel itself, so there is no server IP to resolve against. Re-installing over a crashed run or a
 /// changed uplink converges: strip-first, then re-insert one fresh block in the translation section, before the filter
 /// anchors (pf enforces rule order — see <see cref="PfDnsRedirect.InsertInTranslationSection"/>). Runtime forwarding is
-/// set here; persistence across reboots belongs to the exit profile (<c>scripts/install-service-macos.sh</c> writes
+/// set here; persistence across reboots belongs to the exit profile (<c>install-service --exit-node</c> writes
 /// <c>/etc/sysctl.conf</c>) — the same split as Linux' ExitNode + install script. The line/block builders are pure
 /// data (testable off-macOS); execution needs root and shells out to <c>pfctl</c>/<c>sysctl</c>, reusing
 /// <see cref="MacNetConfig"/>'s run helpers.</summary>
@@ -94,7 +94,7 @@ public static class PfNat
             throw new Exception("could not resolve the default-route interface for exit-node NAT (`route -n get default` returned nothing) — check that this host has an active uplink");
         }
 
-        MacNetConfig.RunIpc("sysctl", "-w net.inet.ip.forwarding=1"); // runtime; persistence across reboots is the exit profile's job (install-service-macos.sh), same split as Linux' ExitNode
+        MacNetConfig.RunIpc("sysctl", "-w net.inet.ip.forwarding=1"); // runtime; persistence across reboots is the exit profile's job (install-service --exit-node), same split as Linux' ExitNode
         PfDnsRedirect.EnsurePfEnabled(); // pf must be RUNNING for our rules to mean anything — shared with the DNS-redirect block
 
         var existing = File.Exists(PfDnsRedirect.PfConfPath) ? File.ReadAllText(PfDnsRedirect.PfConfPath) : "";

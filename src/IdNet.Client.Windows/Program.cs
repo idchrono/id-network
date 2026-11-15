@@ -8,7 +8,7 @@ using IdNet.Client.Windows;
 // 0.0.0.0/1 + 128.0.0.0/1 split on the adapter plus a host escape that keeps this client's own traffic to the server
 // on the physical interface (Windows has no fwmark). The same binary doubles as a headless Windows service:
 // `idnet-client-win --config FILE|URL` joins straight from it — nothing else to set up
-// (scripts/install-service-windows.ps1 installs it; scripts/url-scheme-windows.ps1 makes idnet:// join links clickable).
+// (`install-service` registers it; scripts/url-scheme-windows.ps1 makes idnet:// join links clickable).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
 // shared byte-for-byte with the Linux/Mac clients; this project is just the Win32 layer (WinPlatform).
@@ -61,7 +61,7 @@ const string Usage = """
     Not available on Windows yet (the web UI says so too): --exit-node — NATting the overlay range needs a WFP callout driver, deferred to v2; run the exit node on a Linux or macOS member. Everything else is at parity with them: every connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this client's own traffic to the server on the physical interface and LAN-bypass subnets from routing.json staying out; per-domain exit rules work too — while they are active, the default-route-owning network interface's DNS servers point at this machine's local resolver (restored exactly when done).
 
     Needs elevation (creates/opens the Wintun adapter, edits routes): run from an administrator terminal, or install
-    it as a service (scripts/install-service-windows.ps1). State lives under %LOCALAPPDATA%\idnet\.
+    it as a service (`install-service`). State lives under %LOCALAPPDATA%\idnet\.
     """;
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail

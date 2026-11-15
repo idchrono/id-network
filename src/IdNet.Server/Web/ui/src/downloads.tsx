@@ -1,10 +1,10 @@
 import "@idnet/ui/themes.css"; // first: the token home, exactly like the SPA entries
 import "@idnet/ui/ui.css"; // then the shared component rules (PageShell, Panel, Table, Badge…)
 import "@idnet/ui/responsive.css"; // then the shared compact zones
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Badge, Button, Disclosure, EmptyState, LinkButton, PageHeader, PageShell, Panel, ShaCell, Table, TableWrap, Td, Tr } from "@idnet/ui"; // plan #155: primitives only — no page stylesheet
+import { Badge, Button, CopyButton, Disclosure, EmptyState, LinkButton, MonoBlock, PageHeader, PageShell, Panel, RowGrid, RowsGrid, RowSpan, ShaCell, Table, TableWrap, Td, Tr } from "@idnet/ui"; // plan #155: primitives only — no page stylesheet
 
 // Port of the server-rendered index (Downloads.cs VersionsHtml) driven by a live fetch of /downloads/manifest.json —
 // every load reads the current catalog, so a publish is visible without a restart. Wire shape: DownloadsManifest.cs
@@ -87,13 +87,64 @@ function detectPlatform(userAgent: string, platform: string): string | null {
     return null; // unrecognized browser/OS — no mark
 }
 
-// The "how to install" line under the download controls (plan #83 item 6): static text, the same shape everywhere,
-// adapted per detected platform where cheap and generic otherwise.
-function installNote(platform: string | null): string {
-    if (platform === "win-x64") return "download the .exe and run it — no chmod on Windows; see the client docs for setup.";
-    if (platform === "android") return "open the .apk to install it — allow installs from unknown sources when Android asks.";
-    if (platform !== null) return "download, make executable (chmod +x), and run — see the client docs for setup.";
-    return "download the build for your device, make it executable (chmod +x) where applicable, and run — see the client docs for setup.";
+// Spec #215: the one-command install surface. The page knows its own origin, so the command carries the downloads root
+// the visitor actually reached (behind a TLS proxy the server may see plain http; the page's origin is authoritative).
+// Only an https page offers commands — installing by piping a script over cleartext is unverifiable code execution.
+function isSecureInstallContext(): boolean {
+    // Dev-only escape hatch for the fixtures demo (served over http): the visual check captures the command block with
+    // ?demo-https=1. Never active in the built single-file page (`npm run build` sets DEV false).
+    const demo = import.meta.env.DEV && new URLSearchParams(window.location.search).has("demo-https");
+    return window.location.protocol === "https:" || demo;
+}
+
+type InstallRow = { os: string; detail: string; command: string };
+
+// Linux and macOS share one POSIX bootstrap (it detects the OS/arch from the baked offer table); Windows gets PowerShell.
+function installRows(origin: string): InstallRow[] {
+    const root = `${origin}/downloads/`;
+    const base = encodeURIComponent(root);
+    const unix = `curl -fsSL '${origin}/downloads/install.sh?base=${base}' | sudo sh`;
+    const windows = `irm '${origin}/downloads/install.ps1?base=${base}' | iex`;
+    return [
+        { os: "Linux", detail: "x64 / arm64", command: unix },
+        { os: "macOS", detail: "Apple Silicon", command: unix },
+        { os: "Windows", detail: "x64 · elevated PowerShell", command: windows },
+    ];
+}
+
+// The install/update block: one copyable command per OS. The command downloads the current release, verifies its
+// sha-256 and hands over to the client's own install-service (service registration, or an in-place update + restart).
+function InstallPanel({ origin, secure }: { origin: string; secure: boolean }): ReactNode {
+    if (!secure) {
+        return (
+            <Panel id="downloads-install-panel" title="install or update" subtitle="one command per platform">
+                <p id="downloads-install-insecure" className="dim">
+                    install commands are available only over https — open this page through its TLS address, or download a build manually below.
+                </p>
+            </Panel>
+        );
+    }
+
+    return (
+        <Panel id="downloads-install-panel" title="install or update" subtitle="installs the latest client as a system service, or updates the installed one in place">
+            <RowsGrid id="downloads-install">
+                {installRows(origin).map((row) => (
+                    <Fragment key={row.os}>
+                        <RowGrid label={`${row.os} · ${row.detail}`}>
+                            <CopyButton text={row.command}>copy</CopyButton>
+                        </RowGrid>
+                        <RowSpan>
+                            <MonoBlock>{row.command}</MonoBlock>
+                        </RowSpan>
+                    </Fragment>
+                ))}
+            </RowsGrid>
+            <p className="dim">
+                sudo / administrator is required: the command verifies the release&apos;s sha-256, then the client installs itself
+                (systemd unit, LaunchDaemon or Windows service) and restarts. Android: download the APK below.
+            </p>
+        </Panel>
+    );
 }
 
 // One release: a Panel whose head carries the version and the latest badge, the artifact table in its body.
@@ -127,7 +178,7 @@ function VersionSection({ v, latest, visitor }: { v: VersionEntry; latest: strin
     );
 }
 
-export function Downloads(): ReactNode {
+export function Downloads({ secureOverride }: { secureOverride?: boolean } = {}): ReactNode {
     const [result, setResult] = useState<CatalogResult | null>(null); // null while in flight (the vanilla page was server-rendered — no loading state)
     const [attempt, setAttempt] = useState(0); // the retry control bumps this to re-run the fetch below
 
@@ -161,6 +212,7 @@ export function Downloads(): ReactNode {
     }
     const catalog = result;
     const visitor = detectPlatform(navigator.userAgent, navigator.platform); // per render: the tests stub navigator between mounts
+    const secure = secureOverride ?? isSecureInstallContext(); // spec #215: commands only over https (tests pin both states)
     // Latest first (plan #84 AC4): the release resolveLatest marked leads the first screen; everything older sits in
     // one closed-by-default disclosure below it.
     const lead = catalog.versions.find((v) => v.version === catalog.latest) ?? catalog.versions[0]; // resolveLatest guarantees latest is among the versions; the fallback only keeps this total
@@ -173,13 +225,13 @@ export function Downloads(): ReactNode {
                 subtitle={`current release · ${lead.version}`}
                 actions={<LinkButton variant="ghost" href="/downloads/manifest.json">manifest.json</LinkButton>}
             />
+            <InstallPanel origin={window.location.origin} secure={secure} />
             <VersionSection v={lead} latest={catalog.latest} visitor={visitor} />
             {older.length > 0 && (
                 <Disclosure id="downloads-older" title="older versions" meta={`${older.length} releases`}>
                     {older.map((v) => <VersionSection key={v.version} v={v} latest={catalog.latest} visitor={visitor} />)}
                 </Disclosure>
             )}
-            <p id="downloads-install-note" className="dim">{installNote(visitor)}</p>
         </PageShell>
     );
 }

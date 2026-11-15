@@ -4,8 +4,14 @@ title: Client self-update & auto update
 description: How desktop and Android clients read new versions ONLY from the ONE persisted update source — the connected server's announced downloads root, refreshed by every announcement (connected or not; it triggers checks + a hash cross-check) — verify against the offer's SHA-256 and atomically install new builds; manual Update vs opt-in auto update (the desktop switch, with a deploy pin disabling it); desired-state reconnect across restarts.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/kimi-k3, at: 2026-11-15T03:25:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-15T16:45:00+05:00 }
 sources:
+  - id: spec-215
+    resource: https://github.com/idchrono/id-network/issues/215
+    title: 'Self-installing client and server: install/update from the downloads page and retire the install/deploy scripts'
+  - id: install-service
+    resource: src/IdNet.Client.Core/Platform/ServiceInstall.cs
+    title: install-service / uninstall-service — first install, in-place update (unit/args kept), version guard, join on first install, purge
   - id: issue-205
     resource: https://github.com/idchrono/id-network/issues/205
     title: 'Service mode re-imports --config on every start: a deleted profile is resurrected and auto-connected after self-update / restart'
@@ -125,6 +131,16 @@ sources:
 # Purpose
 
 Let a client replace its own binary with a newer build published at its update source — normally a server's [downloads endpoint](downloads-endpoint.md), directly or behind a TLS reverse proxy — and restart into it. Two paths share one pipeline: a human pressing **Update** in the client web UI, and — only when explicitly opted in — an unattended auto update. Default everywhere is OFF: applying an update replaces this binary and restarts it, so nothing happens without a human or a service deploy deciding otherwise.
+
+# Install vs update
+
+The product owns both ends (spec [#215](https://github.com/idchrono/id-network/issues/215)): a client is installed by its
+own `install-service` verb — directly or through the `/downloads/` one-liner — and **re-running that same command is the
+supported in-place update**: it compares the installed binary's `--version`, stops the service, replaces the bytes and
+restarts, without rewriting the unit/plist/`service-args.json` (so a pinned `--web`/`--exit-node`/`--config` survives).
+The retired shell installers and deploy scripts are gone; see [install and update](install-service.md). The rest of
+this page describes the **running client's own** check/download/install pipeline (web-UI Update button and opt-in auto
+update), which shares the atomic-replace and restart machinery with `install-service`.
 
 # Trust model (one origin: the selected source's manifest)
 
