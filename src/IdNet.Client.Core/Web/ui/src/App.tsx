@@ -655,9 +655,9 @@ export default function App() {
 }
 
 // The shell's "reconnect to apply" banner, under the nav on every page: shown while connected and a next-connect setting
-// changed during the session (DNS, local subnets — stored as pendingReconnect) or the "Full tunnel" box disagrees with the
-// live session's mode. Subscribes to just its reason list, so stats frames and log lines never re-render it. The strip's
-// shape is the kit Banner (plan #66 P5) — only the reasons and the Reconnect action live here.
+// (DNS, local subnets, transport — stored as pendingReconnect) changed during the session. Subscribes to just its reason
+// list, so stats frames and log lines never re-render it. The strip's shape is the kit Banner (plan #66 P5) — only the
+// reasons and the Reconnect action live here.
 function ReconnectBanner() {
   const { reconnect } = useClient();
   const reasons = useStore(reconnectReasons, shallowEqual);

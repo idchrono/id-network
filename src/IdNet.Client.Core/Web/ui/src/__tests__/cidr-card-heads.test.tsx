@@ -39,9 +39,9 @@ describe("CIDR card heads (plan #102)", () => {
     // no heading in the card names the list again (the SectionHead title is gone; the head renders actions only)
     for (const h of card.querySelectorAll("h2, h3")) expect(h.textContent, "second heading").not.toMatch(/local subnets/i);
     expect(card.contains(c.querySelector("#save-local-subnets"))).toBe(true); // save stays
-    // one full explanation: the headHint twin is gone, the bottom Hint keeps its copy
-    expect(card.textContent).not.toContain("LAN bypass in full-tunnel mode");
-    expect(card.textContent).toContain("stays on this machine's physical interface even in full-tunnel mode");
+    // one full explanation: the headHint twin is gone, the bottom Hint keeps its copy — no mode wording in the card (#165)
+    expect(card.textContent).not.toMatch(/full[- ]tunnel/i);
+    expect(card.textContent).toContain("stays on this machine's physical interface — its traffic never enters the tunnel");
   });
 
 

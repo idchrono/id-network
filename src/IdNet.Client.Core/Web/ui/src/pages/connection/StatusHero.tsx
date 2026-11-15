@@ -95,13 +95,12 @@ function TransportChip() {
   );
 }
 
-// Exit-node role + tunnel mode — the last two facts of the old summary string, one chip. A connected session is always
-// full tunnel; only the EXIT NODE role can change mid-session. Selects only st slices — never stats.
+// Exit-node role — the only hero fact that can change mid-session; a plain session carries no mode chip (routing mode was
+// retired, #159). The chip keys on the process role, like the hero's #181 honesty. Selects only st slices — never stats.
 function ModeChip() {
-  const m = useStore((x) => ({ exit: !!x.st.exitNode, up: x.st.state === "connected" }), shallowEqual);
-  if (!m.up && !m.exit) return null; // idle non-exit — no mode to show (as the old summary string left it out too)
-  const text = [(m.exit ? "EXIT NODE" : null), m.up ? "full tunnel" : null].filter(Boolean).join(" · ");
-  return <Badge id="chip-mode" chip>{text}</Badge>;
+  const m = useStore((x) => ({ exit: !!x.st.exitNode }), shallowEqual);
+  if (!m.exit) return null; // no role — no chip
+  return <Badge id="chip-mode" chip>EXIT NODE</Badge>;
 }
 
 // The last minute of ↓/↑ rates as one kit Sparkline with two series (plan #66 P3 — the store wrapper it

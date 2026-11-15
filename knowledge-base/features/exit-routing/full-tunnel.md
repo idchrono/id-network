@@ -4,7 +4,10 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order (app assignments, then the internet filter, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T18:06:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T14:06:00+05:00 }
+  - id: issue-165
+    resource: https://github.com/idchrono/id-network/issues/165
+    title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
 sources:
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
@@ -751,8 +754,9 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - **Web UI — Connection page** (shared SPA):
   - There is **no routing-mode control** — the connection shape is not selectable. The card's closed "Advanced · applies at
     the next connect" `<details className="conn-advanced">` (plan #74; hidden while no profile exists) holds only the
-    `#transport-select` UDP | TCP selector. The hero's mode chip (`#chip-mode`) reads "full tunnel" while a session is
-    live, "EXIT NODE · full tunnel" for an exit-node session.
+    `#transport-select` UDP | TCP selector. The hero's mode chip (`#chip-mode`) carries only the exit-node
+    role — "EXIT NODE" while the process runs it, no chip otherwise (plan [#165](https://github.com/idchrono/id-network/issues/165)
+    retired the "full tunnel" badge from every user-facing copy; *full tunnel* stays this doc's internal name for the shape).
   - The **target picker** (`ExitNodeSetting`, `#gateway-select`) sits in the hoisted connect bar next to the toggle ("Exit node",
     no apply badge; plan #74 split the component by a required `part: "picker" | "status"` prop — the picker rides the bar, the status/hint lines stay in the Connection card, though since plans #92 / #101 the card's `#gateway-status` renders only while the hero prints no exit line at all — the hero names ANY live target (auto-picked or explicit) through its exported `heroExitLine` rule (connected, non-empty `gatewayStatusLine`), and the mirror imports exactly that rule — there is no separate Exit Node card, and the
     Connection page is a single column at every width, ≥1200px included). It is shown always, connected or not.

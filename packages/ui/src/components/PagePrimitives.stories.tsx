@@ -20,8 +20,8 @@ export const PanelAndSettings: Story = {
   render: () => (
     <Sample>
       <Panel title="Connection settings" subtitle="machine-wide" actions={<Button variant="ghost">import config</Button>} footer="Machine-wide · stored in routing.json">
-        <SettingRow label="Routing mode" help="What each mode does" description="Full tunnel sends unmatched traffic to the exit node.">
-          <SegmentedControl value="full" options={[{ value: "full", label: "Full tunnel" }, { value: "mesh", label: "Mesh only" }]} onChange={() => {}} ariaLabel="routing mode" />
+        <SettingRow label="Exit node" help="Where unmatched traffic goes" description="The tunnel decides first — app groups, then domain rules, then the target picked here.">
+          <SegmentedControl value="auto" options={[{ value: "auto", label: "auto (first available)" }, { value: "gw1", label: "frankfurt" }]} onChange={() => {}} ariaLabel="exit target" />
         </SettingRow>
         <SettingRow label="Transport" description="UDP is the default data plane.">
           <SegmentedControl value="udp" options={[{ value: "udp", label: "UDP" }, { value: "tcp", label: "TCP" }]} onChange={() => {}} ariaLabel="transport" />
@@ -38,7 +38,7 @@ export const Summary: Story = {
         <SummaryTile label="App rules" value="on" tone="accent" detail="5 apps in 2 sections" />
         <SummaryTile label="Domain rules" value="on" tone="accent" detail="14 regex patterns" />
         <SummaryTile label="Exit sections" value="2/2" detail="0 offline" />
-        <SummaryTile label="Mode" value="Full tunnel" detail="live on this session" />
+        <SummaryTile label="Transport" value="UDP" detail="live on this session" />
       </SummaryStrip>
     </Sample>
   ),

@@ -65,7 +65,7 @@ function TrafficRulesBar() {
   );
 }
 
-// The read-only mirror of Full tunnel's unmatched-traffic target — picked (and stored) on the Connection page. Plan traffic-rules-switches:
+// The read-only mirror of the tunnel's unmatched-traffic target — picked (and stored) on the Connection page. Plan traffic-rules-switches:
 // it moved out of the Domain rules section (ExitRulesEditor) to the top of the sub-tab, right under the bar, because the target is the
 // fallback of App rules AND Domain rules. Same ids, label, value and title as before; shown in every state (a host without
 // an app list) since it only mirrors. Its own tiny slice (the target + the gateways for the node's name) so a rule edit never
@@ -109,7 +109,7 @@ function TrafficRulesHint() {
   );
   return (
     <Hint>
-      Traffic rules apply in every full-tunnel session and decide in a fixed order. App
+      Traffic rules apply while your tunnel runs and decide in a fixed order. App
       rules come first: every app assigned to an exit-node section sends ALL its traffic that section's way — through its exit node (an
       offline node falls back to the domain rules, then the picked target) or straight out this device's own internet — even to a domain
       whose rule says otherwise. Apps in the “follow the Connection page target” bucket (hosts that cannot pick a node per app) use the
