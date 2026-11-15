@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
@@ -138,25 +139,13 @@ public sealed record ServerNodeIdentity(string NodeKeyHex, string ClientId, stri
         return new ServerNodeIdentity(file.NodeKeyHex, "", file.Name); // ClientId re-resolved through EnsureClient above
     }
 
-    /// <summary>Atomic credential write: tmp → chmod 0600 BEFORE the move, so there is never
-    /// a world-readable window — then rename publishes it. Inside the data dir, so backups carry the keypair.</summary>
+    /// <summary>Secret write through the shared writer (#211): the file is BORN 0600 (stale tmp deleted, FileMode.CreateNew with UnixCreateMode,
+    /// atomic move publishes it) — the old write-at-umask-then-chmod order left a world-readable window for this private key,
+    /// and its IsLinux/IsMacOS guard silently skipped Android. Inside the data dir, so backups carry the keypair.</summary>
     private static void Save(string path, ServerNodeIdentity identity)
     {
-        var dir = Path.GetDirectoryName(path);
-        if (dir is { Length: > 0 })
-        {
-            Directory.CreateDirectory(dir); // the data dir normally exists; be defensive like KeyPair.Save
-        }
-
         var json = JsonSerializer.Serialize(new StoredFile { NodeKeyHex = identity.NodeKeyHex, Name = identity.Name }, Json);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, json + "\n");
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); // 0600: a credential file — set before the move publishes it
-        }
-
-        File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live identity
+        ServiceFiles.WriteSecretFile(path, json + "\n");
     }
 
     private static bool IsActiveDeviceNamed(ClientStore clients, string name) =>

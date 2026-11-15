@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
 using IdNet.Core.Security;
 
@@ -42,7 +43,6 @@ public sealed class SecurityService : IDisposable
     /// per-failure delay keeps any online guessing impractical regardless (task 02 spec fixes this value).</summary>
     public static readonly TimeSpan LockoutDuration = TimeSpan.FromSeconds(60);
 
-    private const string TmpSuffix = ".tmp";
     private const string LogPrefix = "[security]";
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
@@ -451,30 +451,12 @@ public sealed class SecurityService : IDisposable
         WriteStoredFile(_path, file);
     }
 
-    /// <summary>Atomic tmp+move like ClientStore/ProxyService; the file holds the TOTP secret so it is created 0600 on Unix.
-    /// The serialized form never contains more than the flag and the base32 field — codes and session hashes are RAM-only.
-    /// Shared with <see cref="ResetTotpState"/> so exactly one code path knows the on-disk schema.</summary>
-    private static void WriteStoredFile(string path, StoredFile file)
-    {
-        var tmp = path + TmpSuffix;
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-
-        using (var writer = new StreamWriter(tmp, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), options))
-        {
-            writer.Write(JsonSerializer.Serialize(file, Json) + "\n");
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); // a stale tmp keeps its old mode
-        }
-
-        File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file
-    }
+    /// <summary>The shared secret writer (#211), shared with <see cref="ResetTotpState"/> so exactly one code path knows the on-disk
+    /// schema: stale tmp deleted, the file BORN 0600 on Unix (a planted 0644 tmp cannot keep its mode — the old
+    /// FileMode.Create+chmod-after order let it), published by an atomic tmp+move like the other stores. The serialized form never
+    /// contains more than the flag and the base32 field — codes and session hashes are RAM-only.</summary>
+    private static void WriteStoredFile(string path, StoredFile file) =>
+        ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(file, Json) + "\n");
 
     private void Log(LogLevel level, string message) => _log?.Invoke(level, message);
 

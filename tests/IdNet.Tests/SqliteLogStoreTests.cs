@@ -225,4 +225,34 @@ public class SqliteLogStoreTests : IDisposable
     private SqliteLogStore OpenStore(Func<DateTime>? clockUtc = null) => new(NewDbPath(), clockUtc ?? (() => BaseUtc));
 
     private string NewDbPath() => Path.Combine(_dir, $"idnet-{Guid.NewGuid():N}.db");
+
+    [Fact]
+    public void Db_And_Wal_Sidecars_End_Up_0600_And_A_Loose_Db_Is_Tightened_On_Open()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        // Fresh open: the db is born at the umask mode — the store tightens it, and the WAL sidecars once present.
+        var fresh = NewDbPath();
+        var store = new SqliteLogStore(fresh);
+        store.Write(new LogEntry(BaseUtc, LogLevel.Info, "hello"));
+        Assert.Equal(secret, File.GetUnixFileMode(fresh));
+        var wal = File.Exists(fresh + "-wal") ? fresh + "-wal" : null; // sidecars are lazy: assert the ones that exist
+        if (wal is not null)
+        {
+            Assert.Equal(secret, File.GetUnixFileMode(wal));
+        }
+
+        // Pre-existing loose file (older build): opening tightens it, the data stays readable (#211 self-heal posture).
+        var legacy = NewDbPath();
+        File.WriteAllText(legacy, ""); // created at the umask mode (0644 under 022)
+        File.SetUnixFileMode(legacy, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        var reopened = new SqliteLogStore(legacy); // a 0-byte file is a valid fresh SQLite db — must not throw
+        reopened.Write(new LogEntry(BaseUtc, LogLevel.Info, "after"));
+        Assert.Equal(secret, File.GetUnixFileMode(legacy));
+    }
 }

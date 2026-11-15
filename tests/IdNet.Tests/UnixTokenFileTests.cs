@@ -208,4 +208,47 @@ public class UnixTokenFileTests : IAsyncLifetime
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }
+
+    [Fact]
+    public void WriteTokenFile_Is_Atomic_0600_And_A_Planted_Loose_Tmp_Leaves_Nothing()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        const string url = "http://127.0.0.1:8788";
+        var path = Path.Combine(_dir, "web-token");
+        const UnixFileMode secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        File.WriteAllText(path + ".tmp", "planted"); // #211: a planted tmp must never be adopted at its own mode
+        File.SetUnixFileMode(path + ".tmp", secret | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        ClientHost.WriteTokenFile(path, url, Token);
+
+        Assert.Equal(url + "\n" + Token, File.ReadAllText(path)); // format unchanged
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // born 0600, no chmod window
+        Assert.False(File.Exists(path + ".tmp")); // deleted by the writer, never reused
+    }
+
+    [Fact]
+    public void Preexisting_Loose_Token_File_Is_Tightened_On_Load_Read()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        const string url = "http://127.0.0.1:8788";
+        var path = Path.Combine(_dir, "web-token");
+        const UnixFileMode secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        File.WriteAllText(path, url + "\n" + Token); // an older build's 0644 file…
+        File.SetUnixFileMode(path, secret | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        var contents = ClientHost.ReadTokenFileContents(path); // …the load-time read self-heals it (#211)
+
+        Assert.Equal(Token, ClientHost.ResolveWebToken(null, contents)); // the read survives its own repair
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // tightened on load, not only on a rewrite
+    }
 }

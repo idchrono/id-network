@@ -5,8 +5,11 @@ description: Trust model, what the client ↔ server session layer and the data 
 tags: [security, limitations, trust-model]
 status: stable
 
-generated: { by: agent/deepseek-flash, at: 2026-11-15T17:20:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-15T23:30:00+05:00 }
 sources:
+  - id: spec-211
+    resource: https://github.com/idchrono/id-network/issues/211
+    title: "Secrets at rest and in logs: atomic 0600 everywhere, dirs 0700, live join URLs and token leaks closed"
   - id: spec-213
     resource: https://github.com/idchrono/id-network/issues/213
     title: "Server admission hardening: pre-auth rate limits and a server-approved gateway role"
@@ -68,6 +71,7 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 
 - **No shared network secret.** Since [#17](https://github.com/idchrono/id-network/issues/17) there is no network-wide key: a config holds only its own device's private node key plus the **server's public key** (`serverPubHex`). The former network PSK (membership MAC + shared stealth key) is removed.
 - **The server static key** (`<data>/server-key.json`, minted on first boot, 0600, never silently re-minted) is the server's identity: every client authenticates the server by it in the session handshake, so whoever holds its private half can impersonate the server to every client (see [residual risks](#residual-risks-of-the-session-layer)).
+- **Secrets on disk follow one rule.** Every credential file is BORN 0600 through the atomic `ServiceFiles.WriteSecretFile`, state dirs are 0700, a loose file from an older build is tightened on load (never a startup refusal), join-URL fetch errors carry `/join/<redacted>/...` instead of the token, and a `--web-token` on argv earns exactly one Warn whose shape cannot echo the value — see [secrets-at-rest.md](secrets-at-rest.md).
 - **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the session handshake proves the key, and the server admits the client only if the record for that key exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). A locally generated keypair cannot join.
 - **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
 - **The server is trusted for coordination — and only for coordination since [#189](https://github.com/idchrono/id-network/issues/189) stripped its embedded exit.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; its embedded mesh node (device `server`) is a plain member with no gateway role, so the server decrypts nothing addressed to it beyond its own traffic. Member-to-member traffic stays end-to-end; the server gains its own node identity, not anyone else's. Exit trust, where the mesh runs exits at all, belongs to the external gateway hosts the operator brings up (`idnet-client-linux --exit-node`) — see [Exit-traffic trust](#exit-traffic-trust-external-exit-nodes). While members are not LAN-direct, their frames transit the server, which sees *who talks to whom*, how much and when, and it controls directory data and where each member's frames are delivered (see below). LAN-direct frames (plan #178) skip the server entirely — a different observer sees them instead, on the local network ([LAN-direct paths](#lan-direct-paths-plan-178)).

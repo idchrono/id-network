@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using IdNet.Core.Coordination;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
 using IdNet.Core.Net;
 using IdNet.Server.Net;
@@ -35,7 +36,6 @@ public sealed class ProxyService : IAsyncDisposable
     public const int MaxPort = 65535;
     private const int MaxCredentialBytes = 255; // RFC 1929: one length byte each for username and password
     private const string FileName = "proxy.json";
-    private const string TmpSuffix = ".tmp";
     private const string ServerNodeName = "server"; // EmbeddedServerNode's device name (collision self-name: "server-<8 hex>")
     private static readonly TimeSpan OwnAddressTtl = TimeSpan.FromSeconds(30);
 
@@ -719,28 +719,10 @@ public sealed class ProxyService : IAsyncDisposable
         return file;
     }
 
-    /// <summary>Atomic tmp+move like the other stores; the file holds the password hash, so it is created 0600 on Unix.</summary>
-    private void Persist(StoredFile file)
-    {
-        var tmp = _path + TmpSuffix;
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-
-        using (var writer = new StreamWriter(tmp, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), options))
-        {
-            writer.Write(JsonSerializer.Serialize(file, Json) + "\n");
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); // a stale tmp keeps its old mode
-        }
-
-        File.Move(tmp, _path, overwrite: true);
-    }
+    /// <summary>The shared secret writer (#211): stale tmp deleted, the file BORN 0600 on Unix (a planted 0644 tmp cannot keep its
+    /// mode — the old FileMode.Create+chmod-after order let it), published by an atomic tmp+move like the other stores. The file holds the password hash.</summary>
+    private void Persist(StoredFile file) =>
+        ServiceFiles.WriteSecretFile(_path, JsonSerializer.Serialize(file, Json) + "\n");
 
     private static List<string> NormalizeDevices(IEnumerable<string> devices) =>
         [.. devices.Where(d => !string.IsNullOrWhiteSpace(d)).Select(d => d.Trim().ToLowerInvariant()).Distinct()];

@@ -329,4 +329,19 @@ public class PortForwardStoreTests : IDisposable
             Assert.Contains("target IP must be IPv4", badErr);
         }
     }
+
+    [Fact]
+    public void Saved_Forwards_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var store = NewStore("secret-mode.json");
+        store.Add(25565, "127.0.0.1", 25565);
+        var path = Path.Combine(_dir, "secret-mode.json");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_dir)); // state dir 0700
+    }
 }

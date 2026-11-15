@@ -98,4 +98,22 @@ public class UnixInstanceChannelTests
         using var channel = InstanceChannels.Create();
         Assert.IsType<UnixInstanceChannel>(channel);
     }
+
+    [Fact]
+    public void The_Bound_Socket_And_Its_Dir_Are_0700()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept — the Windows channel is a named pipe
+        }
+
+        var path = TempSocketPath();
+        using var owner = new UnixInstanceChannel(path);
+        owner.TryBind();
+        Assert.True(owner.OwnsInstance);
+
+        const UnixFileMode privateBits = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Assert.Equal(privateBits, File.GetUnixFileMode(path)); // #211: at the umask default any local user could hand the running client an idnet:// URL
+        Assert.Equal(privateBits, File.GetUnixFileMode(Path.GetDirectoryName(path)!)); // state dir 0700
+    }
 }

@@ -291,4 +291,34 @@ public class ClientConfigTests
     [InlineData("not a url")]
     public void NormalizeJoinUrl_Rejects_Non_Http_Urls(string url)
         => Assert.Throws<ArgumentException>(() => ClientConfig.NormalizeJoinUrl(url));
+
+    [Fact]
+    public async Task Fetch_Other_Non200_Redacts_The_Join_Token()
+    {
+        const string token = "AbCdef1234567890123456"; // #211: a fetch failure may name the host, never the token
+        using var s = new LoopbackServer(_ => (500, "boom"));
+        var ex = await Assert.ThrowsAsync<Exception>(() => ClientConfig.FetchAsync(s.Prefix + "join/" + token + "/config"));
+        Assert.Contains("HTTP 500", ex.Message);
+        Assert.Contains("/join/<redacted>/config", ex.Message); // the message keeps the shape that explains the failure…
+        Assert.DoesNotContain(token, ex.Message); // …without re-leaking the credential it failed on
+    }
+
+    [Fact]
+    public async Task Fetch_Timeout_Redacts_The_Join_Token()
+    {
+        const string token = "AbCdef1234567890123456";
+        using var s = new LoopbackServer(_ => { Thread.Sleep(800); return (200, JoinCfgJson()); });
+        var ex = await Assert.ThrowsAsync<Exception>(() =>
+            ClientConfig.FetchAsync(s.Prefix + "join/" + token, timeout: TimeSpan.FromMilliseconds(200)));
+        Assert.Contains("timed out", ex.Message);
+        Assert.Contains("/join/<redacted>/config", ex.Message);
+        Assert.DoesNotContain(token, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("http://h:8787/join/abc/config", "http://h:8787/join/<redacted>/config")] // the normalized join config url
+    [InlineData("http://h:8787/join/abc", "http://h:8787/join/<redacted>")]               // bare page link (never sent, same helper)
+    [InlineData("http://h:8787/cfg.json", "http://h:8787/cfg.json")]                       // non-join urls pass through
+    public void RedactJoinToken_Covers_The_Token_Segment(string url, string expected)
+        => Assert.Equal(expected, ClientConfig.RedactJoinToken(new Uri(url)));
 }

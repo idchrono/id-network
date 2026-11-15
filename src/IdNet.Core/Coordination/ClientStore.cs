@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using IdNet.Core.Crypto;
+using IdNet.Core.Install;
 using System.Text.Json.Serialization;
 
 namespace IdNet.Core.Coordination;
@@ -446,8 +447,8 @@ public sealed class ClientStore : IClientAdmin
             return;
         }
 
-        var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(new StoredFile { Clients = [.. _rows] }, Json) + "\n");
-        File.Move(tmp, _path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file
+        // #211: via the secret writer — the file is born 0600 (the device inventory, fingerprints and revocation flags
+        // were world-readable under the umask write) and published atomically, no crash window.
+        ServiceFiles.WriteSecretFile(_path, JsonSerializer.Serialize(new StoredFile { Clients = [.. _rows] }, Json) + "\n");
     }
 }

@@ -431,4 +431,21 @@ public class StatsTests : IDisposable
     {
         Assert.Null(new Engine(NoClientPlatform.Instance).ExitRtt); // no session: nothing to measure, nothing to show
     }
+
+    [Fact]
+    public void Stats_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var path = PathIn(_dir, "secret-mode.json");
+        using (var store = new StatsStore(path, tickInterval: TimeSpan.Zero, nowMs: () => 0))
+        {
+            store.FinalFlush(); // force the journal write
+        }
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600
+    }
 }

@@ -477,4 +477,24 @@ public class ClientStoreTests
         admin.RenameClient(b.ClientId, "alpha"); // a revoked holder's name may be reused — and the identity survives the rename
         Assert.Equal(b.NodeIdHex, Assert.Single(store.GetClients(), r => r.ClientId == b.ClientId).NodeIdHex);
     }
+
+    [Fact]
+    public void Saved_File_Is_Born_0600_And_Republish_Keeps_It()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var path = TempPath();
+        try
+        {
+            var store = NewStore(path);
+            CreateIn(store, "phone"); // first write lands on disk
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600, not the umask's 0644
+            CreateIn(store, "laptop"); // tmp+move republish must not re-expose the file at umask mode
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        }
+        finally { File.Delete(path); }
+    }
 }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Storage;
 
@@ -22,19 +23,10 @@ public static class CapturedDomainsFile
     {
         try
         {
-            var dir = Path.GetDirectoryName(path);
-            if (dir is not null)
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(new FileShape([.. domains], DateTime.UtcNow)));
-            File.Move(tmp, path, overwrite: true); // rename is atomic on POSIX — a reader never sees a half-written file
-            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-            {
-                try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
-            }
+            // #211: state dir 0700, file BORN 0600 through the shared secret writer (atomic tmp+move) — the old
+            // after-move chmod exposed the published file at umask mode until it ran, and skipped Android.
+            ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(new FileShape([.. domains], DateTime.UtcNow)));
         }
         catch (Exception) { /* disk problem — the in-memory registry is authoritative; the next flush retries */ }
     }

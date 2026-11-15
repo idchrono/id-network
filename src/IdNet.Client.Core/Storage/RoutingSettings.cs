@@ -6,6 +6,7 @@ using IdNet.Client.Tunnel;
 using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Storage;
 
@@ -765,9 +766,7 @@ public sealed class RoutingSettings : IDisposable
                 root["DnsMode"] = mapped!.Value.ToWire();
             }
 
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, root.ToJsonString());
-            File.Move(tmp, path, overwrite: true);
+            ServiceFiles.WriteSecretFile(path, root.ToJsonString()); // #211: born 0600 like every other write of this file
             AppLog.Info("routing.json migrated to dns-forwarding names (#134 tracks removing the migration)");
         }
         catch (Exception) { /* corrupt or unwritable — nothing to migrate; the caller's load applies its last-good rules */ }
@@ -943,14 +942,10 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
     private static void WriteFile(string path, FileShape shape)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(shape));
-        File.Move(tmp, path, overwrite: true);
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
-        }
+        // #211: state dir 0700, file BORN 0600 through the shared secret writer (atomic tmp+move) — the old
+        // after-move chmod exposed the published file at umask mode until it ran, and skipped Android.
+        ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(shape));
     }
 
     /// <summary>Save-time validation: patterns must be non-empty, within the length cap and compilable; gateways must

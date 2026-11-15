@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
 
 namespace IdNet.Server.Backup;
@@ -374,12 +375,7 @@ public class BackupService
             long size;
             string sha;
             CreateArchive(dir, fileName, part, out size, out sha);
-            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-            {
-                File.SetUnixFileMode(part, (UnixFileMode)(0x100 | 0x040 | 0x020)); // 0600: a credential dump
-            }
-
-            File.Move(part, Path.Combine(dir, fileName), overwrite: false);
+            File.Move(part, Path.Combine(dir, fileName), overwrite: false); // the .part was born 0600 (#211) — the rename keeps the mode
             var created = _clock().UtcDateTime;
             var info = new BackupInfo(fileName, created, size, sha);
             lock (_gate)
@@ -436,7 +432,8 @@ public class BackupService
 
         using var shaAlg = SHA256.Create();
         // the part stream must be closed (buffer flushed to disk) before the size/hash are read below
-        using (var partFs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
+        try { File.Delete(part); } catch (Exception) { /* fresh name, or already gone */ } // a stale tmp keeps its mode — the writer creates new instead
+        using (var partFs = new FileStream(part, PartStreamOptions()))
         using (var tee = new TeeHashStream(partFs, shaAlg))
         using (var gz = new GZipStream(tee, CompressionLevel.Optimal, leaveOpen: true)) // the archive is tar.gz
         {
@@ -491,12 +488,26 @@ public class BackupService
         }
     }
 
+    /// <summary>The <c>.part</c> archive carries <c>web-token</c> and <c>server-key.json</c> — it must be BORN 0600, from the first
+    /// byte of the stream (#211), not chmod'd after the build (the old guard was IsLinux||IsMacOS: skipped Android and left a
+    /// crash-time credential dump readable). Same creation options as <see cref="ServiceFiles.WriteSecretFile"/>, applied to a
+    /// streaming <see cref="FileStream"/>; the <c>!IsWindows()</c> guard keeps them off the one platform without mode bits.</summary>
+    internal static FileStreamOptions PartStreamOptions()
+    {
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 1 << 16, Options = FileOptions.Asynchronous };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite; // 0600: a credential dump
+        }
+
+        return options;
+    }
+
     private void PersistLocked()
     {
         _file.Entries = [.. _entries];
-        var tmp = _manifest + TmpSuffix;
-        File.WriteAllText(tmp, JsonSerializer.Serialize(_file, Json) + "\n");
-        File.Move(tmp, _manifest, overwrite: true); // atomic on POSIX, same convention as the other stores
+        // #211: born 0600 via the secret writer — same as every other file in the data dir
+        ServiceFiles.WriteSecretFile(_manifest, JsonSerializer.Serialize(_file, Json) + "\n");
     }
 
     private void Log(LogLevel level, string message)

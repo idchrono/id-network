@@ -1,4 +1,5 @@
 using System.Text.Json;
+using IdNet.Core.Install;
 
 namespace IdNet.Core.Coordination;
 
@@ -130,8 +131,7 @@ public sealed class NetworkStore
             return;
         }
 
-        var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, SerializeLocked());
-        File.Move(tmp, _path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file
+        // #211: born 0600 via the secret writer (same pattern as ClientStore), published by the atomic move.
+        ServiceFiles.WriteSecretFile(_path, SerializeLocked());
     }
 }
