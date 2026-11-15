@@ -26,12 +26,6 @@ export const ShortAndLongLabels: Story = {
             <option value="tcp">TCP</option>
           </Select>
         </RowGrid>
-        <RowGrid label="Routing mode" htmlFor="rg-mode">
-          <Select id="rg-mode" defaultValue="full">
-            <option value="full">Full tunnel</option>
-            <option value="mesh">Mesh only</option>
-          </Select>
-        </RowGrid>
         <RowGrid label="Exit node for all traffic not claimed by an app group or a domain rule" htmlFor="rg-gw">
           <Select id="rg-gw" defaultValue="auto">
             <option value="auto">auto (first available)</option>

@@ -422,7 +422,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(document.body.textContent).not.toContain("exit-node switch changes new connections live"); // no per-app node here
   });
 
-  it("android: emptying the tunnel with 'this device' as the target toasts the full-tunnel next connect", async () => {
+  it("android: emptying the tunnel with 'this device' as the target toasts the mesh next connect", async () => {
     const { c } = await openTraffic(ANDROID10, routing([{ app: "firefox.desktop", gateway: "gw1" }], {}, "local"), { persist: true });
     act(() => chevron(c, "gw1").click());
     act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click());

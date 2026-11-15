@@ -314,4 +314,11 @@ describe("the effective view", () => {
       vi.unstubAllGlobals();
     }
   });
+  it("the rules lead states the tunnel without a mode name (issue #165)", async () => {
+    const { c } = await openTraffic(LINUX);
+    const lead = [...c.querySelectorAll("details.hint")].find((d) => d.textContent!.includes("Traffic rules apply while your tunnel runs"));
+    expect(lead, "the Traffic rules Hint lead").toBeDefined();
+    expect(lead!.textContent).toContain("decide in a fixed order.");
+    expect(lead!.textContent).not.toMatch(/full[- ]tunnel/i); // the whole-app sweep is the glossary-sweep guard
+  });
 });

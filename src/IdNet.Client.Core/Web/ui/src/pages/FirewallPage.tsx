@@ -186,7 +186,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           </EmptyState>
         )}
         <Hint>
-          Default is allow-all; an exact-node rule always outranks an all-nodes one, regardless of action. Rules apply only to traffic addressed to a mesh node (full-tunnel exit routing is unaffected). Blocked packets are
+          Default is allow-all; an exact-node rule always outranks an all-nodes one, regardless of action. Rules apply only to traffic addressed to a mesh node (traffic leaving through the tunnel is unaffected). Blocked packets are
           dropped silently and counted in Statistics as lost. Rules live on this machine (
           <code>~/.config/idnet/access-rules.json</code>) — the CLI's <code>access-rules</code> command edits the same
           file.
@@ -377,7 +377,7 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
         {/* the old label parenthetical now lives in the placeholder: format + "empty = all" */}
         <Input id="ar-ports" placeholder="optional — e.g. 22, 80-90 · empty = all ports" value={ports} onChange={(e) => setPorts(e.target.value)} />
       </Field>
-      <p className="dim hint">Applies to direct traffic from this machine to that peer{allNodes ? " — i.e. every mesh peer, now and later" : ""} only; full-tunnel exit routing is unaffected.</p>
+      <p className="dim hint">Applies to direct traffic from this machine to that peer{allNodes ? " — i.e. every mesh peer, now and later" : ""} only; traffic leaving through the tunnel is unaffected.</p>
       <ModalFooter error={err} errorId="ar-error">
         <Button id="ar-cancel" variant="ghost" onClick={onClose}>
           cancel

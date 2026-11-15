@@ -40,7 +40,7 @@ export const HeroChips: Story = {
         <Badge chip tone="warn" className="transport-fallback">
           TCP → UDP fallback
         </Badge>{" "}
-        <Badge chip>mesh only</Badge>
+        <Badge chip>connected</Badge>
       </p>
     </Sample>
   ),

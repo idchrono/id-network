@@ -29,8 +29,8 @@ export const Plain: Story = {
 export const Disabled: Story = {
   render: () => (
     <Sample>
-      <Select defaultValue="mesh-only" disabled aria-label="route mode">
-        <option value="mesh-only">mesh only</option>
+      <Select defaultValue="tcp" disabled aria-label="transport">
+        <option value="tcp">TCP</option>
       </Select>
     </Sample>
   ),

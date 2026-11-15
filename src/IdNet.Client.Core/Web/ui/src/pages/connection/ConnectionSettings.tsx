@@ -3,7 +3,7 @@ import { ApplyBadge, InlineNotice, Panel, SegmentedControl, SettingRow } from "@
 import { useClient } from "../../client";
 import { shallowEqual, useStore, type Transport } from "../../store";
 import { exitRoleActive } from "./exitRole";
-import ExitNodeSetting from "./ExitNodeSetting";
+import ExitNodeSetting, { TITLE as EXIT_NODE_HELP } from "./ExitNodeSetting";
 
 export default function ConnectionSettings() {
   const { d, api, toast } = useClient();
@@ -50,7 +50,7 @@ export default function ConnectionSettings() {
         <ApplyBadge kind="next-connect" />
       </SettingRow>
       {!exitRole && (
-        <SettingRow label="Exit node" description={<ExitNodeSetting part="status" />}>
+        <SettingRow label="Exit node" help={EXIT_NODE_HELP} description={<ExitNodeSetting part="status" />}>
           <ExitNodeSetting part="control" />
         </SettingRow>
       )}
