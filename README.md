@@ -109,13 +109,15 @@ manifest logic; the old monolithic deploy scripts stay retired. The same steps b
 ssh root@vps mkdir -p /opt/idnet
 scp -r release/. root@vps:/opt/idnet/               # the server binary + the client release directory
 ssh root@vps 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
-ssh root@vps 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet'
+ssh root@vps 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet --dl-dir /var/lib/idnet-downloads'
 # optional default-deny host firewall (run open-firewall.sh on the target over ssh stdin):
 ssh root@vps 'sudo sh -s' < scripts/open-firewall.sh
 ```
 
-`--release` builds one Linux RID per run; a second `--release -r linux-arm64` pass into the same directory adds that
-client (the `.release-stamp` merges both). Re-running `install-service` updates the binary in place and keeps the data
+`publish-release` writes where the service serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the
+installed unit, so a run from the staging directory cannot land in a side folder; pass the flag explicitly when the
+unit is not on this host. `--release` builds one Linux RID per run; a second `--release -r linux-arm64` pass into the
+same directory adds that client (the `.release-stamp` merges both). Re-running `install-service` updates the binary in place and keeps the data
 directory, the unit and the token env file.
 
 Open **TCP and UDP 7443** (control and data) in your cloud provider's firewall. The admin UI listens on
