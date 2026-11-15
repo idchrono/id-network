@@ -601,3 +601,81 @@ describe("devices page size (#106)", () => {
         expect(pageLine()).toBeNull(); // one match — no paging line
     });
 });
+
+// Plan server-admission-hardening #213 — the gateway approval row control: a claimed-but-unapproved device explains the
+// pending claim ("gateway pending" instead of the effective "exit" badge), the row action PATCHes /api/clients/{id} with
+// {"approvedGateway":true} behind a confirm that names the security meaning, and the refreshed row carries the effective
+// role the refetch lands (exit badge, action flips to revoke). An approved gateway keeps the badge and stays revocable
+// offline; a device without claim or approval renders no gateway action at all.
+describe("gateway approval (plan #213)", () => {
+    const CLAIMER: ClientRow = { clientId: "c-claim", name: "box", nodeIdHex: "cc03", online: true, overlayIp: "100.64.0.7", lastSeenUtc: "2026-01-15T11:58:00.000Z", everConnected: true, gatewayClaimed: true, approvedGateway: false };
+    const APPROVED: ClientRow = { clientId: "c-appr", name: "exitbox", nodeIdHex: "dd04", online: true, overlayIp: "100.64.0.8", lastSeenUtc: "2026-01-15T11:57:00.000Z", everConnected: true, gateway: true, gatewayClaimed: true, approvedGateway: true };
+
+    const rowFor = (name: string): HTMLTableRowElement => {
+        const row = [...document.querySelectorAll<HTMLTableRowElement>("#clients tbody tr")].find((r) => r.querySelector("td.name")?.textContent?.includes(name));
+        if (!row) throw new Error(`no client row named "${name}"`);
+        return row;
+    };
+    const clickRowAction = (row: Element, label: string): void => {
+        const btn = [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+        if (!btn) throw new Error(`the row renders no "${label}" action`);
+        fireEvent.click(btn);
+    };
+    // The gateway GET answers the mutable list; the PATCH halves persist into it exactly like the task-06 endpoint —
+    // the approval flips the row, and with it the presence-derived effective gateway flag.
+    const boot = async (rows: ClientRow[], intercept?: (path: string, init?: RequestInit) => Promise<unknown> | undefined) => {
+        const live = rows.map((r) => ({ ...r }));
+        const patch = (path: string, init?: RequestInit): Promise<unknown> | undefined => {
+            if (init?.method === "PATCH") {
+                const body = JSON.parse(String(init.body)) as { approvedGateway?: boolean };
+                if (typeof body.approvedGateway !== "boolean") return jsonResponse(400, { error: "approvedGateway must be a boolean" });
+                const id = decodeURIComponent(path.slice("/api/clients/".length));
+                const row = live.find((r) => r.clientId === id);
+                if (!row) return jsonResponse(404, { error: "unknown client" });
+                row.approvedGateway = body.approvedGateway;
+                row.gateway = !!body.approvedGateway && !!row.gatewayClaimed; // the directory's conjunction, like the server
+                return jsonResponse(204, undefined);
+            }
+            if (path === "/api/clients" && !init?.method) return jsonResponse(200, { clients: live.map((r) => ({ ...r })) });
+            return undefined;
+        };
+        const { fetchMock } = await bootDevices({ "/api/clients": { clients: live } }, intercept ? (p, i) => intercept(p, i) ?? patch(p, i) : patch);
+        return { fetchMock, rows: live };
+    };
+
+    it("a claimed-but-unapproved row explains the pending claim and approves through PATCH {approvedGateway:true}", async () => {
+        const { fetchMock } = await boot([CLAIMER]);
+        const row = rowFor("box");
+        expect(row.textContent).toContain("gateway pending"); // the claim without approval is named, never shown as "exit"
+        expect(row.textContent).not.toContain("exit");
+        clickRowAction(row, "approve gateway");
+        await settle();
+        expect(document.querySelector("#confirm-message")?.textContent).toContain("outside the mesh"); // the confirm copy names the security meaning
+        fireEvent.click(document.querySelector("#confirm-ok")!);
+        await waitFor(() => expect(document.querySelector("#confirm-ok")).toBeNull());
+        const call = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PATCH");
+        if (!call) throw new Error("approving sent no PATCH");
+        expect(String(call[0])).toBe("/api/clients/c-claim");
+        expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ approvedGateway: true });
+        expect(document.querySelector("#toasts")?.textContent).toContain("approved gateway box");
+        await waitFor(() => expect(rowFor("box").textContent).toContain("exit")); // the refetch landed the effective role…
+        expect(rowFor("box").textContent).not.toContain("gateway pending"); // …and the pending marker is gone
+        expect([...rowFor("box").querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent === "revoke gateway")).toBe(true); // the action flipped
+    });
+
+    it("an approved gateway keeps the exit badge and is revocable while offline; a plain device has no gateway action", async () => {
+        const { fetchMock } = await boot([APPROVED, { ...CLAIMER, clientId: "c-off", name: "offexit", online: false, gateway: true, approvedGateway: true }, JOINED]);
+        expect(rowFor("exitbox").textContent).toContain("exit"); // claim && approval — the effective badge stays
+        expect(rowFor("exitbox").textContent).not.toContain("gateway pending");
+        clickRowAction(rowFor("offexit"), "revoke gateway"); // offline but approved — revoke is still offered
+        await settle();
+        fireEvent.click(document.querySelector("#confirm-ok")!);
+        await waitFor(() => expect(document.querySelector("#confirm-ok")).toBeNull());
+        const call = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PATCH");
+        if (!call) throw new Error("revoking sent no PATCH");
+        expect(String(call[0])).toBe("/api/clients/c-off");
+        expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ approvedGateway: false });
+        await waitFor(() => expect(rowFor("offexit").textContent).not.toContain("revoke gateway"));
+        expect([...rowFor("laptop").querySelectorAll("button")].some((b) => b.textContent === "approve gateway")).toBe(false); // no claim, no approval — no control
+    });
+});

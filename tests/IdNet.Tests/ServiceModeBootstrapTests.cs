@@ -65,7 +65,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64));
         var bytesBefore = File.ReadAllBytes(ConfigPaths.File("profiles.json"));
         var platform = new RecordingPlatform();
-        var logBefore = AppLog.LineCount;
+        var logBefore = DateTime.UtcNow;
 
         var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 300);
 
@@ -86,7 +86,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         var cfgPath = WriteConfig(); // the same identity as "cfg1" (client id c1, node key a*64)
         var bytesBefore = File.ReadAllBytes(ConfigPaths.File("profiles.json"));
         var platform = new RecordingPlatform();
-        var logBefore = AppLog.LineCount;
+        var logBefore = DateTime.UtcNow;
 
         var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 300);
 
@@ -106,7 +106,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         new ConnectionStateStore().MarkConnected("p1"); // the desire from the previous process's life, found on disk at start
         var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64)); // present but no longer read
         var platform = new RecordingPlatform();
-        var logBefore = AppLog.LineCount;
+        var logBefore = DateTime.UtcNow;
 
         var code = await RunService(cfgPath, platform, () => platform.Has("create-tun"));
 
@@ -149,8 +149,12 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         Network = NetworkInfo.DefaultNetworkId,
     };
 
-    private static bool LoggedSince(int before, string marker) =>
-        AppLog.Entries().Skip(before).Any(e => e.Message.Contains(marker, StringComparison.Ordinal));
+    /// <summary>Ring-safe "did the marker arrive since the mark": <c>AppLog</c> keeps only its last 500 lines, so an absolute
+    /// <c>LineCount</c> index stops delimiting "since then" once the ring wraps — the marker simply vanishes from the window
+    /// (schedule-dependent, and reproducible once earlier engine tests fill the ring). Timestamp comparison is immune to both
+    /// wrap and eviction of older lines.</summary>
+    private static bool LoggedSince(DateTime sinceUtc, string marker) =>
+        AppLog.Entries().Any(e => e.TimestampUtc >= sinceUtc && e.Message.Contains(marker, StringComparison.Ordinal));
 
     /// <summary>One service-mode <see cref="ClientHost.RunAsync"/> (web off, console captured): poll <paramref name="seen"/>
     /// until the start reached the point the test asserts on (10 s deadline), settle a beat so anything WRONG the start

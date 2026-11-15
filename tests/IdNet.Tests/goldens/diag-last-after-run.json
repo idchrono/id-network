@@ -53,6 +53,14 @@
             "detail": "not connected (state: idle)",
             "hint": "start a connection first — every higher layer rides on this session",
             "durationMs": -1
+          },
+          {
+            "id": "gateway-approval",
+            "layer": "controlPlane",
+            "title": "Gateway role approved by the server",
+            "status": "skip",
+            "detail": "no live session to judge",
+            "durationMs": -1
           }
         ]
       },

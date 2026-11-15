@@ -32,6 +32,7 @@ public sealed class ExitNodeAdvertiseTests
         try
         {
             var (cfg, _) = fx.Mint();
+            fx.Clients.SetApprovedGateway(cfg.ClientId!, true); // plan #213: an advertised exit role needs the record approval — this test is about the BROADCAST carrying it
             Assert.Null(engine.Connect(new ConnectParams("exit-node", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort,
                 Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null, ExitNode: true)));
             await ControlClient.WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 20_000);

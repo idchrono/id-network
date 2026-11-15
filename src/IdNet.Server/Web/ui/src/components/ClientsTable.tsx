@@ -161,6 +161,27 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
             toast((e as Error).message, true); // the card's inline error p became a sticky error toast (plan #66 decision 6)
         }
     };
+    // plan server-admission-hardening #213: the gateway role is a server-APPROVED device property — this row action flips
+    // the record's approval half (PATCH {"approvedGateway":…}, task 06). The confirm copy names the security meaning on both
+    // sides: only an approved device may relay traffic whose source is outside the mesh, and the effective role (the "exit"
+    // badge) stays claim && approval — approving an advertising device promotes it live, un-approving demotes it live.
+    const setGateway = async (approve: boolean) => {
+        const ok = await ask({
+            title: (approve ? "approve " : "revoke the gateway approval of ") + c.name,
+            message: approve
+                ? "Only an approved device may relay traffic whose source is outside the mesh: every receiver accepts its foreign-source packets. The role is effective while the device also advertises exit — approving an advertising device makes it an exit node immediately."
+                : "Without approval the device is a plain member even while it advertises exit: receivers drop its foreign-source packets and it stops carrying exit traffic. Its identity, join link and live session are untouched.",
+            confirmLabel: approve ? "approve" : "revoke approval",
+        });
+        if (!ok) return; // cancel / Escape — the record keeps its current approval
+        try {
+            await api(`/api/clients/${encodeURIComponent(c.clientId)}`, { method: "PATCH", body: JSON.stringify({ approvedGateway: approve }) }); // 204 like rename — the refetch carries the new truth
+            toast(approve ? "approved gateway " + c.name : "gateway approval revoked for " + c.name);
+            void loadClients();
+        } catch (e) {
+            toast((e as Error).message, true); // 404/409 carry the server's own explanation
+        }
+    };
     // plan #81 item 4: a device that never joined lost its one-time link with no way back (re-adding hits 409).
     // POST /api/clients/{id}/join-link mints a fresh one and burns the old; its response is the AddClientResponse shape,
     // so the same DeviceAddedCard from the add flow shows the link.
@@ -207,6 +228,13 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                         // app.js:169-172 — the exit-node badge, online gateways only. Plan #66 P3: kit Badge (accent absorbs the .gw colour); the 8 px gap stays app-side.
                         <Badge tone="accent" className="gw" title="this device advertises internet exit — it is an exit node for the mesh">
                             exit
+                        </Badge>
+                    ) : null}
+                    {c.gatewayClaimed && !c.approvedGateway ? (
+                        // plan server-admission-hardening #213: the device CLAIMS exit but the record is not approved — the role
+                        // is not effective (no "exit" badge beside it) and receivers drop its foreign-source packets until approved.
+                        <Badge tone="warn" title="this device advertises internet exit but the server has not approved the gateway role — it stays a plain member until approved with this row's gateway action">
+                            gateway pending
                         </Badge>
                     ) : null}
                     {c.online && c.transport === "tcp" ? (
@@ -304,6 +332,21 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                             onClick={() => openModal("rename-device", <RenameCard c={c} />)}
                         >
                             rename
+                        </Button>
+                    )}
+                    {!c.revoked && (c.gatewayClaimed || c.approvedGateway) && (
+                        // plan server-admission-hardening #213: approve/revoke the gateway role of the record — shown once the
+                        // role is in play (a live claim, or already approved so an offline row can still revoke it).
+                        <Button
+                            variant="ghost"
+                            title={
+                                c.approvedGateway
+                                    ? "revoke this device's approved gateway role — it drops to a plain member and receivers stop accepting its foreign-source packets"
+                                    : "approve this device as an exit-node gateway — only an approved device may relay traffic whose source is outside the mesh"
+                            }
+                            onClick={() => void setGateway(!c.approvedGateway)}
+                        >
+                            {c.approvedGateway ? "revoke gateway" : "approve gateway"}
                         </Button>
                     )}
                     {!c.revoked && (

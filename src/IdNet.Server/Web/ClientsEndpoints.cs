@@ -13,7 +13,7 @@ namespace IdNet.Server.Web;
 internal static class ClientsEndpoints
 {
     // No ServerHost field (plan auto-server-address): the address comes from the server's own detection, not the UI.
-    private sealed record ClientBody(string? Name);
+    private sealed record ClientBody(string? Name, bool? ApprovedGateway);
 
     // The re-issue endpoint's optional destructive intent (#197): a joined device's config is replaced only when the
     // caller says so. A missing or malformed body means false — the safe direction.
@@ -102,10 +102,12 @@ internal static class ClientsEndpoints
                     Revoked: r.Revoked,
                     ClientVersion: d?.ClientVersion ?? "",
                     Gateway: d?.Gateway ?? false,
+                    GatewayClaimed: d?.GatewayClaimed ?? false, // plan #213: an unapproved claim must be visible to the UI so it can offer the toggle
                     ExitTraffic: exitTraffic.Count > 0 ? exitTraffic : null,
                     Transport: d is { Online: true } ? d.Transport : null, // offline rows carry no transport (null-omitted)
                     NodeIdHex: r.NodeIdHex, // always present — the proxy tab's device checklist keys on it
-                    EverConnected: r.EverConnected || d is not null); // #197: a persisted overlay IP is the durable joined proof
+                    EverConnected: r.EverConnected || d is not null, // #197: a persisted overlay IP is the durable joined proof
+                    ApprovedGateway: r.ApprovedGateway); // plan #213: the record's server-approved gateway flag — the UI toggle's source
             }).ToArray();
             return ApiResults.Ok(ctx, new { clients });
         });
@@ -135,13 +137,32 @@ internal static class ClientsEndpoints
             ClientBody? body;
             try { body = await ctx.Request.ReadFromJsonAsync<ClientBody>(ApiResults.Json); }
             catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // missing Content-Type or malformed JSON → the existing 400 below, not a 500
-            var name = body?.Name?.Trim() ?? "";
-            if (!NetworkInfo.IsSafeLabel(name))
+
+            // Plan server-admission-hardening #213: PATCH carries name and/or approvedGateway — a name-only body behaves
+            // exactly as before (same 400/404/409 map); a body with neither field stays the 400 it always was.
+            if (body is null || (body.Name is null && body.ApprovedGateway is null))
             {
                 return ApiResults.Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
             }
 
-            try { o.Clients.RenameClient(clientId, name); }
+            try
+            {
+                if (body.Name is not null)
+                {
+                    var name = body.Name.Trim();
+                    if (!NetworkInfo.IsSafeLabel(name))
+                    {
+                        return ApiResults.Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
+                    }
+
+                    o.Clients.RenameClient(clientId, name);
+                }
+
+                if (body.ApprovedGateway is { } approved)
+                {
+                    o.Clients.SetApprovedGateway(clientId, approved);
+                }
+            }
             catch (KeyNotFoundException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status404NotFound); } // unknown id (KNFE derives from InvalidOperationException — catch order matters)
             catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // revoked: audit row stays as-is
             catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }

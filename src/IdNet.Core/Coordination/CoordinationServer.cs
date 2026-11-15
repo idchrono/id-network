@@ -50,6 +50,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private long _linkRx, _linkDropped, _linkRelayed; // the same for TCP data-links (plan tcp-data-transport); _linkDropped also counts send-queue overflow (drop-oldest)
     private readonly TrafficLedger? _traffic; // plan sqlite-storage-and-server-dashboard task 07: additive per-node byte tap over ALL relayed frames (null = disabled — zero added work). Never replaces _exitTraffic below.
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
+    // Plan server-admission-hardening #213: the engineered budget in front of the coordination ports (accept / handshake /
+    // rekey / UDP-trial gates) + the per-source throttle for the always-on connection lifecycle lines. Defaults generous for
+    // a home lab; --flood-guard off (or a test seam) disables every gate.
+    private readonly FloodGuard _flood;
     private CancellationTokenSource _cts = new();
 
     public sealed record ExitTrafficCounters(long TxBytes, long RxBytes);
@@ -88,6 +92,22 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <summary>Frames relayed over UDP since start — the heartbeat's <c>relayed=</c> counter (tests).</summary>
     internal long UdpRelayedCount => Interlocked.Read(ref _udpRelayed);
 
+    /// <summary>Data-link send-queue overflow drops among <see cref="_linkDropped"/> — test seam for the #213 byte bound.</summary>
+    internal long LinkDroppedCount => Interlocked.Read(ref _linkDropped);
+
+    /// <summary>The data-link send-queue byte budget (#213 AC 5), visible to tests.</summary>
+    internal const int LinkQueueByteBudget = DataLink.QueueByteBudget;
+
+    /// <summary>Test seam (plan server-admission-hardening #213 AC 5): payload bytes queued right now on the member's live
+    /// data-link; null = no link bound. With <see cref="LinkQueueByteBudget"/> it proves the byte bound bites before the frame cap.</summary>
+    internal long? DataLinkQueuedBytes(string nodeIdHex)
+    {
+        lock (_gate)
+        {
+            return _net.Members.TryGetValue(nodeIdHex, out var m) ? m.DataLink?.QueuedBytes : null;
+        }
+    }
+
     /// <summary>Datagrams dropped on the UDP port since start — the heartbeat's <c>dropped=</c> counter (tests).</summary>
     internal long UdpDroppedCount => Interlocked.Read(ref _udpDropped);
 
@@ -115,7 +135,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     .Select(m => new MemberSnapshot(
                         m.NodeIdHex, m.Hostname ?? "", m.OverlayIp, m.LastSeenUtc,
                         m.ObservedUdp is null ? null : FromEp(m.ObservedUdp), m.IsGateway, m.ClientVersion ?? "",
-                        m.DataLink is null ? "udp" : "tcp")),
+                        m.DataLink is null ? "udp" : "tcp", GatewayClaimed: m.GatewayClaimed)),
             ];
         }
     }
@@ -146,7 +166,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         /// IP lease — <see cref="AssignDirectoryNameLocked"/>). What the management UI shows and what
         /// <c><name>.<networkId>.idnet</c> resolves.</summary>
         public string DirectoryName = "";
-        public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
+        public bool GatewayClaimed = gateway;   // what the device DECLARED at registration, verbatim — a claim, not a role (plan server-admission-hardening #213)
+
+        /// <summary>The approval half of the role (plan #213): the device record's ApprovedGateway, read at registration
+        /// and flipped live by <see cref="UpdateGatewayApproval"/>.</summary>
+        public bool ApprovedGateway;
+
+        /// <summary>The EFFECTIVE gateway role (plan #213): a member is a gateway only when it CLAIMED the role and the
+        /// server APPROVED it in the device record. Every directory/accounting consumer reads this conjunction.</summary>
+        public bool IsGateway => GatewayClaimed && ApprovedGateway;
         public List<string>? LanAddresses;      // plan lan-direct #178: this member's declared LAN endpoints ("ip:port" of its UDP data socket), sanitized at registration (LanEndpoints.Sanitize) — null when none or an old client never sent them
         public string? Transport;               // plan tcp-badge #186: the data transport declared at registration ("tcp" only; null = udp — old members read as udp); the directory truth for a peer's direct-capability display, refreshed on every re-registration
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
@@ -217,10 +245,17 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private sealed class DataLink
     {
         private const int QueueCapacity = 1024;
+
+        /// <summary>Plan server-admission-hardening #213 AC 5: the queue bound that MATTERS is BYTES — a stalled consumer may
+        /// otherwise pin <see cref="QueueCapacity"/> x ≤64 KiB ≈ 66 MB per member. 8 MiB is generous for a home link and ~8x
+        /// below the old worst case even at max frames; the frame cap stays as the second bound.</summary>
+        internal const int QueueByteBudget = 8 * 1024 * 1024;
         private readonly TcpClient _conn;
         private readonly Stream _raw;
         private readonly Channel<byte[]> _queue;
+        private readonly Action _onDropped;
         private readonly CancellationTokenSource _cts = new();
+        private long _queuedBytes;
         private int _closed;
 
         /// <summary>The session this link is bound to (plan per-client-keys): its link keys seal and open everything on the
@@ -232,14 +267,46 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             Session = session;
             _conn = conn;
             _raw = raw;
+            _onDropped = onDropped;
+            // SingleReader=false (#213): the enqueue path also drains oldest-first when the BYTE budget bites, not only the writer.
             _queue = Channel.CreateBounded<byte[]>(
-                new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
-                _ => onDropped());
+                new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = false },
+                item =>
+                {
+                    Interlocked.Add(ref _queuedBytes, -item.Length); // the channel's own overflow drop: keep the byte sum exact
+                    onDropped();
+                });
             _ = WriterAsync();
         }
 
-        /// <summary>Never blocks: a full queue drops its oldest frame. False only once the link is closed.</summary>
-        public bool TryEnqueue(byte[] datagram) => Volatile.Read(ref _closed) == 0 && _queue.Writer.TryWrite(datagram);
+        /// <summary>Queued payload bytes right now — test/heartbeat seam for the #213 byte bound.</summary>
+        internal long QueuedBytes => Interlocked.Read(ref _queuedBytes);
+
+        /// <summary>Never blocks: a full queue drops its oldest frame — by COUNT (channel overflow) and by BYTES
+        /// (plan #213 AC 5: enqueue drains oldest until the sum is back inside <see cref="QueueByteBudget"/>; the measured
+        /// overshoot is at most one more frame than the budget). False only once the link is closed.</summary>
+        public bool TryEnqueue(byte[] datagram)
+        {
+            if (Volatile.Read(ref _closed) != 0)
+            {
+                return false;
+            }
+
+            Interlocked.Add(ref _queuedBytes, datagram.Length);
+            if (!_queue.Writer.TryWrite(datagram))
+            {
+                Interlocked.Add(ref _queuedBytes, -datagram.Length); // completed queue (closed link)
+                return false;
+            }
+
+            while (Interlocked.Read(ref _queuedBytes) > QueueByteBudget && _queue.Reader.TryRead(out var oldest))
+            {
+                Interlocked.Add(ref _queuedBytes, -oldest.Length); // a drained item never fires itemDropped — account it here
+                _onDropped();
+            }
+
+            return true;
+        }
 
         private async Task WriterAsync()
         {
@@ -248,6 +315,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 await foreach (var d in _queue.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
                 {
                     await DataLinkFraming.WriteAsync(_raw, d, _cts.Token).ConfigureAwait(false);
+                    Interlocked.Add(ref _queuedBytes, -d.Length); // handed to the socket: no longer pinned memory
                 }
             }
             catch { /* socket gone or link closed — the read loop observes it and unbinds */ }
@@ -291,7 +359,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible even when debug lines are filtered out, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
     /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound. Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
     /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
-    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null)
+    /// <param name="floodGuard">(plan server-admission-hardening #213) The admission budget for the coordination ports — new connections, handshakes, rekeys, UDP trial decryptions — plus the per-source throttle for the always-on connection log lines. null = production defaults (on, home-lab-generous); the server's <c>--flood-guard off</c> passes Enabled = false; tests shrink rates or disable it. Read once at construction.</param>
+    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -307,6 +376,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _updateAnnouncement = updateAnnouncement;
         _traffic = traffic; // null = per-node byte tap disabled (see ctor param doc)
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
+        _flood = new FloodGuard(floodGuard ?? new FloodGuardOptions());
         _net = new Net(network);
         if (assignedIps is not null)
         {
@@ -364,6 +434,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     // ---- Control plane (TCP) ---------------------------------------------------------
 
+    /// <summary>Test seam (plan #213): the live flood-guard state — refusal counters for the gate tests; rates come from the
+    /// <c>floodGuard</c> ctor parameter. The server binary reaches the same options through <c>--flood-guard off</c>.</summary>
+    internal FloodGuard Flood => _flood;
+
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -372,6 +446,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             try { client = await _tcp.AcceptTcpClientAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
+
+            // Plan server-admission-hardening #213 AC 1: per-source + global bucket in front of the handler — over budget the
+            // connection closes with zero bytes and zero handshake work (the IK responder pass costs real CPU: Elligator2 + DH +
+            // AEAD before any refusal is even possible), and no log line is written.
+            if (!_flood.TryAdmitNewConnection((client.Client.RemoteEndPoint as IPEndPoint)?.Address))
+            {
+                try { client.Dispose(); } catch { /* already gone */ }
+                continue;
+            }
 
             _ = HandleControlAsync(client, ct); // fire-and-forget per connection
         }
@@ -390,8 +473,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Member? self = null; // bound after a successful Register; carries the send gate + liveness clock for this connection
         string? dataLinkNode = null; // set once this connection became a data-link (for the close diag)
         ControlSession? session = null;
+        var remoteEp = client.Client.RemoteEndPoint as IPEndPoint;
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
-        Log(LogLevel.Info, $"tcp: connection from {remote}"); // always-on lifecycle line — NOT _diag: it must survive with debug lines filtered out (incident 2026-10-20 left no forensic trail)
+        var remoteKey = remoteEp?.Address.ToString() ?? remote; // port-free per-source key for the #213 log throttle
+        LogThrottled(LogLevel.Info, $"c|{remoteKey}", $"tcp: connection from {remote}"); // always-on lifecycle line — NOT _diag: it must survive with debug lines filtered out (incident 2026-10-20 left no forensic trail); #213 AC 6: per-source volume is bounded, suppressed lines fold into the next one of the source
         try
         {
             var raw = client.GetStream();
@@ -409,14 +494,14 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested && frameCts.IsCancellationRequested) // the bound fired — not a server shutdown: report and close instead of dying in the silent OCE swallow below. A parent cancellation makes BOTH tokens fire, so ct is checked first to keep shutdowns quiet as before
                 {
-                    Log(LogLevel.Info, $"tcp: {remote} no first frame within {_firstFrameTimeout.TotalSeconds:0}s — closing");
+                    LogThrottled(LogLevel.Info, $"t|{remoteKey}", $"tcp: {remote} no first frame within {_firstFrameTimeout.TotalSeconds:0}s — closing"); // unauthenticated volume bounded per source (#213 AC 6)
                     return; // finally disposes the socket + logs the (never registered) close line
                 }
             }
 
             if (first is null)
             {
-                Log(LogLevel.Info, $"tcp: {remote} closed or sent a malformed first frame — closing silently");
+                LogThrottled(LogLevel.Info, $"m|{remoteKey}", $"tcp: {remote} closed or sent a malformed first frame — closing silently"); // unauthenticated volume bounded per source (#213 AC 6)
                 return;
             }
 
@@ -433,11 +518,20 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 return;
             }
 
+            // Plan server-admission-hardening #213 AC 2: the IK handshake budget, taken BEFORE the expensive work — an
+            // over-budget m1 is refused with a close, no Elligator decode, no X25519, no AEAD. The accept gate (per-source
+            // ~5 connections/s) caps SETUP; this caps the DH work itself, so pipelining m1s onto kept-open sockets gains nothing.
+            if (!_flood.TryAdmitHandshake(remoteEp?.Address))
+            {
+                LogThrottled(LogLevel.Info, $"b|{remoteKey}", $"tcp: {remote} handshake attempts over budget — closing before the IK work");
+                return; // finally closes the socket without a byte written
+            }
+
             ControlSession.Incoming incoming;
             try { incoming = ControlSession.Accept(raw, first, _serverKey.Private); }
             catch (Exception e) when (e is CryptographicFailure or ArgumentException or InvalidDataException) // wrong server key, garbage, plain JSON — nothing authenticated
             {
-                Log(LogLevel.Info, $"tcp: {remote} handshake failed ({e.Message}) — closing silently");
+                LogThrottled(LogLevel.Info, $"h|{remoteKey}", $"tcp: {remote} handshake failed ({e.Message}) — closing silently"); // unauthenticated volume bounded per source (#213 AC 6)
                 return;
             }
 
@@ -508,7 +602,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 RemoveMember(nodeIdHex!);
             }
 
-            Log(LogLevel.Info, $"tcp: {remote} closed{(dataLinkNode is not null ? $" (data-link node={dataLinkNode[..Math.Min(8, dataLinkNode.Length)]})" : nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}"); // always-on lifecycle line — the suffixes carry WHY this connection ended
+            var closeLine = $"tcp: {remote} closed{(dataLinkNode is not null ? $" (data-link node={dataLinkNode[..Math.Min(8, dataLinkNode.Length)]})" : nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}"; // always-on lifecycle line — the suffixes carry WHY this connection ended
+            if (nodeIdHex is null && dataLinkNode is null)
+            {
+                LogThrottled(LogLevel.Info, $"x|{remoteKey}", closeLine); // unauthenticated volume is bounded per source (#213 AC 6) — authenticated closes keep their per-connection node line intact
+            }
+            else
+            {
+                Log(LogLevel.Info, closeLine);
+            }
+
             session?.Dispose();
             client.Dispose();
         }
@@ -571,6 +674,24 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <summary>Always-on leveled channel for per-connection lifecycle + faults: unlike _diag it is NOT a debug-level diag line — an incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink. No-op when no host wired one (most tests).</summary>
     private void Log(LogLevel level, string message) => _log?.Invoke(level, message);
 
+    /// <summary>An always-on line whose per-source volume is bounded (plan server-admission-hardening #213 AC 6): at most one
+    /// emission per key per window, suppressions folded into the next line of that key as <c>(+N suppressed)</c> — the
+    /// <see cref="DiagThrottle"/> shape with a size-bounded per-address key set. While the flood guard is off (soak/perf runs)
+    /// the line passes through unthrottled, exactly as before #213. Throttle state advances even with no sink wired.</summary>
+    private void LogThrottled(LogLevel level, string key, string message)
+    {
+        if (!_flood.LogThrottlesEnabled)
+        {
+            Log(level, message);
+            return;
+        }
+
+        if (_flood.LogLines.ShouldEmit(key, out var suppressed))
+        {
+            Log(level, suppressed > 0 ? $"{message} (+{suppressed} suppressed)" : message);
+        }
+    }
+
     /// <summary>Admission after an authenticated m1: the Register must name the handshake's own key and the hosted
     /// network, the record must exist, be unrevoked and hold that key, and the m1's TAI64N stamp must be newer than the last
     /// accepted one for this node (replay). Any refusal aborts the handshake — the socket closes without a byte written —
@@ -614,6 +735,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             refuse = RecordRefusal();
         }
 
+        bool recordApproved = false; // the record's gateway approval, captured in the validation lock below (#213)
         if (refuse is null)
         {
             lock (_gate) // check-and-advance in one step: two copies of one m1 racing each other cannot both pass
@@ -633,9 +755,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 else
                 {
                     _lastHandshakeTs[keyNodeId] = incoming.Timestamp;
+                    recordApproved = _clientLookup(keyNodeId)!.ApprovedGateway; // #213: read the approval in the SAME lock that just validated the record
                 }
             }
         }
+
 
         if (refuse is not null)
         {
@@ -664,9 +788,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 member.DirectoryName = AssignDirectoryNameLocked(net, member); // first appearance decides the DNS name; stable thereafter
             }
 
-            wasGateway = member.IsGateway;                                              // gateway advertisement may change
-            member.IsGateway = reg.Gateway;
-            _traffic?.SetMember(reg.NodeIdHex, present: true, gateway: reg.Gateway);    // task 07 mirror: registration is the ONLY place members appear / flip their gateway flag — synchronous under this gate so exit classification can never diverge from what AccountExitTraffic sees on the table
+            wasGateway = member.IsGateway;                                              // the effective role may change with the claim AND the approval
+            member.GatewayClaimed = reg.Gateway;                                        // verbatim claim (spec AC 7: never trusted alone)
+            member.ApprovedGateway = recordApproved;                                    // plan server-admission-hardening #213: effective role = claim && approval
+            _traffic?.SetMember(reg.NodeIdHex, present: true, gateway: member.IsGateway); // task 07 mirror: registration is the ONLY place members appear / flip their gateway flag — synchronous under this gate so exit classification can never diverge from what AccountExitTraffic sees on the table
             member.LanAddresses = LanEndpoints.Sanitize(reg.LanAddresses);              // plan lan-direct #178: self-declared LAN endpoints, sanitized (RFC1918 only, cap 8) but with NO gateway gate — every member may declare; absent = pre-lan-direct client
             member.Transport = reg.Transport;                                           // plan tcp-badge #186: store the declared transport verbatim (no sanitizing — a non-"tcp" value can only ever mean "not tcp" downstream); re-registration updates it when the member switches transports
             member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
@@ -694,7 +819,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         ControlSession session;
         try
         {
-            var registered = new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Update = _updateAnnouncement?.Invoke(), DataToken = dataToken };
+            var registered = new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Update = _updateAnnouncement?.Invoke(), DataToken = dataToken, GatewayApproved = reg.Gateway ? member.IsGateway : null }; // plan #213: echo the claim -> effective-role verdict exactly when the client claimed the gateway (null omits the field)
             session = await incoming.CompleteAsync(ControlFraming.Serialize(registered), established: s =>
             {
                 lock (_gate)
@@ -711,6 +836,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         finally
         {
             member.SendGate.Release();
+        }
+
+        if (reg.Gateway && !recordApproved)
+        {
+            Log(LogLevel.Warn, $"tcp: {remote} node={reg.NodeIdHex[..Math.Min(8, reg.NodeIdHex.Length)]} gateway claim without approval — role stays plain member until approved in the web ui"); // migration (a)'s operator-visible signal (#213)
         }
 
         // Tell everyone else about the newcomer.
@@ -752,6 +882,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         var shortId = member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)];
+        // Plan server-admission-hardening #213 AC 3: the per-session rekey budget, taken BEFORE the expensive work (a fresh IK
+        // responder pass + three new AEAD instances). A member rekeys on a 5-min cadence; the budget is generous (2/min default)
+        // so only genuine spam trips it. Over budget → refuse WITHOUT tearing the session down: the member keeps working on the
+        // current keys (return true, no frame written), unlike the integrity refusals below which close the connection.
+        if (!_flood.TryAdmitRekey(member.NodeIdHex))
+        {
+            LogThrottled(LogLevel.Info, $"k|{member.NodeIdHex}", $"tcp: {remote} node={shortId} rekey attempts over budget — ignored, session kept on current keys");
+            return true; // session stays live on its current keys; the client simply hears no rekey-ok (and retries on its own cadence)
+        }
+
         ControlSession.RekeyResponder? responder = null;
         string? refuse = null;
         try { responder = ControlSession.AcceptRekey(Convert.FromBase64String(init.M1), _serverKey.Private); }
@@ -763,6 +903,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         UdpSession? udp = null;
+        bool recordApproved = false; // the record's gateway approval, captured in the validation lock below (#213)
         if (refuse is null)
         {
             lock (_gate) // check-and-advance in one step, shared with the connection handshake's replay table
@@ -935,7 +1076,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _udpByEndpoint.TryGetValue(from, out var hot);
         if (hot is not null && hot.TryOpen(datagram, out var env))
         {
-            return (hot, env);
+            return (hot, env); // the honest data path: one free open on the hot mapping — no bucket consulted (plan #213)
+        }
+
+        // Plan server-admission-hardening #213 AC 4 (miss path only): an unmapped source forces up to one AEAD open per active
+        // session, and a flooder rotates the source port every packet — so the budget is keyed per SOURCE ADDRESS and taken
+        // BEFORE the trial loop. Over budget: drop the datagram, never answer, count it guarded.
+        if (!_flood.TryAdmitUdpTrial(from.Address))
+        {
+            return null;
         }
 
         foreach (var candidate in Volatile.Read(ref _activeUdp))
@@ -1381,11 +1530,46 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         return false;
     }
 
+    /// <summary>Applies a device-record gateway-approval change to the LIVE session (plan server-admission-hardening
+    /// #213, spec "live (directory bump)"): flips the approval half of the effective role, mirrors the traffic ledger,
+    /// and re-broadcasts the member's directory entry (the re-registration update shape every member already handles) so
+    /// <c>PeerEntry.Gateway</c> — and with it every receiver's <c>InboundSourcePolicy</c> — flips without a reconnect.
+    /// GatewayPresenceChanged fires on a real transition. False when the member is not live (offline records pick the
+    /// value at their next registration).</summary>
+    public bool UpdateGatewayApproval(string nodeIdHex, bool approved)
+    {
+        Member? member;
+        var changed = false;
+        lock (_gate)
+        {
+            if (!_net.Members.TryGetValue(nodeIdHex, out member))
+            {
+                return false;
+            }
+
+            if (member.ApprovedGateway != approved)
+            {
+                member.ApprovedGateway = approved;
+                _traffic?.SetMember(nodeIdHex, present: true, gateway: member.IsGateway); // keep the exit-classification mirror exact
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            Broadcast(new PeerJoined { Peer = ToEntry(member!) }, except: null); // everyone, self included: the effective role moved for the whole directory
+            GatewayPresenceChanged?.Invoke();
+        }
+
+        return true;
+    }
+
     private DeviceStatus ToStatus(Member m) => new(
         m.NodeIdHex, m.DirectoryName.Length > 0 ? m.DirectoryName : m.Hostname ?? "", m.OverlayIp,
         Online: DateTime.UtcNow - m.LastSeenUtc <= _presenceTimeout,
         LastSeenUtc: m.LastSeenUtc,
         Gateway: m.IsGateway,
+        GatewayClaimed: m.GatewayClaimed, // display-only: the UI must see an unapproved claim to offer the toggle (#213)
         ClientVersion: m.ClientVersion ?? "",
         Transport: m.DataLink is null ? "udp" : "tcp");
 
@@ -1447,4 +1631,4 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 /// <summary>Flat, serializable projection of one member for the management plane (web UI, tests). A raw server view —
 /// the liveness-evaluated form is <see cref="DeviceStatus"/>. <c>Transport</c> (plan
 /// tcp-data-transport) is the member's effective data-plane transport: "tcp" while a data-link is bound, else "udp".</summary>
-public sealed record MemberSnapshot(string NodeIdHex, string Name, string OverlayIp, DateTime LastSeenUtc, string? ObservedUdp, bool Gateway, string ClientVersion, string Transport = "udp");
+public sealed record MemberSnapshot(string NodeIdHex, string Name, string OverlayIp, DateTime LastSeenUtc, string? ObservedUdp, bool Gateway, string ClientVersion, string Transport = "udp", bool GatewayClaimed = false); // GatewayClaimed: the raw registration claim beside the effective flag (plan #213)

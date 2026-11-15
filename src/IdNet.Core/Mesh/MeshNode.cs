@@ -815,6 +815,7 @@ public sealed class MeshNode : IAsyncDisposable
         OverlaySubnet = reg.Subnet ?? throw new InvalidDataException("Registered carries no Subnet");
         ServerVersion = reg.ServerVersion;
         SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
+        GatewayApproved = reg.GatewayApproved; // plan server-admission-hardening #213: the server's verdict on OUR gateway claim (null = no claim / pre-#213 server)
         foreach (var p in reg.Peers)
         {
             UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? [], transport: p.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
@@ -968,6 +969,12 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
+    /// <summary>The server's verdict on this session's gateway claim (plan server-admission-hardening #213):
+    /// true = role effective (claim && approval), false = the claim is waiting for the device's approval in the server
+    /// web UI, null = this registration claimed nothing or the server predates the echo. Set from every
+    /// <see cref="Registered"/> (additive wire field); refreshed on each re-registration.</summary>
+    public bool? GatewayApproved { get; private set; }
+
     public bool HasGateway => !_gateways.IsEmpty;
 
     // ---- TUN -> encrypted UDP --------------------------------------------------------

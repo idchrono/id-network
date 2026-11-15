@@ -384,6 +384,11 @@ public sealed class Engine
     public string? ProfileLabel => _session?.Params.ProfileLabel;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
 
+    /// <summary>The server's approval verdict for the LIVE exit-role session's gateway claim (plan server-admission-hardening
+    /// #213, migration (a)): null = no live session, no claim, or a pre-#213 server; false = registered but unapproved — the
+    /// role is not effective and the doctor says so; true = approved.</summary>
+    public bool? GatewayApproved => ExitNode ? _session?.Node.GatewayApproved : null;
+
     /// <summary>The LAST session's platform exit-NAT outcome (#181): recorded around the <c>SetupExitNodeNat()</c> attempt at
     /// session start and cleared when the next session is created — so it keeps describing the last session across a
     /// disconnect. Null = no session has run yet, or the last one was not exit-role. Written on the pump thread, read by

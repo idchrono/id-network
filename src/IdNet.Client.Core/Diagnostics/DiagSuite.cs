@@ -25,5 +25,6 @@ public static class DiagSuite
         new PeerPathCheck(),       // DataPlane (#9) — peer paths/drops before betting on full-tunnel egress
         new GatewayEgressCheck(),  // GatewayEgress (#10)
         new DataPlaneHealthCheck(), // Health (#11)
+        new GatewayApprovalCheck(), // ControlPlane (#12) — migration (a) visibility (#213): an exit-node whose gateway claim the server has not approved yet; appended last so the gate-walk order of the twelve existing checks stays byte-identical, and as a non-gate it runs regardless
     ];
 }
