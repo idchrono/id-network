@@ -21,7 +21,7 @@ const string Usage = """
       idnet-server [--tcp PORT] [--udp PORT]
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
                     [--web [PORT]] [--web-host HOST] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
-                    [--dl] [--dl-dir DIR] [--public-downloads-url URL]
+                    [--dl] [--dl-dir DIR] [--public-downloads-url URL] [--flood-guard on|off]
 
         --data DIR             data directory holding networks.json, clients.json + server-key.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
@@ -60,6 +60,10 @@ const string Usage = """
                                regardless, but a pin always wins — the escape hatch for tunneled egress / CGNAT / multiple egress.
         --log-level LEVEL      minimum level kept in <data>/logs + the web ui log: debug|info|warn|error (env IDNET_LOG_LEVEL;
                                the flag wins; default debug). stdout (journald) always gets info and above only.
+        --flood-guard on|off   admission budget in front of the coordination ports (plan #213): token buckets for new connections,
+                               handshakes, rekeys and UDP trial decryptions from one source, plus a per-source bound on the
+                               unauthenticated-connection log lines. Default ON; off only for perf/soak rigs that legitimately
+                               hammer the ports from one address.
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST (127.0.0.1),
@@ -118,6 +122,13 @@ int Serve(string[] a)
     var (logLevel, logLevelError) = IdNetLogging.ResolveLevel(logLevelFlag, Environment.GetEnvironmentVariable(IdNetLogging.LevelEnvVar));
     if (logLevelError is not null) { Console.Error.WriteLine(logLevelError + "\n" + Usage); return 2; }
     ServerLog.MinimumLevel = logLevel;
+
+    // Admission budget (plan server-admission-hardening #213): --flood-guard off|on, default on. A typo fails before anything
+    // starts, like other bad options. off disables every coordination-port gate + the connection-log throttle for hosts that
+    // legitimately hammer the ports from one address (perf/soak rigs) — the spec's support matrix keeps it on everywhere else.
+    var floodFlag = GetVal(a, "--flood-guard");
+    if (HasFlag(a, "--flood-guard") && floodFlag is not ("on" or "off")) { Console.Error.WriteLine("error: --flood-guard takes on|off\n" + Usage); return 2; }
+    var floodGuardOn = floodFlag is not "off";
 
     // Public update source pin (plan client-update-sources #38): --public-downloads-url beats IDNET_PUBLIC_DOWNLOADS_URL and the web-ui
     // value. Validated here, before anything starts, so a malformed URL fails like every other bad option (exit 2 + usage).
@@ -328,6 +339,7 @@ int Serve(string[] a)
         endpointObserved: publicAddress.Observe,
         updateAnnouncement: updateAnnouncement,
         traffic: trafficLedger, // task 07 additive tap (null-safe in the loops when the store failed to open)
+        floodGuard: new FloodGuardOptions { Enabled = floodGuardOn }, // #213: the admission budget in front of the coordination ports (--flood-guard off ⇒ all gates + the log throttle off)
         log: (level, message) => // always-on connection lifecycle + fault lines; ServerLog mirrors to journal AND the daily file like every other line
             {
                 switch (level)
@@ -372,6 +384,8 @@ int Serve(string[] a)
         server.EvictMember(e.NodeIdHex); // drop the live session (R7); the next (re)register is refused as revoked
         ServerLog.Warn($"[mesh] ! client {e.ClientId} ({e.NodeIdHex[..Math.Min(8, e.NodeIdHex.Length)]}) revoked — live session evicted"); // same security-event treatment as refusals.
     };
+
+    clients.ClientGatewayApprovalChanged += e => server.UpdateGatewayApproval(e.NodeIdHex, e.Approved); // plan server-admission-hardening #213: the live directory entry flips with the record approval (an offline member picks it up at its next registration)
 
     try
     {

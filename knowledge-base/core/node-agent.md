@@ -4,8 +4,11 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:02:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T17:20:00+05:00 }
 sources:
+  - id: spec-213
+    resource: https://github.com/idchrono/id-network/issues/213
+    title: "Server admission hardening: pre-auth rate limits (flood guard) and a server-approved gateway role (claim && approval, registration echo)"
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -186,7 +189,7 @@ Each `MeshPresence` carries the peer's device hostname as `Name`. The desktop cl
 
 ## Exit node & full tunnel
 
-The gateway advertises itself with `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
+The gateway advertises itself with `Register.Gateway=true` — a CLAIM since [#213](https://github.com/idchrono/id-network/issues/213): the server only marks a member a gateway when its device record is also operator-approved, and the directory entry (`PeerEntry.Gateway`) carries that effective conjunction — an unapproved claim shows up as a plain member everywhere (and the claimant's own `MeshNode.GatewayApproved` property reads `false`, refreshed per registration; `Engine.GatewayApproved` surfaces it for the web/doctor, and the `gateway-approval` check warns). A promoted record flips the live directory entry without a reconnect, so `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`) as soon as the approval lands.
 
 An exit node is **a mesh member in the gateway role**, and the mesh has exactly as many as its operator opts in:
 since [#189](https://github.com/idchrono/id-network/issues/189) the coordination server embeds **no** exit — its own

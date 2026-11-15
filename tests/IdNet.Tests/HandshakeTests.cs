@@ -108,4 +108,41 @@ public class HandshakeTests
         var rxNew = new CipherState(key); // ...but a fresh session state accepts it fine
         Assert.Equal("post-restart", System.Text.Encoding.UTF8.GetString(rxNew.Open(txNew.Seal("post-restart"u8))!));
     }
+
+    [Fact]
+    public void ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure()
+    {
+        // #212, mirroring NoiseIKTests' active-probe contract for the mesh XK handshake: the receive loops catch
+        // CryptographicFailure to drop forgeries silently, so a scanner's probe must throw nothing else — no
+        // ArgumentException from a short body, no InvalidOperationException from a low-order curve point.
+        var serverStatic = NewPriv();
+
+        foreach (var length in Enumerable.Range(0, 97).Concat([32 + Crypto.TagLen, 32 + Crypto.TagLen + 1, 512]))
+        {
+            var probe = RandomNumberGenerator.GetBytes(length);
+            AssertOnlyCryptographicFailure(() => Handshake.Respond(probe, serverStatic), $"m1 probe of {length} random bytes");
+        }
+
+        // All-zero eA: X25519 low-order point — BouncyCastle rejects it, and the rejection must arrive as CryptographicFailure.
+        var zeroEa = Handshake.Frame(new byte[32], RandomNumberGenerator.GetBytes(Crypto.TagLen));
+        AssertOnlyCryptographicFailure(() => Handshake.Respond(zeroEa, serverStatic), "all-zero eA");
+
+        var (pending, m1) = Handshake.Initiate(NewPriv(), Crypto.PublicKeyFromPrivate(serverStatic));
+        Assert.Equal(32 + 32 + Crypto.TagLen, m1.Length); // the honest m1 shape is untouched by the hardening
+        foreach (var length in Enumerable.Range(0, 97))
+        {
+            var m2 = RandomNumberGenerator.GetBytes(length);
+            AssertOnlyCryptographicFailure(() => pending.Complete(m2), $"m2 of {length} random bytes");
+        }
+
+        // A peer static claimed by the directory is peer-claimed data: a low-order point must not crash Initiate.
+        AssertOnlyCryptographicFailure(() => Handshake.Initiate(NewPriv(), new byte[32]), "all-zero remote static");
+    }
+
+    private static void AssertOnlyCryptographicFailure(Action step, string context)
+    {
+        var ex = Record.Exception(step);
+        Assert.True(ex is CryptographicFailure,
+            $"{context}: expected CryptographicFailure, got {(ex is null ? "success" : $"{ex.GetType().Name}: {ex.Message}")}");
+    }
 }

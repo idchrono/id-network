@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/deepseek-flash, at: 2026-11-14T23:05:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T17:20:00+05:00 }
 sources:
+  - id: issue-212-handshake-hardening
+    resource: https://github.com/idchrono/id-network/issues/212
+    title: "Coordination and handshake hardening: observe only authenticated sources, bound TAI64N skew, mesh handshake input discipline"
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
     title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
@@ -70,6 +73,9 @@ sources:
   - id: clients-endpoints
     resource: src/IdNet.Server/Web/ClientsEndpoints.cs
     title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address; POST /api/clients/{clientId}/join-link — re-issue, or replace a joined identity with {"replace":true} (#81, #197), exit-node guard; GET /api/clients carries everConnected; PATCH /api/clients/{clientId} — rename (plan #83)
+  - id: spec-213-api
+    resource: https://github.com/idchrono/id-network/issues/213
+    title: "PATCH /api/clients/{clientId} {approvedGateway} + GET row fields approvedGateway/gatewayClaimed; effective gateway = claim && approval (#213)"
   - id: plan-dashboard-swap
     resource: https://github.com/idchrono/id-network/issues/8
     title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
@@ -319,7 +325,8 @@ auto-server-address), so the operator never types the server's public address. R
    ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value);
 3. **observed** — the UDP source of a client datagram as seen by the server (by definition the endpoint clients
    dial), accepted only as a public IPv4 (LAN / Docker-bridge / loopback / link-local / CGNAT are filtered) and only
-   while nothing better is known.
+   while nothing better is known. A source is observed strictly **after authentication** (#212): only a datagram that
+   opened under some member's live session reveals its source, so unauthenticated traffic never feeds this tier.
 
 ```json
 { "host": "203.0.113.7", "source": "http" }
@@ -422,6 +429,8 @@ listed (audit) with `revoked: true` and no live fields.
     "revoked": false,
     "clientVersion": "2026.09.16.044000",
     "gateway": false,
+    "approvedGateway": false,
+    "gatewayClaimed": false,
     "transport": "tcp",
     "nodeIdHex": "3f2a…",
     "everConnected": true
@@ -437,7 +446,13 @@ record's overlay IP, so the identity has been used at least once — true even w
 exactly what a join-link replacement leaves behind). The SPA keys the waiting badge and the destructive replacement
 gate on it; a server too old to send it falls back to presence. `gateway: true` marks an advertised exit node — external
 gateway members (`idnet-client-linux --exit-node` hosts); since [#189](https://github.com/idchrono/id-network/issues/189)
-the embedded `server` row never carries the bit. `transport`
+the embedded `server` row never carries the bit. Since
+[#213](https://github.com/idchrono/id-network/issues/213) `gateway` is the **effective** role — the live session's claim
+AND the record's approval; `approvedGateway` (from the stored record, false on pre-#213 stores) is the operator's
+toggle ("this device may relay traffic whose source is outside the mesh"), and `gatewayClaimed` (live presence, false
+offline) the verbatim claim — an online row with `gatewayClaimed: true, approvedGateway: false` is a device advertising
+exit while the directory keeps it a plain member (the SPA shows a warn "gateway pending" badge; approving flips the live
+role without a reconnect). `transport`
 (`ClientStatus.Transport`, plan tcp-data-transport) is `"udp"` or `"tcp"` for an ONLINE row — the effective data-plane
 transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for offline rows. The admin SPA's clients table
 (`components/ClientsTable.tsx`) shows a small `tcp` badge next to the name of an online tcp row (udp rows show none). SSE
@@ -469,7 +484,7 @@ Marks the record revoked and evicts the live session (the server closes the cont
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
 
-### PATCH /api/clients/{clientId} — rename (IClientAdmin.RenameClient; plan #83)
+### PATCH /api/clients/{clientId} — rename / gateway approval (IClientAdmin.RenameClient + SetApprovedGateway; plan #83, #213)
 
 Rename a device's **label** — control-plane metadata only. Request `{ "name": "laptop-2" }` (the only field, trimmed
 before validating). Same auth gate as every other verb on the route (Bearer admin token with 2FA off, live session
@@ -492,6 +507,22 @@ a persisted store keep the default and it throws `NotSupportedException`. In the
 idiom), empty-after-trim guarded client-side; a `204` closes the card, toasts `rename <name>` and reloads the table
 from the refetched truth; a 4xx surfaces the server's own wording in the sticky error toast and **keeps the card
 open** for a corrected name (a 409 duplicate is one keystroke away).
+
+**`approvedGateway` half (#213).** The same PATCH route also takes `{ "approvedGateway": true|false }` — alone or
+together with `name` (either half alone leaves the other untouched; a body with neither, or unparseable JSON, → the
+same `400` as before). It flips the **server-approved gateway role** of the record — the approval half of the
+effective exit-node role (the claim half is the device's own `gateway: true` registration).
+`ClientStore.SetApprovedGateway(clientId, approved)`: unknown `clientId` → `404`; a **revoked** record → `409`; the
+same value is a silent no-op (no persist, no event); a real transition persists clients.json and fires
+`ClientGatewayApprovalChanged`, which `Program.cs` routes to `CoordinationServer.UpdateGatewayApproval` so a live
+session's role + directory entry flip immediately (approve = promote, revoke = demote, no reconnect). Success → `204`,
+the SPA refetches like rename. `IClientAdmin.SetApprovedGateway` is a default interface member (throws
+`NotSupportedException` without a store). In the admin SPA the control renders as an **approve gateway / revoke
+gateway** ghost row action (visible once `gatewayClaimed || approvedGateway` — an approved offline row can still
+revoke) behind a confirm naming the security meaning, and a claimed-but-unapproved row carries a warn **gateway
+pending** badge. `GET /api/clients` row and the record's projections gained `ApprovedGateway` (record) and
+`GatewayClaimed` (presence); `ClientRecord`/`clients.json` gained `ApprovedGateway` (old rows load as `false` —
+migration (a): after the upgrade every external exit-node runs as a plain member until approved).
 
 ### POST /api/clients/{clientId}/join-link — re-issue or replace a join link (#81, #197, IClientAdmin.RotateClientIdentity)
 

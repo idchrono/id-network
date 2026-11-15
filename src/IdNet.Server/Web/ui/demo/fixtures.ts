@@ -91,6 +91,9 @@ const NAMES = [
     "lost-phone-carol",
 ];
 const GATEWAYS = new Set([0, 5, 14]);
+// plan #213: the approval half — the seeded gateways carry the approval (device 14 shows it offline, revoke still
+// offered); device 3 CLAIMS the role (gatewayClaimed) WITHOUT approval — the "gateway pending" row the toggle exists for.
+const GATEWAY_PENDING = new Set([3]);
 const OFFLINE = new Set([2, 7, 11, 14, 17, 20, 22, 26]);
 const TCP = new Set([3, 9, 15, 24]);
 const REVOKED = new Set([20, 28, 29]);
@@ -115,6 +118,8 @@ function makeClients(): ClientRow[] {
             revoked: REVOKED.has(i),
             clientVersion: i === 12 ? null : i % 5 === 3 ? "2026.09.30-7c1d2e" : "2026.10.20-1a2b3c",
             gateway: GATEWAYS.has(i),
+            approvedGateway: GATEWAYS.has(i), // plan #213: the effective exit badge means claim && approval — seed both halves
+            gatewayClaimed: GATEWAYS.has(i) || GATEWAY_PENDING.has(i), // #213: the claim the approval was given to, and the one awaiting it
             transport: online ? (TCP.has(i) ? "tcp" : "udp") : null,
             everConnected: true, // every seeded device joined at some point (#197)
             exitTraffic,

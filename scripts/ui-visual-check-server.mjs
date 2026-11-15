@@ -61,6 +61,19 @@ const ROTATE_CONFIRM = `(async () => {
     return true;
 })()`;
 
+// plan server-admission-hardening #213: the devices table scrolls its actions horizontally at 1440 — scroll it to the
+// end so the approve/revoke gateway buttons of every row (claim & approval states) sit inside the frame.
+const GATEWAY_ACTIONS = `(async () => {
+    // the pending-claim row's "approve gateway" action opens the security confirm — its copy IS the feature's
+    // explanation, and the fixed overlay frames the row's badge behind it (the wrap's horizontal scroll does not
+    // survive a full-page capture, so the confirm modal is the honest 1440 px surface for this control).
+    for (const row of document.querySelectorAll("#clients tbody tr")) {
+        const btn = [...row.querySelectorAll("button")].find((b) => b.textContent === "approve gateway");
+        if (btn) { btn.click(); await new Promise((r) => setTimeout(r, 500)); return true; }
+    }
+    return false;
+})()`;
+
 async function capture(send, sessionId, { name, url, size, seed, tab, script, viewport = false }) {
     await send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.width < 600 }, sessionId);
     await send("Page.navigate", { url }, sessionId);
@@ -81,7 +94,7 @@ async function capture(send, sessionId, { name, url, size, seed, tab, script, vi
         // one interaction step (a click, or a click + the confirm) before the shot — awaited so the DOM settled first
         await send("Runtime.evaluate", { expression: script, awaitPromise: true }, sessionId);
         await sleep(800);
-        // a focused modal can leave the page scrolled — the capture must start at the top (#197's phone shots)
+        // a focused modal can leave the page scrolled — the capture must start at the top (#197's phone shots).
         await send("Runtime.evaluate", { expression: "window.scrollTo(0, 0)" }, sessionId);
         await sleep(200);
     }
@@ -151,6 +164,7 @@ await withChrome(async (send) => {
         // #197: the destructive replacement flow — the confirm, then the link card it lands on (demo route).
         await capture(send, sessionId, { name: "devices-rotate-confirm", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_OPEN, viewport: true });
         await capture(send, sessionId, { name: "devices-rotate-card", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_CONFIRM, viewport: true });
+        await capture(send, sessionId, { name: "devices-gateway-confirm", url: `${base}/`, size, seed: true, tab: "Overview", script: GATEWAY_ACTIONS, viewport: true });
         // public surfaces (no token; the gate needs the empty session)
         await send("Runtime.evaluate", { expression: 'try { localStorage.removeItem("idnet.token") } catch {}' }, sessionId);
         for (const [name, path] of PUBLIC) {
@@ -159,4 +173,4 @@ await withChrome(async (send) => {
     }
 });
 
-console.log(`wrote ${(TABS.length + PUBLIC.length + 2) * SIZES.length} captures to ${out}`);
+console.log(`wrote ${(TABS.length + PUBLIC.length + 4) * SIZES.length} captures to ${out}`);

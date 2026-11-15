@@ -18,6 +18,8 @@ export interface ClientRow {
     revoked?: boolean | null;
     clientVersion?: string | null;
     gateway?: boolean | null;
+    approvedGateway?: boolean | null; // plan #213: the device record's server-APPROVED gateway role — the toggle's truth
+    gatewayClaimed?: boolean | null; // plan #213: the live session's raw gateway claim — an unapproved claim reads "gateway pending"
     transport?: "udp" | "tcp" | null; // data-plane path of the live session; absent (null-omitted) while offline
     exitTraffic?: Record<string, ExitTrafficStats> | null; // keyed by exit nodeIdHex
 }
