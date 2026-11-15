@@ -25,6 +25,7 @@ public sealed record DownloadsManifest
 {
     public string? Latest { get; init; }             // release to offer for updates; null = nothing marked (catalog falls back to newest stamp)
     public List<DownloadVersionEntry> Versions { get; init; } = new();
+    public string? Signature { get; init; }          // Ed25519 signature (lowercase hex) over the CANONICAL PAYLOAD — this document serialized with signature omitted (UpdateSigning.CanonicalPayload). Spec #210: the vouch the offer/hash needed since the manifest's own sha256 could only vouch for itself. Additive both ways: a signature-less document parses (null, old publisher / old client shape), an old client ignores the field it does not know.
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -85,34 +86,89 @@ public static class UpdateOffers
         return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url);
     }
 
-    /// <summary>The announcement hash cross-check (plan client-update-sources #38): returns the hash the connected server's
-    /// authenticated announcement carries for <paramref name="platformKey"/> when it CONTRADICTS <paramref name="offer"/>, else null.
-    /// The check applies only when all of these hold — otherwise there is nothing to compare and the answer is null:
-    /// the announcement's <see cref="UpdateAnnouncement.BaseUrl"/> IS <paramref name="sourceUrl"/> (the root the offer was read from),
-    /// its version equals the offer's and it carries a hash for this platform. The source is matched by URL rather than by the
-    /// server key of its list entry: the BaseUrl travels inside the same authenticated message as the hashes, so the announcement
-    /// itself vouches for exactly that root — whichever way the entry got into the list (auto-added server entry or a manual entry
-    /// naming the same root) and without any keying the caller would have to thread through. URLs compare after canonicalization
-    /// (scheme/host case, default port, trailing slash); paths stay case-sensitive. http and https alike.</summary>
+    /// <summary>The announcement cross-check (plan client-update-sources #38, STRICT since spec #210): returns a non-null
+    /// conflict marker when the connected server's authenticated announcement vouches for <paramref name="sourceUrl"/>
+    /// (its <see cref="UpdateAnnouncement.BaseUrl"/> canonicalizes to the same root — the announcement vouches for exactly its
+    /// own root) AND the offer contradicts it — version differs, the announcement carries no hash for this platform, or the
+    /// hash differs (the announced hash itself is the returned value, the legacy shape). A matching version + hash returns null.
+    /// A root the announcement does NOT vouch for is null here — not "safe", merely "not this announcement's word": the caller's
+    /// signature layer (<see cref="VerifyOffer"/>) decides. URLs compare after canonicalization (scheme/host case, default port,
+    /// trailing slash); paths stay case-sensitive. http and https alike.</summary>
     public static string? AnnouncedHashConflict(UpdateAnnouncement? announcement, string? sourceUrl, string platformKey, UpdateOffer offer)
     {
-        if (announcement?.Artifacts is null || offer is null || announcement.Version != offer.Version)
+        var (vouches, reason, announcedHash) = BindToAnnouncement(announcement, sourceUrl, platformKey, offer);
+        return vouches ? reason ?? announcedHash : null;
+    }
+
+    /// <summary>The spec #210 verification gate both platforms run between fetching a manifest and landing its offer — the single
+    /// decision point replacing #38's same-version-only cross-check. Layer 1: when the connected server's announcement vouches for
+    /// the fetched root, binding is STRICT — version mismatch, no artifact for this platform, or hash mismatch reject (a stale or
+    /// contradicting announcement is never "silence"). Layer 2: no announcement vouches for this root → the manifest document itself
+    /// must carry a <c>signature</c> verifying against the client's pinned update key (learned from the server at join/registration
+    /// — never from this download); unsigned, foreign-key or corrupt signatures reject naming the failure. Layer 3: neither
+    /// announcement nor pinned key → fail closed: updates are only verifiable after the client has connected to its server once.
+    /// Returns null when the offer may land, the human-readable rejection reason otherwise (call it over the existing reject path —
+    /// no offer, nothing downloaded).</summary>
+    public static string? VerifyOffer(DownloadsManifest manifest, UpdateOffer offer, string sourceUrl, string platformKey, UpdateAnnouncement? announcement, string? pinnedSignPublicKeyHex)
+    {
+        var (vouches, reason, announcedHash) = BindToAnnouncement(announcement, sourceUrl, platformKey, offer);
+        if (vouches)
         {
-            return null; // no announcement, or it speaks about another release — nothing to compare
+            if (announcedHash is not null)
+            {
+                return $"update v{offer.Version} rejected: sha256 mismatch between the manifest at {sourceUrl}/manifest.json ({offer.Sha256}) and the connected server's announcement ({announcedHash}) for {platformKey} — the source may have been tampered with; nothing was downloaded";
+            }
+
+            return reason is null ? null : $"update v{offer.Version} rejected: {reason} — the source may have been tampered with; nothing was downloaded";
+        }
+
+        // No announcement vouches for this root: the signed manifest is the only remaining vouch (spec #210).
+        if (!string.IsNullOrWhiteSpace(pinnedSignPublicKeyHex))
+        {
+            if (string.IsNullOrWhiteSpace(manifest.Signature))
+            {
+                return $"update v{offer.Version} rejected: the manifest at {sourceUrl}/manifest.json carries no update signature — with no announcement vouching for this source the signature is the only vouch left, and this client verifies it; nothing was downloaded";
+            }
+
+            return UpdateSigning.TryVerify(manifest, pinnedSignPublicKeyHex)
+                ? null
+                : $"update v{offer.Version} rejected: the update signature on the manifest at {sourceUrl}/manifest.json does not verify against this client's pinned update key — the source may have been tampered with; nothing was downloaded";
+        }
+
+        return $"update v{offer.Version} rejected: no connected server announces updates for {sourceUrl} and this client has no update key pinned — connect to your server once to learn it before accepting updates from this source; nothing was downloaded";
+    }
+
+    /// <summary>The strict announcement binding behind <see cref="AnnouncedHashConflict"/> and <see cref="VerifyOffer"/>:
+    /// <c>Vouches</c> = the announcement is for this very root (so it binds, for good or ill); <c>Reason</c> = why the offer
+    /// contradicts it (version/platform arms); <c>AnnouncedHash</c> = the announced hash where it is the hash that differs (legacy
+    /// return shape of the cross-check).</summary>
+    private static (bool Vouches, string? Reason, string? AnnouncedHash) BindToAnnouncement(UpdateAnnouncement? announcement, string? sourceUrl, string platformKey, UpdateOffer? offer)
+    {
+        if (announcement is null || offer is null)
+        {
+            return (false, null, null); // no session announcement recorded: nothing to bind against
         }
 
         var announcedRoot = CanonicalRoot(announcement.BaseUrl);
         if (announcedRoot is null || announcedRoot != CanonicalRoot(sourceUrl))
         {
-            return null; // the selected source is not the root the connected server announced (another server's, or a foreign manual one)
+            return (false, null, null); // the announcement vouches for its own root only — another root is the signature layer's decision
         }
 
-        if (!announcement.Artifacts.TryGetValue(platformKey, out var announced) || string.IsNullOrWhiteSpace(announced))
+        if (!string.Equals(announcement.Version, offer.Version, StringComparison.Ordinal))
         {
-            return null; // the announcement carries no hash for this platform
+            return (true, $"the connected server announced v{announcement.Version} for this downloads root while the manifest offers v{offer.Version}", null);
         }
 
-        return string.Equals(announced.Trim(), offer.Sha256.Trim(), StringComparison.OrdinalIgnoreCase) ? null : announced.Trim();
+        if (announcement.Artifacts is null || !announcement.Artifacts.TryGetValue(platformKey, out var announced) || string.IsNullOrWhiteSpace(announced))
+        {
+            return (true, $"the connected server's announcement for this downloads root carries no artifact for {platformKey}", null);
+        }
+
+        announced = announced.Trim();
+        return string.Equals(announced, offer.Sha256.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? (true, null, null)
+            : (true, null, announced);
     }
 
     /// <summary>Comparable form of a downloads root: absolute http(s) only, scheme/host lower-cased and default port dropped by

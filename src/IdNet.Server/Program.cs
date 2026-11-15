@@ -306,6 +306,21 @@ int Serve(string[] a)
         updateAnnouncement = () => src0.Announcement(st0);
     }
 
+    // The update-signing key (spec #210): <data>/update-sign-key.json is minted once when downloads are enabled and loaded on
+    // later boots — its public half travels to clients in join-config + Registered, its private half signs manifest.json at every
+    // publish (the ReleasePublisher wires the same path). A corrupt file is fatal like the server key: a silent re-mint would
+    // un-pin every client's key, so restoring it (or rotating on purpose) is the only way forward. Downloads off → no key, both
+    // wire fields stay omitted — old shape, old behaviour.
+    IdNet.Core.Updates.UpdateSigningKeyStore? updateSignKey = null;
+    bool updateSignKeyMinted = false;
+    if (dlEnabled)
+    {
+        try { updateSignKey = IdNet.Core.Updates.UpdateSigningKeyStore.LoadOrMint(Path.Combine(dataDir, IdNet.Core.Updates.UpdateSigningKeyStore.FileName), out updateSignKeyMinted); }
+        catch (Exception ex) { ServerLog.Shutdown(); Console.Error.WriteLine($"update sign key: {ex.Message}"); return 2; }
+    }
+
+    var updateSignPublicKey = updateSignKey is null ? null : new Func<string?>(() => updateSignKey.PublicHex);
+
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches the static key the session handshake proved; each client gets its own session keys. Revoking one
     // evicts its live session (R7); its next handshake is dropped silently.
@@ -338,6 +353,7 @@ int Serve(string[] a)
         assignedIps: clients.GetAssignedIps(),
         endpointObserved: publicAddress.Observe,
         updateAnnouncement: updateAnnouncement,
+        updateSignPublicKey: updateSignPublicKey, // spec #210: hex public half stamped into every Registered (null when downloads are off)
         traffic: trafficLedger, // task 07 additive tap (null-safe in the loops when the store failed to open)
         floodGuard: new FloodGuardOptions { Enabled = floodGuardOn }, // #213: the admission budget in front of the coordination ports (--flood-guard off ⇒ all gates + the log throttle off)
         log: (level, message) => // always-on connection lifecycle + fault lines; ServerLog mirrors to journal AND the daily file like every other line
@@ -395,6 +411,10 @@ int Serve(string[] a)
 
         ServerLog.Info($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — both are managed in the web ui)");
         ServerLog.Info($"server key : {Convert.ToHexString(serverKey.Public).ToLowerInvariant()}   ({(serverKeyMinted ? "minted now" : "loaded")} — {ServerKeyStore.FileName}; public half of the session handshake's server static key)");
+        if (updateSignKey is { } usk)
+        {
+            ServerLog.Info($"update key : {usk.PublicHex}   ({(updateSignKeyMinted ? "minted now" : "loaded")} — {IdNet.Core.Updates.UpdateSigningKeyStore.FileName}; clients pin this to verify the signed manifest.json)");
+        }
         ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
         ServerLog.Info("server node : embedded, always on — this server joins as 'server' (mesh address of the web ui + proxies; not an internet exit)");
         ServerLog.Info("sessions   : every client, its own embedded node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys");
@@ -535,8 +555,8 @@ int Serve(string[] a)
                 // successful publish/delete (plan release-upload-web-ui task 03), which is what makes an upload hot-swap
                 // the announcement and the public index without a restart. No --dl ⇒ no holder ⇒ no publisher ⇒ the
                 // write routes answer 503 and the card lists nothing.
-                var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload) : null;
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
+                var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload, signingKeyPath: Path.Combine(dataDir, IdNet.Core.Updates.UpdateSigningKeyStore.FileName)) : null;
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState, UpdateSignPublicKey: updateSignPublicKey,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
                     ServerNode: serverNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,

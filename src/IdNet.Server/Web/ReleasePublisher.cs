@@ -59,6 +59,8 @@ public sealed class PublishStorageException(string message, Exception inner) : I
 /// the version dirs (plan #132 — a publish replaces, platform by platform, every older copy it carries), and rewrites the
 /// root <c>manifest.json</c> merged with the trimmed older entries. <see cref="Delete"/>
 /// is the rollback: drop the dir and the manifest entry, leaving <c>latest</c> for the catalog's fallback to re-announce.
+/// Every manifest written here is signed with the deployment's update-signing key (spec #210) — the single write point is
+/// what makes a UI or CLI publish structurally unable to go out unsigned.
 /// </summary>
 /// <remarks>Deliberately free of ASP.NET so tests drive it directly from a temp dir (the <see cref="DownloadsCatalog"/>
 /// convention). Single-flight on Publish like <c>BackupService</c>; the error surface is typed exceptions that the
@@ -101,6 +103,9 @@ public class ReleasePublisher
     private readonly string _downloadsDir;
     private readonly Action? _onChanged;
     private readonly object _stageGate = new();
+    private readonly string? _signingKeyPath;
+    private UpdateSigningKeyStore? _key;                 // minted/loaded on first signed write; the publish gate serializes publishes, the lock covers Delete racing one
+    private readonly object _keyGate = new();
 
     // (version, artifact name) -> integrity data recorded at Stage time, consumed and cleared by a successful Publish.
     private readonly Dictionary<string, Dictionary<string, StagedArtifact>> _staged = new(StringComparer.Ordinal);
@@ -110,12 +115,28 @@ public class ReleasePublisher
 
     /// <param name="downloadsDir">The <c>--dl-dir</c>: version dirs + root manifest.json live here. Created on construction (staging must live inside it, so the atomic move never crosses a filesystem boundary).</param>
     /// <param name="onChanged">Reload trigger invoked after a successful publish/delete (the endpoints wire it to the catalog holder's reload + the SSE event, plan task 03); null = silent.</param>
-    public ReleasePublisher(string downloadsDir, Action? onChanged = null)
+    /// <param name="signingKeyPath">The per-deployment update-signing key file (spec #210, <c>&lt;data&gt;/update-sign-key.json</c>): every manifest this publisher writes is signed with it — the single write point is what makes a UI or CLI publish structurally unable to go out unsigned. Loaded on first use, minted 0600 when absent (first publish mints). Null = a publisher deliberately opted out of signing (no production caller does — <see cref="Publish"/>/<see cref="Delete"/> then refuse).</param>
+    public ReleasePublisher(string downloadsDir, Action? onChanged = null, string? signingKeyPath = null)
     {
         _downloadsDir = Path.GetFullPath(downloadsDir);
         _onChanged = onChanged;
+        _signingKeyPath = signingKeyPath;
         Directory.CreateDirectory(_downloadsDir);
         PruneStaleStaging(); // server start (Program wires exactly one publisher per dl dir) is the safe point to reclaim interrupted-upload debris
+    }
+
+    /// <summary>The deployment's signing key — loaded or minted once. An unwired key path is a wiring bug refused loudly, never a silently unsigned manifest (spec #210: the manifest that vouched only for itself was the RCE); a corrupt key file throws its restore-or-rotate-on-purpose message here, before any release bytes move.</summary>
+    private UpdateSigningKeyStore RequireKey()
+    {
+        if (_signingKeyPath is null)
+        {
+            throw new InvalidOperationException("this ReleasePublisher has no signing key wired — refusing to publish an unsigned manifest (spec #210); pass signingKeyPath (the server's data-dir update-sign-key.json)");
+        }
+
+        lock (_keyGate)
+        {
+            return _key ??= UpdateSigningKeyStore.LoadOrMint(_signingKeyPath, out _);
+        }
     }
 
     // ---- stage ---------------------------------------------------------------------------
@@ -207,6 +228,8 @@ public class ReleasePublisher
     /// <summary>The body of <see cref="Publish"/> with the single-flight slot held — virtual (the <c>BackupService.CreateCoreAsync</c> seam) so tests can hold the gate deterministically to prove the concurrent-publish 409.</summary>
     protected virtual DownloadsManifest PublishCore(string version, string? expectedManifestJson)
     {
+        RequireKey(); // resolve/mint BEFORE any disk touch: an unwired or corrupt signing key rejects on the read, so a failed publish still leaves the catalog, the manifest and <dl-dir> byte-identical (class contract)
+
         if (Directory.Exists(VersionDir(version)))
         {
             throw new VersionAlreadyPublishedException(version); // BEFORE the staged-table check: a successful publish clears the table, so "re-publish" always looks like "nothing staged" — it must 409, not 400
@@ -347,6 +370,8 @@ public class ReleasePublisher
             throw new LastReleaseDeleteException(version);
         }
 
+        RequireKey(); // same posture as publish: the rewritten manifest must be signable before anything gets deleted
+
         try
         {
             Directory.Delete(dir, recursive: true);
@@ -371,9 +396,9 @@ public class ReleasePublisher
             .OrderByDescending(e => e.Version, StringComparer.Ordinal)
             .ToList();
         var rewritten = new DownloadsManifest { Latest = manifest.Latest, Versions = versions };
-        WriteManifestAtomic(rewritten);
+        var written = WriteManifestAtomic(rewritten);
         _onChanged?.Invoke();
-        return rewritten;
+        return written;
     }
 
     // ---- staging inventory + startup prune (plan #83 item 7) --------------------------------
@@ -540,18 +565,22 @@ public class ReleasePublisher
         versions = versions.OrderByDescending(e => e.Version, StringComparer.Ordinal).ToList();
 
         var merged = new DownloadsManifest { Latest = version, Versions = versions };
-        WriteManifestAtomic(merged);
-        return merged;
+        return WriteManifestAtomic(merged);
     }
 
     /// <summary>Temp file + <c>File.Move(overwrite)</c> — the repo store convention (cf. AccessRuleStore): a reader never sees a partial manifest.</summary>
-    private void WriteManifestAtomic(DownloadsManifest manifest)
+    private DownloadsManifest WriteManifestAtomic(DownloadsManifest manifest)
     {
+        // The single write point signs (spec #210): whatever Publish merged or Delete rewrote, the document that lands on disk is
+        // signed by the deployment key — the vouch clients verify when no announcement binds for them. Re-signing clears any stale
+        // signature carried by a loaded document before stamping the fresh one. The caller returns the SIGNED document: what was
+        // written is what callers and the UI report.
+        var signed = RequireKey().Sign(manifest with { Signature = null });
         var path = Path.Combine(_downloadsDir, ManifestFileName);
         var tmp = path + ".tmp";
         try
         {
-            File.WriteAllText(tmp, manifest.ToJson());
+            File.WriteAllText(tmp, signed.ToJson());
             File.Move(tmp, path, overwrite: true);
         }
         catch (Exception e)
@@ -559,6 +588,8 @@ public class ReleasePublisher
             TryDeleteFile(tmp); // no half-written temp left behind next to the truth
             throw StorageFailure(e, "could not rewrite manifest.json");
         }
+
+        return signed;
     }
 
     /// <summary>Reads and parses the root manifest. Null when absent, unreadable or corrupt — the merge degrades to the new entry only.</summary>

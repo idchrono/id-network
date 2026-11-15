@@ -34,6 +34,11 @@ public sealed record Profile
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
     public string DeviceName { get; init; } = "";
 
+    /// <summary>The server's Ed25519 update-signing public key (hex, spec #210): imported from the join config, refreshed by every
+    /// registration that carries one (rotation). It authenticates the signed manifest when no announcement vouches for the fetched
+    /// source; empty = never learned — checks against unannounced sources then fail closed until the next registration.</summary>
+    public string UpdateSignPublicHex { get; init; } = "";
+
     // No local-subnet field either: LAN bypass is machine-local routing state, not server configuration — it lives in
     // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile.
 
@@ -105,6 +110,7 @@ public static class ProfileStore
         ClientId = cfg.ClientId,
         Network = cfg.Network,
         DeviceName = cfg.Name ?? "",
+        UpdateSignPublicHex = cfg.UpdateSignPublicHex ?? "", // absent on a keyless server's config — the pin is learned on registration instead (#210)
     };
 
     /// <summary>A unique display name: appends -2, -3… until it does not collide.</summary>

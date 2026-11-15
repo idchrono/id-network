@@ -97,7 +97,8 @@ public sealed class ReleasePublishCommand
         usage: idnet-server publish-release <release-dir> [--dl-dir DIR] [--version STAMP] [--data DIR] [--dry-run]
         publishes the canonical artifacts of a release directory (build.sh --release) into the downloads dir:
         per-platform retention, merged manifest.json, nothing-changed skip. The version comes from
-        <release-dir>/.release-stamp when --version is omitted.
+        <release-dir>/.release-stamp when --version is omitted. The manifest is signed with the data dir's
+        update-sign-key.json (minted 0600 on first publish; --data/IDNET_DATA_DIR must point at the server's data dir).
         """;
 
     /// <summary>Publishes the directory. Returns 0 (published or nothing changed), 1 (kernel refusal/storage failure), 2 (usage).</summary>
@@ -161,7 +162,12 @@ public sealed class ReleasePublishCommand
 
         try
         {
-            var publisher = new ReleasePublisher(downloadsDir);
+            // The deployment signing key rides the SAME data dir the server uses (same resolution as the default downloads dir
+            // above): first publish mints it 0600, every publish after signs (spec #210). --data must name the server's data dir —
+            // a key the server does not carry produces manifests its clients will refuse.
+            var dataDir = o.DataDir ?? Environment.GetEnvironmentVariable("IDNET_DATA_DIR") ?? "./data";
+            var keyPath = Path.Combine(dataDir, UpdateSigningKeyStore.FileName);
+            var publisher = new ReleasePublisher(downloadsDir, signingKeyPath: keyPath);
             foreach (var file in files)
             {
                 using var stream = File.OpenRead(file);
@@ -172,6 +178,13 @@ public sealed class ReleasePublishCommand
             var manifest = publisher.Publish(version, expectedManifestJson: null);
             stdout.WriteLine($"published v{version} to {downloadsDir} — latest is {manifest.Latest ?? version}");
             RestoreOwnership(downloadsDir, stdout);
+            // Spec #210: the minted/rotated private key has to end up OWNED BY THE SERVER USER too — a root-owned 0600 key is a
+            // server that cannot sign or announce its updates. 0600 is preserved; only ownership travels.
+            if (File.Exists(keyPath))
+            {
+                RestoreOwnership(keyPath, stdout);
+            }
+
             return 0;
         }
         catch (NothingChangedToPublishException ex)
@@ -184,7 +197,7 @@ public sealed class ReleasePublishCommand
             stderr.WriteLine(ex.Message);
             return 1;
         }
-        catch (Exception ex) when (ex is PublishStorageException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is PublishStorageException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             stderr.WriteLine($"publish failed: {ex.Message}");
             return 1;

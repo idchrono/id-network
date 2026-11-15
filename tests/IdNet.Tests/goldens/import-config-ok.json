@@ -14,7 +14,8 @@
       "nodeKeyHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "clientId": "c-1",
       "network": "work",
-      "deviceName": "office-pc"
+      "deviceName": "office-pc",
+      "updateSignPublicHex": ""
     }
   }
 }

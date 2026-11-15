@@ -61,8 +61,9 @@ public class AutoUpdatePathTests
         /// app's own check, which lands the offer. Returns once it stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
+            App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the gate — offers land via the signature layer on the shared test key
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
-                ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
+                ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
             App.UpdateSettings.SetSource(baseUrl);
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }
@@ -214,6 +215,39 @@ public class AutoUpdatePathTests
     // ---- the update path writes no reconnect flag (plan client-desired-state-reconnect) -----------------------------
 
     [Fact]
+    public async Task Auto_Update_On_Never_Lands_A_Manifest_The_Announcement_Contradicts()
+    {
+        // Spec #210: a manifest the verification gate rejects can never feed the zero-click path. A connected server announced a
+        // different release for THIS root than the manifest now offers — strict binding rejects the check (even though the manifest
+        // is signed with the pinned key), the unattended pipeline never starts, the install seam is never called, nothing stages.
+        var payload = Payload();
+        using var server = new DownloadStub(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
+        using var fx = new Fixture();
+        fx.App.UpdateSettings.SetAutoUpdate(true); // auto ON — a landed offer would apply by itself
+        fx.App.Updates.OnAnnouncement(new UpdateAnnouncement
+        {
+            Version = "2098.01.01.000000", // the announcement (authenticated channel) speaks of another release than the fetched manifest
+            BaseUrl = server.BaseUrl,
+            Artifacts = new Dictionary<string, string> { ["linux-x64"] = "ff" },
+        });
+        fx.App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex; // the announcement binds first — the signature must not rescue it
+        fx.App.Updates.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
+
+        var baseline = LogBaseline();
+        fx.App.UpdateSettings.SetSource(server.BaseUrl); // the app's own check runs against the contradicting pair
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error, cts.Token); // Error, not silence
+
+        Assert.Contains("announced v2098.01.01.000000", fx.App.Updates.Error); // the rejection names what contradicts
+        Assert.Null(fx.App.Updates.Update);                                    // no offer stood a chance to land…
+        Assert.Null(fx.App.Updates.StagedFile);                                // …and no artifact was staged
+        Assert.Empty(fx.Restarts);                                             // the install seam was never reached
+        Assert.Equal(new byte[] { 0 }, File.ReadAllBytes(fx.ExePath));         // the installed binary is untouched
+        Assert.DoesNotContain(NewLogLines(baseline), l => l.Contains("update(auto)") && l.Contains(server.BaseUrl)); // no unattended run started for this source at all
+    }
+
+    [Fact]
     public async Task Unattended_Apply_Writes_No_Reconnect_Flag()
     {
         var payload = Payload();
@@ -251,7 +285,8 @@ public class AutoUpdatePathTests
         svc.Installer = staged => { installs.Add(staged); return Task.FromResult<string?>(null); };
 
         svc.SourceProvider = () => server.BaseUrl;
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
+        svc.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifest vouches via the shared test key
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
         await svc.CheckAsync();
         await Task.Delay(300); // OFF: the offer just stands — no unattended run started behind anyone's back
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);

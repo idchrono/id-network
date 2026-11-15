@@ -25,6 +25,12 @@ public sealed record ClientConfig
     /// the server's per-client record matches it (node id = fingerprint of the public half).</summary>
     [JsonPropertyName("nodeKeyHex")] public required string NodeKeyHex { get; init; }
 
+    /// <summary>Spec #210: hex Ed25519 public half of the server's update-signing key — stamped at REDEMPTION (join-config) and
+    /// carried by <c>Registered</c> on every join; the client pins it to verify signed manifests. Optional both ways: a v1 config
+    /// without the field parses fine, and nothing here validates the value (a wrong or unusable key fails verification at update
+    /// time — fail-closed — rather than at import).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("updateSignPublicHex")] public string? UpdateSignPublicHex { get; init; }
+
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
 
     /// <summary>Compact single-line JSON — easy to paste into the Android import dialog or a QR code.</summary>

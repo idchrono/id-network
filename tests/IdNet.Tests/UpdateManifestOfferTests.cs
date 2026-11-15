@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
 
 namespace IdNet.Tests;
@@ -204,5 +205,49 @@ public class UpdateManifestOfferTests
     {
         var offer = UpdateOffers.SelectOffer(json, BaseUrl, "linux-x64", Current); // must not throw across this surface — a proxy error page is just "no offer"
         Assert.Null(offer);
+    }
+
+    // ---- the #210 gate: strict announcement binding + signature layer + fail closed (AC1–AC3 decision table) ------------
+
+    private static UpdateAnnouncement Announcement(string version, string baseUrl, params (string Rid, string Sha)[] artifacts) => new()
+    {
+        Version = version,
+        BaseUrl = baseUrl,
+        Artifacts = artifacts.ToDictionary(a => a.Rid, a => a.Sha),
+    };
+
+    private static UpdateOffer Offer(string version, string sha) => new(version, sha, $"{BaseUrl}/{version}/idnet-client-linux-x64");
+
+    [Fact]
+    public void Announcement_Binds_Its_Own_Root_Strictly_All_Arms()
+    {
+        const string realSha = "f00d";
+        var announced = Announcement(Newer, BaseUrl + "/", ("linux-x64", realSha));
+
+        Assert.Null(UpdateOffers.AnnouncedHashConflict(announced, BaseUrl, "linux-x64", Offer(Newer, realSha))); // version + hash agree → vouched for
+        Assert.Contains($"announced v{Newer}", UpdateOffers.AnnouncedHashConflict(announced, BaseUrl, "linux-x64", Offer(Middle, realSha))); // version differs → strict reject (the flipped #38 blind spot)
+        Assert.Equal(realSha, UpdateOffers.AnnouncedHashConflict(announced, BaseUrl, "linux-x64", Offer(Newer, "deadbeef"))); // same version, swapped hash → the ANNOUNCED hash (legacy return shape)
+        Assert.Contains("carries no artifact", UpdateOffers.AnnouncedHashConflict(announced, BaseUrl, "android", Offer(Newer, realSha))); // platform the announcement does not carry → reject
+        Assert.Null(UpdateOffers.AnnouncedHashConflict(announced, "https://other.example.com/downloads", "linux-x64", Offer(Middle, "deadbeef"))); // another root: the announcement is silent — the signature layer decides there
+        Assert.Null(UpdateOffers.AnnouncedHashConflict(null, BaseUrl, "linux-x64", Offer(Middle, "deadbeef"))); // no announcement recorded: nothing to bind against
+    }
+
+    [Fact]
+    public void VerifyOffer_Layers_Announcement_Then_Signature_Then_Fail_Closed()
+    {
+        var manifest = Release(Newer, "linux-x64"); // the offer the manifest selects, hash = the artifact's own
+        var offer = Offer(Newer, HashFor("idnet-client-linux-x64"));
+        var signed = UpdateSigning.Sign(manifest, TestManifests.Seed);
+
+        // Layer 1 — the announcement vouches for the root and agrees: the offer lands, no signature needed (connected happy path).
+        Assert.Null(UpdateOffers.VerifyOffer(manifest, offer, BaseUrl, "linux-x64", Announcement(Newer, BaseUrl + "/", ("linux-x64", HashFor("idnet-client-linux-x64"))), null));
+        // Layer 1 contradiction beats even a valid signature — the authenticated channel outranks the document:
+        Assert.NotNull(UpdateOffers.VerifyOffer(signed, offer, BaseUrl, "linux-x64", Announcement(Middle, BaseUrl + "/", ("linux-x64", HashFor("idnet-client-linux-x64"))), TestManifests.PinnedHex));
+        // Layer 2 — the announcement does not vouch for this root: the pinned signature decides.
+        Assert.Null(UpdateOffers.VerifyOffer(signed, offer, BaseUrl, "linux-x64", null, TestManifests.PinnedHex)); // signed with the pinned key → offer
+        Assert.Contains("carries no update signature", UpdateOffers.VerifyOffer(manifest, offer, BaseUrl, "linux-x64", null, TestManifests.PinnedHex)); // unsigned → named signature failure
+        Assert.Contains("does not verify", UpdateOffers.VerifyOffer(UpdateSigning.Sign(manifest, Convert.FromHexString(new string('f', 64))), offer, BaseUrl, "linux-x64", null, TestManifests.PinnedHex)); // foreign key → named
+        // Layer 3 — no announcement, no pin: fail closed pointing at the connection (a valid signature proves nothing without a trusted key).
+        Assert.Contains("connect to your server once", UpdateOffers.VerifyOffer(signed, offer, BaseUrl, "linux-x64", null, null));
     }
 }

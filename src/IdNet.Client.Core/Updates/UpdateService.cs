@@ -91,6 +91,11 @@ public sealed class UpdateService
     /// wires it to <c>UpdateSettings.Source</c>. Unset or a null answer = no update source → no fetch at all.</summary>
     internal Func<string?>? SourceProvider { get; set; }
 
+    /// <summary>Spec #210: the pinned update-signing public key (hex) — DesktopApp wires it to the profile pin (learned from
+    /// the server at join/registration); unset or a null answer = nothing pinned, which only matters when no announcement vouches
+    /// for the checked source — then the check fails closed (the profile pin, task 06).</summary>
+    internal Func<string?>? PinnedKeyProvider { get; set; }
+
     // Where tests stage downloads so cleanup assertions are deterministic against a known dir instead of the shared OS temp.
     internal string? TempDirectory { get; set; }
 
@@ -186,10 +191,11 @@ public sealed class UpdateService
     /// leaves the offer exactly as it was. Silence IS the contract: no selected source, unreachable origin, TLS failure, malformed
     /// JSON, no artifact for this platform or an equal/older stamp produce at most a debug log and NEVER Error state — a client
     /// checking on a timer must not see noise when its source is down. Runs whether or not a mesh session is live; a selection
-    /// that changed while the fetch was in flight drops the result (the new source gets its own check). The one exception to the
-    /// silence: when the last recorded announcement is about the selected source's root and the offered version, a manifest hash
-    /// that differs from the announced one for this RID rejects the offer with Error (<see cref="UpdateOffers.AnnouncedHashConflict"/>).
-    /// Caller cancellation propagates as OperationCanceledException.</summary>
+    /// that changed while the fetch was in flight drops the result (the new source gets its own check). The exception to the
+    /// silence is the spec #210 verification gate: an offer the announcement vouches against (strict binding — version, platform
+    /// or hash contradiction) or that fails the signature/fail-closed layers lands as Error via
+    /// <see cref="UpdateOffers.VerifyOffer"/>, never as a silently dropped offer; a rejected manifest never feeds the download or
+    /// the zero-click path. Caller cancellation propagates as OperationCanceledException.</summary>
     public async Task CheckAsync(CancellationToken ct = default)
     {
         var source = SourceProvider?.Invoke();
@@ -254,20 +260,20 @@ public sealed class UpdateService
             return;
         }
 
-        var announced = UpdateOffers.AnnouncedHashConflict(LastAnnouncement, manifestBase, rid, offer);
-        if (announced is not null)
+        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, LastAnnouncement, PinnedKeyProvider?.Invoke());
+        if (rejection is not null)
         {
-            RejectOffer($"update v{offer.Version} rejected: sha256 mismatch between the manifest at {manifestBase}/manifest.json ({offer.Sha256}) and the connected server's announcement ({announced}) for {rid} — the source may have been tampered with; nothing was downloaded");
+            RejectOffer(rejection);
             return;
         }
 
         LandOffer(offer.Version, offer.Sha256, offer.Url); // staged-file invalidation, snapshot-dedup StateChanged, auto-apply kick
     }
 
-    /// <summary>The cross-check verdict (plan #38): the selected source's manifest contradicts the connected server's authenticated
-    /// announcement, so its offer is NOT landed — Error naming the mismatch, and any standing offer + staged artifact dropped as well
-    /// (they came from the same now-distrusted source), so neither the Download button nor the unattended path can fetch anything.
-    /// A later check whose manifest agrees again lands its offer normally.</summary>
+    /// <summary>The verification gate (spec #210) rejected the manifest — announcement contradiction, bad/absent signature, or
+    /// nothing to verify against — so its offer is NOT landed — Error naming the reason, and any standing offer + staged artifact
+    /// dropped as well (they came from the same now-distrusted source), so neither the Download button nor the unattended path can
+    /// fetch anything. A later check whose manifest verifies again lands its offer normally.</summary>
     private void RejectOffer(string message)
     {
         bool changed;

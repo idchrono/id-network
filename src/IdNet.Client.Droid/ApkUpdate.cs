@@ -76,6 +76,27 @@ public static class ApkUpdate
     public static string? AnnouncedHashConflict(UpdateAnnouncement? announcement, string? sourceUrl, Offer offer) =>
         UpdateOffers.AnnouncedHashConflict(announcement, sourceUrl, PlatformKey, new UpdateOffer(offer.Version, offer.Sha256, offer.Url));
 
+    /// <summary>Spec #210: the full trust gate for an offer already selected from <paramref name="manifestJson"/> — the SAME shared decision
+    /// desktop runs (<see cref="UpdateOffers.VerifyOffer(DownloadsManifest, UpdateOffer, string, string, UpdateAnnouncement?, string?)"/>),
+    /// mirrored for the android artifact: when the connected server's announcement vouches for exactly this root it must not contradict the
+    /// offer (version or hash → reject); when it vouches for nothing here, the manifest's own signature must verify against the profile's
+    /// <paramref name="pinnedKeyHex"/>; with neither vouch the offer is rejected — connect to your server once. Null = vouched, may land.
+    /// A corrupt document (selection can never have produced an offer from one) rejects defensively — an unparseable manifest is never trusted.</summary>
+    public static string? VerifyOffer(string? manifestJson, string? manifestBaseUrl, Offer offer, UpdateAnnouncement? announcement, string? pinnedKeyHex)
+    {
+        DownloadsManifest manifest;
+        try
+        {
+            manifest = DownloadsManifest.Parse(manifestJson ?? "");
+        }
+        catch (Exception)
+        {
+            return $"update v{offer.Version} rejected: the manifest at {manifestBaseUrl}/manifest.json is corrupt — the source may have been tampered with; nothing was downloaded";
+        }
+
+        return UpdateOffers.VerifyOffer(manifest, new UpdateOffer(offer.Version, offer.Sha256, offer.Url), manifestBaseUrl ?? "", PlatformKey, announcement, pinnedKeyHex);
+    }
+
     /// <summary>Streams <paramref name="data"/> through SHA-256 and compares (case-insensitive) against the expected hex digest. True = verified,
     /// false = mismatch or malformed expectation — a caller that got false must discard the artifact. The ONLY accepted hash is the one carried by
     /// the update offer being applied — the selected source's manifest's (plan #38). This check is what makes swapping bytes on the

@@ -44,6 +44,8 @@ public class ReleasePublishCommandTests : IDisposable
 
     private string DownloadsDir() => Path.Combine(_dir, "dl");
 
+    private string DataDir() => Path.Combine(_dir, "data"); // spec #210: the CLI key rides the data dir — tests must point it at the temp root, not ./data
+
     private static void WriteArtifact(string dir, string name, string content) => File.WriteAllText(Path.Combine(dir, name), content);
 
     private static ReleasePublishCommand Command(RecordingRunner? runner = null, bool root = false) => new()
@@ -68,7 +70,7 @@ public class ReleasePublishCommandTests : IDisposable
         WriteArtifact(release, "idnet-client-win.exe", "win-bytes");
         WriteArtifact(release, "notes.txt", "ignored");
 
-        var (code, stdout, stderr) = await Publish(Command(), new PublishReleaseOptions { Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp });
+        var (code, stdout, stderr) = await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp });
 
         Assert.Equal(0, code);
         Assert.Empty(stderr);
@@ -84,11 +86,34 @@ public class ReleasePublishCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task First_publish_mints_the_signing_key_0600_in_the_data_dir_and_signs_the_manifest()
+    {
+        var release = ReleaseDir();
+        WriteArtifact(release, "idnet-client-linux-x64", "linux-bytes");
+
+        Assert.False(Directory.Exists(DataDir())); // a fresh data dir — no key exists yet
+
+        Assert.Equal(0, (await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp })).Code);
+
+        var keyPath = Path.Combine(DataDir(), UpdateSigningKeyStore.FileName);
+        var store = UpdateSigningKeyStore.LoadOrMint(keyPath, out var minted); // the CLI minted it during the publish; this only loads the pair back
+        Assert.False(minted);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyPath)); // 0600 — the secret is born tight
+        }
+
+        var manifest = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(DownloadsDir(), "manifest.json")));
+        Assert.NotNull(manifest.Signature);
+        Assert.True(UpdateSigning.TryVerify(manifest, store.PublicHex)); // the CLI-signed manifest verifies against the deployment key
+    }
+
+    [Fact]
     public async Task Identical_bytes_print_nothing_changed_and_exit_0()
     {
         var release = ReleaseDir();
         WriteArtifact(release, "idnet-client-linux-x64", "same-bytes");
-        var options = new PublishReleaseOptions { Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp };
+        var options = new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp };
 
         Assert.Equal(0, (await Publish(Command(), options)).Code);
         var second = await Publish(Command(), options);
@@ -105,16 +130,16 @@ public class ReleasePublishCommandTests : IDisposable
         var release = ReleaseDir();
         WriteArtifact(release, "idnet-client-linux-x64", "first-bytes");
         var downloads = DownloadsDir();
-        Assert.Equal(0, (await Publish(Command(), new PublishReleaseOptions { Directory = release, DownloadsDir = downloads, Version = Stamp })).Code);
+        Assert.Equal(0, (await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = downloads, Version = Stamp })).Code);
 
         WriteArtifact(release, "idnet-client-linux-x64", "changed-bytes");
-        var duplicate = await Publish(Command(), new PublishReleaseOptions { Directory = release, DownloadsDir = downloads, Version = Stamp });
+        var duplicate = await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = downloads, Version = Stamp });
         Assert.Equal(1, duplicate.Code);
         Assert.Contains("already published", duplicate.Err, StringComparison.Ordinal);
 
         var staleDir = ReleaseDir("stale");
         WriteArtifact(staleDir, "idnet-client-linux-x64", "stale-bytes");
-        var stale = await Publish(Command(), new PublishReleaseOptions { Directory = staleDir, DownloadsDir = downloads, Version = OlderStamp });
+        var stale = await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = staleDir, DownloadsDir = downloads, Version = OlderStamp });
         Assert.Equal(1, stale.Code);
         Assert.Contains("older than the newest published", stale.Err, StringComparison.Ordinal);
     }
@@ -126,18 +151,18 @@ public class ReleasePublishCommandTests : IDisposable
         WriteArtifact(release, "idnet-client-linux-x64", "bytes");
         File.WriteAllText(Path.Combine(release, ".release-stamp"), Stamp + " linux-x64\n");
 
-        var code = (await Publish(Command(), new PublishReleaseOptions { Directory = release, DownloadsDir = DownloadsDir() })).Code;
+        var code = (await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = DownloadsDir() })).Code;
         Assert.Equal(0, code);
         Assert.True(File.Exists(Path.Combine(DownloadsDir(), Stamp, "idnet-client-linux-x64")));
 
         var unstamped = ReleaseDir("unstamped");
         WriteArtifact(unstamped, "idnet-client-linux-x64", "bytes");
-        var missing = await Publish(Command(), new PublishReleaseOptions { Directory = unstamped, DownloadsDir = DownloadsDir() });
+        var missing = await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = unstamped, DownloadsDir = DownloadsDir() });
         Assert.Equal(2, missing.Code);
         Assert.Contains("no release stamp", missing.Err, StringComparison.Ordinal);
 
         var empty = ReleaseDir("empty");
-        var noArtifacts = await Publish(Command(), new PublishReleaseOptions { Directory = empty, DownloadsDir = DownloadsDir(), Version = Stamp });
+        var noArtifacts = await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = empty, DownloadsDir = DownloadsDir(), Version = Stamp });
         Assert.Equal(2, noArtifacts.Code);
         Assert.Contains("no publishable artifacts", noArtifacts.Err, StringComparison.Ordinal);
     }
@@ -148,7 +173,7 @@ public class ReleasePublishCommandTests : IDisposable
         var release = ReleaseDir();
         WriteArtifact(release, "idnet-client-mac", "mac-bytes");
 
-        var (code, stdout, _) = await Publish(Command(), new PublishReleaseOptions { Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp, DryRun = true });
+        var (code, stdout, _) = await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp, DryRun = true });
 
         Assert.Equal(0, code);
         Assert.Contains("idnet-client-mac", stdout, StringComparison.Ordinal);
@@ -165,7 +190,7 @@ public class ReleasePublishCommandTests : IDisposable
         using var state = new DownloadsState(downloads);
         Assert.True(state.Current.IsEmpty);
 
-        var code = (await Publish(Command(), new PublishReleaseOptions { Directory = release, DownloadsDir = downloads, Version = Stamp })).Code;
+        var code = (await Publish(Command(), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = downloads, Version = Stamp })).Code;
         Assert.Equal(0, code);
 
         // The running server's DownloadsState watches the dir top-level: the publish must become visible (and be
@@ -192,11 +217,13 @@ public class ReleasePublishCommandTests : IDisposable
                 : new ProcessResult(0, "", ""),
         };
 
-        var code = (await Publish(Command(runner, root: true), new PublishReleaseOptions { Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp })).Code;
+        var code = (await Publish(Command(runner, root: true), new PublishReleaseOptions { DataDir = DataDir(), Directory = release, DownloadsDir = DownloadsDir(), Version = Stamp })).Code;
 
         Assert.Equal(0, code);
-        var chown = Assert.Single(runner.Calls, c => c.File == "chown");
-        Assert.Equal(["-R", "idnet", DownloadsDir()], chown.Args);
+        var chowns = runner.Calls.Where(c => c.File == "chown").ToList();
+        Assert.Equal(2, chowns.Count); // #210: the release bytes AND the private key both belong to the service account — a root-owned 0600 key is a server that cannot sign
+        Assert.Equal(["-R", "idnet", DownloadsDir()], chowns[0].Args);
+        Assert.Equal(["-R", "idnet", Path.Combine(DataDir(), "update-sign-key.json")], chowns[1].Args);
     }
 
     [Fact]
