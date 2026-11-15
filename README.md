@@ -90,9 +90,19 @@ dotnet test  IdNet.slnx -c Release
 
 ### 2. Deploy the server
 
-Any Linux host reachable from the internet works — a small VPS is the usual choice. Build the release locally, copy it
-to the host, then let the server binary install itself and publish the client artifacts (spec #215 — there is no deploy
-script any more):
+Any Linux host reachable from the internet works — a small VPS is the usual choice. One command builds the release,
+copies it over and lets the server binary update itself and publish the client artifacts:
+
+```bash
+./scripts/update-server.sh root@vps                 # build → copy → install-service → publish-release
+./scripts/update-server.sh root@vps --rids "linux-x64 linux-arm64"   # publish both Linux client arches too
+./scripts/update-server.sh root@vps --force --web 8787 --trust-proxy 172.31.99.0/24
+```
+
+The wrapper is a thin transport: it runs `scripts/build.sh --release`, rsyncs the release to `/opt/idnet`, then runs
+`idnet-server install-service` (in-place update — the data directory, unit and token env file survive) and
+`idnet-server publish-release`, keeping a rollback copy at `/opt/idnet/idnet-server.prev`. It carries no unit or
+manifest logic; the old monolithic deploy scripts stay retired. The same steps by hand:
 
 ```bash
 ./scripts/build.sh --release --out release          # server + desktop clients under their canonical names

@@ -113,8 +113,10 @@ renders the `idnet-server.service` unit (hardening, `CAP_NET_ADMIN`, `/dev/net/t
 bounded `is-active` wait. Re-running it **updates the binary and restarts the service, keeping `/var/lib/idnet` (the
 server key) and the unit**; a supplied `--web-token-stdin`/`--web-token-file` **always replaces `web.env`** (token
 rotation works on a re-run), and `--force` **rewrites the unit from the flags given** — the supported way to change
-`--web`, `--dl`, `--web-host` or `--trust-proxy` on an existing install. `uninstall-service --purge-data` deletes
-`/etc/idnet` and the state dir. `restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths
+`--web`, `--dl`, `--web-host` or `--trust-proxy` on an existing install. The one-command wrapper
+`scripts/update-server.sh <user@host>` builds a release, copies it over and runs both verbs for you (rollback copy at
+`/opt/idnet/idnet-server.prev`, admin token over ssh stdin, `--no-clients` for a server-only update).
+`uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. `restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths
 would escape the data dir (the extraction runs as root) and reports a failed post-restore `chown` as a visible note.
 
 ```bash

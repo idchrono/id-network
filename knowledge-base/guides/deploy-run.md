@@ -108,8 +108,18 @@ shared secret** to admit clients (they are minted in the admin UI): on first sta
 (`<data>/server-key.json`) and every client authenticates it in a per-client session handshake — see
 [Per-client session keys](#per-client-session-keys-server-key-file-and-reissuing-configs).
 
-From any dev machine, without SSHing in first — build the release locally, copy it over, and let the binary install
-itself (spec #215: there is no deploy script any more):
+From any dev machine, without SSHing in first — one command builds the release, copies it over, and lets the binary
+install itself and publish the clients:
+
+```bash
+./scripts/update-server.sh root@1.2.3.4                                   # build → copy → install-service → publish-release
+./scripts/update-server.sh root@1.2.3.4 --rids "linux-x64 linux-arm64"    # both Linux client arches
+```
+
+`scripts/update-server.sh` is the thin transport around the product commands below (no unit/manifest logic of its own;
+the old shell deploy scripts stay retired): it keeps `/opt/idnet/idnet-server.prev` for rollback, accepts `--force`
+plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. The manual
+steps:
 
 ```bash
 ./scripts/build.sh --release --out release          # server + desktop clients under canonical names (one Linux RID per pass)
