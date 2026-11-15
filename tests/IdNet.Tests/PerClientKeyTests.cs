@@ -249,6 +249,72 @@ public class PerClientKeyTests
     }
 
     [Fact]
+    public async Task Future_Stamp_Is_Dropped_Silently_And_The_Next_Honest_M1_Succeeds()
+    {
+        // #212: a stamp beyond the +5-min window is refused exactly like a replay — and it never reaches the floor:
+        // the node is not locked out of its own future handshakes, the next honest m1 is admitted.
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("fast-clock", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var register = ControlFraming.Serialize(new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "fast-clock", Network = cfg.Network });
+
+        using (var future = new TcpClient())
+        {
+            await future.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+            var counted = new ReadCountingStream(future.GetStream());
+            var seams = new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(6)));
+            await Assert.ThrowsAsync<EndOfStreamException>(() => ControlSession.ConnectAsync(counted, kp.Private, serverPub, register, seams, cts.Token));
+            Assert.Equal(0, counted.BytesRead); // no m2 — refused silently, one refusal class with the replay
+        }
+
+        Assert.True(await WaitForLogAsync(log, "refused silently — handshake timestamp too far in the future"), "the future stamp must name its own reason");
+
+        // The floor was never poisoned: an honest m1 from the same node follows immediately.
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, serverPub, cfg.Network, "fast-clock", cts.Token);
+        Assert.NotNull(reg);
+        conn.Dispose();
+    }
+
+    [Fact]
+    public async Task Stamp_Within_The_Window_Is_Accepted_Equal_And_Older_Stay_Refused()
+    {
+        // #212: the bound admits a slightly fast clock (+4 min); at the floor the existing replay class stands —
+        // an equal or older stamp after the accepted one is refused silently.
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("slightly-fast", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var register = ControlFraming.Serialize(new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "slightly-fast", Network = cfg.Network });
+
+        var fastStamp = Tai64N.Encode(DateTime.UtcNow.AddMinutes(4));
+        Registered? admitted = null;
+        using (var conn = new TcpClient())
+        {
+            await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+            var (session, reply) = await ControlSession.ConnectAsync(conn.GetStream(), kp.Private, serverPub, register,
+                new ControlSession.HandshakeSeams(Timestamp: fastStamp), cts.Token);
+            admitted = ControlFraming.Deserialize(reply) as Registered; // accepted: inside the window
+            session.Dispose();
+        }
+
+        Assert.NotNull(admitted);
+        foreach (var stamp in new[] { fastStamp, Tai64N.Encode(DateTime.UtcNow.AddMinutes(-1)) }) // equal to the floor, then older than it
+        {
+            using var conn = new TcpClient();
+            await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+            var counted = new ReadCountingStream(conn.GetStream());
+            var seams = new ControlSession.HandshakeSeams(Timestamp: stamp);
+            await Assert.ThrowsAsync<EndOfStreamException>(() => ControlSession.ConnectAsync(counted, kp.Private, serverPub, register, seams, cts.Token));
+            Assert.Equal(0, counted.BytesRead);
+        }
+
+        Assert.True(await WaitForLogAsync(log, "refused silently — replayed or stale handshake"));
+    }
+
+    [Fact]
     public async Task Silent_First_Frame_Times_Out_Without_A_Byte()
     {
         var (fx, log) = Server(firstFrameTimeout: TimeSpan.FromSeconds(1));

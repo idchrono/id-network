@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Core.Protocol;
 using System.Text;
 using IdNet.Server.Net;
 using Xunit;
@@ -10,7 +12,8 @@ namespace IdNet.Tests;
 /// <summary>The server's WAN-address detector (plan auto-server-address): pin > http > observed, public-IPv4-only
 /// filtering (incl. CGNAT and IPv4-mapped sources), URL-chain fallback, no event storms, and a stale value
 /// surviving a dead egress. HTTP runs against a fake HttpMessageHandler — no real network is touched. The last test
-/// pins the <c>endpointObserved</c> hook on CoordinationServer that feeds <c>Observe</c> from the UDP rx loop.</summary>
+/// pins the <c>endpointObserved</c> hook on CoordinationServer that feeds <c>Observe</c> from the UDP rx loop —
+/// behind the session + anti-spoof gate (#212), so only authenticated sources can pin the address.</summary>
 public class PublicAddressTests
 {
     private sealed class FakeHttp : HttpMessageHandler
@@ -138,31 +141,67 @@ public class PublicAddressTests
     }
 
     [Fact]
-    public async Task UdpLoop_Reports_Every_Received_Endpoint_To_The_Hook() // xUnit1031: awaited teardown, no blocking task ops
+    public async Task UdpLoop_Observes_Only_Authenticated_Sources() // xUnit1031: awaited teardown, no blocking task ops
     {
-        // The Core side of the feature: every datagram on the server's UDP port reveals a client's public source —
-        // even one that is not idnet traffic (the callback fires before parsing, dedupe lives in the detector).
-        var networks = new NetworkStore(null);
+        // #212: the observer hook feeding PublicAddress fires only AFTER FindUdpSession + the srcId anti-spoof gate.
+        // Spraying garbage UDP at the coordination port never pins the WAN address (the hook stays silent and a
+        // wired PublicAddress keeps Source == "none"), while a real member's WhoAmI still reports its source —
+        // that source is exactly the endpoint clients dial.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("laptop", serverHost: "vps");
+        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
         var seen = new List<IPEndPoint>();
-        var first = new SemaphoreSlim(0);
-        var server = new CoordinationServer(networks.Snapshot(), IdNet.Core.Crypto.KeyPair.Generate(), tcpPort: 0, udpPort: 0,
-
-            clientLookup: _ => null,
-            endpointObserved: ep => { lock (seen) { seen.Add(ep); } first.Release(); });
+        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => throw new HttpRequestException("no egress")))); // nothing better can arrive — observed is the only candidate
+        var server = new CoordinationServer(new NetworkStore(null).Snapshot(), serverKey, tcpPort: 0, udpPort: 0,
+            clients.FindByNodeId,
+            endpointObserved: ep => { lock (seen) { seen.Add(ep); } });
         try
         {
             server.Start();
-            using var udp = new UdpClient();
-            udp.Send([1, 2, 3, 4, 5], 5, new IPEndPoint(IPAddress.Loopback, server.UdpPort));
-            Assert.True(first.Wait(TimeSpan.FromSeconds(5)), "the observed-endpoint hook never fired");
-            lock (seen)
+
+            using (var spam = new UdpClient()) // garbage the server cannot open: no session seals it — must never reach the hook
             {
-                Assert.Single(seen);
+                for (var i = 0; i < 5; i++)
+                {
+                    spam.Send([1, 2, 3, 4, 5, 6, 7], 7, new IPEndPoint(IPAddress.Loopback, server.UdpPort));
+                }
             }
 
+            await Task.Delay(300, cts.Token);
             lock (seen)
             {
-                Assert.Equal(IPAddress.Loopback, seen[0].Address);
+                Assert.Empty(seen);
+            }
+
+            Assert.Equal("none", pa.Source); // garbage could not pin it
+
+            var (conn, reg, _) = await ControlClient.RawRegisterAsync(server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "laptop", cts.Token);
+            Assert.NotNull(reg); // live session — its sealed frames authenticate
+            using (conn)
+            {
+                using var member = new UdpClient(AddressFamily.InterNetwork);
+                var spoofed = conn.SealDatagram(UdpType.WhoAmI, new byte[16], [], []); // sealed under the session but speaking for ANOTHER node id
+                await member.SendAsync(spoofed, new IPEndPoint(IPAddress.Loopback, server.UdpPort), cts.Token); // anti-spoof drops it before the hook
+
+                await Task.Delay(300, cts.Token);
+                lock (seen)
+                {
+                    Assert.Empty(seen);
+                }
+
+                var frame = conn.SealDatagram(UdpType.WhoAmI, kp.Id, [], []); // its own id: opens, observed, answered
+                await member.SendAsync(frame, new IPEndPoint(IPAddress.Loopback, server.UdpPort), cts.Token);
+                var got = await member.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // the WhoAmIResp proves the frame authenticated end to end
+                Assert.True(conn.TryOpenDatagram(got.Buffer, out var env)); // sealed under the session's s2c key
+                Assert.Equal(UdpType.WhoAmIResp, env.Type);
+
+                lock (seen)
+                {
+                    Assert.Single(seen); // exactly the honest source — the spam and the spoofed frame never got there
+                    Assert.Equal(((IPEndPoint)member.Client.LocalEndPoint!).Port, seen[0].Port);
+                }
             }
         }
         finally { await server.DisposeAsync(); }

@@ -114,7 +114,7 @@ public class LanOutageTests
 
         using var sink = new UdpClient(AddressFamily.InterNetwork);
         sink.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var (pending, m1) = Handshake.Initiate(KeyPair.Generate().Private, kpA.Public);
+        var (pending, m1) = Handshake.Initiate(kpM.Private, kpA.Public); // the honest claimer: m1 carries kpM's OWN static (#212 gate)
         var frame = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), m1);
         sink.Send(frame, frame.Length, new IPEndPoint(IPAddress.Loopback, a.TestUdpPort));
 
@@ -123,6 +123,96 @@ public class LanOutageTests
         Assert.Equal(UdpType.HsReply, reply.Type);
         Assert.True(reply.SrcId.AsSpan().SequenceEqual(Identity.FromDisplay(a.NodeIdHex)));
         pending.Complete(got.Buffer.AsSpan(37).ToArray()); // the handshake really completes: msg2 authenticates (37 = Wire's magic|type|srcId|dstId header)
+        conn.Dispose();
+    }
+
+    [Fact]
+    public async Task A_Claimed_Static_That_Is_Not_The_Senders_Is_Silent_And_Leaves_The_Peer_Entry_Intact()
+    {
+        // #212 (direct LAN path): m1 in IdNet-XK-1 does not prove the initiator's static — a member can claim ANY
+        // key under its own id. The responder compares the claimed key's fingerprint with the authenticated source
+        // id: mismatch is dropped silently, NEVER reaches GetOrCreatePeer, and the peer entry is left as the
+        // directory made it — the following honest handshake of the same member still establishes its session.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create();
+        var (cfgA, kpA) = fx.Mint("guard-responder");
+        var (tun, _) = LoopbackTun.CreatePair();
+        await using var a = new MeshNode(kpA, Convert.FromHexString(cfgA.ServerPubHex), tun, new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort),
+            NetworkId: cfgA.Network, Name: cfgA.Name, Direct: true, LocalSubnetsProvider: LoopbackOnLink));
+        await a.StartAsync(cts.Token);
+
+        var (cfgM, kpM) = fx.Mint();
+        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kpM, Convert.FromHexString(cfgM.ServerPubHex), cfgM.Network, "claimant", cts.Token);
+        Assert.NotNull(reg);
+        await WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == Identity.Display(kpM.Id)));
+        a.TestInjectLanCandidates(Identity.Display(kpM.Id), ["127.0.0.1:19999"]);
+
+        await fx.Server.DisposeAsync(); // the outage begins
+        await WaitForOutageAsync(a);
+
+        using var sink = new UdpClient(AddressFamily.InterNetwork);
+        sink.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+        // The forged claim: kpM's id, a throwaway static — everything about the frame authenticates, only the
+        // claimed identity is poison.
+        var bogus = KeyPair.Generate();
+        var (_, forgedM1) = Handshake.Initiate(bogus.Private, kpA.Public);
+        var forged = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), forgedM1);
+        sink.Send(forged, forged.Length, new IPEndPoint(IPAddress.Loopback, a.TestUdpPort));
+
+        var echo = sink.ReceiveAsync(); // ONE receive task: it also catches the honest reply below (a second concurrent receive would starve)
+        Assert.False(echo.Wait(2000), "a claimed static that is not the sender's drew an HsReply — the fingerprint gate did not hold");
+
+        // The honest claim under the same id still gets its session — the entry was never poisoned:
+        var (pending, honestM1) = Handshake.Initiate(kpM.Private, kpA.Public);
+        var honest = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), honestM1);
+        sink.Send(honest, honest.Length, new IPEndPoint(IPAddress.Loopback, a.TestUdpPort));
+        var got = await echo.WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(Wire.TryParse(got.Buffer, out var reply));
+        Assert.Equal(UdpType.HsReply, reply.Type);
+        pending.Complete(got.Buffer.AsSpan(37).ToArray());
+        conn.Dispose();
+    }
+
+    [Fact]
+    public async Task A_Forged_Claim_Relayed_Through_The_Server_Is_Dropped_At_The_Target()
+    {
+        // #212 (relay path): the server relays session-sealed frames, so any member can steer an HsInit to a peer
+        // under its own authenticated id — claiming a foreign static must be silent AT THE TARGET: no HsReply ever
+        // travels back, and nothing is bound (the gate throws before any peer entry is created or updated).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create();
+        var (cfgA, kpA) = fx.Mint("relay-target");
+        var (tun, _) = LoopbackTun.CreatePair();
+        await using var a = new MeshNode(kpA, Convert.FromHexString(cfgA.ServerPubHex), tun, new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort),
+            NetworkId: cfgA.Network, Name: cfgA.Name));
+        await a.StartAsync(cts.Token);
+        await WaitUntilAsync(() => MeshServerFixture.RelayReady(fx.Server, a), () => "A's udp session never became relay-able");
+
+        var (cfgM, kpM) = fx.Mint();
+        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kpM, Convert.FromHexString(cfgM.ServerPubHex), cfgM.Network, "claimant", cts.Token);
+        Assert.NotNull(reg);
+        using var sock = new UdpClient(AddressFamily.InterNetwork);
+        sock.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
+        await sock.SendAsync(conn.SealDatagram(UdpType.WhoAmI, kpM.Id, [], []), serverEp, cts.Token); // opens M's session: replies relay back to THIS socket
+        _ = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // WhoAmIResp
+
+        var bogus = KeyPair.Generate();
+        var (_, forgedM1) = Handshake.Initiate(bogus.Private, kpA.Public);
+        await sock.SendAsync(conn.SealDatagram(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), forgedM1), serverEp, cts.Token);
+        var echo = sock.ReceiveAsync(); // ONE receive task; the honest reply below arrives on it
+        Assert.False(echo.Wait(2000), "the target answered a handshake whose claimed static is not the sender's id");
+
+        // The honest claim of the same member completes through the very same relay: session keys real on both sides.
+        var (pending, honestM1) = Handshake.Initiate(kpM.Private, kpA.Public);
+        await sock.SendAsync(conn.SealDatagram(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), honestM1), serverEp, cts.Token);
+        var got = await echo.WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(conn.TryOpenDatagram(got.Buffer, out var env));
+        Assert.Equal(UdpType.HsReply, env.Type);
+        pending.Complete(env.Body.ToArray()); // m2 authenticates — the target really holds the honest keys
         conn.Dispose();
     }
 
@@ -165,7 +255,7 @@ public class LanOutageTests
         sink.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         void Knock(IPEndPoint target, KeyPair against)
         {
-            var (_, m1) = Handshake.Initiate(KeyPair.Generate().Private, against.Public);
+            var (_, m1) = Handshake.Initiate(kpM.Private, against.Public); // honest claimer — the fingerprint gate (#212) admits it under kpM's id
             var frame = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(target.Port == offNode.TestUdpPort ? offNode.NodeIdHex : budgetNode.NodeIdHex), m1);
             sink.Send(frame, frame.Length, target);
         }

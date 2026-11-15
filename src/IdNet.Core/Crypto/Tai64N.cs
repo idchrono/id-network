@@ -95,4 +95,17 @@ public static class Tai64N
 
     /// <summary>True when <paramref name="candidate"/> is strictly later than <paramref name="last"/> (the replay rule).</summary>
     public static bool IsAfter(ReadOnlySpan<byte> candidate, ReadOnlySpan<byte> last) => Compare(candidate, last) > 0;
+
+    /// <summary>Admission bound (#212): a stamp more than this ahead of the server clock is refused, never accepted.
+    /// TryDecode bounds the stamp's shape, not its sanity — a year-9999 stamp would otherwise pass the replay floor test
+    /// and raise the node's floor into the future, after which every honest stamp looks stale: a permanent self-DoS
+    /// (the floor table is memory-only; only a server restart releases it). The window absorbs slightly fast client
+    /// clocks without letting one lock itself out.</summary>
+    public static readonly TimeSpan MaxFutureSkew = TimeSpan.FromMinutes(5);
+
+    /// <summary>True when the stamp decodes and is not more than <see cref="MaxFutureSkew"/> ahead of
+    /// <paramref name="nowUtc"/> (UTC). Applied at both admission points (register and rekey) before the floor test;
+    /// an insane stamp is refused and never stored, so the floor only ever advances to accepted, sane values.</summary>
+    public static bool IsSane(ReadOnlySpan<byte> stamp, DateTime nowUtc)
+        => TryDecode(stamp, out var utc) && utc - nowUtc <= MaxFutureSkew;
 }
