@@ -63,6 +63,7 @@ public class ServiceInstallWindowsTests : IDisposable
         ServiceRunner = runner,
         CurrentVersionProvider = () => version,
         ExecutablePathProvider = () => Source(),
+        NativeSearchDirectoriesProvider = () => [], // isolate from the test host's own single-file layout
     };
 
     private static RecordingRunner FreshRunner() => new()
@@ -87,6 +88,7 @@ public class ServiceInstallWindowsTests : IDisposable
 
         Assert.True(result.Ok);
         Assert.Contains(result.Lines, l => l.Contains("sc.exe create idnet-client-win binPath=", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains("wintun.dll", StringComparison.Ordinal));
         Assert.Contains(result.Lines, l => l.Contains("sc.exe failure idnet-client-win reset= 86400", StringComparison.Ordinal));
         Assert.Contains(result.Lines, l => l.Contains("sc.exe start idnet-client-win", StringComparison.Ordinal));
         Assert.Empty(runner.Calls);
@@ -202,6 +204,61 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.DoesNotContain("create", verbs);
         Assert.Contains("start", verbs);
         Assert.Contains("repaired", result.Lines[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Fresh_install_copies_a_sibling_wintun_dll_beside_the_installed_exe()
+    {
+        var dir = InstallDir();
+        var source = Source();
+        var sibling = Path.Combine(Path.GetDirectoryName(source)!, "wintun.dll");
+        File.WriteAllText(sibling, "wintun-binary");
+        var platform = Platform(FreshRunner());
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("wintun-binary", File.ReadAllText(Path.Combine(dir, "wintun.dll")));
+        Assert.Contains(result.Lines, l => l.Contains("wintun", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Fresh_install_copies_wintun_from_the_single_file_extraction_directory()
+    {
+        var dir = InstallDir();
+        var extract = Path.Combine(_dir, "extract");
+        Directory.CreateDirectory(extract);
+        File.WriteAllText(Path.Combine(extract, "wintun.dll"), "extracted-wintun");
+        var platform = Platform(FreshRunner());
+        platform.NativeSearchDirectoriesProvider = () => [extract];
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("extracted-wintun", File.ReadAllText(Path.Combine(dir, "wintun.dll")));
+    }
+
+    [Fact]
+    public async Task Update_refreshes_the_wintun_beside_the_exe()
+    {
+        var dir = InstallDir();
+        File.WriteAllText(Target(dir), "old-win");
+        File.WriteAllText(Path.Combine(dir, "service-args.json"), "[]");
+        File.WriteAllText(Path.Combine(dir, "wintun.dll"), "old-wintun");
+        var source = Source();
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(source)!, "wintun.dll"), "new-wintun");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-win v2026.11.14.000000\n", "")
+                : new ProcessResult(0, "", ""),
+        };
+        var platform = Platform(runner);
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("new-wintun", File.ReadAllText(Path.Combine(dir, "wintun.dll")));
     }
 
     [Fact]
