@@ -4,11 +4,14 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T14:06:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T01:05:00+05:00 }
+sources:
+  - id: issue-134-drop-migration
+    resource: https://github.com/idchrono/id-network/issues/134
+    title: Remove the one-time dns-forwarding rename migration from routing.json
   - id: issue-165
     resource: https://github.com/idchrono/id-network/issues/165
     title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
-sources:
   - id: issue-205
     resource: https://github.com/idchrono/id-network/issues/205
     title: 'Service mode re-imports --config on every start: a deleted profile is resurrected and auto-connected after self-update / restart'
@@ -853,7 +856,7 @@ doesn't resolve). What happens to every OTHER name is the machine-wide **DNS mod
   redirect install after retries) degrades the session to `system` with a loud log line — names keep resolving as
   ordinary tunnel traffic; reconnect to retry.
 
-The mode is machine-local state in `routing.json` (`DnsMode`/`DnsProviders` slots on `GET/PUT /api/routing` — the entry slot an ordered array; a stored old name (`direct-doh`/`dohProviders`) migrates ONCE on load (#134 deletes it); a removed
+The mode is machine-local state in `routing.json` (`DnsMode`/`DnsProviders` slots on `GET/PUT /api/routing` — the entry slot an ordered array; a stored old name (`direct-doh`/`dohProviders`) is an unknown name read as never-set and dropped on the next save (#134 deleted its one-time load migration); a removed
 name such as a stored `gateway` reads as `system` and is rewritten on the next save; a strict PUT rejects it with a
 400), applied at connect time ([client DNS modes](../features/system-dns/client-dns-modes.md) for the full lifecycle:
 pinning, provider routes, re-pin loop, observation). An exit-node session forces the `system` shape regardless of the
