@@ -116,7 +116,10 @@ rotation works on a re-run), and `--force` **rewrites the unit from the flags gi
 `--web`, `--dl`, `--web-host` or `--trust-proxy` on an existing install. The one-command wrapper
 `scripts/update-server.sh <user@host>` builds a release, copies it over and runs both verbs for you (rollback copy at
 `/opt/idnet/idnet-server.prev`, admin token over ssh stdin, `--no-clients` for a server-only update).
-`uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. `restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths
+`uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. `publish-release` writes into the dir the unit
+serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the installed unit, so a publish run from
+`/opt/idnet` cannot silently land in `/opt/idnet/idnet-downloads` while the server serves `/var/lib/idnet-downloads`.
+`restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths
 would escape the data dir (the extraction runs as root) and reports a failed post-restore `chown` as a visible note.
 
 ```bash

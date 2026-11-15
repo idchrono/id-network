@@ -126,8 +126,13 @@ steps:
 ssh root@1.2.3.4 mkdir -p /opt/idnet
 scp -r release/. root@1.2.3.4:/opt/idnet/
 ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
-ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet'
+ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet --dl-dir /var/lib/idnet-downloads'
 ```
+
+`publish-release` resolves its downloads dir as `--dl-dir` → `IDNET_DL_DIR` → the installed unit's
+`IDNET_DL_DIR`/`--dl-dir` → the sibling of `--data`; the explicit flag above pins the service's directory (the one
+the admin UI and `/downloads/` serve), so publishing from `/opt/idnet` cannot create a side directory the server
+never reads.
 
 - **`install-service`** (`src/IdNet.Server/Install/ServerInstallService.cs`) does what the deleted shell installer did:
   copies the binary to `/usr/local/bin/idnet-server`, creates the `idnet` system user, `/var/lib/idnet` +

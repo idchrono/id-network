@@ -59,7 +59,8 @@ Options:
   --web PORT|off         embedded web UI port or off (forwarded to install-service)
   --web-host HOST        web UI bind address (forwarded)
   --trust-proxy IP|CIDR  trusted reverse proxy (repeatable, forwarded)
-  --dl-dir DIR           client-artifact downloads dir (forwarded)
+  --dl-dir DIR           client-artifact downloads dir (forwarded to install-service; publish-release then reads it
+                         from the unit, so a re-run without --force keeps the existing dir)
   --no-dl                disable client downloads (forwarded)
   --web-token CODE       pin the admin code; sent over ssh stdin, never in the target's argv (a re-run always
                          replaces /etc/idnet/web.env)
