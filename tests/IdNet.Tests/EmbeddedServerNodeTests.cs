@@ -127,6 +127,28 @@ public class EmbeddedServerNodeTests : IDisposable
     }
 
     [Fact]
+    public void Key_File_Is_Born_0600_And_A_Planted_Loose_Tmp_Leaves_Nothing_Readable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Unix mode bits have no Windows meaning
+        }
+
+        var clients = Clients();
+        // The #211 finding shape: an attacker/umask plants a readable tmp the writer could be fooled into reusing.
+        var plantedTmp = Path.Combine(_dataDir, "server-node-key.json.tmp");
+        File.WriteAllText(plantedTmp, "{}");
+        File.SetUnixFileMode(plantedTmp, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead); // 0644
+
+        var identity = ServerNodeIdentity.TryLoadOrCreate(clients, _dataDir, diag: null);
+
+        Assert.NotNull(identity);
+        var keyPath = Path.Combine(_dataDir, "server-node-key.json");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyPath)); // born 0600, no chmod window
+        Assert.False(File.Exists(plantedTmp)); // the stale tmp is deleted, not adopted — nothing loose survives the write
+    }
+
+    [Fact]
     public async Task Restart_Reuses_The_Persisted_Keypair_Same_Node_Id_Same_Ip()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));

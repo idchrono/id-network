@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
 using IdNet.Core.Protocol;
 using IdNet.Core.Settings;
@@ -166,7 +167,8 @@ int Serve(string[] a)
     int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
     // Data directory: networks.json + clients.json live here (plan SPLIT). --data / IDNET_DATA_DIR, default ./data.
     var dataDir = GetVal(a, "--data") ?? Environment.GetEnvironmentVariable("IDNET_DATA_DIR") ?? "./data";
-    try { Directory.CreateDirectory(dataDir); }
+    // #211: the data dir holds the admin token, the node key and the credential backups — created and kept 0700, not umask mode.
+    try { ServiceFiles.EnsureDirectory(dataDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     catch (Exception ex) { Console.Error.WriteLine($"cannot create data directory '{dataDir}': {ex.Message}\n"); return 2; }
 
     // Persisted settings + startup level precedence (plan sqlite-storage-and-server-dashboard task 06): <data>/settings.json carries the
@@ -515,7 +517,13 @@ int Serve(string[] a)
                 // Weak-code warning (plan admin-public-exposure-hardening task 01): only an OPERATOR-supplied code is judged — the
                 // generated 128-bit hex below can never trip it. One leveled Warn at startup, non-fatal (hard-failing would break
                 // existing units' restarts). The message carries the LENGTH only; the code itself never reaches a log line.
-                var suppliedToken = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
+                var argvToken = GetVal(a, "--web-token"); // #211: argv is a leak channel (ps/proc) — the env var is not, so the Warn below is flag-only
+                var suppliedToken = argvToken ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
+                if (argvToken is not null)
+                {
+                    ServerLog.Warn("--web-token: the admin code passed in the command line is visible to every local process (ps, /proc) — prefer IDNET_WEB_TOKEN, or unset both and let the server generate a persisted 0600 code; the value itself is never logged.");
+                }
+
                 if (suppliedToken is { Length: < 16 })
                 {
                     ServerLog.Warn($"--web-token: operator-supplied admin code is only {suppliedToken.Length} chars — use >=32 random" +
@@ -697,21 +705,14 @@ static int? GetPortFlag(string[] a, string flag, int def = 8787)
 }
 static bool HasFlag(string[] a, string f) { foreach (var x in a) { if (x == f) { return true; } } return false; }
 
-// Persist the GENERATED admin code to <data>/web-token (plan server-ux-silent-state-traps task 01): atomic tmp + File.Move(overwrite),
-// mode 0600 set before the move publishes it (guarded — Unix modes do not exist on Windows; same convention as EmbeddedServerNode.Save /
-// SecurityService.WriteStoredFile). Called only for a generated code — an operator-supplied one never touches disk. Returns the full
-// path so the startup Warn can name it; the code itself never reaches a log line.
+// Persist the GENERATED admin code to <data>/web-token (plan server-ux-silent-state-traps task 01). #211: the write goes through the
+// one secret writer — the file is BORN 0600 (stale tmp deleted, FileMode.CreateNew with UnixCreateMode, atomic move), replacing the old
+// write-at-umask-then-chmod order whose window and crash leftover left the master web credential readable. Called only for a generated
+// code — an operator-supplied one never touches disk. Returns the full path so the startup Warn can name it; the code itself never reaches a log line.
 static string WriteWebTokenFile(string dataDir, string token)
 {
     var path = Path.GetFullPath(Path.Combine(dataDir, "web-token"));
-    var tmp = path + ".tmp";
-    File.WriteAllText(tmp, token + "\n");
-    if (!OperatingSystem.IsWindows())
-    {
-        File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); // 0600: a credential file — set before the move publishes it
-    }
-
-    File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file
+    ServiceFiles.WriteSecretFile(path, token + "\n");
     return path;
 }
 

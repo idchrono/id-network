@@ -409,7 +409,7 @@ is supported.
 ## Configuration storage (`ProfileStore`)
 
 Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
-(`{"profiles":[…],"active":"<id>"}`) created **0600** — a profile is credential material (it carries the device's
+(`{"profiles":[…],"active":"<id>"}`) created **0600 atomically** (born 0600 via the shared secret writer, tightened on load if an older build left it loose — see [secrets at rest](../core/secrets-at-rest.md)) — a profile is credential material (it carries the device's
 private key; the server's public key beside it is not secret). **Profiles are import-only** (plan #20): a profile comes only from importing a
 server-generated config, so the store seeds nothing — a missing, corrupt or empty file loads as an empty list with no
 selection, and the UI points at "import config" (see [the empty state](#spa-architecture-webuisrc)). A stored
@@ -479,7 +479,10 @@ Deleting a profile that the live tunnel is using is refused (disconnect first). 
 
 Embedded Kestrel, **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`, `--web-token CODE`
 — token precedence flag > env `IDNET_WEB_TOKEN` > the 0600 token file > generated, and a generated token is never
-printed; see [Command-line surface](#command-line-surface)). Same
+printed; see [Command-line surface](#command-line-surface)). The token file is born 0600 through the atomic secret writer and a
+loose file from an older build is tightened on load; a `--web-token` **on argv** logs exactly one Warn (ps/proc visibility —
+the message shape can never echo the value, and env supply never warns) ([#211](https://github.com/idchrono/id-network/issues/211),
+[secrets at rest](../core/secrets-at-rest.md)). Same
 contract style as the server UI: Bearer token on `Authorization`, with a **`?token=` query fallback** because
 `EventSource` cannot set headers (the SSE stream uses it). Null JSON properties are omitted. Since plan
 android-web-ui-parity the handlers themselves live in an OS-neutral route table (`Web/Api/*Api.cs`,

@@ -22,6 +22,7 @@ public class AdminTokenLogTests
 {
     private const string WeakMarker = "operator-supplied admin code is only"; // ASCII head of the Program.cs weak-token Warn line.
     private const string TokenFileMarker = "generated admin code stored here"; // ASCII head of the Program.cs token-file Warn line.
+    private const string ArgvMarker = "admin code passed in the command line"; // ASCII head of the Program.cs argv-token Warn line (plan #211).
 
     [Theory]
     [InlineData("SuperSecretAdminCode", "Supe…")] // long token → first 4 chars + ellipsis.
@@ -112,6 +113,8 @@ public class AdminTokenLogTests
             if (!OperatingSystem.IsWindows())
             {
                 Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(tokenPath));
+                // #211: the data dir itself is created 0700 — it holds this credential and every backup.
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(data));
             }
 
             // That exact token authenticates GET /api/clients on the SAME run (fresh data dir ⇒ 2FA off, the bare code is the Bearer credential).
@@ -156,6 +159,47 @@ public class AdminTokenLogTests
             Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop"), 60_000), "server did not finish startup:\n" + run.Dump());
             Assert.False(File.Exists(Path.Combine(data, "web-token"))); // an operator-supplied code never touches disk…
             Assert.DoesNotContain(run.All(), l => l.Contains(TokenFileMarker)); // …and the token-file Warn fires only for a generated code.
+        }
+        finally
+        {
+            await run.DisposeAsync();
+            TryDelete(data);
+        }
+    }
+
+    [Fact]
+    public async Task Server_Start_With_Argv_Token_Warns_Once_And_Never_Logs_The_Value()
+    {
+        const string token = "argv-supplied-long-enough-admin-code"; // ≥16 chars: the weak-code Warn stays silent — only the #211 argv Warn may fire.
+        var data = TempDir();
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0", "--web-token", token]);
+        try
+        {
+            Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop"), 60_000), "server did not finish startup:\n" + run.Dump());
+
+            Assert.Single(run.All(), l => l.Contains(ArgvMarker)); // exactly one Warn for the argv channel
+            Assert.DoesNotContain(run.All(), l => l.Contains(token, StringComparison.Ordinal)); // the value is never echoed
+        }
+        finally
+        {
+            await run.DisposeAsync();
+            TryDelete(data);
+        }
+    }
+
+    [Fact]
+    public async Task Server_Start_With_Env_Token_Logs_No_Argv_Warn()
+    {
+        const string token = "env-supplied-long-enough-admin-code"; // IDNET_WEB_TOKEN is not the argv channel — the Warn is flag-only.
+        var data = TempDir();
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0"],
+            new Dictionary<string, string> { ["IDNET_WEB_TOKEN"] = token });
+        try
+        {
+            Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop"), 60_000), "server did not finish startup:\n" + run.Dump());
+
+            Assert.DoesNotContain(run.All(), l => l.Contains(ArgvMarker));
+            Assert.DoesNotContain(run.All(), l => l.Contains(token, StringComparison.Ordinal)); // env supply authenticates silently (and leaks nothing either)
         }
         finally
         {
@@ -221,7 +265,7 @@ public class AdminTokenLogTests
 
         private ServerRun(Process proc) => _proc = proc;
 
-        public static Task<ServerRun> Start(string[] args)
+        public static Task<ServerRun> Start(string[] args, IReadOnlyDictionary<string, string>? env = null)
         {
             var dll = Path.Combine(AppContext.BaseDirectory, "idnet-server.dll");
             Assert.True(File.Exists(dll), $"idnet-server.dll not found next to the tests ({dll})");
@@ -236,6 +280,14 @@ public class AdminTokenLogTests
             foreach (var name in new[] { "IDNET_LOG_LEVEL", "IDNET_WEB_TOKEN" })
             {
                 psi.Environment.Remove(name); // e.g. a developer's own token or level must not decide these outcomes.
+            }
+
+            if (env is not null)
+            {
+                foreach (var (name, value) in env)
+                {
+                    psi.Environment[name] = value; // deliberate per-test env (#211: the argv-Warn tests contrast flag vs env supply)
+                }
             }
 
             var proc = Process.Start(psi)!;

@@ -29,7 +29,10 @@ public sealed record StartOptions(
     // Plan silent-state-traps task 04: true when ConfigPath came from a BARE `idnet://` argument (the URL-scheme handler's payload),
     // false for `--config FILE|URL`. ClientHost uses the difference to refuse a deep link with "no running client instance" when no
     // instance was reachable, while an explicit --config run keeps its service-mode semantics (that run IS the instance).
-    bool ConfigFromDeepLink = false);
+    bool ConfigFromDeepLink = false,
+    // Plan #211: true when the web token came from the --web-token FLAG (env IDNET_WEB_TOKEN is not the argv channel and leaves this
+    // false). ClientHost logs one leveled Warn for it — argv is world-readable via ps/proc; the value itself is never echoed.
+    bool WebTokenFromArgs = false);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -51,6 +54,7 @@ internal static class CliOptions
         var webOff = false;
         var webHost = "127.0.0.1";
         string? webToken = null;
+        var webTokenFromArgs = false; // plan #211: flag-vs-env origin for the argv Warn
         var exitNodeFlag = false;
         bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
         DataTransport? transport = null; // plan tcp-data-transport: explicit --transport udp|tcp — wins over routing.json for this run
@@ -96,6 +100,7 @@ internal static class CliOptions
                     }
 
                     webToken = args[i];
+                    webTokenFromArgs = true; // #211: flag ≠ env — only this channel earns the ps/proc Warn
                     break;
                 case "--exit-node": exitNodeFlag = true; break;
                 case "--auto-update": // plan client-auto-update: service installs opt in at deploy time; precedence flag > env IDNET_AUTO_UPDATE > update-settings.json (documented on StartOptions.AutoUpdate)
@@ -201,7 +206,7 @@ internal static class CliOptions
             return (null, $"{logLevelError}\n{usage}");
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, direct, logLevel, logLevelFlag, configFromDeepLink), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, direct, logLevel, logLevelFlag, configFromDeepLink, webTokenFromArgs), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:
