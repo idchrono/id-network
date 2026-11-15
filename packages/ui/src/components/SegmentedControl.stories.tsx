@@ -7,7 +7,7 @@ const meta = { title: "ui/SegmentedControl", component: SegmentedControl } satis
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const modes = [{ value: "full", label: "Full tunnel" }, { value: "mesh", label: "Mesh only" }] as const;
+const exitTargets = [{ value: "auto", label: "auto (first available)" }, { value: "gw1", label: "frankfurt (10.0.0.11)" }] as const;
 const transports = [{ value: "udp", label: "UDP" }, { value: "tcp", label: "TCP" }] as const;
 
 function Demo({ options, initial }: { options: readonly { value: string; label: string }[]; initial: string }) {
@@ -15,6 +15,6 @@ function Demo({ options, initial }: { options: readonly { value: string; label: 
   return <Sample><SegmentedControl value={value} options={options} onChange={setValue} ariaLabel="demo choice" /></Sample>;
 }
 
-export const TwoOptions: Story = { render: () => <Demo options={modes} initial="full" /> };
+export const TwoOptions: Story = { render: () => <Demo options={exitTargets} initial="auto" /> };
 export const Transport: Story = { render: () => <Demo options={transports} initial="udp" /> };
-export const Disabled: Story = { render: () => <Sample><SegmentedControl value="full" options={modes} onChange={() => {}} ariaLabel="disabled choice" disabled /></Sample> };
+export const Disabled: Story = { render: () => <Sample><SegmentedControl value="udp" options={transports} onChange={() => {}} ariaLabel="disabled choice" disabled /></Sample> };

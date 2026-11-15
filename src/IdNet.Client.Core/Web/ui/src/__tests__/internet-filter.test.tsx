@@ -115,10 +115,11 @@ describe("internet filter card", () => {
     expect([...c.querySelectorAll<HTMLInputElement>("#internet-filter .ordered-list-row input")].map((i) => i.value)).toEqual(["example\\.com", "203.0.113.0/24"]);
   });
 
-  it("locks every control with a reason while no full-tunnel session judges", async () => {
+  it("locks every control with a reason while no tunnel session judges", async () => {
     fetchMock = stubServer({ "/api/state": { state: "idle", status: "idle", peers: [], appVersion: "1.0", platform: PLATFORM_LINUX }, "/api/routing": ROUTING });
     const { c } = await openRouting();
-    expect(c.querySelector("#filter-inactive")!.textContent).toContain("full-tunnel");
+    expect(c.querySelector("#filter-inactive")!.textContent).toContain("arms with a tunnel session");
+    expect(c.querySelector("#filter-inactive")!.textContent).not.toContain("full-tunnel");
     expect(c.querySelector("#filter-inactive")!.textContent).toContain("kept, not applied");
     expect((c.querySelector("#filter-mode") as HTMLSelectElement).disabled).toBe(true);
     expect((c.querySelector("#filter-entry") as HTMLInputElement).disabled).toBe(true);

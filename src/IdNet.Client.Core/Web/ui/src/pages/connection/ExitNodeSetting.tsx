@@ -1,9 +1,9 @@
-// The Connection card's "Exit node" setting line — since plan full-tunnel-app-domain-rules Full tunnel's TARGET picker: where traffic goes
+// The Connection card's "Exit node" setting line — since plan full-tunnel-app-domain-rules the tunnel's TARGET picker: where traffic goes
 // that neither an app group nor a domain rule (both on the Routing page's Traffic rules, plan traffic-rules-app-groups) claims. Options: "auto (first
 // available)", the mesh exit-nodes, and "this device (direct)" where the host can send traffic out its own internet — per-destination
 // routing (platform.localExit) or a per-app tunnel (platform.apps; on Android "this device" means only the selected apps use the tunnel).
 // A pick is PERSISTED first as ExitNodes.Default (PUT /api/routing { exitNodes: { default } }: null = auto, "local", a node id), then
-// live-selected (POST /api/gateway/select) when a Full-tunnel session runs; a host that bakes the tunnel's shape at connect answers
+// live-selected (POST /api/gateway/select) when a tunnel session runs; a host that bakes the tunnel's shape at connect answers
 // "applies at the next connect" instead (the select thunk toasts that). A collapsed Hint carries
 // the one-liner pointing at Routing → Traffic rules — that card's Hint owns the full explanation (plan #102 dedupe), plus this pick's own
 // apply semantics (stored + live switch).
@@ -15,7 +15,7 @@
 // plus the explanatory Hint, still in the Connection card's .conn-settings. Each mount keeps the same store
 // subscription (the state frame) and its host memo()'s it, so the card's 1 Hz DNS-mode line never re-renders the status lines, a bar
 // frame reaches only what it changed, and a state frame never re-renders the card. No ApplyBadge: the pick is live in a connected
-// Full-tunnel session but next-connect on Android boundary crossings, so a fixed glyph would lie — the status line and the toasts say which.
+// tunnel session but next-connect on Android boundary crossings, so a fixed glyph would lie — the status line and the toasts say which.
 import { EmptyState, Hint, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -24,7 +24,7 @@ import { exitRoleActive } from "./exitRole";
 import { heroExitLine } from "./StatusHero";
 
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
-const TITLE = "Full tunnel: where unmatched traffic goes — traffic no app group or domain rule claims";
+export const TITLE = "Where unmatched traffic goes — traffic no app group or domain rule claims";
 
 export default function ExitNodeSetting({ part }: { part: "picker" | "status" | "control" }) {
   const { d, api, toast, selectGateway } = useClient();
@@ -130,7 +130,7 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
         </EmptyState>
       )}
       <Hint>
-        Full tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole
+        The tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole
         explanation lives on Routing → Traffic rules. The pick is stored and also used by the next connect; a live
         session switches right away. On connection loss internet stays blocked (LAN only) while a tunnel exit is
         selected — “this device” never blocks.

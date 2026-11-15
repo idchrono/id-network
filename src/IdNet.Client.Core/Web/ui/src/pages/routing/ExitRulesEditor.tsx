@@ -8,7 +8,7 @@
 // stable across refetches, so a save or a discard never silently folds the table. Plan traffic-rules-switches: the readonly
 // unmatched-traffic mirror (#exit-default) lives at the top of the sub-tab (TrafficRulesPanel) — it is the fallback of App rules too;
 // the target still feeds the test field's dry-run check here; #domain-rules-enabled switches the WHOLE section.
-// The controls act in every full-tunnel session and are disabled on a host without per-destination routing
+// The controls act in every non-exit-node session and are disabled on a host without per-destination routing
 // (plan #74: the reason is the page-level #routing-inert banner, no per-section copy).
 // This is the "Domain rules" section of the Traffic rules sub-tab, under App rules — save / discard live on that sub-tab's ONE bar
 // (TrafficRulesPanel), which covers app assignments, rules and both off-lists together (isTrafficDirty); the nav dot + beforeunload

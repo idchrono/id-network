@@ -10,7 +10,7 @@
 // pattern: 300 ms debounce, sequence counter, uid-keyed messages so a delete mid-flight never shifts an error onto its
 // neighbour, failures silent); the save is blocked while a marked entry stands, with the same messages the save's 400
 // would carry.
-// Disabled states, each with its visible reason: no connected full-tunnel session / an exit-node session (the filter
+// Disabled states, each with its visible reason: no connected tunnel session / an exit-node session (the filter
 // never judges those — the routingInertHint "kept, not applied" pattern) and platform.filterDomains === false (the
 // generic platform lock: the domain side locks with platform.filterDomainsReason, CIDR entries stay usable; a save
 // that would carry domain entries is refused here exactly as the PUT would 400 it — no platform sets the lock since
@@ -147,11 +147,11 @@ export default function InternetFilterCard() {
   }, [api, block, domainsBy, cidrsBy, rows.length]);
 
   // The "not applied" reasons (the routingInertHint pattern — controls lock, entries stay kept, not applied): an
-  // exit-node session never judges with this filter, and with no full-tunnel session there is nothing to judge.
+  // exit-node session never judges with this filter, and with no tunnel session there is nothing to judge.
   const inertReason = s.exitNode === true
-    ? "this device is running as an exit node — the internet filter judges a full-tunnel session, never an exit-node session; entries are kept, not applied"
+    ? "this device is running as an exit node — the internet filter judges your tunnel session, never an exit-node session; entries are kept, not applied"
     : s.state !== "connected"
-      ? "the internet filter arms with a full-tunnel session — connect to enforce it; entries are kept, not applied"
+      ? "the internet filter arms with a tunnel session — connect to enforce it; entries are kept, not applied"
       : null;
   const inert = inertReason !== null;
 

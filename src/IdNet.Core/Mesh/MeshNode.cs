@@ -1752,6 +1752,11 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
+        if (!Identity.Fingerprint(done.PeerStaticPub).AsSpan().SequenceEqual(srcId))
+        {
+            throw new CryptographicFailure("outage handshake claims a static key whose fingerprint is not the source id"); // #212: the caller drops it silently — never bind, never poison the peer entry
+        }
+
         var peer = _peers.TryGetValue(Identity.Display(srcId), out var known) ? known : GetOrCreatePeer(srcId, done.PeerStaticPub);
         lock (peer)
         {
@@ -1782,7 +1787,13 @@ public sealed class MeshNode : IAsyncDisposable
             return; // our own id (self-directed entry, relay loop) — never a session with ourselves
         }
 
-        var (done, msg2) = Handshake.Respond(m1.ToArray(), _kp.Private); // throws if forged -> ignore silently upstream? guard:
+        var (done, msg2) = Handshake.Respond(m1.ToArray(), _kp.Private); // forged m1 -> CryptographicFailure, dropped silently by the caller's receive loop (#212)
+
+        if (!Identity.Fingerprint(done.PeerStaticPub).AsSpan().SequenceEqual(srcId))
+        {
+            throw new CryptographicFailure("handshake claims a static key whose fingerprint is not the source id"); // #212: m1 does not prove the static — accepting a mismatch would poison the victim's peer entry forever (the directory only backfills EMPTY keys)
+        }
+
         var peer = GetOrCreatePeer(srcId, done.PeerStaticPub);
 
         lock (peer)

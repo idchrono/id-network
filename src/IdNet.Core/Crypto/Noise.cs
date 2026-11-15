@@ -47,9 +47,9 @@ public sealed class Handshake
         {
             var (eB, tag) = Unframe(msg2);
 
-            var es = Crypto.Dh(EPriv, Rs);          // DH(eA,sR) — same value the responder computed
-            var ss = Crypto.Dh(LocalPriv, Rs);      // DH(sA_priv,sR_pub) == responder's DH(sR_priv,sA_pub)
-            var ee = Crypto.Dh(EPriv, eB);          // DH(eA,eB)
+            var es = Dh(EPriv, Rs);                 // DH(eA,sR) — same value the responder computed
+            var ss = Dh(LocalPriv, Rs);             // DH(sA_priv,sR_pub) == responder's DH(sR_priv,sA_pub)
+            var ee = Dh(EPriv, eB);                 // DH(eA,eB)
 
             var k2 = DeriveTransportKey(es, ss, ee);
             var sAPub = Crypto.PublicKeyFromPrivate(LocalPriv);
@@ -72,7 +72,7 @@ public sealed class Handshake
     {
         var ePriv = Crypto.GeneratePrivateKey();
         var eA = Crypto.PublicKeyFromPrivate(ePriv);
-        var es = Crypto.Dh(ePriv, remoteStaticPub);
+        var es = Dh(ePriv, remoteStaticPub);
 
         var k1 = DeriveKey(es, "idnet-k1");
         var sAPub = Crypto.PublicKeyFromPrivate(localStaticPriv);
@@ -88,14 +88,14 @@ public sealed class Handshake
     {
         var (eA, ctS) = Unframe(msg1);
 
-        var es = Crypto.Dh(localStaticPriv, eA);   // DH(sR,eA) == initiator's DH(eA,sR)
+        var es = Dh(localStaticPriv, eA);         // DH(sR,eA) == initiator's DH(eA,sR)
         var k1 = DeriveKey(es, "idnet-k1");
         var sAPub = Crypto.Open(k1, 0, eA, ctS) ?? throw new CryptographicFailure("m1 authentication failed");
 
         var ePrivB = Crypto.GeneratePrivateKey();
         var eB = Crypto.PublicKeyFromPrivate(ePrivB);
-        var ee = Crypto.Dh(ePrivB, eA);            // DH(eB,eA) == initiator's DH(eA,eB)
-        var ss = Crypto.Dh(localStaticPriv, sAPub);// DH(sR,sA)
+        var ee = Dh(ePrivB, eA);                  // DH(eB,eA) == initiator's DH(eA,eB)
+        var ss = Dh(localStaticPriv, sAPub);      // DH(sR,sA)
 
         var k2 = DeriveTransportKey(es, ss, ee);   // same (es,ss,ee) order -> identical key on both sides
         var transcript = Transcript(eA, eB, sAPub);
@@ -117,7 +117,30 @@ public sealed class Handshake
         => Crypto.Hkdf(Concat(parts), 32, Encoding.UTF8.GetBytes(label));
 
     internal static byte[] Frame(byte[] a, ReadOnlySpan<byte> b) { var o = new byte[a.Length + b.Length]; Buffer.BlockCopy(a, 0, o, 0, a.Length); b.CopyTo(o.AsSpan(a.Length)); return o; }
-    private static (byte[], byte[]) Unframe(byte[] m) => (m[..32], m[32..]);
+
+    // #212 exception discipline: every handshake primitive speaks exactly one failure — CryptographicFailure — so
+    // callers (the mesh receive loops) keep one silent-drop path and a probe never surfaces a raw CLR fault.
+    private static (byte[], byte[]) Unframe(byte[] m)
+    {
+        if (m.Length < 32 + Crypto.TagLen) // an ephemeral + at least a tag; a short probe is a forgery, not an ArgumentException
+        {
+            throw new CryptographicFailure("handshake message shorter than an ephemeral and a tag");
+        }
+
+        return (m[..32], m[32..]);
+    }
+
+    private static byte[] Dh(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey)
+    {
+        try
+        {
+            return Crypto.Dh(privateKey, publicKey);
+        }
+        catch (InvalidOperationException e) // BouncyCastle's low-order-point rejection — a peer-supplied curve point is untrusted input
+        {
+            throw new CryptographicFailure($"DH rejected the public key ({e.Message})");
+        }
+    }
 
     private static byte[] Concat(params byte[][] parts) { var t = new byte[parts.Sum(p => p.Length)]; int o = 0; foreach (var p in parts) { Buffer.BlockCopy(p, 0, t, o, p.Length); o += p.Length; } return t; }
 }

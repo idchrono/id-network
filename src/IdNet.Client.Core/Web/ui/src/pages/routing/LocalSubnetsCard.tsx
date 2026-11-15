@@ -19,8 +19,8 @@ export default function LocalSubnetsCard() {
       placeholder="192.168.1.0/24, 10.0.0.0/8"
       hint={
         <>
-          Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it
-          stays on this machine's physical interface even in full-tunnel mode. Stored locally (
+          Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations
+          stays on this machine's physical interface — its traffic never enters the tunnel. Stored locally (
           <code>~/.config/idnet/routing.json</code>) and applied at connect time.
         </>
       }

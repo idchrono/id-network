@@ -1,7 +1,8 @@
 // Plan exit-node-role honesty (#181), task 08: under the exit ROLE the Connection page stops offering an exit TARGET —
 // the ConnectBar picker and the settings row (control + status mirror) are gone (the role forwards, it never selects), while
 // the hero's #chip-mode pins the role in EVERY state — idle included (task 01 made st.exitNode process-wide). Without the
-// role everything renders as today: picker present, no EXIT NODE chip.
+// role there is no chip at all — the "Full tunnel" mode badge was retired (#165), only the transport chip stays — and the
+// picker renders as today.
 import { cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, stubServer } from "./fakeServer";
@@ -42,15 +43,15 @@ describe("Connection page under the exit role", () => {
     expect(pickerCount(c)).toBe(0);
   });
 
-  it("role OFF — picker present and no EXIT NODE chip, idle and connected", async () => {
+  it("role OFF — picker present and no mode chip, idle and connected", async () => {
     const idle = await open({ state: "idle", status: "idle", exitNode: false });
-    expect(chip(idle)!.textContent).toBe("Full tunnel"); // today's badge — the chip exists but never claims the role
+    expect(chip(idle)).toBeNull(); // the retired "Full tunnel" badge (#165): a plain session shows no mode chip
     expect(pickerCount(idle)).toBeGreaterThan(0);
 
     cleanup();
     const up = await open({ state: "connected", status: "connected", exitNode: false });
-    expect(chip(up)!.textContent).toBe("Full tunnel"); // the mode chip exists but never claims the role
+    expect(chip(up)).toBeNull(); // not even while connected — the transport chip is the badge the state line keeps
+    expect(up.querySelector("#status-hero .hero2-state")!.textContent).toContain("UDP");
     expect(pickerCount(up)).toBeGreaterThan(0);
-    expect(chip(up)!.textContent).not.toContain("EXIT NODE");
   });
 });

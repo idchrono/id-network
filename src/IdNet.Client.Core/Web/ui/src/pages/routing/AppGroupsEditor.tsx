@@ -196,7 +196,7 @@ export default function AppGroupsEditor() {
           {localWhy} — apps route through an exit node for now
         </p>
       )}
-      {/* "this device" as the target with no tunnel app in the draft must be impossible to miss (that connect is a plain full tunnel) */}
+      {/* "this device" as the target with no tunnel app in the draft must be impossible to miss (that connect is a plain tunnel) */}
       {s.appsOnlyTarget && tunnelApps(activeAppSections(s)).length === 0 && (
         <p id="app-groups-empty-warning" className="warn-text">
           no app uses the tunnel — every connection goes through it

@@ -4,7 +4,10 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, an always-visible inline Updates panel with the desktop auto-update switch (#183), and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T23:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T14:06:00+05:00 }
+  - id: issue-165
+    resource: https://github.com/idchrono/id-network/issues/165
+    title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
 sources:
   - id: issue-196
     resource: https://github.com/idchrono/id-network/issues/196
@@ -133,5 +136,5 @@ Traffic's App/Domain rule groups are composed from `RuleGroup`/`RuleMember` (che
 The exit-node ROLE (`--exit-node`, see [full tunnel](../exit-routing/full-tunnel.md#the-exit-node-role-is-a-process-fact-181)) is a process fact the SPA must never misrepresent — and the gate is **role-keyed, not OS-keyed**: everything hangs off `exitRoleActive(st)` = `st.exitNode === true` (`src/pages/connection/exitRole.ts`), with the banner text from `exitRoleBanner(st)` (names `--exit-node` and the restart-to-leave path, folds in `st.exitNat = {ok:false, reason}` verbatim).
 
 - **Traffic (`RoutingPage`) and DNS (`DnsPage`)** — whole-page honesty via one `<fieldset className="role-gate" disabled={exitRole}>` each (`#routing-role-gate` wraps everything below the policy strip, `#dns-role-gate` even wraps the PageHeader actions); entries stay mounted and visible, controls disable natively (sub-tab buttons included). One `InlineNotice tone="warn" title="Exit node"` above each gate, rendering null role-off. `style.css` carries the single affordance rule `fieldset.role-gate:disabled { opacity: .72; }` (the house off-level; native `:disabled` styling only dimmed some controls — save buttons stayed bright).
-- **Connection** — `ExitNodeSetting` returns null for every part (`picker`, `control`, `status`) under the role, and `ConnectionSettings` drops the whole "Exit node" `SettingRow`; the hero (`ConnectionHero`) renders `<Badge id="chip-mode" tone="accent">EXIT NODE</Badge>` in place of `Full tunnel` in EVERY state (idle included — `st.exitNode` is the process flag since #181). `DnsSummary` reports the forced system mode ("System resolver — no forwarding" + the exit-role note) regardless of the stored `dnsMode`.
+- **Connection** — `ExitNodeSetting` returns null for every part (`picker`, `control`, `status`) under the role, and `ConnectionSettings` drops the whole "Exit node" `SettingRow`; the hero (`ConnectionHero`) renders `<Badge id="chip-mode" tone="accent">EXIT NODE</Badge>` while the role is on and **no mode chip at all** otherwise (idle included — `st.exitNode` is the process flag since #181; the `Full tunnel` half of the chip was retired by plan [#165](https://github.com/idchrono/id-network/issues/165)). `DnsSummary` reports the forced system mode ("System resolver — no forwarding" + the exit-role note) regardless of the stored `dnsMode`.
 - **Demo** — `IDNET_UI_DEMO_EXITNODE=1` (clean NAT) / `=degraded` (failed NAT with a reason) switch the state frame (`exitNode` + `exitNat`); **Storybook** — `ClientComposites` gained "Exit role — Connection / Traffic (NAT degraded) / DNS" composites (`role` prop + `rolePatch`). Captures: the same six views with `UI_SHOT_SUFFIX=exitnode`. Tests: `exit-role-helper/-routing/-dns/-connection.test.tsx`.

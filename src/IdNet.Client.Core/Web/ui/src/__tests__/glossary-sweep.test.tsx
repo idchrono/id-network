@@ -55,6 +55,7 @@ function expectNoRetiredForms(c: HTMLElement) {
   expect(buttonsWithText(c, "+ new app group").length, 'retired "+ new app group"').toBe(0);
   expect(body.includes("Routing mode"), 'retired "Routing mode" selector (full tunnel is the only mode)').toBe(false);
   expect(body.includes("Mesh only"), 'retired "Mesh only" mode copy').toBe(false);
+  expect(/full[- ]tunnel/i.test(body), 'retired "full tunnel" mode wording (#165 — routing mode removal left no mode to name)').toBe(false);
   for (const th of c.querySelectorAll("table thead th")) expect((th.textContent ?? "").trim(), 'a table headed "gateway"').not.toBe("gateway");
 }
 
@@ -70,7 +71,7 @@ describe("glossary sweep (plan #74)", () => {
     expect(buttonsWithText(gate as HTMLElement, "Connect")).toHaveLength(0);
   });
 
-  it("full tunnel: the pickers, mirrors, column header and add buttons render the canonical set", async () => {
+  it("tunnel routing: the pickers, mirrors, column header and add buttons render the canonical set", async () => {
     stubServer({ "/api/state": frame(), "/api/routing": ROUTING, "/api/apps": APPS });
     const { view } = await renderAuthed();
     const c = view.container;

@@ -44,4 +44,10 @@ describe("add-access-rule modal: all-nodes switch (plan #156)", () => {
     expect(post).toBeTruthy();
     expect(JSON.parse(String(post![1]!.body))).toMatchObject({ nodeId: "*", action: "block", ports: null }) // empty ports = the wildcard rule (parsePortSpecs("") → null);
   });
+
+  it("both tunnel-traffic notes read without the retired mode name (issue #165)", async () => {
+    const { d } = await openRuleModal();
+    expect(d.textContent).toContain("only; traffic leaving through the tunnel is unaffected.");
+    expect(document.body.textContent).toContain("Rules apply only to traffic addressed to a mesh node (traffic leaving through the tunnel is unaffected).");
+  });
 });

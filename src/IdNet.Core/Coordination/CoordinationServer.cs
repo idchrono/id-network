@@ -744,6 +744,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     // The identity was rotated or revoked while this handshake was in flight — nothing binds.
                 }
+                else if (!Tai64N.IsSane(incoming.Timestamp, DateTime.UtcNow))
+                {
+                    refuse = "handshake timestamp too far in the future (client clock more than 5 min ahead)"; // #212: refusing keeps the floor honest — a future stamp must never lock the node out of every later handshake
+                }
                 else if (_lastHandshakeTs.TryGetValue(keyNodeId, out var last) && !Tai64N.IsAfter(incoming.Timestamp, last))
                 {
                     refuse = "replayed or stale handshake (timestamp not newer than the last accepted one)";
@@ -908,6 +912,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     refuse = "session superseded";
                 }
+                else if (!Tai64N.IsSane(responder!.Timestamp, DateTime.UtcNow))
+                {
+                    refuse = "rekey timestamp too far in the future (client clock more than 5 min ahead)"; // #212: same bound as the connection handshake; nothing is installed and the floor never advances
+                }
                 else if (_lastHandshakeTs.TryGetValue(member.NodeIdHex, out var last) && !Tai64N.IsAfter(responder!.Timestamp, last))
                 {
                     refuse = "replayed or stale rekey (timestamp not newer than the last accepted one)";
@@ -1024,7 +1032,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            _endpointObserved?.Invoke(r.RemoteEndPoint); // plan auto-server-address: the source is the client's dial-able endpoint, protocol or not
             if (FindUdpSession(r.Buffer, r.RemoteEndPoint) is not { } found) { Interlocked.Increment(ref _udpDropped); continue; } // no live session opens it: a replay, stale/foreign keys or noise — dropped silently, never answered
             var (sender, env) = found;
             Interlocked.Increment(ref _udpRx);
@@ -1033,6 +1040,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 Interlocked.Increment(ref _udpDropped); // anti-spoof: a session speaks only for its own node
                 continue;
             }
+
+            _endpointObserved?.Invoke(r.RemoteEndPoint); // plan auto-server-address: the source is the client's dial-able endpoint — only an AUTHENTICATED one (#212: an unauthenticated garbage datagram must not pin the WAN address)
 
             switch (env.Type)
             {

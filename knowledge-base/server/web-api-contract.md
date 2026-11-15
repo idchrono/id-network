@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/deepseek-flash, at: 2026-11-15T17:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T17:20:00+05:00 }
 sources:
+  - id: issue-212-handshake-hardening
+    resource: https://github.com/idchrono/id-network/issues/212
+    title: "Coordination and handshake hardening: observe only authenticated sources, bound TAI64N skew, mesh handshake input discipline"
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
     title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
@@ -322,7 +325,8 @@ auto-server-address), so the operator never types the server's public address. R
    ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value);
 3. **observed** — the UDP source of a client datagram as seen by the server (by definition the endpoint clients
    dial), accepted only as a public IPv4 (LAN / Docker-bridge / loopback / link-local / CGNAT are filtered) and only
-   while nothing better is known.
+   while nothing better is known. A source is observed strictly **after authentication** (#212): only a datagram that
+   opened under some member's live session reveals its source, so unauthenticated traffic never feeds this tier.
 
 ```json
 { "host": "203.0.113.7", "source": "http" }

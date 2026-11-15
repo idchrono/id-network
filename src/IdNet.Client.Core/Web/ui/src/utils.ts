@@ -46,7 +46,7 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   return "";
 }
 
-// Full tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
+// The tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
 // the persisted ExitNodes.Default — "" (missing) = auto (the first available node), "local" = this device (direct), else a node
 // id. The stored value is the truth: every pick on the Connection page persists it first, and the live session's activeGateway
 // is the auto-picked node, not the target.

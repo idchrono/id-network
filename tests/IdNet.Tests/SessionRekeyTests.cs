@@ -243,6 +243,33 @@ public class SessionRekeyTests
         }
     }
 
+    [Fact]
+    public async Task A_Rekey_With_A_Far_Future_Stamp_Is_Refused_And_The_Floor_Is_Unpoisoned()
+    {
+        // #212: the rekey path enforces the same +5-min bound. The refusal walks the existing rekey-refused path —
+        // no RekeyOk, the connection closes, no key material was installed (the old keys were never switched, the
+        // client only switches after reading RekeyOk) — and the stamp never reaches the shared floor.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        var (conn, _, _, kp) = await ControlClient.RegisterAsync(fx, "rekey-future", cts.Token);
+        using (conn)
+        {
+            var futureM1 = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public,
+                new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(6)))).Message1;
+            await ControlFraming.WriteAsync(conn.GetStream(), new RekeyInit { M1 = Convert.ToBase64String(futureM1) }, cts.Token);
+            await ControlClient.ReadUntilClosedAsync(conn.Tcp); // refused → the connection closes exactly like the replayed / foreign rekey
+        }
+
+        // Floor unpoisoned: the refused future stamp was never stored, so the same node re-registers and an honest
+        // rekey succeeds on the spot (its floor is still the original registration stamp).
+        var (again, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kp, fx.ServerKey.Public, "default", "rekey-future", cts.Token);
+        Assert.NotNull(reg);
+        using (again)
+        {
+            await RawRekeyAsync(again, kp, fx.ServerKey.Public, cts.Token);
+        }
+    }
+
     // ---- MeshNode end to end ----------------------------------------------------------------
 
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
