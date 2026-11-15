@@ -8,10 +8,15 @@ using IdNet.Core.Updates;
 namespace IdNet.Tests;
 
 /// <summary>Shared manifest builder for the update tests: one release marked latest with the given artifacts, serialized through the
-/// shared wire model — exactly what the server publishes at manifest.json.</summary>
+/// shared wire model — exactly what the server publishes at manifest.json. Spec #210 added the verification gate: manifests whose
+/// offers must LAND either match a recorded announcement (strict binding) or carry a signature over a pinned key — <see cref="Seed"/>/
+/// <see cref="PinnedHex"/> + <see cref="SignedJson"/> are the shared test key pair for the signature layer.</summary>
 internal static class TestManifests
 {
-    public static string Json(string version, params (string Platform, string File, string Sha)[] artifacts) => new DownloadsManifest
+    public static readonly byte[] Seed = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray(); // fixed 32-byte Ed25519 seed — tests only
+    public static string PinnedHex => UpdateSigning.PublicHex(Seed);                             // the public half every signed test manifest signs with
+
+    public static DownloadsManifest Build(string version, params (string Platform, string File, string Sha)[] artifacts) => new DownloadsManifest
     {
         Latest = version,
         Versions =
@@ -22,7 +27,14 @@ internal static class TestManifests
                 Artifacts = artifacts.Select(a => new DownloadArtifact { Platform = a.Platform, File = a.File, Sha256 = a.Sha, Size = 7 }).ToList(),
             },
         ],
-    }.ToJson();
+    };
+
+    public static string Json(string version, params (string Platform, string File, string Sha)[] artifacts) => Build(version, artifacts).ToJson();
+
+    /// <summary>The same manifest <see cref="UpdateSigningKeyStore"/>-style signed (via <see cref="UpdateSigning.Sign"/>) with <see cref="Seed"/>
+    /// — passes the signature layer of <see cref="UpdateOffers.VerifyOffer"/> when the client pins <see cref="PinnedHex"/>.</summary>
+    public static string SignedJson(string version, params (string Platform, string File, string Sha)[] artifacts) => UpdateSigning.Sign(Build(version, artifacts), Seed).ToJson();
+    public static string SignedJson(DownloadsManifest manifest) => UpdateSigning.Sign(manifest, Seed).ToJson();
 }
 
 /// <summary>A loopback TCP endpoint that hangs up on every connection mid-handshake — an https source whose TLS layer
@@ -80,11 +92,11 @@ public class UpdateServiceOffMeshTests
         const string source = "https://dl.example.test/downloads/"; // the update source (normalized: ends with /)
         const string linuxSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
         var fetched = new List<string>();
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source };
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source, PinnedKeyProvider = () => TestManifests.PinnedHex }; // #210: no announcement on this source — the pinned key vouches
         svc.ManifestFetcher = url =>
         {
             fetched.Add(url);
-            return Task.FromResult<string?>(ManifestJson(Newer, ("win-x64", "idnet-client-win.exe", "ff"), ("linux-x64", "idnet-client-linux-x64", linuxSha)));
+            return Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("win-x64", "idnet-client-win.exe", "ff"), ("linux-x64", "idnet-client-linux-x64", linuxSha)));
         };
 
         await svc.CheckAsync();
@@ -146,8 +158,8 @@ public class UpdateServiceOffMeshTests
     [Fact]
     public async Task Repeated_Identical_Checks_Are_Snapshot_Silent()
     {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
-        var json = ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"));
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/", PinnedKeyProvider = () => TestManifests.PinnedHex };
+        var json = TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"));
         svc.ManifestFetcher = _ => Task.FromResult<string?>(json);
         int fired = 0;
         svc.StateChanged += () => fired++;
@@ -241,7 +253,7 @@ public class UpdateServiceOffMeshTests
     /// <summary>Serves manifest.json (Newer, linux-x64 with <paramref name="manifestSha"/>) and the artifact bytes at their versioned path.</summary>
     private static DownloadServer SourceServing(byte[] payload, string manifestSha)
     {
-        var manifest = System.Text.Encoding.UTF8.GetBytes(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", manifestSha)));
+        var manifest = System.Text.Encoding.UTF8.GetBytes(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", manifestSha))); // #210: the gate verifies this signature against the pinned test key
         return new DownloadServer(p => p switch
         {
             "/downloads/manifest.json" => (200, manifest),
@@ -260,7 +272,7 @@ public class UpdateServiceOffMeshTests
         try
         {
             // No ManifestFetcher seam: the production fetch reads the manifest over cleartext http (plan #38 accepts http sources).
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
 
             await svc.CheckAsync();
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
@@ -295,7 +307,7 @@ public class UpdateServiceOffMeshTests
         var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
 
             await svc.CheckAsync();
             Assert.Null(await svc.DownloadAsync());                    // the download completes… and is rejected by the offer-hash check
@@ -325,7 +337,8 @@ public class UpdateServiceOffMeshTests
                 RidProvider = () => "linux-x64",
                 TempDirectory = tempDir,
                 SourceProvider = () => endpoint.SourceUrl,
-                ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload)))),
+                PinnedKeyProvider = () => TestManifests.PinnedHex,
+                ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload)))),
             };
 
             await svc.CheckAsync();
@@ -351,7 +364,7 @@ public class UpdateServiceOffMeshTests
         var linux = Payload();
         var apk = new byte[1024];
         new Random(7).NextBytes(apk);
-        var manifestBytes = System.Text.Encoding.UTF8.GetBytes(new DownloadsManifest
+        var manifestBytes = System.Text.Encoding.UTF8.GetBytes(TestManifests.SignedJson(new DownloadsManifest
         {
             Latest = Newer,
             Versions =
@@ -359,7 +372,7 @@ public class UpdateServiceOffMeshTests
                 new DownloadVersionEntry { Version = Newer, Artifacts = [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = Sha(linux), Size = linux.LongLength }] },
                 new DownloadVersionEntry { Version = middle, Artifacts = [new DownloadArtifact { Platform = "android", File = "idnet-android.apk", Sha256 = Sha(apk), Size = apk.LongLength }] },
             ],
-        }.ToJson());
+        }));
         using var server = new DownloadServer(p => p switch
         {
             "/downloads/manifest.json" => (200, manifestBytes),
@@ -369,7 +382,7 @@ public class UpdateServiceOffMeshTests
         });
 
         // Desktop (this RID): offered v2 — the newest release, as always.
-        var desktop = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => server.BaseUrl };
+        var desktop = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
         await desktop.CheckAsync();
         Assert.Equal(UpdateService.Status.UpdateAvailable, desktop.State);
         Assert.Equal(Newer, desktop.Update!.Version);
@@ -379,7 +392,7 @@ public class UpdateServiceOffMeshTests
         var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var android = new UpdateService(Current) { RidProvider = () => "android", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
+            var android = new UpdateService(Current) { RidProvider = () => "android", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
             await android.CheckAsync();
             Assert.Equal(UpdateService.Status.UpdateAvailable, android.State);
             Assert.Equal(middle, android.Update!.Version); // the retained v1 entry is the android client's release
@@ -412,7 +425,7 @@ public class UpdateServiceOffMeshTests
         try
         {
             var installs = new List<string>(); // recorder Installer — CI never replaces a binary or restarts anything
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
             svc.AutoUpdateEnabled = () => true;
             svc.Installer = staged => { installs.Add(staged); return Task.FromResult<string?>(null); };
 
@@ -440,7 +453,7 @@ public class UpdateServiceOffMeshTests
         var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
             svc.AutoUpdateEnabled = () => true;
             svc.Installer = _ => throw new InvalidOperationException("install step outer wrapper", new Exception("the real install cause")); // an exploding install step stands in for any late unattended failure
 
@@ -452,6 +465,51 @@ public class UpdateServiceOffMeshTests
             Assert.DoesNotContain("install step outer wrapper", svc.Error);          // …and the outer wrapper stays buried
         }
         finally { Directory.Delete(tempDir, true); }
+    }
+
+    // ---- spec #210: the gate when nothing but the signature (or nothing at all) vouches for the source -------------------
+
+    [Fact]
+    public async Task No_Pin_And_No_Announcement_Fails_Closed_Naming_Connecting_First()
+    {
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" }; // no announcement (off-mesh), no pinned key
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.Error, svc.State);     // fail closed — a manifest nobody vouches for is noise-free silence's one exception…
+        Assert.Null(svc.Update);                                 // …no offer, nothing downloadable…
+        Assert.Contains("connect to your server once", svc.Error, StringComparison.Ordinal); // …and the fix is named right in the message
+        Assert.Contains(Newer, svc.Error);                       // naming the rejected offer, like every rejection
+    }
+
+    [Fact]
+    public async Task A_Pin_Rejects_Unsigned_Foreign_And_Corrupt_Manifests_Naming_The_Signature_Failure()
+    {
+        const string sha = "aa";
+        var signed = TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha));
+        var i = signed.IndexOf("\"signature\":\"", StringComparison.Ordinal) + "\"signature\":\"".Length;
+        var corruptSig = signed[..i] + (signed[i] == 'a' ? 'b' : 'a') + signed[(i + 1)..]; // flip one hex digit of the signature
+        var foreign = UpdateSigning.Sign(TestManifests.Build(Newer, ("linux-x64", "idnet-client-linux-x64", sha)), Convert.FromHexString(new string('f', 64))).ToJson(); // signed, but by another key
+        var tampered = signed.Replace($"\"sha256\":\"{sha}\"", "\"sha256\":\"bb\"");        // MITM edited the artifact hash under a still-valid-looking signature
+
+        foreach (var (json, needle) in new (string Json, string Needle)[]
+                 {
+                     (ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha)), "carries no update signature"),
+                     (corruptSig, "does not verify"),
+                     (foreign, "does not verify"),
+                     (tampered, "does not verify"),
+                 })
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/", PinnedKeyProvider = () => TestManifests.PinnedHex };
+            svc.ManifestFetcher = _ => Task.FromResult<string?>(json);
+
+            await svc.CheckAsync();
+
+            Assert.Equal(UpdateService.Status.Error, svc.State); // every signature failure lands Error…
+            Assert.Null(svc.Update);                             // …and never an offer
+            Assert.Contains(needle, svc.Error, StringComparison.Ordinal); // …naming the signature failure specifically
+        }
     }
 }
 

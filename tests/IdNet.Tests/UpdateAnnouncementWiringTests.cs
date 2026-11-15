@@ -28,6 +28,8 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     private byte[] _osxArm64 = null!;
     private string _root = null!;       // temp root: downloads/ (the dl dir) + empty-downloads/ (enabled but nothing published)
 
+    private string SigningKeyFile => Path.Combine(_root, "update-sign-key.json"); // spec #210: the publisher signs — key lives in the temp root, never in the served downloads dir; disposed with it
+
     public Task InitializeAsync()
     {
         _linuxX64 = new byte[1024];
@@ -175,7 +177,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var state = new DownloadsState(DlDir); // the ONE holder; the fixture manifest already has VOld+VNew
-        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload, signingKeyPath: SigningKeyFile);
         int changed = 0;
         state.Changed += () => Interlocked.Increment(ref changed);
 
@@ -212,7 +214,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         // Plan Risks bullet 1 / AC5 agreement: the admin card, the announcement provider and the public download surface are built
         // on the SAME holder once; after a publish and again after a delete-latest all three name the same version.
         var state = new DownloadsState(DlDir);
-        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload, signingKeyPath: SigningKeyFile);
         var announce = ProviderFor(state, FakePublicIp, DlPort);
 
         var registry = new InMemoryNetworkRegistry();
@@ -261,7 +263,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     public void Changed_Fires_Exactly_Once_Per_Successful_Publish_Or_Delete_And_Not_On_Failures()
     {
         var state = new DownloadsState(DlDir);
-        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload, signingKeyPath: SigningKeyFile);
         int changed = 0;
         state.Changed += () => Interlocked.Increment(ref changed);
 
@@ -338,7 +340,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         // The production trio (Program.cs): holder + publisher that reloads it, and the announcement provider built on top — one catalog lineage.
         var state = new DownloadsState(DlDir); // fixture manifest: VOld + VNew
-        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload, signingKeyPath: SigningKeyFile);
 
         await using var fx = MeshServerFixture.Create(updateAnnouncement: ProviderFor(state, FakePublicIp, DlPort));
         var server = fx.Server;

@@ -106,9 +106,11 @@ public class ApkUpdateOffMeshTests
     }
 
     [Fact]
-    public void A_Retained_Older_Apk_Passes_A_Newer_Announcements_Crosscheck()
+    public void A_Retained_Older_Apk_Contradicts_The_Newer_Announcement_Strictly()
     {
-        // The spec's accepted gap: the announcement cross-check matches on the announcement's version — an offer taken from an older retained entry speaks for itself, verified against its OWN hash at download time.
+        // #210 replaced the #38 "accepted gap": on a root the announcement vouches for, binding is STRICT — an offer read from an
+        // older retained entry while the announcement speaks of a newer release is a contradiction (Error), not silence. Android
+        // reaches such releases through the signature layer instead (task 07: pinned key, no announcement for the fetched root).
         var real = Sha(ApkBytes);
         const string middle = "2098.01.01.000000";
         var announcement = new UpdateAnnouncement
@@ -123,9 +125,10 @@ public class ApkUpdateOffMeshTests
 
         var selected = ServerRoot.TrimEnd('/');
         var offer = ApkUpdate.SelectOfferFromManifest(json, selected, Current)!;
-        Assert.Equal(middle, offer.Version); // the retained v1 APK is the android client's release
-        Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, selected, offer)); // announcement (v2) vs offer (v1): different releases — the cross-check does not fire
-        Assert.True(ApkUpdate.Sha256Matches(new MemoryStream(ApkBytes), offer.Sha256)); // bytes verify against the OFFER's (v1's) own hash — the gate that still protects the download
+        Assert.Equal(middle, offer.Version); // the retained v1 APK is still what the manifest offers android…
+        Assert.NotNull(ApkUpdate.AnnouncedHashConflict(announcement, selected, offer)); // …but it contradicts the announcement's release → strict rejection
+        Assert.Contains($"announced v{Newer}", ApkUpdate.AnnouncedHashConflict(announcement, selected, offer));
+        Assert.True(ApkUpdate.Sha256Matches(new MemoryStream(ApkBytes), offer.Sha256)); // (bytes would verify against the OFFER's own hash — the download gate is unchanged)
     }
 
     // ---- announcement hash cross-check (the connected server's http source vs its own announcement) -------------------
@@ -153,7 +156,7 @@ public class ApkUpdateOffMeshTests
         Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, Base, forged));          // a source the server did not announce: no cross-check, the manifest's hash rules
         Assert.Null(ApkUpdate.AnnouncedHashConflict(null, selected, forged));              // no session announcement recorded: nothing to compare against
         var older = ApkUpdate.SelectOfferFromManifest(Manifest(Older, (Older, [Android(Older, tampered)])), selected, "2025.01.01.000000")!;
-        Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, selected, older));       // the announcement speaks about another release
+        Assert.NotNull(ApkUpdate.AnnouncedHashConflict(announcement, selected, older)); // #210: the announcement speaks about another release — strict binding rejects, silence was the RCE gap
     }
 
     // ---- hash verification (a manifest offer's own hash gates the download) ---------------------------------------

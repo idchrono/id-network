@@ -159,6 +159,29 @@ public class ClientConfigTests
         Assert.DoesNotContain("downloadsUrl", back.ToJson()); // nothing carries it forward
     }
 
+    // ---- updateSignPublicHex (spec #210): optional, round-trips, omitted when null -----------------------------
+
+    [Fact]
+    public void UpdateSignPublicHex_Round_Trips_And_Is_Omitted_When_Null()
+    {
+        const string Hex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        var cfg = new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32, UpdateSignPublicHex = Hex };
+        var json = cfg.ToJson();
+        Assert.Contains("\"updateSignPublicHex\":\"" + Hex + "\"", json, StringComparison.Ordinal);
+        Assert.Equal(Hex, ClientConfig.Parse(json).UpdateSignPublicHex);
+
+        var plain = new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32 };
+        Assert.DoesNotContain("updateSignPublicHex", plain.ToJson(), StringComparison.Ordinal); // a keyless server's config/QR keeps the old shape
+        Assert.Null(ClientConfig.Parse(plain.ToJson()).UpdateSignPublicHex);
+    }
+
+    [Fact]
+    public void V1_Config_Without_UpdateSignPublicHex_Parses_With_Null()
+    {
+        var back = ClientConfig.Parse($$"""{"server":"h","serverPubHex":"{{ServerPub}}","name":"home","nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}""");
+        Assert.Null(back.UpdateSignPublicHex); // v1 documents and keyless-server configs stay valid — the field is absent by design, nothing to validate
+    }
+
     // ---- FetchAsync (plan join-links): URL normalization + error mapping over a local HttpListener ----
 
     private const string FetchMessage_404 = "join link is expired, already used, or unknown — generate a new one in the server web ui";

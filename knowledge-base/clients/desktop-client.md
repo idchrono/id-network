@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T01:05:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-16T01:30:00+05:00 }
 sources:
+  - id: issue-210
+    resource: https://github.com/idchrono/id-network/issues/210
+    title: 'Client updates: signed downloads manifest — profile pin updateSignPublicHex (import, registration refresh, never un-set by a keyless reply)'
   - id: issue-134-drop-migration
     resource: https://github.com/idchrono/id-network/issues/134
     title: Remove the one-time dns-forwarding rename migration from routing.json
@@ -423,6 +426,8 @@ The store also keeps the **last UI selection**: `active` is the profile id to co
 restores it, so the user picks nothing twice. A dangling selection (its profile deleted) falls back to the first
 profile on load, or to none when no profile is left. The selected exit-node gateway is **not** a profile field: the Full-tunnel target lives in `routing.json`'s `ExitNodes.Default` (missing = auto-pick on every start)
 (Android behaves identically since plan android-web-ui-parity).
+
+Since [#210](https://github.com/idchrono/id-network/issues/210) every profile also carries `updateSignPublicHex` (empty until first learned) — the pinned update-signing key: imported from the server's config, refreshed by every registration that carries the key ([client self-update](../features/client-updates/client-self-update.md#pinning-the-update-key-210)); old files without the field load as un-pinned and a keyless server reply never clears a stored value.
 
 Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"LocalSubnets":[…]}`,
  0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical

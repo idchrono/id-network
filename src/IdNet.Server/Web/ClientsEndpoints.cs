@@ -305,8 +305,11 @@ internal static class ClientsEndpoints
             }
 
             ctx.Response.Headers.CacheControl = "no-store";
-            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"idnet-{cfg.Name ?? "device"}.json\"";
-            return Results.File(System.Text.Encoding.UTF8.GetBytes(cfg.ToJson()), "application/json");
+            // Spec #210: the update-signing public key is stamped at REDEMPTION, not minting — a key rotation (or a server that
+            // minted after the link was created) hands the device the CURRENT key; null Func / no key = field omitted, v1 shape.
+            var stamped = cfg with { UpdateSignPublicHex = o.UpdateSignPublicKey?.Invoke() ?? cfg.UpdateSignPublicHex };
+            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"idnet-{stamped.Name ?? "device"}.json\"";
+            return Results.File(System.Text.Encoding.UTF8.GetBytes(stamped.ToJson()), "application/json");
         });
     }
 }

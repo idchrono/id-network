@@ -79,12 +79,13 @@ public static class UpdateFlow
     /// <summary>The update check (plan #38), driven by DesktopApp's shared trigger loop via its OffMeshChecker seam — at start, periodically,
     /// right after an announcement and whenever the selection moves, never stacking (the loop owns those rules). Fetches
     /// <c>{source}/manifest.json</c> from the selected source only (no selection = no fetch), selects THIS app's offer from it
-    /// (<see cref="ApkUpdate.SelectOfferFromManifest"/>, strictly newer only), cross-checks it against the connected server's last
-    /// <paramref name="announcement"/> (<see cref="ApkUpdate.AnnouncedHashConflict"/> — a contradicting hash rejects the offer with an error and
-    /// downloads nothing) and lands it: pre-download, hash verification against the offer's own sha256, PackageInstaller prompt. An offer from a
+    /// (<see cref="ApkUpdate.SelectOfferFromManifest"/>, strictly newer only) and puts it through the shared trust gate
+    /// (<see cref="ApkUpdate.VerifyOffer"/> — spec #210, desktop's own decision): a vouching announcement must not contradict it, an
+    /// unannounced root needs the manifest signed by the profile's <paramref name="pinnedKeyHex"/>, and neither vouch rejects fail-closed —
+    /// a rejection drops the standing offer and the staged APK (nothing reaches the installer). An offer from a
     /// source that is no longer selected is withdrawn first. Silence IS the contract otherwise: unreachable source, TLS failure, malformed JSON,
     /// no android artifact or an equal/older stamp leave the flow exactly as it was, debug-logged at most.</summary>
-    public static async Task CheckAsync(string? selectedSource, UpdateAnnouncement? announcement)
+    public static async Task CheckAsync(string? selectedSource, UpdateAnnouncement? announcement, string? pinnedKeyHex)
     {
         var manifestBase = string.IsNullOrWhiteSpace(selectedSource) ? null : selectedSource.Trim().TrimEnd('/');
         bool foreignOffer;
@@ -129,9 +130,9 @@ public static class UpdateFlow
             return;
         }
 
-        if (ApkUpdate.AnnouncedHashConflict(announcement, manifestBase, offer) is { } announced)
+        if (ApkUpdate.VerifyOffer(json, manifestBase, offer, announcement, pinnedKeyHex) is { } rejection)
         {
-            RejectOffer(manifestBase, $"update v{offer.Version} rejected: sha256 mismatch between the manifest at {url} ({offer.Sha256}) and the connected server's announcement ({announced}) for {ApkUpdate.PlatformKey} — the source may have been tampered with; nothing was downloaded");
+            RejectOffer(manifestBase, rejection); // spec #210: the shared gate already names the mismatch / signature failure / "connect first" in full
             return;
         }
 

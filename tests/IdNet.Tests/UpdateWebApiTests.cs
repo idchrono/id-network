@@ -66,8 +66,9 @@ public class UpdateWebApiTests
         /// app's own check, which lands the offer. Returns once it stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
+            App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifest vouches with the shared test signature
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
-                ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
+                ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
             App.UpdateSettings.SetSource(baseUrl);
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }

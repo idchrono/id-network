@@ -87,6 +87,8 @@ public static class AppHost
         // the announced update source is the only origin of offers. Registration announcements are NOT wired here: DesktopApp's own
         // Engine.UpdateChanged handler records them (UpdateService.LastAnnouncement), stores the announced root as the source and wakes
         // this loop; the recorded announcement is handed over for the hash cross-check of an offer from the connected server's own root.
-        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source, app.Updates.LastAnnouncement);
+        // Spec #210: the ACTIVE profile's pinned update-signing key travels too — the shared trust gate needs it for the signature layer
+        // (a root no announcement vouches for lands only on a manifest signed by exactly this key).
+        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source, app.Updates.LastAnnouncement, app.ActiveProfile?.UpdateSignPublicHex is { Length: > 0 } pin ? pin : null);
     }
 }

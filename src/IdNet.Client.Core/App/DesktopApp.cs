@@ -181,6 +181,8 @@ public sealed class DesktopApp
         _checkedSource = UpdateSettings.Source;
         UpdateSettings.SourceChanged += OnUpdateSourceChanged;    // a replaced source drops the old one's offer and checks the new one at once
         Engine.UpdateChanged += OnUpdateAnnouncement;             // an announcement = store its root as the source + an immediate check (never an offer)
+        Updates.PinnedKeyProvider = () => ActiveProfile is { UpdateSignPublicHex.Length: > 0 } pinned ? pinned.UpdateSignPublicHex : null; // #210: the profile's pinned update-signing key gates manifests no announcement vouches for
+        Engine.UpdateKeyLearned += PinLearnedUpdateKey;           // #210: a registration that carried a (new) update-signing key refreshes the active profile's pin; registrations carrying none never fire this — a keyless reply cannot un-pin
         Updates.AutoUpdateEnabled = () => IsAutoUpdateEnabled;    // the service's auto-enable decision reads the EFFECTIVE value — CLI/env override > file (task 12 consumes it for the unattended path)
         Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS step too — platform install, identical to the manual button's path (no reconnect bookkeeping: restart restoration is desired state's job, plan client-desired-state-reconnect)
 
@@ -1184,6 +1186,29 @@ public sealed class DesktopApp
         }
 
         WakeUpdateCheck();
+    }
+
+    /// <summary>Spec #210, the pin refresh (<see cref="Engine.UpdateKeyLearned"/>): a (re-)registration that carried an
+    /// update-signing key stores it on the ACTIVE profile — rotation follows the connection, and an off-manual-source check keeps
+    /// a vouch. Registrations that carried no key never fire the event (a keyless server reply must not un-pin the device), and the
+    /// write hops off the control thread — profile saves take the app gate ("one lock order everywhere").</summary>
+    private void PinLearnedUpdateKey(string learned)
+    {
+        _ = Task.Run(() =>
+        {
+            lock (_gate)
+            {
+                var i = _profiles.FindIndex(p => p.Id == _activeId);
+                if (i < 0 || string.Equals(_profiles[i].UpdateSignPublicHex, learned, StringComparison.Ordinal))
+                {
+                    return; // no active profile (deleted meanwhile), or the pin already says this
+                }
+
+                _profiles[i] = _profiles[i] with { UpdateSignPublicHex = learned };
+                ProfileStore.Save(_profiles, _activeId, _profilesPath);
+                AppLog.Info($"update key: pinned {learned} for profile '{_profiles[i].Name}' (learned from the server's registration)");
+            }
+        });
     }
 
     /// <summary>The update source changed: the standing offer (and any staged artifact) belonged to the old root — reset it and

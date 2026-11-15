@@ -45,9 +45,9 @@ public class DesktopOffMeshTriggerTests
         manifestFetcher: url =>
         {
             fetched.Enqueue(url);
-            return Task.FromResult(manifest is null ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")) : manifest(url));
+            return Task.FromResult(manifest is null ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")) : manifest(url)); // #210: default manifests vouch with the shared test signature…
         })
-    { Updates = { RidProvider = () => "linux-x64" } }; // deterministic RID on any test host (internal seam)
+    { Updates = { RidProvider = () => "linux-x64", PinnedKeyProvider = () => TestManifests.PinnedHex } }; // …against the pinned test key (internal seams)
 
     [Fact]
     public async Task Idle_App_Runs_Exactly_One_Check_Of_The_Update_Source_Shortly_After_Start()
@@ -98,8 +98,8 @@ public class DesktopOffMeshTriggerTests
             var fetched = new ConcurrentQueue<string>();
             // A publishes a newer release for this RID; B publishes only this build's own stamp — nothing to offer from B.
             app = NewApp(dir, TimeSpan.FromHours(6), fetched, url => url == SourceA + "manifest.json"
-                ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))
-                : TestManifests.Json(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "bb")));
+                ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))
+                : TestManifests.SignedJson(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "bb")));
 
             app.UpdateSettings.SetSource(SourceA); // the announced root → its own immediate check lands the offer (set after the RID seam is pinned)
             await ControlClient.WaitUntilAsync(() => app.Updates.State == UpdateService.Status.UpdateAvailable, CancellationToken.None, 10_000);
@@ -292,7 +292,8 @@ public sealed class DesktopUpdateSourceSessionTests
         public void StartMeshServed(IPAddress meshIp, string version, byte[] artifact, Action<UpdateSettings> seed)
         {
             var dlDir = Path.Combine(Dir, "server-downloads");
-            var publisher = new IdNet.Server.Web.ReleasePublisher(dlDir);
+            // #210: a real publisher always carries a signing key — the scenario's dir hosts the server, the key rides beside it (never in the served downloads dir).
+            var publisher = new IdNet.Server.Web.ReleasePublisher(dlDir, signingKeyPath: Path.Combine(Dir, "update-sign-key.json"));
             publisher.Stage(version, UpdateService.FileNameForRid("linux-x64"), new MemoryStream(artifact));
             publisher.Publish(version);
 
@@ -384,7 +385,7 @@ public sealed class DesktopUpdateSourceSessionTests
     }
 
     [Fact]
-    public async Task An_Announcement_With_A_Blank_Root_Leaves_The_Source_And_The_Offer_Alone()
+    public async Task An_Announcement_With_A_Blank_Root_Keeps_The_Source_But_Vouches_For_Nothing()
     {
         await using var sc = new Scenario();
         sc.Start(Announcement(Announced, ServerRoot), _ => TestManifests.Json(Announced, ("linux-x64", "idnet-client-linux-x64", AnnouncedSha))); // no source yet
@@ -396,11 +397,11 @@ public sealed class DesktopUpdateSourceSessionTests
         sc.Fx.Server.SendToAll(new UpdateNotify { Announcement = Announcement(Announced, " ") }); // a server that publishes no root (e.g. --dl off)
 
         await ControlClient.WaitUntilAsync(() => sc.Fetched.Count(u => u == ServerRoot + "manifest.json") > checks, CancellationToken.None, 10_000); // the announcement still woke a check — of the standing root
-        await Task.Delay(200);                                                                                                                             // let it settle
+        await ControlClient.WaitUntilAsync(() => sc.App.Updates.State == UpdateService.Status.Error, CancellationToken.None, 10_000); // #210: a blank-root announcement vouches for no root and this client has no key pinned — the check fails closed…
         Assert.Equal(0, sc.FetchesOf(MovedRoot));                                                                                                          // nothing else was fetched
         AssertSettingsFile(sc, ServerRoot);                                                                                                                // the source was never cleared…
-        Assert.Equal(UpdateService.Status.UpdateAvailable, sc.App.Updates.State);                                                                          // …and neither was the offer
-        Assert.Equal($"{ServerRoot}{Announced}/idnet-client-linux-x64", sc.App.Updates.Update!.Url);
+        Assert.Null(sc.App.Updates.Update);                                                                                                                // …but the standing offer drops with its last vouch (RejectOffer discipline)
+        Assert.Contains("connect to your server once", sc.App.Updates.Error);                                                                              // the fix is named right in the message
     }
 
     [Fact]

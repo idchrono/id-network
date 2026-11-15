@@ -5,7 +5,7 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T17:20:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-16T01:30:00+05:00 }
 sources:
   - id: issue-212-handshake-hardening
     resource: https://github.com/idchrono/id-network/issues/212
@@ -291,7 +291,7 @@ origin the admin UI was opened on (`Host` as sent, port included only when the b
 the admin's browser reached the server (plan #13). Behind `--web-trust-proxy` the scheme follows `X-Forwarded-Proto`,
 giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays the raw `http` while the host still
 follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
-still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update origin: the `downloadsUrl` stamp of plan #28 was removed by plan #38 (an older config that still has the key imports fine — the unknown key is ignored); clients learn the server's downloads root from its announcement instead, which is the [public update source](#get--put-apidownloadssource--public-update-source).
+still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update origin: the `downloadsUrl` stamp of plan #28 was removed by plan #38 (an older config that still has the key imports fine — the unknown key is ignored); clients learn the server's downloads root from its announcement instead, which is the [public update source](#get--put-apidownloadssource--public-update-source). Since [#210](https://github.com/idchrono/id-network/issues/210) the minted config DOES carry one update fact — the optional trailing field `updateSignPublicHex` (64 lowercase hex, the server's update-signing public key stamped at redemption; omitted while the server has no key — downloads off): the client's PIN, imported onto the profile and refreshed by every registration that carries the key again (rotation). The import echo of the client web UI (`Profile` objects, e.g. `POST /api/config`) gained the same additive field (golden `import-config-ok.json` regenerated).
 The UI shows it
 with a QR code and a live expiry countdown; the card is a real `<form>` — **Enter** in the name field submits exactly
 like OK (plan #82). The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)

@@ -32,8 +32,53 @@ public class UpdateServiceTests
     private static async Task SeedOfferAsync(UpdateService svc, string sourceRoot, string sha256)
     {
         svc.SourceProvider = () => sourceRoot;
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", UpdateService.FileNameForRid("linux-x64"), sha256)));
+        svc.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifest must vouch — the signature layer with the shared test key
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", UpdateService.FileNameForRid("linux-x64"), sha256)));
         await svc.CheckAsync();
+    }
+
+    // ---- the #210 strict-binding gate on a connected source (AC1) ---------------------------------------------------
+
+    [Fact]
+    public async Task Announcement_Vouching_For_The_Source_Rejects_A_Version_It_Does_Not_Speak_Of()
+    {
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
+        svc.OnAnnouncement(MakeAnnouncement("2098.01.01.000000", ("linux-x64", "aa"))); // the server's word (authenticated channel) names another release for this root…
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))); // …than the manifest now offers — #38 kept silent here, #210 rejects
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.Error, svc.State); // strict binding: contradiction is an Error, never silence
+        Assert.Null(svc.Update);                             // no offer, nothing staged, nothing downloadable
+        Assert.Contains("announced v2098.01.01.000000", svc.Error);
+    }
+
+    [Fact]
+    public async Task Announcement_Vouching_For_The_Source_Rejects_A_Hash_It_Does_Not_Carry()
+    {
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "deadbeef"))); // same version, different artifact hash for this RID — a swapped artifact under the same stamp
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.Error, svc.State);
+        Assert.Null(svc.Update);
+        Assert.Contains("sha256 mismatch between the manifest at", svc.Error); // the #38 rejection wording survives unchanged for this arm…
+        Assert.Contains("(deadbeef)", svc.Error);                              // …naming the announced hash the manifest contradicts
+    }
+
+    [Fact]
+    public async Task Announcement_Vouching_For_The_Source_And_Agreeing_Lands_The_Offer_As_Usual()
+    {
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" }; // no pin, no signature: the announcement alone vouches
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // the connected happy path keeps working untouched
+        Assert.Equal("aa", svc.Update!.Sha256);
     }
 
     // ---- RID → artifact contract (shared with the deploy layout — task 04 / scripts/build.sh) -------------------

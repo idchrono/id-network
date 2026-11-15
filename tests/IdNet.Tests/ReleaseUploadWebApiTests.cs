@@ -28,6 +28,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     private readonly InMemoryNetworkRegistry _registry = new();
     private readonly StubClientAdmin _clients = new();
     private string _dlDir = null!;
+    private readonly string _keyFile = Path.Combine(Path.GetTempPath(), $"idnet-relup-keys-{Guid.NewGuid():N}", "update-sign-key.json"); // #210: publishers sign — every publish through the admin UI must carry the signature
     private DownloadsState _state = null!;
     private ReleasePublisher _publisher = null!;
     private WebServer _web = null!;
@@ -37,7 +38,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     {
         _dlDir = Path.Combine(Path.GetTempPath(), $"idnet-relup-{Guid.NewGuid():N}");
         _state = new DownloadsState(_dlDir); // the dir does not exist yet — Load degrades to empty, the publisher creates it
-        _publisher = new ReleasePublisher(_dlDir, onChanged: _state.Reload);
+        _publisher = new ReleasePublisher(_dlDir, onChanged: _state.Reload, signingKeyPath: _keyFile);
         _web = Wire(_dlDir, _publisher, _state);
         _web.Start();
         _http = Client(_web);
@@ -49,6 +50,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
         _http.Dispose();
         await _web.DisposeAsync();
         try { Directory.Delete(_dlDir, recursive: true); } catch { }
+        try { Directory.Delete(Path.GetDirectoryName(_keyFile)!, recursive: true); } catch { }
     }
 
     // ---- auth -----------------------------------------------------------------------------
@@ -203,7 +205,13 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
         // disk truth: the staging dir moved into the version dir, the root manifest says latest = NewVersion
         Assert.False(Directory.Exists(Path.Combine(_dlDir, $".staging-{NewVersion}")));
         Assert.True(File.Exists(Path.Combine(_dlDir, NewVersion, "idnet-client-linux-x64")));
-        Assert.Equal(NewVersion, DownloadsManifest.Parse(File.ReadAllText(Path.Combine(_dlDir, "manifest.json"))).Latest);
+        var published = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(_dlDir, "manifest.json")));
+        Assert.Equal(NewVersion, published.Latest);
+
+        // spec #210: the admin-UI publish flow produces a manifest.json with a signature — signed at the single write
+        // point, the same key the clients pin, minted on this first publish.
+        Assert.NotNull(published.Signature);
+        Assert.True(UpdateSigning.TryVerify(published, UpdateSigningKeyStore.LoadOrMint(_keyFile, out _).PublicHex));
 
         // GET /api/downloads reflects it WITHOUT a restart or a re-wire: the shared holder was reloaded by the
         // publisher (plan task 03) and the card reads its Current per request.
@@ -333,7 +341,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     public async Task Concurrent_Publish_Is_409_While_The_Gate_Is_Held()
     {
         var dir = TempDir();
-        var gated = new GatedReleasePublisher(dir);
+        var gated = new GatedReleasePublisher(dir, _keyFile);
         var web = Wire(dir, gated);
         web.Start();
         using var http = Client(web);
@@ -567,7 +575,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     private sealed class GatedReleasePublisher : ReleasePublisher
     {
         private readonly ManualResetEventSlim _release = new(false);
-        public GatedReleasePublisher(string downloadsDir) : base(downloadsDir) { }
+        public GatedReleasePublisher(string downloadsDir, string keyFile) : base(downloadsDir, null, keyFile) { }
         public void ReleaseGate() => _release.Set();
 
         protected override DownloadsManifest PublishCore(string version, string? expectedManifestJson)

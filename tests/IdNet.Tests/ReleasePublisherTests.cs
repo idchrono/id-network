@@ -10,6 +10,12 @@ public class ReleasePublisherTests
 {
     private static string TempDir() => Path.Combine(Path.GetTempPath(), $"idnet-pub-{Guid.NewGuid():N}");
 
+    // Every publisher here is wired with a signing key (spec #210) — minted once for the class, OUTSIDE any downloads dir
+    // so the secret never rides a served tree; Publish/Delete without one refuse (see Publisher_Without_A_Key_Refuses).
+    private static readonly string _keyFile = Path.Combine(Path.GetTempPath(), $"idnet-pub-keys-{Guid.NewGuid():N}", "update-sign-key.json");
+
+    private static ReleasePublisher NewPublisher(string dir, Action? onChanged = null) => new(dir, onChanged, _keyFile);
+
     /// <summary>The shape date +%Y.%m.%d.%H%M%S emits; n orders the stamps (day and minute both grow with n).</summary>
     private static string Stamp(int n) => $"2026.10.{08 + n:00}.12{n:00}00";
 
@@ -54,7 +60,7 @@ public class ReleasePublisherTests
     /// <summary>Stage a known body and publish it with a fresh publisher (no reload callback), returning it plus the staged integrity data.</summary>
     private static (ReleasePublisher Publisher, StagedArtifact Staged) PublishOne(string dir, string version, string name, byte[] body)
     {
-        var publisher = new ReleasePublisher(dir);
+        var publisher = NewPublisher(dir);
         var staged = publisher.Stage(version, name, new MemoryStream(body));
         publisher.Publish(version);
         return (publisher, staged);
@@ -70,7 +76,7 @@ public class ReleasePublisherTests
         {
             var body = Content(1, 4096);
             var win = Content(2, 1024);
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
 
             var staged = publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(body));
             publisher.Stage(Stamp(1), "idnet-client-win.exe", new MemoryStream(win));
@@ -112,7 +118,7 @@ public class ReleasePublisherTests
         try
         {
             var body = Content(7, 5 * 1024 * 1024); // multi-MB
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
 
             var recorded = new ChunkRecordingStream(body);
             var staged = publisher.Stage(Stamp(1), "idnet-client-linux-x64", recorded);
@@ -137,7 +143,7 @@ public class ReleasePublisherTests
         try
         {
             var reloads = 0;
-            var publisher = new ReleasePublisher(dir, () => reloads++);
+            var publisher = NewPublisher(dir, () => reloads++);
             publisher.Stage(Stamp(1), "idnet-client-mac", new MemoryStream(Content(3, 64)));
 
             Assert.Equal(0, reloads); // staging alone must not trigger a reload
@@ -161,7 +167,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(1, 16)));
             publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(2, 16)));
             publisher.Publish(Stamp(1));
@@ -189,7 +195,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(1, 16)));
             publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(2, 16)));
             publisher.Publish(Stamp(1));
@@ -225,7 +231,7 @@ public class ReleasePublisherTests
         {
             PublishOne(dir, Stamp(1), "idnet-android.apk", Content(1, 16));
 
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             foreach (var name in ReleasePublisher.ArtifactNames)
             {
                 publisher.Stage(Stamp(2), name, new MemoryStream(Content(2, 16)));
@@ -252,7 +258,7 @@ public class ReleasePublisherTests
             PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
             File.WriteAllText(Path.Combine(dir, "manifest.json"), "{ not json !!"); // the script's "unreadable/corrupt — replacing" path
 
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(2, 16)));
             var merged = publisher.Publish(Stamp(2));
 
@@ -277,7 +283,7 @@ public class ReleasePublisherTests
         {
             var linux = Content(1, 32);
             var apk = Content(2, 32);
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(linux));
             publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(apk));
             publisher.Publish(Stamp(1));
@@ -309,7 +315,7 @@ public class ReleasePublisherTests
         try
         {
             var linux = Content(1, 32);
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(linux));
             publisher.Publish(Stamp(1));
 
@@ -335,7 +341,7 @@ public class ReleasePublisherTests
         {
             PublishOne(dir, "2026.10.05.120500", "idnet-client-linux-x64", Content(1, 16));
 
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             publisher.Stage("2026.10.01.120100", "idnet-android.apk", new MemoryStream(Content(2, 16))); // valid stamp, just older than the newest dir
             var before = Snapshot(dir);
 
@@ -407,7 +413,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(1)));
             Assert.Empty(Directory.EnumerateFileSystemEntries(dir)); // and nothing was written
         }
@@ -429,7 +435,7 @@ public class ReleasePublisherTests
             var before = Snapshot(dir);
 
             var reloads = 0;
-            var publisher = new ReleasePublisher(dir, () => reloads++);
+            var publisher = NewPublisher(dir, () => reloads++);
             var body = Content(2, 32);
             publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(body));
 
@@ -455,7 +461,7 @@ public class ReleasePublisherTests
         {
             var body = Content(3, 32);
             var sha = Sha256Hex(body);
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             void Stage() => publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(body)); // re-stage after each abort — a mismatch cleans the staging
 
             Stage();
@@ -484,7 +490,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             var body = Content(4, 48);
             var staged = publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(body));
 
@@ -507,7 +513,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            var publisher = new ReleasePublisher(dir);
+            var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(5, 8)));
             Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(1), "}{"));
             Assert.False(Directory.Exists(Path.Combine(dir, Stamp(1))));
@@ -529,14 +535,14 @@ public class ReleasePublisherTests
 
         foreach (var bad in badVersions)
         {
-            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Stage(bad, "idnet-client-linux-x64", new MemoryStream([1])));
-            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Publish(bad));
-            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Delete(bad));
+            Assert.Throws<PublishRejectedException>(() => NewPublisher(dir).Stage(bad, "idnet-client-linux-x64", new MemoryStream([1])));
+            Assert.Throws<PublishRejectedException>(() => NewPublisher(dir).Publish(bad));
+            Assert.Throws<PublishRejectedException>(() => NewPublisher(dir).Delete(bad));
         }
 
         foreach (var bad in badNames)
         {
-            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Stage(Stamp(1), bad, new MemoryStream([1])));
+            Assert.Throws<PublishRejectedException>(() => NewPublisher(dir).Stage(Stamp(1), bad, new MemoryStream([1])));
         }
 
         // The ctor's CreateDirectory is the only thing that happened: validation ran before ANY artifact- or staging-path write, so the dir is empty.
@@ -593,7 +599,7 @@ public class ReleasePublisherTests
             PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
 
             var reloads = 0;
-            var publisher = new ReleasePublisher(dir, () => reloads++);
+            var publisher = NewPublisher(dir, () => reloads++);
             Assert.Throws<LastReleaseDeleteException>(() => publisher.Delete(Stamp(1)));
             Assert.True(Directory.Exists(Path.Combine(dir, Stamp(1)))); // nothing removed
 
@@ -617,7 +623,7 @@ public class ReleasePublisherTests
             PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
 
             var reloads = 0;
-            var publisher = new ReleasePublisher(dir, () => reloads++);
+            var publisher = NewPublisher(dir, () => reloads++);
             publisher.Delete(Stamp(2));
             Assert.Equal(1, reloads);
             Assert.Throws<ReleaseNotFoundException>(() => publisher.Delete(Stamp(2))); // already gone
@@ -653,6 +659,112 @@ public class ReleasePublisherTests
         }
     }
 
+    // ---- signing (spec #210) ----------------------------------------------------------------
+
+    [Fact]
+    public void Publish_Signs_The_Manifest_First_Publish_Mints_The_Key_And_Any_Byte_Flip_Fails_Verification()
+    {
+        var dir = TempDir();
+        var keyFile = Path.Combine(dir + "-keys", "update-sign-key.json");
+        try
+        {
+            var body = Content(1, 4096);
+            Assert.False(File.Exists(keyFile)); // nothing exists yet — the publish itself must mint
+            var publisher = new ReleasePublisher(dir, signingKeyPath: keyFile); // fresh key path — this publish must mint
+            publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(body));
+            publisher.Publish(Stamp(1));
+
+            // AC: a server publishing for the first time mints the keypair itself, private half 0600 in its dir.
+            Assert.True(File.Exists(keyFile));
+            var store = UpdateSigningKeyStore.LoadOrMint(keyFile, out var mintedAfter); // re-load: the pair the publish minted
+            Assert.False(mintedAfter);
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyFile));
+            }
+
+            // AC: the produced manifest carries a signature that verifies against the key…
+            var onDisk = File.ReadAllText(Path.Combine(dir, "manifest.json"));
+            var manifest = DownloadsManifest.Parse(onDisk);
+            Assert.NotNull(manifest.Signature);
+            Assert.True(UpdateSigning.TryVerify(manifest, store.PublicHex));
+
+            // …and flipping a byte of the document (an attacker editing `latest` on the wire) fails verification.
+            var flipped = onDisk.Replace("\"latest\":\"" + Stamp(1), "\"latest\":\"" + Stamp(2));
+            Assert.NotEqual(onDisk, flipped);
+            Assert.False(UpdateSigning.TryVerify(DownloadsManifest.Parse(flipped), store.PublicHex));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+            if (Directory.Exists(dir + "-keys"))
+            {
+                Directory.Delete(dir + "-keys", true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Delete_Resigns_The_Rewritten_Manifest()
+    {
+        var dir = TempDir();
+        var keyFile = Path.Combine(dir + "-keys", "update-sign-key.json");
+        try
+        {
+            var publisher = new ReleasePublisher(dir, signingKeyPath: keyFile);
+            publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(1, 16)));
+            publisher.Publish(Stamp(1));
+            publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(2, 16)));
+            publisher.Publish(Stamp(2));
+
+            var afterDelete = publisher.Delete(Stamp(2));
+
+            var store = UpdateSigningKeyStore.LoadOrMint(keyFile, out _);
+            Assert.NotNull(afterDelete.Signature); // what Delete returns is what it wrote
+            var onDisk = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
+            Assert.True(UpdateSigning.TryVerify(onDisk, store.PublicHex)); // the rollback rewrite verifies — no stale signature hangs off a trimmed document
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+            if (Directory.Exists(dir + "-keys"))
+            {
+                Directory.Delete(dir + "-keys", true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Publisher_Without_A_Key_Refuses_Before_Touching_Disk()
+    {
+        var dir = TempDir();
+        var keyFile = Path.Combine(dir + "-keys", "update-sign-key.json");
+        try
+        {
+            var keyed = new ReleasePublisher(dir, signingKeyPath: keyFile);
+            keyed.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(1, 16)));
+            keyed.Publish(Stamp(1));
+            keyed.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(2, 16)));
+            keyed.Publish(Stamp(2));
+
+            var keyless = new ReleasePublisher(dir); // the misconfiguration posture: refuse loudly, never publish unsigned
+            keyless.Stage(Stamp(3), "idnet-client-mac", new MemoryStream(Content(3, 16)));
+            Assert.Throws<InvalidOperationException>(() => keyless.Publish(Stamp(3)));
+            Assert.True(Directory.Exists(Path.Combine(dir, ".staging-" + Stamp(3)))); // staging untouched — the refusal was before any disk touch
+
+            Assert.Throws<InvalidOperationException>(() => keyless.Delete(Stamp(2))); // and the rollback refuses before the delete too
+            Assert.True(Directory.Exists(Path.Combine(dir, Stamp(2))));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+            if (Directory.Exists(dir + "-keys"))
+            {
+                Directory.Delete(dir + "-keys", true);
+            }
+        }
+    }
+
     // ---- staging leftovers: inventory + startup prune (plan #83 item 7) ----------------------
 
     [Fact]
@@ -672,7 +784,7 @@ public class ReleasePublisherTests
             Directory.CreateDirectory(published);
             Directory.SetLastWriteTimeUtc(published, DateTime.UtcNow.AddHours(-25));
 
-            new ReleasePublisher(dir); // the startup prune happens in the constructor
+            NewPublisher(dir); // the startup prune happens in the constructor
 
             Assert.False(Directory.Exists(stale)); // debris reclaimed…
             Assert.True(Directory.Exists(fresh)); // …while today's bytes, the stray and the published dir all survive
@@ -713,7 +825,7 @@ public class ReleasePublisherTests
     }
 
     /// <summary>Publish seam (the BackupService.CreateCoreAsync pattern): holds the single-flight gate on a signal so the concurrent 409 is deterministic.</summary>
-    private sealed class GatedPublisher(string downloadsDir) : ReleasePublisher(downloadsDir)
+    private sealed class GatedPublisher(string downloadsDir) : ReleasePublisher(downloadsDir, null, _keyFile)
     {
         public ManualResetEventSlim Entered { get; } = new(false);
         public ManualResetEventSlim Release { get; } = new(false);

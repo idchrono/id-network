@@ -4,8 +4,14 @@ title: Public downloads endpoint (server artifact hosting)
 description: 'The server''s one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate) serving client artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-15T16:45:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-16T01:30:00+05:00 }
 sources:
+  - id: issue-210
+    resource: https://github.com/idchrono/id-network/issues/210
+    title: 'Client updates: signed downloads manifest — manifest.json gains the signed signature field; per-deployment key minted into <data>/update-sign-key.json (0600), corrupt = hard error'
+  - id: update-signing-key-store
+    resource: src/IdNet.Core/Updates/UpdateSigningKeyStore.cs
+    title: LoadOrMint of the per-deployment Ed25519 signing key (0600, never silently re-minted) + Sign of the canonical payload
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -156,10 +162,21 @@ File names stay unversioned; the version dir is the only place a version identif
 { "latest": "2026.10.08.153000",
   "versions": [ { "version": "2026.10.08.153000",
                   "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64",
-                                   "sha256": "<hex>", "size": 123 } ] } ] }
+                                   "sha256": "<hex>", "size": 123 } ] } ],
+  "signature": "<hex ed25519>" }      // spec #210 — written by the publisher whenever a signing key is wired; absent on a pre-#210 document (clients then rely on the announcement vouch only)
 ```
 
-Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sha256 is lowercase hex of the artifact bytes — it also rides in the authenticated announcement (only as a cross-check since plan #38), and every client verifies downloads against these very hashes from its update source's copy of this document. The wire records (`DownloadsManifest` / `DownloadVersionEntry` / `DownloadArtifact`) live in **`src/IdNet.Core/Updates/UpdateManifest.cs`** (`IdNet.Core.Updates`, relocated from the server so one shape serves both sides); companion `UpdateOffers.SelectOffer` does client-side offer selection over a parsed manifest — **per platform** since plan [#132](https://github.com/idchrono/id-network/issues/132): the offer is the newest entry carrying a usable artifact for the client's platform (the `latest` marker plays no part; the strictly-newer rule is unchanged), so a release that skipped a platform no longer hides that platform's retained older artifact; and `UpdateOffers.AnnouncedHashConflict` is the client's announcement hash cross-check.
+Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sha256 is lowercase hex of the artifact bytes — it also rides in the authenticated announcement (only as a cross-check since plan #38), and every client verifies downloads against these very hashes from its update source's copy of this document. The wire records (`DownloadsManifest` / `DownloadVersionEntry` / `DownloadArtifact`) live in **`src/IdNet.Core/Updates/UpdateManifest.cs`** (`IdNet.Core.Updates`, relocated from the server so one shape serves both sides); companion `UpdateOffers.SelectOffer` does client-side offer selection over a parsed manifest — **per platform** since plan [#132](https://github.com/idchrono/id-network/issues/132): the offer is the newest entry carrying a usable artifact for the client's platform (the `latest` marker plays no part; the strictly-newer rule is unchanged), so a release that skipped a platform no longer hides that platform's retained older artifact; and `UpdateOffers.VerifyOffer` is the client's [#210 trust gate](client-self-update.md#trust-model-one-origin-the-selected-sources-manifest) (strict announcement binding, then manifest signature vs the pinned key, else fail-closed).
+
+## Signed manifests (#210)
+
+The manifest is no longer self-attested over plain HTTP. The server mints a **per-deployment Ed25519 signing key** at first need — `UpdateSigningKeyStore.LoadOrMint(<data>/update-sign-key.json)`, mode **0600**, raw 32-byte seed JSON (`{"seed":"<64 hex>"}`):
+
+- **Mint:** once, when downloads are enabled (server start with `--dl`, or `publish-release`) — no ceremony, no flags. The key lives in the **data dir, deliberately OUTSIDE the served `<dl-dir>`**, and startup logs its public half (`update-sign-key: <hex> …`).
+- **Corrupt/invalid key file = hard error** (`InvalidDataException`) at load — never silently re-minted (a silent re-mint would strand every pinned client; fix the file or accept a deliberate rotation).
+- **Publish signs:** `ReleasePublisher` (ctor `signingKeyPath`) signs every manifest it writes — the `signature` field covers the CANONICAL payload: the document with `signature` set to null, serialized compact camelCase (`ToJson`), UTF-8 (`UpdateSigning.CanonicalPayload`). Every publish/delete rewrite re-signs; `Delete` (rollback) re-signs too. `publish-release` runs as root and chowns the key file back to the unit's `User=` alongside `<dl-dir>`.
+- **Distribution & rotation:** the public half travels to clients via the join config (`updateSignPublicHex`) and every `registered` (`UpdateSignPublicHex`) — clients pin it in their profile, so rotating = replace the key file + restart, and every client re-pins on its next registration until the next publish (documents signed with the old key are then refused — a documented fail-closed window; publish again to recover).
+- **Keyless server:** with downloads off no key exists and manifests carry no `signature` (the field is omitted); the clients then have nothing to pin and unannounced roots fail closed (fail-closed rules: [client self-update](client-self-update.md#trust-model-one-origin-the-selected-sources-manifest)). A `ReleasePublisher` asked to publish with NO key wired throws before touching disk (keyless wiring is a programming error, not a legacy mode).
 
 **`DownloadsCatalog.Load(dir)`** reads that manifest and cross-checks every listed version dir + artifact file against disk: entries whose dir or files are gone drop out (an entry with zero surviving artifacts disappears entirely), hostile names (separators, `.`/`..`) are skipped before any disk access. Missing/corrupt manifest → empty catalog; the constructor never throws. Latest rule: `manifest.latest` wins when that version survives the cross-check — even over a newer stamp on disk; otherwise fall back to the newest surviving stamp by name.
 
