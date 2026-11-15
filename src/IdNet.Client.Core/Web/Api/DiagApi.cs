@@ -141,7 +141,9 @@ internal static class DiagApi
                     LastControlRxUtc: rtt?.AtUtc,
                     RegistrationAcknowledged: connected,
                     FullTunnelActive: connected,
-                    ControlRttMs: rtt?.LastMs);
+                    ControlRttMs: rtt?.LastMs,
+                    GatewayClaimed: engine.ExitNode,           // plan #213: the doctor's gateway-approval check reads claim + verdict
+                    GatewayApproved: engine.GatewayApproved);
             },
             MeshDirectoryProvider = () =>
             {

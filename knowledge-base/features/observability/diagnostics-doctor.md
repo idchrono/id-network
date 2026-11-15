@@ -4,8 +4,11 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T18:05:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T17:20:00+05:00 }
 sources:
+  - id: issue-213
+    resource: https://github.com/idchrono/id-network/issues/213
+    title: 'the suite gained the `gateway-approval` check (ControlPlane, never a gate, registered last) — exit-role sessions learn their claim→effective verdict from the `Registered.GatewayApproved` echo; unapproved claim = warn naming the web-UI approval; goldens re-recorded with the new idle-skip row' 
   - id: issue-181
     resource: https://github.com/idchrono/id-network/issues/181
     title: 'Linux exit-node role: the suite gained the `exit-nat` check (TunRouting, never a gate) — `DiagContext.ExitNatProvider` names the process role, `IClientDiagnostics.ExitNatProbe()` DIM reads ip_forward + the IDNET nat chain + the IDFWD filter chain (Linux; pure parser `LinuxProbe.AssessExitNat`), goldens re-recorded with the new idle-skip row'
@@ -101,6 +104,7 @@ The plan `diagnostics-doctor-page` automates the manual operator workflow: inste
 | 8 | `peer-path` | DataPlane | title "Peer paths and drop counters": per-peer online state (offline peers with last-seen freshness, from `Engine.Peers`) + growing drop counters between two stats samples (~2 s apart) — no per-peer path, every frame rides the server relay; warn on offline peers or growing drops, hints FM8 (offline flag can lag reality) and stale sessions for growing `no-peer`/`auth-failed` |
 | 9 | `gateway-egress` | GatewayEgress | active gateway present? ip-echo HTTPS GET through the tunnel → echo IP + gateway name; no gateway selected = skip; timeout = "data plane blackholed" |
 | 10 | `data-plane-health` | Health | FM1 heuristic: connected >60 s with a frozen rx counter while tx grows → warn (idle-but-flat stays pass) |
+| 11 | `gateway-approval` | ControlPlane · no gate | [#213](https://github.com/idchrono/id-network/issues/213) (migration (a) visibility): reads the `DiagControlStatus.GatewayClaimed` / `GatewayApproved` projection (`Engine.ExitNode` / `Engine.GatewayApproved` ← the `Registered.GatewayApproved` echo). No live session / not connected → `skip`; the session claims no gateway → `skip`; echo true → **pass** "gateway role effective — the server approved this device"; claim + echo false → **warn** "exit node registered but gateway not approved" (hint: approve the device in the server web UI — until then receivers drop its foreign-source packets); claim + no echo → warn (pre-#213 server or missing verdict). Registered LAST in `DiagSuite.Create` so the existing twelve checks keep their exact positions; never a gate — an unapproved exit still meshes as a plain member |
 
 ## Web API (token-gated like every client route)
 

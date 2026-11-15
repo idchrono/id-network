@@ -355,7 +355,9 @@ public class SessionRekeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var serverLines = new List<string>();
-        await using var fx = MeshServerFixture.Create(serverLog: (_, line) => { lock (serverLines) { serverLines.Add(line); } });
+        // #213: the reconnect assertion below counts per-connection lifecycle lines from ONE source (127.0.0.1), which the
+        // per-source log throttle now bounds by default — this test is about the reconnect handshake, so it runs guard-off (line-for-line pre-#213).
+        await using var fx = MeshServerFixture.Create(serverLog: (_, line) => { lock (serverLines) { serverLines.Add(line); } }, floodGuard: new IdNet.Core.Coordination.FloodGuardOptions { Enabled = false });
         fx.Server.IgnoreRekeys = true;
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun, with: o => o with { RekeyInterval = TimeSpan.FromMilliseconds(300), RekeyTimeout = TimeSpan.FromMilliseconds(700) });

@@ -176,12 +176,13 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
         TrafficLedger? traffic = null, // plan sqlite-storage-and-server-dashboard task 07: wire the additive per-node byte tap (null = disabled, every pre-feature caller unchanged)
         TimeSpan? firstFrameTimeout = null, // bound on the first frame (m1 / data-link hello); null = the server's 30 s default
-        Action<IdNet.Core.Logging.LogLevel, string>? serverLog = null) // the server's always-on lifecycle channel (refusal reasons land here)
+        Action<IdNet.Core.Logging.LogLevel, string>? serverLog = null, // the server's always-on lifecycle channel (refusal reasons land here)
+        FloodGuardOptions? floodGuard = null) // plan #213: admission budget override (null = defaults on; tests shrink rates or disable)
     {
         var networks = new NetworkStore(null);
         var serverKey = KeyPair.Generate(); // a fresh server static key per fixture, like a first boot minting server-key.json
         var clients = new ClientStore(null, serverKey.Public);
-        return Build(networks, clients, serverKey, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement, traffic, firstFrameTimeout, serverLog);
+        return Build(networks, clients, serverKey, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement, traffic, firstFrameTimeout, serverLog, floodGuard);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -200,11 +201,13 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
         TrafficLedger? traffic = null,
         TimeSpan? firstFrameTimeout = null,
-        Action<IdNet.Core.Logging.LogLevel, string>? serverLog = null)
+        Action<IdNet.Core.Logging.LogLevel, string>? serverLog = null,
+        FloodGuardOptions? floodGuard = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), serverKey, tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, updateAnnouncement: updateAnnouncement, traffic: traffic, firstFrameTimeout: firstFrameTimeout, log: serverLog);
+        var server = new CoordinationServer(networks.Snapshot(), serverKey, tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, updateAnnouncement: updateAnnouncement, traffic: traffic, firstFrameTimeout: firstFrameTimeout, log: serverLog, floodGuard: floodGuard);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NodeIdHex); // production wiring: drop the live session
+        clients.ClientGatewayApprovalChanged += e => server.UpdateGatewayApproval(e.NodeIdHex, e.Approved); // production wiring (#213): the live entry follows the record approval
         return new MeshServerFixture(networks, clients, serverKey, server);
     }
 
@@ -238,6 +241,15 @@ internal sealed class MeshServerFixture : IAsyncDisposable
             Name: cfg.Name,
             Direct: false); // plan lan-direct #178: the fixture keeps the pre-feature RELAY-ONLY contract every existing test relies on (same-host nodes would otherwise discover each other and pin a direct line, freezing the server's relay counters); production default stays on, and the lan-direct tests opt in with Direct = true
         var opts = with?.Invoke(baseOpts) ?? baseOpts;
+        if (opts.AdvertiseGateway)
+        {
+            // Plan server-admission-hardening #213: the gateway ROLE needs the record's approval — a fixture node that
+            // advertises it carries the operator's approval up front (the migration (a) state a real exit node reaches
+            // via the web UI). The approval gate itself is tested by GatewayApprovalDirectoryTests, which mints and
+            // registers raw connections directly and therefore never gets this auto-approval.
+            Clients.SetApprovedGateway(cfg.ClientId!, true);
+        }
+
         return new MeshNode(kp, Convert.FromHexString(cfg.ServerPubHex), tun, opts);
     }
 

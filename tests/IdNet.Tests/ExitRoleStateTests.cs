@@ -145,6 +145,7 @@ public sealed class ExitRoleStateTests
         if (fx is not null)
         {
             var (cfg, _) = fx.Mint(name: name);
+            fx.Clients.SetApprovedGateway(cfg.ClientId!, true); // plan #213: this is the gateway-ROLE test — carry the record approval (the gate itself is GatewayApprovalDirectoryTests' subject)
             File.WriteAllText(profilesPath,
                 $$"""{"Profiles":[{"Id":"p1","Name":"{{name}}","Host":"127.0.0.1","TcpPort":{{fx.Server.TcpPort}},"UdpPort":{{fx.Server.UdpPort}},"ServerPubHex":"{{cfg.ServerPubHex}}","NodeKeyHex":"{{cfg.NodeKeyHex}}","ClientId":"{{cfg.ClientId}}","Network":"{{cfg.Network}}","DeviceName":""}],"Active":"p1"}""");
         }

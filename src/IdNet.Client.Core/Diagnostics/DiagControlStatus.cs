@@ -13,4 +13,6 @@ public sealed record DiagControlStatus(
     DateTime? LastControlRxUtc,
     bool RegistrationAcknowledged,
     bool FullTunnelActive,
-    double? ControlRttMs);
+    double? ControlRttMs,
+    bool GatewayClaimed = false,   // the live session declared gateway:true at registration (plan server-admission-hardening #213)
+    bool? GatewayApproved = null); // the server's echo: true effective, false awaiting approval, null = no claim / pre-#213 server

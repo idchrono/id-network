@@ -109,6 +109,8 @@ public sealed record Registered : ControlMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
     public required string DataToken { get; init; }      // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; opens the node's TCP data-link (DataLinkHello)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? GatewayApproved { get; init; }          // plan server-admission-hardening #213: the verdict on a gateway:true claim — true = role effective, false = claim awaiting the server's approval; omitted when the registration declared no gateway (additive both directions: an old server never sends it, an old client ignores it)
 }
 
 /// <summary>Server -> node: the client-artifact announcement changed while the session was live (plan update-push-on-publish) —
