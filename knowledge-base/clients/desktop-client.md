@@ -872,7 +872,7 @@ SPA keys its whole exit-role honesty off that one field (gated Traffic/DNS pages
 see [control-center shell](../features/client-web-ui/control-center-shell.md)). On Linux the connect installs
 `ip_forward=1` + the `IDNET` nat + `IDFWD` filter chains (`LinuxPlatform.SetupExitNodeNat`), observed by the doctor's
 [`exit-nat` check](../features/observability/diagnostics-doctor.md) and deployed headlessly by
-[`deploy-client-node.sh --exit-node`](../guides/deploy-run.md). Desire-restore reconnects a stored desire **as** an exit
+`install-service --exit-node` ([install and update](../features/client-updates/install-service.md)). Desire-restore reconnects a stored desire **as** an exit
 node while the role stands.
 
 - **Discovery** — gateways arrive with `PeerJoined`/peer refreshes (`Register.Gateway` flag); Core keeps them in
@@ -1309,10 +1309,14 @@ the URL-scheme handler, but the scheme handler **spawns a fresh process** — so
 browser link tap routes straight to the running client — with none running it gets the honest exit-2 refusal above,
 never a silent doomed second start.
 
-`scripts/install-service-linux.sh desktop --config FILE` installs it: unit `idnet-client-linux.service`, `User=root` (TUN +
-routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unprivileged alternative for
-interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful teardown), `ExecStopPost` cleanup-routing, and
-the `tun` module load at boot. The generated UI token lives in the service user's **`~/.config/idnet/web-token`**
+The client installs itself: `idnet-client-linux install-service [--join URL|FILE]` (or the one command from the
+server's `/downloads/` page) copies the binary to `/usr/local/bin/idnet-client-linux` and writes unit
+`idnet-client-linux.service` — `User=root` (TUN + routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the
+binary is the unprivileged alternative for interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful
+teardown), `ExecStopPost` cleanup-routing, and the `tun` module load at boot (`/etc/modules-load.d/idnet.conf`). A
+re-run updates the binary and restarts the service **without rewriting the unit**, so a pinned `--web`/`--exit-node`/
+`--config` survives; `--exit-node` also persists `net.ipv4.ip_forward=1` in `/etc/sysctl.d/90-idnet.conf`;
+`uninstall-service [--purge-data]` removes it. See [install and update](../features/client-updates/install-service.md). The generated UI token lives in the service user's **`~/.config/idnet/web-token`**
 (0600) and never reaches the journal — `journalctl -u idnet-client-linux | grep 'token file'` only names the path;
 read the token with e.g. `sudo cat ~root/.config/idnet/web-token` (the installer prints the same hint). A token
 pinned via `--web-token` / `IDNET_WEB_TOKEN` in the service environment stays operator-only and the file is removed.

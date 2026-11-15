@@ -9,7 +9,7 @@ using IdNet.Storage;
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN
 // is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and DNS redirection is a marker block
 // in /etc/pf.conf. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins
-// straight from a web-UI join link — nothing else to set up (scripts/install-service-macos.sh installs it).
+// straight from a web-UI join link — nothing else to set up (`install-service` registers it).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
 // shared byte-for-byte with the Linux client; this project is just the Darwin layer (MacPlatform).
@@ -66,7 +66,7 @@ const string Usage = """
     All roles are supported on macOS: every connection is full tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's own traffic to the server on the physical interface; --exit-node NATs the overlay space out the WAN via pf (needs an active uplink); per-domain exit rules work too — while they are active, apps' loopback-bound DNS is redirected through this machine's local resolver by a marker block in /etc/pf.conf.
 
     Needs root (creates a utun, edits routes, writes /etc/pf.conf): run with sudo, or install it as a launchd
-    LaunchDaemon (scripts/install-service-macos.sh).
+    LaunchDaemon (`install-service`).
     """;
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail

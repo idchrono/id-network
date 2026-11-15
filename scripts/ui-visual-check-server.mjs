@@ -29,6 +29,9 @@ const PUBLIC = [
     ["join-expired", "/join/demo-link-expired", false],
     ["join-unknown", "/join/demo-link-unknown", false],
     ["downloads", "/downloads/", false],
+    // Spec #215: the https-only install block. The demo serves http, so the dev-only ?demo-https=1 flag makes the page
+    // render the commands it would show on a TLS host — both states stay reviewable.
+    ["downloads-install", "/downloads/?demo-https=1", false],
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -93,7 +93,7 @@ public class SelfUpdateInstallTests : IDisposable
 
     [Fact]
     public void Service_Unit_Is_Derived_From_The_Binary_Name() =>
-        Assert.Equal("idnet-client-linux.service", LinuxPlatform.ServiceUnitFor("/usr/local/bin/idnet-client-linux")); // scripts/install-service-linux.sh's default desktop install; a custom --unit NAME simply fails is-active and takes the re-exec branch
+        Assert.Equal("idnet-client-linux.service", LinuxPlatform.ServiceUnitFor("/usr/local/bin/idnet-client-linux")); // the product installer's default desktop install; a custom --unit NAME simply fails is-active and takes the re-exec branch
 
     [Theory]
     [InlineData(true)]
@@ -143,7 +143,7 @@ public class SelfUpdateInstallTests : IDisposable
 
         Assert.NotNull(plan);
         Assert.True(plan!.ViaService);
-        Assert.Equal("idnet-client-linux.service", plan.ServiceName); // named after the binary — what scripts/install-service-linux.sh installs by default
+        Assert.Equal("idnet-client-linux.service", plan.ServiceName); // named after the binary — what the product installer installs by default
     }
 
     [Fact]
@@ -257,7 +257,7 @@ public class SelfUpdateInstallTests : IDisposable
 
     [Fact]
     public void Launch_Daemon_Label_Follows_The_Installer_Script() =>
-        Assert.Equal("network.idnet.mac", MacPlatform.LaunchDaemonLabel); // scripts/install-service-macos.sh installs the daemon under exactly this label — kickstart must address it or restart a ghost
+        Assert.Equal("network.idnet.mac", MacPlatform.LaunchDaemonLabel); // the product installer installs the daemon under exactly this label — kickstart must address it or restart a ghost
 
     [Fact]
     public void Kickstart_Command_Kills_And_Restarts_The_System_Daemon() =>
@@ -337,7 +337,7 @@ public class SelfUpdateInstallTests : IDisposable
         if (serviceRunning)
         {
             Assert.True(plan.ViaService);
-            Assert.Equal("idnet-client-win", plan.ServiceName); // the LocalSystem service scripts/install-service-windows.ps1 installs — stop/start brings the new binary up
+            Assert.Equal("idnet-client-win", plan.ServiceName); // the LocalSystem service the product installer registers — stop/start brings the new binary up
         }
         else
         {
@@ -457,11 +457,11 @@ public class SelfUpdateInstallTests : IDisposable
 
     [Fact]
     public void Recovery_Failure_Line_Is_The_Installer_Exact_Shape() =>
-        Assert.Equal("failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName)); // scripts/install-service-windows.ps1's line, verbatim: reset= clears the failure counter after a clean day, restart/5000 ×3 = restart after 5 s
+        Assert.Equal("failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName)); // the installer's line, verbatim: reset= clears the failure counter after a clean day, restart/5000 ×3 = restart after 5 s
 
     [Fact]
     public void Recovery_Failure_Flag_Line_Is_The_Installer_Exact_Shape() =>
-        Assert.Equal("failureflag idnet-client-win 1", WinPlatform.RecoveryFailureFlagArguments(WinPlatform.ServiceName)); // scripts/install-service-windows.ps1's line, verbatim: the recovery actions also fire on a STOPPED-with-error report, not only on a crash
+        Assert.Equal("failureflag idnet-client-win 1", WinPlatform.RecoveryFailureFlagArguments(WinPlatform.ServiceName)); // the installer's line, verbatim: the recovery actions also fire on a STOPPED-with-error report, not only on a crash
 
     [Fact]
     public async Task Win_Write_Retries_A_Transient_Failure_And_Succeeds_On_A_Later_Attempt() // plan windows-service-self-update-restart: the incident's transient "cannot write" must not kill the update — fail twice, succeed on the third

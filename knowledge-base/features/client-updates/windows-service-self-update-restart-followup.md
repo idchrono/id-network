@@ -13,7 +13,7 @@ sources:
     resource: src/IdNet.Client.Windows/ServiceRuntime.cs
     title: SCM self-stop, the (1066, specific 1) STOPPED report and the teardown watchdog
   - id: installer
-    resource: scripts/install-service-windows.ps1
+    resource: src/IdNet.Client.Windows/WinPlatform.cs
     title: service install, `sc failure` recovery configuration and the missing failure flag
 ---
 

@@ -5,10 +5,12 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
 using IdNet.Core;
+using IdNet.Core.Install;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
@@ -38,7 +40,7 @@ namespace IdNet.Client.Windows;
 ///   deferred to v2, so the shared web UI can say so instead of silently doing nothing.</item>
 /// </list>
 /// Everything here needs elevation (creating/opening a Wintun adapter, editing routes): run from an administrator
-/// terminal or install as a service (<c>scripts/install-service-windows.ps1</c>, LocalSystem is elevated).</summary>
+/// terminal or install as a service (<c>install-service</c>, LocalSystem is elevated).</summary>
 public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuard
 {
     /// <summary>The adapter this process opened/created — routing installs on its LUID, which only the open handle
@@ -61,7 +63,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         // creating and opening Wintun adapters, and AV/EDR driver-blocks surface as the same access-denied.
         if (!IsElevated())
         {
-            throw new Exception("creating/opening the 'idnet' Wintun adapter needs elevation — run idnet-client-win from an administrator terminal (or install it as a service: scripts/install-service-windows.ps1)");
+            throw new Exception("creating/opening the 'idnet' Wintun adapter needs elevation — run idnet-client-win from an administrator terminal (or install it as a service: idnet-client-win.exe install-service)");
         }
 
         var tun = new WinTun(); // reuse-first; creates + installs wintun.sys on first use
@@ -383,7 +385,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
 
-    /// <summary>The name of the LocalSystem service scripts/install-service-windows.ps1 installs — a stop/start of THIS is what brings an updated binary back up in service mode.</summary>
+    /// <summary>The name of the LocalSystem service the product installer registers — a stop/start of THIS is what brings an updated binary back up in service mode.</summary>
     internal const string ServiceName = "idnet-client-win";
 
     /// <summary>Where the running exe parks itself during a self-update: `<exe>.old` next to it (Windows cannot replace a running image in place). Deleted at the next start by SelfInstall.CleanupLeftovers — so a crash between copy and restart leaves an old binary behind, never a broken install path.</summary>
@@ -550,6 +552,386 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         catch { return false; } // no sc.exe at all (not on Windows) → relaunch branch
     }
 
+    // ---- service install / uninstall (spec #215) --------------------------------------------------------------
+
+    /// <summary>The canonical installed file name — the product installs every Windows client under exactly this name,
+    /// so the SCM service and the self-update keep addressing the same binary.</summary>
+    internal const string InstalledName = "idnet-client-win.exe";
+
+    /// <summary>Where the executable + <c>service-args.json</c> + <c>web-token.txt</c> live (a temp dir in tests).</summary>
+    internal string InstallDirectory => InstallDirectoryOverride ?? @"C:\Program Files\idnet";
+
+    internal string? InstallDirectoryOverride { get; set; }
+
+    /// <summary>LocalSystem's client state directory (purged by <c>uninstall-service --purge-data</c>); overridden in tests.</summary>
+    internal string LocalSystemStateDirectory => LocalSystemStateDirectoryOverride ?? Path.Combine(
+        Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows",
+        "System32", "config", "systemprofile", "AppData", "Local", "idnet");
+
+    internal string? LocalSystemStateDirectoryOverride { get; set; }
+
+    /// <summary>Whether this process is elevated (production: <see cref="Environment.IsPrivilegedProcess"/>).</summary>
+    internal Func<bool>? IsAdminProbe { get; set; }
+
+    /// <summary>This binary's build stamp — <see cref="AppVersion.Current"/> in production; a pinned value in tests.</summary>
+    internal Func<string>? CurrentVersionProvider { get; set; }
+
+    /// <summary>The runner behind every <c>sc.exe</c> call — tests record instead of executing.</summary>
+    internal IProcessRunner? ServiceRunner { get; set; }
+
+    /// <summary>How many STOPPED polls a stop waits for (30 × 500 ms ≈ 15 s in production; tests pin it low).</summary>
+    internal Func<int>? StopWaitAttempts { get; set; }
+
+    /// <summary>The pause between STOPPED polls — replaced with a no-op in tests.</summary>
+    internal Action? StopPause { get; set; }
+
+    private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
+
+    private string CurrentVersion => (CurrentVersionProvider ?? (() => AppVersion.Current))();
+
+    private string ServiceArgsPath(string installDir) => Path.Combine(installDir, "service-args.json");
+
+    private string WebTokenPath(string installDir) => Path.Combine(installDir, "web-token.txt");
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> InstallServiceAsync(ServiceInstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var installDir = string.IsNullOrWhiteSpace(o.Prefix) ? InstallDirectory : o.Prefix!;
+        var target = Path.Combine(installDir, InstalledName);
+        var serviceArgs = ServiceInstallArgs.Build(o);
+        var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+        if (source is null || !File.Exists(source))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads"));
+        }
+
+        if (o.DryRun)
+        {
+            var plan = new List<string>
+            {
+                $"+ copy '{source}' -> '{target}'",
+                $"+ write '{ServiceArgsPath(installDir)}' = {string.Join(' ', serviceArgs)}",
+                $"+ write empty '{WebTokenPath(installDir)}'",
+                $"+ {ScLine(CreateArguments(target))}",
+                $"+ {ScLine(SplitArguments(RecoveryFailureArguments(ServiceName)))}",
+                $"+ {ScLine(SplitArguments(RecoveryFailureFlagArguments(ServiceName)))}",
+                $"+ sc.exe start {ServiceName}",
+            };
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as an administrator, or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            if (ServiceExists())
+            {
+                // A service whose argument file vanished cannot start with its real args: rebuild it (and the empty
+                // token file the service fills in) instead of silently leaving a broken install.
+                if (!File.Exists(ServiceArgsPath(installDir)))
+                {
+                    ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
+                    if (!File.Exists(WebTokenPath(installDir)))
+                    {
+                        File.WriteAllBytes(WebTokenPath(installDir), []);
+                    }
+
+                    RunSc(SplitArguments(RecoveryFailureArguments(ServiceName)), bestEffort: true);
+                    RunSc(SplitArguments(RecoveryFailureFlagArguments(ServiceName)), bestEffort: true);
+                    var repairStart = RunSc(["start", ServiceName]);
+                    if (repairStart is not null)
+                    {
+                        return Task.FromResult(ServiceInstallResult.Fail(repairStart));
+                    }
+
+                    return Task.FromResult(ServiceInstallResult.Success(
+                        $"repaired the missing service arguments at {ServiceArgsPath(installDir)} and started {ServiceName}.",
+                        $"status: sc.exe query {ServiceName}"));
+                }
+
+                // UPDATE IN PLACE: service-args.json and the service definition stay untouched (spec #215).
+                var installed = ReadInstalledVersion(target);
+                var comparison = installed is null ? 1 : AppVersion.Compare(CurrentVersion, installed);
+                if (installed is not null && comparison < 0 && !o.Force)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail($"refusing to downgrade: the installed client is v{installed}, this binary is v{CurrentVersion} — pass --force to reinstall"));
+                }
+
+                if (installed is not null && comparison == 0 && !o.Force)
+                {
+                    return Task.FromResult(ServiceInstallResult.Success(
+                        $"already up to date (v{installed}) — nothing to do",
+                        $"status: sc.exe query {ServiceName}"));
+                }
+
+                lines.Add($"stopping {ServiceName}");
+                var stopError = RunSc(["stop", ServiceName], bestEffort: true);
+                if (stopError is not null)
+                {
+                    lines.Add($"note: {stopError} — continuing");
+                }
+
+                // sc.exe stop only REQUESTS the stop; the image stays locked until the SCM reports STOPPED.
+                if (!WaitServiceStopped())
+                {
+                    lines.Add($"note: {ServiceName} did not report STOPPED in time — replacing the binary anyway");
+                }
+
+                var replaceError = SelfInstall.ReplaceExecutable(source, target);
+                if (replaceError is not null)
+                {
+                    var restartAfterFailure = RunSc(["start", ServiceName], bestEffort: true);
+                    var suffix = restartAfterFailure is null
+                        ? "the previous binary was kept and the service was restarted."
+                        : $"the service could not be restarted — run 'sc.exe start {ServiceName}'.";
+                    return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
+                }
+
+                var startError = RunSc(["start", ServiceName]);
+                if (startError is not null)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail(startError));
+                }
+
+                lines.Add($"updated to v{CurrentVersion} and restarted {ServiceName}.");
+                return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+            }
+
+            // First install: the exe, the argument file (so no secret ever rides the SCM ImagePath), an empty token file
+            // the service fills in, then the service + its recovery actions.
+            Directory.CreateDirectory(installDir);
+            File.Copy(source, target, overwrite: true);
+            ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
+            File.WriteAllBytes(WebTokenPath(installDir), []);
+            var createError = RunSc(CreateArguments(target));
+            if (createError is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(createError));
+            }
+
+            var failureError = RunSc(SplitArguments(RecoveryFailureArguments(ServiceName)), bestEffort: true);
+            if (failureError is not null)
+            {
+                lines.Add($"note: {failureError} — the service will not auto-restart after a crash");
+            }
+
+            var flagError = RunSc(SplitArguments(RecoveryFailureFlagArguments(ServiceName)), bestEffort: true);
+            if (flagError is not null)
+            {
+                lines.Add($"note: {flagError} — the service will not auto-restart after a self-update");
+            }
+
+            var startError2 = RunSc(["start", ServiceName]);
+            if (startError2 is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(startError2));
+            }
+
+            lines.Add($"installed {target} and started {ServiceName} as LocalSystem.");
+            lines.AddRange([
+                $"status : sc.exe query {ServiceName}",
+                $"stop   : sc.exe stop {ServiceName}",
+                "remove : idnet-client-win.exe uninstall-service",
+                o.WebPort is { } port
+                    ? $"web ui : open http://127.0.0.1:{port}/ — the generated token is persisted to {WebTokenPath(installDir)}"
+                    : "web ui : disabled (--web off)",
+            ]);
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"install failed: {ex.Message}"));
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> UninstallServiceAsync(ServiceUninstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var installDir = string.IsNullOrWhiteSpace(o.Prefix) ? InstallDirectory : o.Prefix!;
+        var target = Path.Combine(installDir, InstalledName);
+
+        if (o.DryRun)
+        {
+            var plan = new List<string>
+            {
+                $"+ sc.exe stop {ServiceName} (best effort)",
+                $"+ sc.exe delete {ServiceName}",
+                $"+ delete '{target}' + '{ServiceArgsPath(installDir)}'",
+                o.PurgeData ? $"+ delete '{LocalSystemStateDirectory}'" : $"+ keep '{LocalSystemStateDirectory}' (pass --purge-data to delete it)",
+            };
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as an administrator, or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            RunSc(["stop", ServiceName], bestEffort: true);
+            WaitServiceStopped(); // deletion of a running image fails; sc stop itself is only a request
+            RunSc(["delete", ServiceName], bestEffort: true);
+            if (File.Exists(target))
+            {
+                File.Delete(target);
+            }
+
+            if (File.Exists(ServiceArgsPath(installDir)))
+            {
+                File.Delete(ServiceArgsPath(installDir));
+            }
+
+            if (File.Exists(WebTokenPath(installDir)))
+            {
+                File.Delete(WebTokenPath(installDir));
+            }
+
+            lines.Add($"removed {ServiceName} and {target}.");
+            if (o.PurgeData)
+            {
+                TryDeleteDirectory(LocalSystemStateDirectory);
+                lines.Add($"purged {LocalSystemStateDirectory}.");
+            }
+            else
+            {
+                lines.Add($"kept {LocalSystemStateDirectory} — pass --purge-data to delete it.");
+            }
+
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"uninstall failed: {ex.Message}"));
+        }
+    }
+
+    /// <summary>The <c>sc.exe create</c> argument list (name, ImagePath, auto-start, display name) — the product's
+    /// replacement for the old installer's <c>New-Service</c> call, pinned by the tests.</summary>
+    internal static IReadOnlyList<string> CreateArguments(string installedExecutable) =>
+    [
+        "create", ServiceName,
+        "binPath=", $"\"{installedExecutable}\" --service",
+        "start=", "auto",
+        "DisplayName=", "idnet mesh client",
+    ];
+
+    /// <summary>The whole <c>sc.exe</c> call as one line for dry-run output.</summary>
+    internal static string ScLine(IReadOnlyList<string> args) => "sc.exe " + string.Join(' ', args);
+
+    /// <summary>Splits a <c>sc.exe</c> argument string (the recovery helpers return one, no quoted values) into argv.</summary>
+    internal static IReadOnlyList<string> SplitArguments(string arguments) =>
+        arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>Whether the SCM reports the service RUNNING right now (a missing/stopped service answers false).</summary>
+    private bool IsServiceRunning()
+    {
+        try
+        {
+            var query = Runner.Run("sc.exe", ["query", ServiceName]);
+            return query.ExitCode == 0 && ServiceRunningFromQuery(query.StandardOutput);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Waits (bounded) for the SCM to report STOPPED after a stop request — a running exe image cannot be
+    /// replaced or deleted. Returns false on timeout; the caller proceeds and reports the real failure.</summary>
+    private bool WaitServiceStopped()
+    {
+        var attempts = StopWaitAttempts?.Invoke() ?? 30;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (!IsServiceRunning())
+            {
+                return true;
+            }
+
+            (StopPause ?? (() => Thread.Sleep(500)))();
+        }
+
+        return !IsServiceRunning();
+    }
+
+    private bool ServiceExists()
+    {
+        try
+        {
+            return Runner.Run("sc.exe", ["query", ServiceName]).ExitCode == 0; // 0 only when the service is installed
+        }
+        catch
+        {
+            return false; // no sc.exe at all: treat as a fresh install
+        }
+    }
+
+    private string? ReadInstalledVersion(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var result = Runner.Run(path, ["--version"]);
+            if (result.ExitCode != 0)
+            {
+                return null;
+            }
+
+            var token = result.StandardOutput.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            return token is { Length: > 1 } && token[0] == 'v' ? token[1..] : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? RunSc(IReadOnlyList<string> args, bool bestEffort = false)
+    {
+        try
+        {
+            var result = Runner.Run("sc.exe", args);
+            if (result.ExitCode == 0)
+            {
+                return null;
+            }
+
+            var detail = string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput.Trim() : result.StandardError.Trim();
+            return $"sc.exe {string.Join(' ', args)} failed: {detail}";
+        }
+        catch (Exception ex)
+        {
+            return bestEffort ? $"sc.exe unavailable ({ex.Message})" : $"sc.exe failed: {ex.Message}";
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // best effort — the printed line names what remains
+        }
+    }
+
     private string? RunRestartPlan(SelfRestart plan) // production path — tests replace RestartRunner/RestartRequester so nothing here ever runs in CI
     {
         AppLog.Debug($"restart plan: viaService={plan.ViaService}, service={plan.ServiceName ?? "<none>"}, exe={plan.Executable}"); // the 06:15 press threw FileNotFoundException inside this method with the throw site hidden — every step must announce itself
@@ -577,7 +959,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         return (RestartRequester ?? RequestSelfRestart)(ServiceRuntime.UpdateRestartExitCode); // null = "installed; the service restarts itself through the SCM" — nothing else happens in-process
     }
 
-    /// <summary>The installer's exact SCM recovery line (scripts/install-service-windows.ps1) as sc.exe's argument
+    /// <summary>The installer's exact SCM recovery line as sc.exe's argument
     /// string — <see cref="EnsureRecoveryActions"/> runs <c>sc.exe</c> with exactly this, and the tests pin the shape
     /// off-Windows (cf. MacPlatform.KickstartCommand). <c>reset= 86400</c> clears the failure counter after a clean
     /// day; <c>restart/5000</c> ×3 = restart after 5 s, three consecutive chances.</summary>

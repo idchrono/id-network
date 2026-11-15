@@ -22,10 +22,39 @@ internal static class PublicDownloadsEndpoints
 
         var dir = Path.GetFullPath(o.DownloadsDir); // every served byte must stay inside it
         var indexTemplate = ui.TryGet("downloads.html"); // embedded like the admin UI — the single-binary deploy stays intact
+        var unixInstaller = ui.TryGetInstaller("install.sh"); // spec #215: the rendered one-command installers
+        var windowsInstaller = ui.TryGetInstaller("install.ps1");
 
         app.MapGet("/downloads/", () => RenderIndex(indexTemplate));
         app.MapGet("/downloads/manifest.json", () => ServeFromDisk(dir, "application/json; charset=utf-8", "manifest.json"));
+        app.MapGet("/downloads/install.sh", (HttpContext ctx) => ServeInstaller(ctx, unixInstaller, o, unix: true));
+        app.MapGet("/downloads/install.ps1", (HttpContext ctx) => ServeInstaller(ctx, windowsInstaller, o, unix: false));
         app.MapGet("/downloads/{version}/{file}", (string version, string file) => ServeFromDisk(dir, "application/octet-stream", version, file));
+    }
+
+    /// <summary>Serves the rendered install bootstrap (spec #215): <c>?base=</c> must be an absolute https downloads root
+    /// (400 otherwise), the current catalog's per-platform offers are baked in, and the reply is uncacheable text so a
+    /// re-fetched command always installs the current release. The page only shows these commands over https; the base
+    /// itself is validated here because the server may see an <c>http</c> request scheme behind a proxy that does not
+    /// forward headers (the page's <c>location.origin</c> is authoritative).</summary>
+    private static IResult ServeInstaller(HttpContext ctx, byte[]? template, WebOptions o, bool unix)
+    {
+        if (template is null)
+        {
+            return Results.NotFound(); // cannot happen — both templates ship in the binary
+        }
+
+        if (!InstallerScripts.TryNormalizeBase(ctx.Request.Query["base"].ToString(), out var baseUrl))
+        {
+            return Results.BadRequest(new { error = "base must be an absolute https downloads root (no userinfo, query or fragment)" });
+        }
+
+        var catalog = o.DownloadsState?.Current ?? DownloadsCatalog.Load(o.DownloadsDir ?? "");
+        var rendered = unix
+            ? InstallerScripts.RenderUnix(System.Text.Encoding.UTF8.GetString(template), baseUrl, catalog)
+            : InstallerScripts.RenderWindows(System.Text.Encoding.UTF8.GetString(template), baseUrl, catalog);
+        ctx.Response.Headers.CacheControl = "no-store";
+        return Results.Text(rendered, "text/plain; charset=utf-8");
     }
 
     /// <summary>The browsable index: the embedded single-file shell, served verbatim — version data is fetched by the page itself from /downloads/manifest.json.</summary>

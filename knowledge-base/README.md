@@ -75,10 +75,9 @@ src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception + the Android-free DownloadBridge.cs /__idnet/dl-* blob-save store, AndroidPlatform, APK update flow) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
-  build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI
-  deploy-client-node.sh url-scheme.sh open-firewall.sh   # open-firewall.sh: default-deny host firewall for the server VPS
-  tests/open-firewall.test.sh
-  build.ps1 install-service-windows.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), LocalSystem service, idnet:// scheme
+  build.sh ui-build.sh url-scheme.sh open-firewall.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI; open-firewall.sh: default-deny host firewall for the server VPS
+  tests/open-firewall.test.sh tests/install-bootstrap.test.sh
+  build.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), idnet:// scheme (install/deploy live in the binaries since #215)
 ```
 
 There is no `src/IdNet.WebShared/` any more ([#66](https://github.com/idchrono/id-network/issues/66) P6): its two residents —
@@ -92,7 +91,7 @@ keep only page-level layout (zero rules duplicated with the kit sheets).
 dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-end tests
 
 # server on a VPS (standalone binary under systemd; no shared secret — it mints its own key, clients are added in the web UI):
-./scripts/build.sh && ./scripts/deploy-server.sh vps     # or locally: sudo scripts/install-service-linux.sh server
+./scripts/build.sh --release --out release && scp -r release/. vps:/opt/idnet/   # then on the VPS: ./idnet-server install-service && ./idnet-server publish-release /opt/idnet
 # the server is NOT an internet exit (#189) — it joins its own mesh as the `server` device (web UI + proxies on the overlay); exits are external `--exit-node` hosts; DNS is per-client
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 

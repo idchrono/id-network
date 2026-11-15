@@ -28,6 +28,7 @@ RID="${RUNTIME_ID:-}"      # target platform; auto-detected when empty
 ANDROID=auto               # auto | on | off
 MACOS=on                   # on | off — cross-compile the macOS client (osx-arm64 only); needs no special toolchain
 WINDOWS=on                 # on | off — cross-compile the Windows 10/11 x64 client; needs curl/wget + unzip to fetch wintun.dll
+RELEASE=false              # --release: canonical artifact names + .release-stamp for `idnet-server publish-release`
 
 usage() {
   cat <<'USAGE'
@@ -50,6 +51,9 @@ Usage: scripts/build.sh [options]
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
   --out DIR               Output directory (default ./artifacts).
+  --release               Emit the publishable release layout: canonical artifact names (idnet-client-linux-x64 /
+                          -linux-arm64 / idnet-client-mac / idnet-client-win.exe) and .release-stamp, ready for
+                          `idnet-server publish-release <dir>`. Two passes (one per Linux RID) accumulate in the dir.
   --version V             Pin the version string instead of using the current date.
    -h, --help              Show this help.
 
@@ -68,6 +72,7 @@ while [[ $# -gt 0 ]]; do
     --no-windows)        WINDOWS=off; shift ;;
     --android)           ANDROID=on; shift ;;
     --no-android)        ANDROID=off; shift ;;
+    --release)           RELEASE=true; shift ;;
     --out)               OUT="$2"; shift 2 ;;
     --version)             VERSION="$2"; shift 2 ;;
     -h|--help)             usage; exit 0 ;;
@@ -183,10 +188,35 @@ if [[ "$WINDOWS" == on ]]; then
   publish_win
 fi
 
+# ---- release layout (spec #215) ------------------------------------------------------
+# The canonical names the server's publish-release / ReleasePublisher whitelist expects. The Linux binary is stamped
+# per RID, so a --release pass renames it; the mac/win/android names are already canonical. .release-stamp carries the
+# version and the RID set and is MERGED across passes (a linux-x64 pass + a linux-arm64 pass into one dir).
+LINUX_BIN="$OUT/idnet-client-linux"
+if [[ "$RELEASE" == true ]]; then
+  case "$RID" in
+    linux-x64)   cp "$OUT/idnet-client-linux" "$OUT/idnet-client-linux-x64";   rm -f "$OUT/idnet-client-linux"; LINUX_BIN="$OUT/idnet-client-linux-x64" ;;
+    linux-arm64) cp "$OUT/idnet-client-linux" "$OUT/idnet-client-linux-arm64"; rm -f "$OUT/idnet-client-linux"; LINUX_BIN="$OUT/idnet-client-linux-arm64" ;;
+    *)           echo "note: --release has no canonical name for RID '$RID' — the Linux client stays '$OUT/idnet-client-linux'" >&2 ;;
+  esac
+  rids=""
+  for pair in "linux-x64:idnet-client-linux-x64" "linux-arm64:idnet-client-linux-arm64" "osx-arm64:idnet-client-mac" "win-x64:idnet-client-win.exe"; do
+    platform="${pair%%:*}"; name="${pair#*:}"
+    [[ -f "$OUT/$name" ]] && rids="${rids:+$rids }$platform"
+  done
+  if [[ -f "$OUT/.release-stamp" ]]; then
+    prev="$(cut -d' ' -f2- "$OUT/.release-stamp" 2>/dev/null || true)"
+    for r in $prev; do [[ " $rids " == *" $r "* ]] || rids="${rids:+$rids }$r"; done
+  fi
+  printf '%s %s\n' "$VERSION" "$rids" > "$OUT/.release-stamp"
+  echo "release layout : $OUT (v$VERSION, rids: ${rids:-none})"
+  echo "                 publish with: idnet-server publish-release $OUT"
+fi
+
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
 echo "  $OUT/idnet-server"
-echo "  $OUT/idnet-client-linux"
+echo "  $LINUX_BIN"
 if [[ "$MACOS" == on ]]; then echo "  $OUT/idnet-client-mac                  (macOS Apple Silicon, osx-arm64)"; fi
 if [[ "$WINDOWS" == on ]]; then echo "  $OUT/idnet-client-win.exe             (Windows 10/11 x64 — single file, wintun.dll embedded)"; fi
 
@@ -232,6 +262,6 @@ if [[ "$build_apk" == true ]]; then
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
 fi
 
-echo "run:   $OUT/idnet-client-linux --config FILE ...            (Linux)"
+echo "run:   $LINUX_BIN --config FILE ...            (Linux)"
 if [[ "$MACOS" == on ]]; then echo "       $OUT/idnet-client-mac --config FILE|URL ...        (macOS; xattr -d com.apple.quarantine it after copying)"; fi
-if [[ "$WINDOWS" == on ]]; then echo "       idnet-client-win.exe --config FILE|URL ...      (Win10/11, elevated — or scripts/install-service-windows.ps1)"; fi
+if [[ "$WINDOWS" == on ]]; then echo "       idnet-client-win.exe --config FILE|URL ...      (Win10/11, elevated — or `idnet-client-win.exe install-service`)"; fi

@@ -45,12 +45,9 @@ ources:
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
     title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening)
-  - id: deploy-script
-    resource: scripts/deploy-server.sh
-    title: --trust-proxy forwarded verbatim to the installer; --web-token stored in /etc/idnet/web.env on the target, kept when the flag is omitted (plan deploy-scripts-token-and-trust-proxy)
-  - id: installer-script
-    resource: scripts/install-service-linux.sh
-    title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
+  - id: server-install
+    resource: src/IdNet.Server/Install/ServerInstallService.cs
+    title: idnet-server install-service — repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart; --web-token-stdin/--web-token-file written atomically to /etc/idnet/web.env (0600 root:root); re-runs keep the stored token (spec #215)
   - id: server-program
     resource: src/IdNet.Server/Program.cs
     title: --web/--web-token/--web-trust-proxy flags + envs; AdminToken.MaskToken; weak-code Warn; trust-list parse exit 2; WriteWebTokenFile — generated code persisted 0600 to <data>/web-token (atomic tmp+move) + the one startup Warn naming the path
@@ -97,7 +94,7 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
   `…`; ≤4 chars → just `…`; empty → `(none)`), e.g. `web ui : http://127.0.0.1:8787/   admin code: S3cr…`
   (`src/IdNet.Server/Program.cs`). An **operator-supplied** code shorter than 16 chars earns one non-fatal
   startup `Warn` carrying only its length ("use >=32 random characters"); the generated code can never trip it.
-  On hosts installed by [install-service-linux.sh](../../scripts/install-service-linux.sh) the pinned value
+  On hosts installed by `idnet-server install-service` the pinned value
   is stored in **`/etc/idnet/web.env`** (written atomically, `0600 root:root`) and both unit templates carry
   `EnvironmentFile=-/etc/idnet/web.env` — the code never appears in `ExecStart`, `ps` or the journal, and re-running
   the installer keeps it there (`--remove --purge-data` deletes `/etc/idnet`, hence the file).
@@ -140,7 +137,7 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 
 0. **Leave the bind loopback unless you have a reason.** This guide's shape is NPM on the same host hitting
    `127.0.0.1:<web-port>`; `--web-host` does not add TLS, it only widens who can reach the plain-HTTP port. If a
-   default-deny firewall runs (`deploy-server.sh --firewall`), a widened bind needs the matching
+   default-deny firewall runs ([Host hardening](deploy-run.md#host-hardening-server-vps)), a widened bind needs the matching
    `--web-allow <cidr>` — it opens the web port for that network without granting forwarded-header trust.
 
 1. **Same host.** With the default bind the admin endpoint exists only on the server machine's loopback, so run NPM
@@ -169,10 +166,9 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
    own address); NPM reached over another interface or tunnel → that IP or CIDR
    (e.g. `--web-trust-proxy 10.0.0.9` or `IDNET_WEB_TRUST_PROXY=10.0.0.0/24`). List the proxy itself, not
    client ranges — clients' real IPs arrive *inside* the forwarded headers and never need trust entries.
-   Scripted: pass each entry through [deploy-server.sh](../../scripts/deploy-server.sh) as
-   `--trust-proxy <IP|CIDR>` (repeatable; non-secret, safe in argv) — it forwards every pair verbatim to the target-side
-   installer, which renders one `--web-trust-proxy` per entry into the server unit's `ExecStart`. The installer takes
-   the same repeatable `--trust-proxy` directly for on-host installs; roles other than `server` print a note and ignore it.
+   Scripted: run `sudo ./idnet-server install-service --trust-proxy <IP|CIDR>` on the host (repeatable; non-secret,
+   safe in argv) — each entry becomes one `--web-trust-proxy` in the server unit's `ExecStart`. `--web-allow` belongs
+   to the firewall script instead (`ssh root@<host> 'sudo sh -s -- --web-allow <cidr>' < scripts/open-firewall.sh`).
 5. **Harden the proxy host** — the Advanced-tab snippet in [NPM hardening](#npm-hardening-advanced-tab) (no access
    log, security headers). Client downloads over HTTPS need nothing extra: `/downloads/` is served by the web port
    this proxy host already forwards to ([HTTPS downloads](#npm-hardening-advanced-tab)).
@@ -278,8 +274,9 @@ browser ──443──▶ NPM container 172.31.99.x ──▶ 172.31.99.1:8787 
    firewall ([Host hardening](deploy-run.md#host-hardening-server-vps)):
 
    ```bash
-   ./scripts/deploy-server.sh root@<host> --firewall --trust-proxy 172.31.99.0/24
-   # on the target this adds: ufw allow proto tcp from 172.31.99.0/24 to any port 8787
+   ssh root@<host> 'sudo /usr/local/bin/idnet-server install-service --trust-proxy 172.31.99.0/24'   # forwarded headers + unit
+   ssh root@<host> 'sudo sh -s -- --trust-proxy 172.31.99.0/24' < scripts/open-firewall.sh
+   # the firewall step adds: ufw allow proto tcp from 172.31.99.0/24 to any port 8787
    ```
 
    NPM's own 80/443 need no ufw rule — Docker-published ports bypass ufw. Client downloads (`https://<domain>/downloads/`)
@@ -332,7 +329,7 @@ from openresty instead of the files).
   ```
 
   If a `?token=` (the admin code itself) was in them, treat that code as burned and rotate it
-  (`deploy-server.sh … --web-token '<new>'`).
+  (re-run `idnet-server install-service --web-token-stdin` with the new code).
 - **`/downloads/` over HTTPS** (no extra configuration). `/downloads/*` is served by the web port itself
   (unauthenticated, outside the 2FA gate — [downloads endpoint](../features/client-updates/downloads-endpoint.md)),
   so this proxy host serves `https://<domain>/downloads/`, `…/manifest.json` and `…/<version>/<file>` as is. Without a
@@ -377,8 +374,8 @@ from openresty instead of the files).
    server Warns at start). Remember the code lives only in your env file now — logs show just the mask; on
    script-installed hosts that file is `/etc/idnet/web.env`. Without a pin the generated code is not in the log
    either: read it from `<data>/web-token` (0600, one Warn names the path) — but it is re-minted on every such
-   restart, so pin before exposing anything. A re-run of `scripts/deploy-server.sh` without
-   `--web-token` keeps the token already stored there (`--web-token` replaces it), so upgrades never rotate or lose
+   restart, so pin before exposing anything. A re-run of `idnet-server install-service` without a token keeps the
+   token already stored there (`--web-token-stdin` / `--web-token-file` replaces it), so upgrades never rotate or lose
    your code.
 2. **Rotate any code that ever appeared in pre-fix logs.** Masking protects fresh boots only: day files and
    journald written before the masking fix still contain the full old code, and `GET /api/logs` serves those lines

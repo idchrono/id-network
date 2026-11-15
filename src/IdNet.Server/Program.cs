@@ -94,6 +94,10 @@ switch (args[0])
     case "--public-downloads-url":
     case "--public-ip":
     case "--log-level": return Serve(args);
+    case "install-service": return IdNet.Server.Install.ServerInstallService.RunInstall(args, Console.In, Console.Out, Console.Error);
+    case "publish-release": return IdNet.Server.Install.ReleasePublishCommand.Run(args, Console.Out, Console.Error);
+    case "restore": return IdNet.Server.Install.RestoreCommand.Run(args, Console.Out, Console.Error);
+    case "uninstall-service": return IdNet.Server.Install.ServerInstallService.RunUninstall(args, Console.Out, Console.Error);
     case "-h":
     case "--help": Console.WriteLine(Usage); return 0;
     case "-v":

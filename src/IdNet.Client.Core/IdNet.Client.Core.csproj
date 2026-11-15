@@ -17,7 +17,7 @@
     <!-- A global RuntimeIdentifier from a desktop publish (e.g. RID linux-x64/osx-arm64/win-x64 flows into every referenced
          project) makes the restore graph walk THIS project's android TFM too, where the Android SDK maps that foreign
          RID onto Microsoft.NETCore.App.Runtime.Mono.<rid> — a package that only exists for android-* RIDs → NU1102
-         (seen by deploy-server.sh pass A and build.sh with its android flag). The android TFM is therefore offered
+         (seen by build.sh with its android flag). The android TFM is therefore offered
          only when no RID or an android RID is set; desktop publishes negotiate net10.0 alone. -->
     <TargetFrameworks Condition="'$(RuntimeIdentifier)' == '' Or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('android-'))">net10.0;net10.0-android</TargetFrameworks>
     <TargetFrameworks Condition="'$(RuntimeIdentifier)' != '' And !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('android-'))">net10.0</TargetFrameworks>

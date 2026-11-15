@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test for scripts/open-firewall.sh — the target-side default-deny firewall setup that
-# scripts/deploy-server.sh --firewall pipes to the target over ssh stdin.
+# run on the server host: ssh root@host 'sudo sh -s' < scripts/open-firewall.sh
 #
 #   bash scripts/tests/open-firewall.test.sh
 #

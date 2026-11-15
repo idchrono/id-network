@@ -88,7 +88,7 @@ public static class ServiceRuntime
     /// line and exit 1 — no fallback behavior either way.</summary>
     internal static (string Message, int Exit) DispatcherFailure(int win32Error) =>
         win32Error == ErrorFailedServiceControllerConnect
-            ? ("--service is only meaningful when started by the service control manager (scripts/install-service-windows.ps1 installs the service)", 1)
+            ? ("--service is only meaningful when started by the service control manager (idnet-client-win.exe install-service registers the service)", 1)
             : ($"--service: the SCM dispatcher failed (Win32 error {win32Error})", 1);
 
     /// <summary>Resolves the service args file beside the exe — overridable for the off-Windows tests (house

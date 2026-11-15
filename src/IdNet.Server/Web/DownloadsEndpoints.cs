@@ -13,7 +13,7 @@ namespace IdNet.Server.Web;
 /// write surface for publishing uploads in-process: <c>PUT /api/downloads/artifact/{version}/{name}</c> streams one
 /// artifact into <c>&lt;dl-dir&gt;/.staging-&lt;version&gt;/</c>, <c>POST /api/downloads/publish</c> finalizes a
 /// staged release (atomic move + manifest merge + prune), <c>DELETE /api/downloads/{version}</c> rolls one back.
-/// Publishing happens from the web UI now, not only by deploy-server.sh. Every write route is Bearer-gated like all
+/// Publishing happens from the web UI, from `idnet-server publish-release`, or by an external rsync. Every write route is Bearer-gated like all
 /// other /api routes and answers 503 until a <see cref="ReleasePublisher"/> is wired (<see cref="WebOptions.DownloadsPublisher"/>);
 /// the loopback bind of WebServer stays untouched and the public <c>/downloads</c> surface stays read-only.</summary>
 internal static class DownloadsEndpoints

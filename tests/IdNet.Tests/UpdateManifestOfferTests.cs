@@ -32,7 +32,7 @@ public class UpdateManifestOfferTests
     {
         var manifest = Manifest(Newer, Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64"), Artifact("android", "idnet-android.apk")));
 
-        // camelCase keys pinned exactly — byte-compatibility with what deploy-server.sh / ReleasePublisher write is the whole point of sharing this type.
+        // camelCase keys pinned exactly — byte-compatibility with what the publish path / ReleasePublisher writes is the whole point of sharing this type.
         var expected = "{\"latest\":\"" + Newer + "\",\"versions\":[{\"version\":\"" + Newer + "\",\"artifacts\":[" +
             $"{{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"{HashFor("idnet-client-linux-x64")}\",\"size\":7}}," +
             $"{{\"platform\":\"android\",\"file\":\"idnet-android.apk\",\"sha256\":\"{HashFor("idnet-android.apk")}\",\"size\":7}}]}}]}}";

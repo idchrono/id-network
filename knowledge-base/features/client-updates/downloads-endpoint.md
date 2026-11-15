@@ -4,7 +4,7 @@ title: Public downloads endpoint (server artifact hosting)
 description: 'The server''s one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate) serving client artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:12:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-15T16:45:00+05:00 }
 sources:
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
@@ -74,7 +74,7 @@ sources:
     title: Admin Downloads card (React) — folder pick, per-file PUT progress, publish, delete-version, "update source for clients" section, #dl-staging leftovers line (plan #83); plan #84 section order intro → upload release → versions → update source, and one hint per meaning in the source section
   - id: ui-index
     resource: src/IdNet.Server/Web/ui/src/downloads.tsx
-    title: Public downloads index page (React/Vite single-file build) — fetches manifest.json client-side; plan #84 renders the LATEST release first with older ones in a closed "older versions (N)" details, sha256 cells on the kit ShaCell (16-char prefix + self-flipping copy, full hash in the title) since plan #92 — which also added the <600 px table-scrolls-inside-itself block — plus the "your device" chip on the visitor-platform artifact and the #downloads-install-note line (plan #83)
+    title: Public downloads index page (React/Vite single-file build) — fetches manifest.json client-side; plan #84 renders the LATEST release first with older ones in a closed "older versions (N)" details, sha256 cells on the kit ShaCell (16-char prefix + self-flipping copy, full hash in the title) since plan #92 — which also added the <600 px table-scrolls-inside-itself block — plus the "your device" chip on the visitor-platform artifact and (spec #215) the install/update block above the release tables — three per-OS copyable one-liners, https only
   - id: program
     resource: src/IdNet.Server/Program.cs
     title: Flag/env resolution (--dl switch that needs --web, port values ignored; --dl-dir), holder + announcement wiring
@@ -92,7 +92,32 @@ Since [#40](https://github.com/idchrono/id-network/issues/40) it is **part of th
 | Route | Serves |
 |---|---|
 | `/downloads/` | embedded browsable index page (`Web/static/downloads.html`, a React/Vite single-file build committed from `ui/`) served verbatim — the shell fetches `/downloads/manifest.json` client-side and renders versions/artifacts/sha256 with a "latest" badge; no serve-time substitution anymore. Since plan [#84](https://github.com/idchrono/id-network/issues/84) the page is deliberately **not a 1:1 port** of the old server-rendered catalog ("noise wins over 1:1 port"): the **latest release leads** the page while everything older sits in one closed-by-default `<details id="downloads-older">` — "older versions (N)" — toggle (browser-native, no page weight; older sections render with the same markup, badge and chip included). Each sha256 cell shows the admin table's **16-char prefix** + `…`, with the full hash as the cell `title` and a **copy** button that puts the whole 64-char hash on the clipboard; the cell is the kit **`ShaCell`** atom shared with the admin tables (plan [#92](https://github.com/idchrono/id-network/issues/92)) — this page passes no `onCopied`, so the button's own label flips to "copied" once the write resolves and nothing else is imported beyond the kit's `themes.css` (no app stylesheet, no toasts: join.tsx's dependency-light idiom). Its three states are honest (plan [#81](https://github.com/idchrono/id-network/issues/81)): a **failed fetch** reads `server unreachable — check your connection.` with a **retry** button (`#downloads-error`/`#downloads-retry`) — a network blip is not an empty catalog; a 404/absent or corrupt manifest still reads the "nothing published yet" empty state (the server answered; the catalog model never throws). Since plan [#83](https://github.com/idchrono/id-network/issues/83) the page also helps the visitor pick: the artifact row matching the **visitor's platform** carries a "your device" chip — `detectPlatform(navigator.userAgent, navigator.platform)` maps the browser strings onto exactly the manifest's platform tokens (`android` first — Android UAs carry "Linux" too; `osx-arm64` for every Mac, the only mac artifact shipped; `win-x64`; `linux-x64`/`linux-arm64` from the UA-spelled arch) — and anything the heuristics cannot pin down (Linux of unknown arch, Windows-on-ARM with no arm artifact, iOS with nothing shipped, unrecognized browsers) shows **no chip**: a false "this one!" is worse than no mark. Under the tables an install-note line (`#downloads-install-note`) states the shape of the install — chmod +x on unix-ish builds, run-the-.exe on Windows, allow-unknown-sources on the .apk, generic when the platform is unknown. Detection is client-side only; the page never learns anything about the visitor server-side |
+
+## Install bootstraps (spec #215)
+
+Two server-rendered routes turn `/downloads/` into a one-command installer: `GET /downloads/install.sh` (POSIX `sh`,
+Linux + macOS) and `GET /downloads/install.ps1` (Windows). Both take `?base=<https downloads root>` — the page supplies
+its own `location.origin + "/downloads/"`, and the server validates the value (absolute https, a host, no userinfo /
+query / fragment, exactly one trailing slash) because `Request.Scheme` behind a proxy without `--web-trust-proxy` would
+read `http`; a bad base is `400`. The reply is `text/plain; charset=utf-8` with `Cache-Control: no-store`.
+
+The renderer bakes the **current offer per platform** — version, absolute artifact URL and sha256 — resolved from the
+`DownloadsState` snapshot with `UpdateOffers.SelectOffer(manifest, base, platform, currentVersion: "")` (the same
+newest-carrying-that-platform rule clients apply), for `linux-x64`, `linux-arm64`, `osx-arm64` and `win-x64`. The unix
+script carries an `OFFER_<PLATFORM>_{VERSION,URL,SHA256}` table, detects `uname -s/-m`, and the PowerShell one carries
+the `win-x64` triple.
+
+The bootstraps carry no install logic of their own: after a `curl`/`wget` download and a `sha256sum`/`shasum` (or
+`Get-FileHash`) check against the baked hash they exec `install-service` — the binary installs itself
+([install and update](install-service.md)). A hash mismatch, an unsupported OS, a platform with no published offer, or
+a non-root/non-admin run all abort **before** anything is executed. The public page shows the three commands (Linux,
+macOS, Windows) only over https (`location.protocol`); over http it shows a single hint instead, because piping a
+script over cleartext is unverifiable code execution (the dev-only `?demo-https=1` flag lets the fixtures demo capture
+the block).
+
 | `/downloads/manifest.json` | bytes of `<dl-dir>/manifest.json` verbatim (404 when absent) |
+| `/downloads/install.sh` | spec #215: the rendered POSIX install/update bootstrap (Linux + macOS), `?base=<https root>` required |
+| `/downloads/install.ps1` | spec #215: the rendered PowerShell install/update bootstrap (Windows), same `base` rule |
 | `/downloads/{version}/{file}` | one artifact: streamed straight from disk with exact Content-Length; served via `Results.File(path, contentType, fileDownloadName)` with an explicit download name (the last validated segment), so every byte response carries `Content-Disposition: attachment; filename=<name>; filename*=UTF-8''<name>` (plain-token form + its RFC 5987 twin, exactly as ASP.NET serializes it) — without it browsers save extensionless artifacts as `<name>.txt` (issue #27). The index page's links additionally carry a plain `download` attribute for parity with the admin card. Programmatic consumers are unaffected (`fetch()` ignores Content-Disposition) |
 
 **Phone widths (plan [#92](https://github.com/idchrono/id-network/issues/92)).** The page's inline stylesheet carries a
@@ -113,7 +138,7 @@ Disabled by default for manual runs (the routes are not mapped unless enabled); 
 | artifacts dir | `--dl-dir DIR` | `IDNET_DL_DIR` | sibling of the data dir: `<parent-of-data>/idnet-downloads` — deliberately OUTSIDE `<data>` because backups tar the whole data dir |
 | announced root (pin) | `--public-downloads-url URL` | `IDNET_PUBLIC_DOWNLOADS_URL` | unset — the admin-UI value in `<data>/settings.json`, else the mesh root `http://{overlayIp}:{web}/downloads/` ([Public update source](#public-update-source)) |
 
-The unit installed by `scripts/install-service-linux.sh server` carries `Environment=IDNET_DL=1 IDNET_DL_DIR=/var/lib/idnet-downloads` (not set with `--web off`, with a note), and the installer creates + chowns that dir to the service user. No firewall port is opened for downloads: connected clients reach the mesh listener through the mesh TUN, everyone else goes through the reverse proxy in front of the web port — see [deploy-run.md](../../guides/deploy-run.md).
+The unit installed by `idnet-server install-service` carries `Environment=IDNET_DL=1 IDNET_DL_DIR=/var/lib/idnet-downloads` (not set with `--web off`), and the installer creates + chowns that dir to the service user. No firewall port is opened for downloads: connected clients reach the mesh listener through the mesh TUN, everyone else goes through the reverse proxy in front of the web port — see [deploy-run.md](../../guides/deploy-run.md).
 
 # On-disk layout & manifest shape
 
@@ -140,7 +165,7 @@ Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sh
 
 # Publishing & retention (through the server API, from the admin UI)
 
-The **admin-UI publishing path** (plan release-upload-web-ui) publishes **in-process from the loopback admin UI**: the operator builds locally with `scripts/build.sh` (or `scripts/deploy-server.sh --publish-clients DIR`, which stages + publishes to a LOCAL dir for offline/CI verification), then uploads the staged release folder in the Downloads card. Three Bearer-gated write routes (`src/IdNet.Server/Web/DownloadsEndpoints.cs`) drive one ASP.NET-free kernel (`src/IdNet.Server/Web/ReleasePublisher.cs`, temp-dir testable like the catalog):
+The **admin-UI publishing path** (plan release-upload-web-ui) publishes **in-process from the loopback admin UI**: the operator builds locally with `scripts/build.sh --release` and uploads the release folder in the Downloads card (the same folder `idnet-server publish-release` consumes; `publish-release --dl-dir DIR` is the local/CI variant). Three Bearer-gated write routes (`src/IdNet.Server/Web/DownloadsEndpoints.cs`) drive one ASP.NET-free kernel (`src/IdNet.Server/Web/ReleasePublisher.cs`, temp-dir testable like the catalog):
 
 1. **Stage** — `PUT /api/downloads/artifact/{version}/{name}` streams one artifact body into `<dl-dir>/.staging-<version>/`, SHA-256 computed chunk-by-chunk on the fly (nothing buffered; the only cap is Kestrel's global 100 MB request-body limit in `WebServer.cs`). `version` must be a release stamp (`YYYY.MM.DD.HHMMSS`) passing the shape regex AND `DownloadsCatalog.IsSafeName`; `name` must be on the artifact whitelist (`idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe | idnet-android.apk`, with the script's `platform_of` mapping ported verbatim) — anything else is rejected with `400` BEFORE any disk touch, so a hostile path never reaches `Path.Combine`.
 2. **Publish** — `POST /api/downloads/publish {version, manifest?}` finalizes a staged release: when `manifest` carries the staged folder's own `manifest.json`, every staged artifact is cross-checked against it (both directions; a mismatch is `400`, staging cleaned); the staging dir then moves atomically into `<dl-dir>/<version>/` (staging lives INSIDE the dl dir, so `Directory.Move` never crosses a filesystem boundary), **per-platform retention** runs (plan [#132](https://github.com/idchrono/id-network/issues/132): newest→oldest over the version dirs, for every whitelisted artifact name only the copy inside the newest dir carrying it survives — a partial publish replaces only the platforms it carries, and dirs left without files are removed; the fresh version never loses its bytes), and the root `manifest.json` is rewritten `{latest: <published version>, versions: [new entry + retained older entries TRIMMED to the artifact files that survived on disk — an entry with zero survivors drops out]}`, newest-first, written atomically (temp + `File.Move(overwrite)`). Two rejections arrive as `409` BEFORE anything moves, staging dir and all surviving bytes preserved: a stamp older than the newest published (`version <stamp> is older than the newest published release <newest>`) and a publish whose staged artifacts are all byte-identical (SHA-256) to their platform's retained latest (`staged artifacts are identical to the published ones — nothing to publish`; retained latest = manifest ∩ disk, so a missing/corrupt manifest or a staged platform with no retained copy counts as a difference). Single-flight like `BackupService`: a concurrent second publish → `409`, re-publishing an already-published version → `409`. A failed publish leaves catalog, manifest and `<dl-dir>` byte-identical.
@@ -166,23 +191,16 @@ debris at rest, so removal stays the server's restart-time job (contract:
 
 After every successful publish/delete the kernel fires its `onChanged` hook: `DownloadsState.Reload()` swaps the catalog snapshot (public endpoint + card + announcement see it immediately — no restart) and the holder's `Changed` event surfaces on `GET /api/events` as a `downloads` SSE record so an open card refetches (contract: [web-api-contract.md](../../server/web-api-contract.md)). The same event also drives the control-channel push: `PushUpdate` (`src/IdNet.Server/Program.cs`) broadcasts an `update-notify` frame to every live mesh member, so connected clients learn a new offer — or the delete-latest fallback — without waiting for their next re-registration ([client self-update](client-self-update.md#live-push-update-notify)). All three write routes answer `503` until a `ReleasePublisher` is wired (the shipped server always wires it when `--dl` is on).
 
-**Two publishing surfaces:** (1) **`deploy-server.sh <host>` publishes by default** — it stages all desktop
-artifacts under one release stamp locally (the same build passes as `--publish-clients`; staging happens before the
-server deploy, and a clean tree lets the deploy step reuse the staged linux-x64 `idnet-server` instead of compiling
-twice), then, after the server is up, rsyncs the staged artifacts into `<dl-dir>/<stamp>/` on the target, applies the
-same **per-platform retention** via the script's `prune_sh` port (never the fresh stamp's bytes) and rewrites the root
-`manifest.json` with the same jq merge the publisher uses — retained older entries trimmed to the files retention left
-on disk — the running server hot-reloads the new catalog. Before uploading, the script's **nothing-changed gate**
-mirrors the kernel's 409: every staged artifact hashing equal (SHA-256) to its platform's retained latest (target
-manifest ∩ disk) skips the whole publish — no rsync, no version dir, no manifest rewrite — logging
-`nothing changed: …` and exiting 0. After the uploads the
-script chowns `<dl-dir>` recursively back to the unit's `User=`: everything under it must belong to the SERVICE user or
-its own admin surface breaks (a rollback over ssh-user-owned trees died in the recursive delete with a raw 500). The
-retention walk runs through `$SUDO` for the same reason (retained dirs may be service-owned from UI publishes). `--no-clients` skips
-staging + publishing; `--remove` / `--restore` never touch client artifacts. (2) **The admin web UI's Downloads
-card** (loopback `PUT` + `POST publish`, cross-checked against the staged folder's own manifest): releases staged
-locally by `scripts/build.sh` or `deploy-server.sh --publish-clients DIR` (local-only staging mode) are uploaded
-through the card — useful for publishing from a machine that is not the deploy machine.
+**Publishing surfaces (spec #215):** (1) **`idnet-server publish-release <dir>`** is the product path: it feeds a
+canonical release directory (produced by `scripts/build.sh --release`) through the same `ReleasePublisher` as the
+admin UI — per-platform retention, merged `manifest.json`, `nothing changed` → exit 0, stale/duplicate stamps → exit 1
+— then chowns `<dl-dir>` back to the unit's `User=`. The running server hot-reloads the catalog through the
+`DownloadsState` watcher, so the release is announced without a restart. The old shell deploy's nothing-changed gate
+lives in the command: an already-published version with identical bytes exits 0 before staging (the kernel's `Stage`
+would refuse it), while a same-version with different bytes is the kernel's "already published" refusal. (2) **The
+admin web UI's Downloads card** (loopback `PUT` + `POST publish`, cross-checked against the staged folder's own
+manifest): a folder built by `scripts/build.sh` is uploaded through the card — useful from a machine that is not the
+deploy machine. Both surfaces share one kernel, so the retention/manifest semantics cannot drift.
 
 **Rollback & retention (plan #132):** across the whole dl root exactly **one latest artifact per platform** survives — the copy inside the newest version dir carrying it — so version dirs are whatever platforms no newer release replaced; an older release stays listed (trimmed to its surviving files) on the index page and served from its direct URL, and rolling back a platform means deleting the bad release so its retained predecessor becomes newest again. Retention runs ONLY at publish. Remember clients never downgrade: only a stamp strictly newer than their own triggers an update offer — and since plan #132 each platform's clients resolve their offer independently, so a client whose platform a newer release skipped keeps being offered its own retained latest.
 

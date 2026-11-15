@@ -5,6 +5,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using IdNet.Client.App;
 using IdNet.Core;
+using IdNet.Core.Install;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
@@ -475,7 +476,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
 
-    /// <summary>The systemd unit that manages this binary: `<basename>.service` — scripts/install-service-linux.sh installs the desktop role exactly so by default; a custom `--unit NAME` simply fails the is-active check and takes the re-exec branch instead.</summary>
+    /// <summary>The systemd unit that manages this binary: `<basename>.service` — the product installer registers the desktop role exactly so by default; a custom `--unit NAME` simply fails the is-active check and takes the re-exec branch instead.</summary>
     internal static string ServiceUnitFor(string executable) => Path.GetFileName(executable) + ".service";
 
     /// <summary>The restart after an in-place self-update (plan client-auto-update): when this binary's systemd unit is active, `systemctl restart` it — otherwise re-exec the new binary with exactly the args that started this process. Pure: tests assert both branches without touching systemctl.</summary>
@@ -542,6 +543,392 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         }
 
         return null; // installed + restart triggered — the old instance exits itself as part of this
+    }
+
+    // ---- service install / uninstall (spec #215) --------------------------------------------------------------
+
+    /// <summary>The canonical installed name — the product installs every Linux client under exactly this name, so the
+    /// self-update's derived unit name (<see cref="ServiceUnitFor"/>) keeps matching.</summary>
+    internal const string InstalledBinaryName = "idnet-client-linux";
+
+    /// <summary>Where the unit file goes (a temp dir in tests).</summary>
+    internal string UnitDirectory => UnitDirectoryOverride ?? "/etc/systemd/system";
+
+    /// <summary>The modules-load drop-in that loads <c>tun</c> at boot (a temp path in tests).</summary>
+    internal string ModulesLoadPath => ModulesLoadPathOverride ?? "/etc/modules-load.d/idnet.conf";
+
+    /// <summary>The shared <c>/etc/idnet</c> directory the old installers kept the optional web token in (purged by
+    /// <c>uninstall-service --purge-data</c>).</summary>
+    internal string EtcIdnetDirectory => EtcIdnetDirectoryOverride ?? "/etc/idnet";
+
+    /// <summary>The sysctl drop-in that makes the exit-gateway role survive a reboot (<c>--exit-node</c>), exactly what
+    /// the retired shell installer wrote (a temp path in tests).</summary>
+    internal string SysctlDropInPath => SysctlDropInPathOverride ?? "/etc/sysctl.d/90-idnet.conf";
+
+    internal string? UnitDirectoryOverride { get; set; }
+    internal string? ModulesLoadPathOverride { get; set; }
+    internal string? SysctlDropInPathOverride { get; set; }
+    internal string? EtcIdnetDirectoryOverride { get; set; }
+
+    /// <summary>The client's per-machine state directory (<see cref="ConfigPaths.Directory"/>) — a seam because tests must
+    /// never delete a developer's real <c>~/.config/idnet</c>.</summary>
+    internal Func<string>? StateDirectoryProvider { get; set; }
+
+    /// <summary>Whether this process runs as root (production: <see cref="Environment.IsPrivilegedProcess"/>).</summary>
+    internal Func<bool>? IsRootProbe { get; set; }
+
+    /// <summary>This binary's build stamp — <see cref="AppVersion.Current"/> in production; a pinned value in tests (the
+    /// test host's entry assembly carries no release stamp, so the version comparison matrix needs a seam).</summary>
+    internal Func<string>? CurrentVersionProvider { get; set; }
+
+    /// <summary>The runner behind every service-manager/helper call — tests record instead of executing.</summary>
+    internal IProcessRunner? ServiceRunner { get; set; }
+
+    private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
+
+    private string StateDirectory => (StateDirectoryProvider ?? (() => ConfigPaths.Directory))();
+
+    private string CurrentVersion => (CurrentVersionProvider ?? (() => AppVersion.Current))();
+
+    private static string NormalizeUnit(string? unitOverride, string installedPath)
+    {
+        if (string.IsNullOrWhiteSpace(unitOverride))
+        {
+            return ServiceUnitFor(installedPath); // <basename>.service — what self-update restarts
+        }
+
+        return unitOverride.EndsWith(".service", StringComparison.Ordinal) ? unitOverride : unitOverride + ".service";
+    }
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> InstallServiceAsync(ServiceInstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var prefix = string.IsNullOrWhiteSpace(o.Prefix) ? "/usr/local/bin" : o.Prefix!;
+        var target = Path.Combine(prefix, InstalledBinaryName);
+        var unitFile = NormalizeUnit(o.UnitOverride, target);
+        var unitPath = Path.Combine(UnitDirectory, unitFile);
+        var unitName = Path.GetFileNameWithoutExtension(unitFile);
+        var serviceArgs = ServiceInstallArgs.Build(o);
+        var descriptor = new ServiceDescriptor
+        {
+            Name = unitName,
+            Description = "idnet desktop client (local web UI + mesh tunnel)",
+            ExecPath = target,
+            ExecArgs = serviceArgs,
+            User = "root",
+            Group = "root",
+            EnvironmentFile = "/etc/idnet/web.env",
+            KillSignal = "SIGINT",
+            TimeoutStopSec = 10,
+            ExecStopPost = target + " cleanup-routing",
+        };
+        var unitText = SystemdUnit.Render(descriptor);
+        var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+        if (source is null || !File.Exists(source))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads"));
+        }
+
+        if (o.DryRun)
+        {
+            var plan = new List<string>
+            {
+                $"+ install -m 0755 '{source}' '{target}'",
+                $"+ write {unitPath}:",
+            };
+            plan.AddRange(unitText.TrimEnd('\n').Split('\n').Select(l => "    " + l));
+            plan.Add($"+ write {ModulesLoadPath} -> tun");
+            if (o.ExitNode)
+            {
+                plan.Add($"+ write {SysctlDropInPath} -> net.ipv4.ip_forward=1 && sysctl -w net.ipv4.ip_forward=1");
+            }
+
+            plan.Add($"+ systemctl daemon-reload && systemctl enable --now {unitFile}");
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as root (use sudo), or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            if (File.Exists(unitPath))
+            {
+                // Existing service: UPDATE IN PLACE. The unit is never rewritten — a hand-pinned --web/--exit-node/--config
+                // must survive (spec #215), and the version guard keeps a stale /downloads page from downgrading a host.
+                var installed = ReadInstalledVersion(target);
+                var comparison = installed is null ? 1 : AppVersion.Compare(CurrentVersion, installed);
+                if (installed is not null && comparison < 0 && !o.Force)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail($"refusing to downgrade: the installed client is v{installed}, this binary is v{CurrentVersion} — pass --force to reinstall"));
+                }
+
+                if (installed is not null && comparison == 0 && !o.Force)
+                {
+                    return Task.FromResult(ServiceInstallResult.Success(
+                        $"already up to date (v{installed}) — nothing to do",
+                        $"unit: sudo systemctl status {unitFile}"));
+                }
+
+                lines.Add($"stopping {unitFile}");
+                var stopError = RunServiceTool("systemctl", ["stop", unitFile], bestEffort: true);
+                if (stopError is not null)
+                {
+                    lines.Add($"note: {stopError} — continuing"); // a stopped service is the normal case, not an error
+                }
+
+                var replaceError = SelfInstall.ReplaceExecutable(source, target);
+                if (replaceError is not null)
+                {
+                    var restartAfterFailure = RunServiceTool("systemctl", ["start", unitFile], bestEffort: true);
+                    var suffix = restartAfterFailure is null
+                        ? "the previous binary was kept and the service was restarted."
+                        : $"the service could not be restarted — run 'systemctl start {unitFile}'.";
+                    return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
+                }
+
+                var startError = RunServiceTool("systemctl", ["start", unitFile]);
+                if (startError is not null)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail(startError));
+                }
+
+                var exitError = EnsureExitNodePersistence(o.ExitNode);
+                if (exitError is not null)
+                {
+                    lines.Add($"note: {exitError}"); // the update itself succeeded; forwarding may not survive a reboot
+                }
+
+                lines.Add($"updated to v{CurrentVersion} and restarted {unitFile}.");
+                return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+            }
+
+            // First install.
+            ServiceFiles.CopyExecutable(source, target);
+            ServiceFiles.EnsureDirectory(UnitDirectory);
+            File.WriteAllText(unitPath, unitText);
+            EnsureTunModuleLoads();
+            var exitPersistError = EnsureExitNodePersistence(o.ExitNode);
+            if (exitPersistError is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(exitPersistError));
+            }
+
+            var reloadError = RunServiceTool("systemctl", ["daemon-reload"]);
+            if (reloadError is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(reloadError));
+            }
+
+            var enableError = RunServiceTool("systemctl", ["enable", "--now", unitFile]);
+            if (enableError is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(enableError));
+            }
+
+            lines.Add($"installed {target} and started {unitFile} as root.");
+            lines.AddRange(NextSteps(unitFile, o.WebPort));
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"install failed: {ex.Message}"));
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> UninstallServiceAsync(ServiceUninstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var prefix = string.IsNullOrWhiteSpace(o.Prefix) ? "/usr/local/bin" : o.Prefix!;
+        var target = Path.Combine(prefix, InstalledBinaryName);
+        var unitFile = NormalizeUnit(o.UnitOverride, target);
+        var unitPath = Path.Combine(UnitDirectory, unitFile);
+
+        if (o.DryRun)
+        {
+            var plan = new List<string>
+            {
+                $"+ systemctl disable --now {unitFile}",
+                $"+ rm -f {unitPath}",
+                $"+ systemctl daemon-reload",
+                $"+ rm -f {target}",
+                o.PurgeData ? $"+ rm -rf {EtcIdnetDirectory} {StateDirectory}" : $"+ keep {StateDirectory} (pass --purge-data to delete it)",
+            };
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as root (use sudo), or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            RunServiceTool("systemctl", ["disable", "--now", unitFile], bestEffort: true);
+            if (File.Exists(unitPath))
+            {
+                File.Delete(unitPath);
+            }
+
+            RunServiceTool("systemctl", ["daemon-reload"], bestEffort: true);
+            TryDelete(ModulesLoadPath);
+            if (File.Exists(target))
+            {
+                File.Delete(target);
+            }
+
+            lines.Add($"removed {unitFile} and {target}.");
+            if (o.PurgeData)
+            {
+                TryDeleteDirectory(EtcIdnetDirectory);
+                TryDeleteDirectory(StateDirectory);
+                lines.Add($"purged {EtcIdnetDirectory} and {StateDirectory}.");
+            }
+            else
+            {
+                lines.Add($"kept {StateDirectory} — pass --purge-data to delete it.");
+            }
+
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"uninstall failed: {ex.Message}"));
+        }
+    }
+
+    /// <summary>Reads the installed binary's version through <c>--version</c> (the same line the CLI prints); null when the
+    /// binary is absent or refuses — treat that as "unknown, install it".</summary>
+    private string? ReadInstalledVersion(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var result = Runner.Run(path, ["--version"]);
+            if (result.ExitCode != 0)
+            {
+                return null;
+            }
+
+            var token = result.StandardOutput.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            return token is { Length: > 1 } && token[0] == 'v' ? token[1..] : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Persists IPv4 forwarding for the exit-gateway role (<c>--exit-node</c>) the way the retired installer
+    /// did: the sysctl drop-in survives reboots even before the service starts; the runtime value is applied best effort.
+    /// A no-op for the normal client role.</summary>
+    private string? EnsureExitNodePersistence(bool exitNode)
+    {
+        if (!exitNode)
+        {
+            return null;
+        }
+
+        try
+        {
+            var dir = Path.GetDirectoryName(SysctlDropInPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.WriteAllText(SysctlDropInPath, "net.ipv4.ip_forward=1\n");
+        }
+        catch (Exception ex)
+        {
+            return $"could not persist ip forwarding in {SysctlDropInPath}: {ex.Message}";
+        }
+
+        RunServiceTool("sysctl", ["-w", "net.ipv4.ip_forward=1"], bestEffort: true);
+        return null;
+    }
+
+    private void EnsureTunModuleLoads()
+    {
+        var dir = Path.GetDirectoryName(ModulesLoadPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllText(ModulesLoadPath, "tun\n");
+    }
+
+    private IReadOnlyList<string> NextSteps(string unitFile, int? webPort) =>
+    [
+        $"status : sudo systemctl status {unitFile}",
+        $"logs   : sudo journalctl -u {unitFile} -f",
+        $"stop   : sudo systemctl stop {unitFile}",
+        "remove : sudo idnet-client-linux uninstall-service",
+        webPort is { } port
+            ? $"web ui : open http://127.0.0.1:{port}/ — the token is in {Path.Combine(StateDirectory, "web-token")} (upload it as ?token=)"
+            : "web ui : disabled (--web off)",
+    ];
+
+    /// <summary>Runs one helper and returns null on success or an actionable one-line error (best effort = failures are
+    /// reported as notes and never abort the install).</summary>
+    private string? RunServiceTool(string fileName, IReadOnlyList<string> args, bool bestEffort = false)
+    {
+        try
+        {
+            var result = Runner.Run(fileName, args);
+            if (result.ExitCode == 0)
+            {
+                return null;
+            }
+
+            var detail = string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput.Trim() : result.StandardError.Trim();
+            return $"{fileName} {string.Join(' ', args)} failed: {detail}";
+        }
+        catch (Exception ex)
+        {
+            return bestEffort ? $"{fileName} unavailable ({ex.Message})" : $"{fileName} failed: {ex.Message}";
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // best effort — the uninstall's own install-path deletion is the failure that matters
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // best effort: state may be owned by another user; the printed line still tells the operator what remains
+        }
     }
 
     private static void RunTool(string fileName, string arguments) // throws with stderr when it fails (cf. NetConfig.RunIpc — one helper so both fail the same way)

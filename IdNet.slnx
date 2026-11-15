@@ -5,11 +5,6 @@
   <Folder Name="/SolutionItems/Scripts/">
     <File Path="scripts\build.sh" />
     <File Path="scripts\build.ps1" />
-    <File Path="scripts\deploy-client-node.sh" />
-    <File Path="scripts\deploy-server.sh" />
-    <File Path="scripts\install-service-macos.sh" />
-    <File Path="scripts\install-service-linux.sh" />
-    <File Path="scripts\install-service-windows.ps1" />
     <File Path="scripts\url-scheme.sh" />
     <File Path="scripts\url-scheme-windows.ps1" />
   </Folder>

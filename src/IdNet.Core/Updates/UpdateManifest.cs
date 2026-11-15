@@ -20,7 +20,7 @@ public sealed record DownloadVersionEntry
     public List<DownloadArtifact> Artifacts { get; init; } = new();
 }
 
-/// <summary>The root `<dl-dir>/manifest.json` that deploy-server.sh writes: which releases are published and which one is latest. Wire shape is camelCase with nulls omitted (repo JSON convention, cf. ControlFraming.Json / NetworkStore). This type only declares intent — the catalog cross-checks it against disk. Shared wire shape for server and clients (plan #28 off-mesh updates, task 01): the server publishes it, clients run <see cref="UpdateOffers"/> over the fetched document without ever joining the mesh.</summary>
+/// <summary>The root `<dl-dir>/manifest.json` that the publisher writes: which releases are published and which one is latest. Wire shape is camelCase with nulls omitted (repo JSON convention, cf. ControlFraming.Json / NetworkStore). This type only declares intent — the catalog cross-checks it against disk. Shared wire shape for server and clients (plan #28 off-mesh updates, task 01): the server publishes it, clients run <see cref="UpdateOffers"/> over the fetched document without ever joining the mesh.</summary>
 public sealed record DownloadsManifest
 {
     public string? Latest { get; init; }             // release to offer for updates; null = nothing marked (catalog falls back to newest stamp)

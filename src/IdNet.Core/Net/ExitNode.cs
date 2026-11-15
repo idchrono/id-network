@@ -21,7 +21,7 @@ public static class ExitNode
             throw new PlatformNotSupportedException("exit-node NAT setup needs Linux (iptables) — run it on a Linux host");
         }
 
-        RunQuiet("sysctl", "-w net.ipv4.ip_forward=1"); // persisted across reboots by the exit profile (compose sysctl / install-service-linux.sh); this covers the runtime
+        RunQuiet("sysctl", "-w net.ipv4.ip_forward=1"); // persisted across reboots by the exit profile (compose sysctl / the service unit); this covers the runtime
         RunQuiet("iptables", "-t nat -N IDNET");
         RunQuiet("iptables", "-t nat -F IDNET");
         RunQuiet("iptables", $"-t nat -A IDNET -s {OverlaySpace} -j MASQUERADE");

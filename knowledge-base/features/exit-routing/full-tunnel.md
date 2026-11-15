@@ -371,8 +371,8 @@ exists** (UI or API) to flip it mid-run; leaving the role means restarting the c
   restore's `ConnectParams.ExitNode` is true → `Engine` calls `platform.SetupExitNodeNat()` after the port-forward relay
   applies) and as a plain full tunnel without it.
 - On Linux the role install is `ip_forward=1` + the `IDNET` nat MASQUERADE chain + the `IDFWD` filter chain; the doctor's
-  [`exit-nat` check](../observability/diagnostics-doctor.md) observes exactly those three, and `deploy-client-node.sh
-  --exit-node` passes the flag to the deployed unit.
+  [`exit-nat` check](../observability/diagnostics-doctor.md) observes exactly those three, and
+  `install-service --exit-node` puts the flag into the service arguments and persists IP forwarding.
 - The SPA keys its honesty off the process flag (role, not OS): Traffic and DNS pages render disabled under a one-line
   banner, the exit-target picker disappears, the hero chip reads `EXIT NODE`, and the DNS summary reports the forced
   `system` mode — see [control-center shell](../client-web-ui/control-center-shell.md).
