@@ -481,4 +481,26 @@ public class SecurityServiceTests : IDisposable
 
         return strings;
     }
+
+    [Fact]
+    public void Persisted_File_Is_Born_0600_And_A_Planted_Loose_Tmp_Cannot_Keep_Its_Mode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // POSIX modes only
+        }
+
+        var path = PathFor("security.json");
+        var clock = new FakeClock();
+        var secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        File.WriteAllText(path + ".tmp", "planted"); // #211: an attacker plants a readable tmp the writer could adopt
+        File.SetUnixFileMode(path + ".tmp", secret | UnixFileMode.GroupRead | UnixFileMode.OtherRead); // 0644
+
+        var svc = new SecurityService(path, clock.Get);
+        var (setup, _) = svc.Setup();
+        Assert.True(svc.Confirm(CodeFor(setup, clock.Now))); // the persist
+
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // final file born 0600
+        Assert.False(File.Exists(path + ".tmp")); // the planted tmp is deleted, not truncated in place
+    }
 }

@@ -94,7 +94,7 @@ public sealed record ClientConfig
         HttpResponseMessage res;
         try { res = await client.GetAsync(uri, ct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        { throw new Exception($"fetching the config timed out after {budget.TotalSeconds:0}s from {uri}"); }
+        { throw new Exception($"fetching the config timed out after {budget.TotalSeconds:0}s from {RedactJoinToken(uri)}"); }
         using (res)
         {
             var text = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -105,11 +105,28 @@ public sealed record ClientConfig
 
             if (!res.IsSuccessStatusCode)
             {
-                throw new Exception($"fetching the config failed: HTTP {(int)res.StatusCode} from {uri}");
+                throw new Exception($"fetching the config failed: HTTP {(int)res.StatusCode} from {RedactJoinToken(uri)}");
             }
 
             return Parse(text);
         }
+    }
+
+    /// <summary>#211: the join token IS the URL's only secret, and fetch-failure messages surface in logs, the desktop
+    /// web UI and Android dialogs — the token segment of a <c>/join/&lt;token&gt;[/config]</c> path is replaced with
+    /// <c>&lt;redacted&gt;</c> there; any other URL passes through. Pure text on the already-normalized Uri.</summary>
+    internal static string RedactJoinToken(Uri uri)
+    {
+        var s = uri.ToString();
+        var i = s.IndexOf("/join/", StringComparison.Ordinal);
+        if (i < 0)
+        {
+            return s;
+        }
+
+        var start = i + "/join/".Length;
+        var end = s.IndexOf('/', start);
+        return end < 0 ? s[..start] + "<redacted>" : s[..start] + "<redacted>" + s[end..];
     }
 
     /// <summary>Validates the url is absolute http(s) and rewrites a bare join-page link (<c>/join/&lt;token&gt;</c>)

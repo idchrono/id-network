@@ -7,6 +7,7 @@ using IdNet.Client.Cli;
 using IdNet.Client.Platform;
 using IdNet.Client.Web;
 using IdNet.Core;
+using IdNet.Core.Install;
 using IdNet.Core.Settings;
 
 namespace IdNet.Client.App;
@@ -266,6 +267,10 @@ public static class ClientHost
         // into opts.WebToken) > the token file > a fresh generate. Reusing the file's token keeps every one-shot
         // command's auth and any open browser session valid across restarts instead of minting a new secret.
         var webToken = opts.WebToken;
+        if (WebTokenArgvWarning(opts.WebTokenFromArgs) is { } argvWarn)
+        {
+            AppLog.Warn(argvWarn); // #211: one Warn per process for the token carried in argv (visible to ps/proc)
+        }
         // plan manage-running-client task 06: one TUN-capability probe per start, asked before the web plane comes
         // up — a "no" with the UI serving prints one advisory line beside the banner (StartupWarnings) and the run
         // keeps going; the connect path keeps its own EPERM message. --web off: nothing would read it.
@@ -456,6 +461,11 @@ public static class ClientHost
     internal static string? ResolveWebToken(string? operatorToken, string? tokenFileContents) =>
         string.IsNullOrWhiteSpace(operatorToken) ? TokenFileToken(tokenFileContents) : operatorToken;
 
+    /// <summary>#211: the one Warn line for a web token supplied via the <c>--web-token</c> flag (env/file supply never sees it) —
+    /// pure and value-free BY CONSTRUCTION (it takes only the origin flag), so the token itself can never reach a log line.</summary>
+    internal static string? WebTokenArgvWarning(bool fromArgs) =>
+        fromArgs ? "--web-token: the web token passed in the command line is visible to every local process (ps, /proc) — prefer IDNET_WEB_TOKEN or the 0600 token file; the value itself is never logged." : null;
+
     /// <summary>The ONE token-file content contract (plan manage-running-client task 04; shared with
     /// <see cref="Cli.OneShotClient"/> so reader and writer cannot drift): the token is the file's LAST non-empty
     /// line — the <c>{url}\n{token}</c> shape <see cref="WriteTokenFile"/> persists and a token-only file read
@@ -487,7 +497,28 @@ public static class ClientHost
     {
         try
         {
-            return path is null || !File.Exists(path) ? null : File.ReadAllText(path);
+            if (path is null || !File.Exists(path))
+            {
+                return null;
+            }
+
+            var contents = File.ReadAllText(path);
+
+            // #211 self-heal: a 0644 token file from an older build stays readable forever otherwise — ResolveWebToken
+            // reuses it without rewriting. Tighten on load, best-effort: never let the chmod turn a good read into null.
+            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) != 0)
+            {
+                try
+                {
+                    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch
+                {
+                    // best effort — the read stands regardless
+                }
+            }
+
+            return contents;
         }
         catch
         {
@@ -515,20 +546,17 @@ public static class ClientHost
 
     // plan windows-client-real-service: the persistence behind TokenFile — best-effort by contract, never fatal;
     // the success and the failure both land in the web log tail an operator can still reach in service mode.
+    // #211: through the shared secret writer — the file is BORN 0600 and published atomically (the old
+    // write-final-path-then-chmod order left a 0644 crash leftover that ResolveWebToken then reused forever).
     internal static void WriteTokenFile(string path, string url, string token)
     {
         try
         {
-            File.WriteAllText(path, $"{url}\n{token}");
-
-            // plan manage-running-client task 04: the file holds a secret, so on Unix it is 0600 — this also
-            // tightens an existing file a restart rewrites. Guarded because File.SetUnixFileMode is NOT a Windows
-            // no-op: the net10.0 runtime's File.Windows.cs throws PlatformNotSupportedException (verified against
-            // dotnet/runtime release/10.0), while Windows keeps the installer's ACL-restricted file untouched.
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
+            // File.SetUnixFileMode is NOT a Windows no-op (the net10.0 File.Windows.cs throws PlatformNotSupportedException,
+            // verified against dotnet/runtime release/10.0) — WriteSecretFile's !IsWindows guard keeps the installer's
+            // ACL-restricted file untouched on Windows while Unix/Android get the 0600 creation mode.
+            ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); // #211: the state dir is 0700, never umask mode
+            ServiceFiles.WriteSecretFile(path, $"{url}\n{token}");
 
             AppLog.Info($"web token persisted to {path}");
         }

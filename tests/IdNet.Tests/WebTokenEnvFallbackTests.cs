@@ -1,3 +1,4 @@
+using IdNet.Client.App;
 using IdNet.Client.Cli;
 using Xunit;
 
@@ -44,5 +45,19 @@ public sealed class WebTokenEnvFallbackTests
         var (opts, err) = CliOptions.Parse([], Usage, getEnv: _ => "   ");
         Assert.Null(err);
         Assert.Null(opts!.WebToken); // whitespace-only EnvironmentFile value must not pin an empty token
+    }
+
+    [Fact]
+    public void Flag_Marks_Argv_Origin_And_Only_It_Earns_The_Warn()
+    {
+        var (flag, _) = CliOptions.Parse(["--web-token", "flagtok"], Usage, getEnv: _ => null);
+        Assert.True(flag!.WebTokenFromArgs); // #211: the flag channel is exactly the ps/proc-visible one
+        var warn = ClientHost.WebTokenArgvWarning(true);
+        Assert.NotNull(warn);
+        Assert.DoesNotContain("flagtok", warn!); // value-free by construction: the Warn cannot echo what argv carried
+
+        var (env, _) = CliOptions.Parse([], Usage, getEnv: k => k == "IDNET_WEB_TOKEN" ? "envtok" : null);
+        Assert.False(env!.WebTokenFromArgs); // env supply is not argv — it must not Warn
+        Assert.Null(ClientHost.WebTokenArgvWarning(false));
     }
 }

@@ -177,4 +177,18 @@ public class SettingsStoreTests
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         Assert.Equal("error", doc.RootElement.GetProperty("settings").GetProperty("logLevel").GetString());
     }
+
+    [Fact]
+    public void Saved_Settings_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var path = TempPath();
+        var store = SettingsStore.Open(path);
+        store.Set("x", true); // immediate persistence per Set
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600, not the umask's 0644
+    }
 }

@@ -79,8 +79,34 @@ public sealed class SqliteLogStore : ILogStore
         command.CommandText = "PRAGMA journal_mode=WAL;" + SchemaSql; // WAL persists in the DB header, so set it once here...
         command.ExecuteNonQuery();
 
+        TightenFileModes(fullPath); // #211: the db and its WAL sidecars are born at the umask mode — credentials-adjacent data goes 0600
+
         PruneExpired();
         _prunedDayUtc = DayKey(_clockUtc());
+    }
+
+    /// <summary>Best-effort 0600 on the database file and its <c>-wal</c>/<c>-shm</c> sidecars (#211). The sidecars appear lazily
+    /// (only while the WAL is hot) and may be gone again by the checkpoint — an absent file is normal, never an error; each file is
+    /// independent and a failure (foreign platform, racing permission change) degrades to today's behavior, never a crash. Same-user
+    /// SQLite keeps working over a tightened file: the owner always keeps its own mode.</summary>
+    private static void TightenFileModes(string dbPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Unix mode bits have no Windows meaning here
+        }
+
+        foreach (var p in new[] { dbPath, dbPath + "-wal", dbPath + "-shm" })
+        {
+            try
+            {
+                File.SetUnixFileMode(p, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            catch (Exception)
+            {
+                // missing or untightenable — best effort, the store stays open
+            }
+        }
     }
 
     /// <inheritdoc/>

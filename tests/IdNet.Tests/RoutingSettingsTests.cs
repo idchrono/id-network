@@ -1857,4 +1857,26 @@ public class RoutingSettingsTests
 
         Assert.True(reloaded(), "the watcher did not reload the hand edit in time");
     }
+
+    [Fact]
+    public void Saved_Routing_File_Is_Born_0600_And_The_Migration_Write_Too()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        const UnixFileMode secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        var path = TempPath();
+        new RoutingSettings(path).SetLocalSubnets(["10.0.0.0/8"]);
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // #211: born 0600, not published at umask mode and chmod'd after
+
+        // The dns-forwarding migration rewrite used to skip any chmod at all — same writer now, same 0600.
+        var legacy = TempPath();
+        File.WriteAllText(legacy, """{"DnsMode":"direct-doh","DohProviders":["cloudflare"]}""");
+        File.SetUnixFileMode(legacy, secret | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        using (var migrated = new RoutingSettings(legacy)) { _ = migrated.DnsMode; }
+        Assert.Equal(secret, File.GetUnixFileMode(legacy)); // rewritten 0600 by the migration
+    }
 }

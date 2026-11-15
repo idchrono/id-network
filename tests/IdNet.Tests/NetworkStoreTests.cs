@@ -116,4 +116,21 @@ public class NetworkStoreTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void First_Boot_Row_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var path = TempPath();
+        try
+        {
+            _ = new NetworkStore(path); // first boot writes the default row
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600, not the umask's 0644
+        }
+        finally { File.Delete(path); }
+    }
 }

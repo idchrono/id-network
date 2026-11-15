@@ -1,0 +1,95 @@
+---
+type: Reference
+title: Secrets at rest and in logs
+description: The house rules for anything that writes or logs a credential — one atomic 0600 secret writer, 0700 state dirs, load-time self-heal, redacted join-URL errors, argv-token warnings, and the Android join confirmation gate.
+tags: [security, secrets, file-modes, redaction]
+status: stable
+
+generated: { by: agent/deepseek, at: 2026-11-15T23:30:00+05:00 }
+sources:
+  - id: spec-211
+    resource: https://github.com/idchrono/id-network/issues/211
+    title: "Secrets at rest and in logs: atomic 0600 everywhere, dirs 0700, live join URLs and token leaks closed"
+  - id: service-files
+    resource: ../src/IdNet.Core/Install/ServiceFiles.cs
+    title: "ServiceFiles.WriteSecretFile / EnsureDirectory — the single secret writer"
+  - id: client-config
+    resource: ../src/IdNet.Core/Coordination/ClientConfig.cs
+    title: "RedactJoinToken — fetch-failure messages never carry the join token"
+  - id: join-confirm
+    resource: ../src/IdNet.Client.Droid/JoinConfirm.cs
+    title: "Android join confirmation — names the target before the token-burning fetch"
+---
+
+# Purpose
+
+Every credential the product persists or logs follows the same rules, so "is this file safe?" has one answer.
+Before [#211](https://github.com/idchrono/id-network/issues/211) the rules existed as ~15 hand-rolled copies of
+"write, then chmod" — each with its own gap (a world-readable window between write and chmod, a tmp file adopted at
+its planted mode, `IsLinux()||IsMacOS()` silently skipping Android/BSD, dirs created at the umask default). Now there
+is one writer and one set of contract statements, and the gaps are closed with tests at every site.
+
+# The one writer
+
+```csharp
+using IdNet.Core.Install;
+
+ServiceFiles.WriteSecretFile(path, json + "\n");                                   // files: born 0600, atomic
+ServiceFiles.EnsureDirectory(dir, UnixFileMode.UserRead | UserWrite | UserExecute); // dirs: created or tightened to 0700
+```
+
+`WriteSecretFile` (`src/IdNet.Core/Install/ServiceFiles.cs`) deletes a stale `<path>.tmp` (never reuses a planted
+file), creates the tmp with `FileMode.CreateNew` + `UnixFileMode 0600` under `!OperatingSystem.IsWindows()`, and
+publishes with `File.Move(..., overwrite: true)` — the final path either does not exist or is already 0600, and a
+crash leaves only the 0600 tmp, never a half-published secret. Windows keeps its installer/ACL-managed files
+untouched (`File.SetUnixFileMode` throws there). `!IsWindows()` — not `IsLinux()||IsMacOS()` — is the required guard
+shape: it also covers Android and BSD, which the legacy guards skipped.
+
+**Users** (all through the same writer since #211): server `<data>/web-token`, `server-key.json`, `clients.json`,
+`networks.json`, `security.json`, `proxy.json`, `backups.json` and the backup part-files (`BackupService` stream
+options carry the same `UnixCreateMode 0600`); the SQLite logs DB is tightened best-effort (db + `-wal` + `-shm`) at
+open; client `<config dir>/web-token`, `profiles.json`, `settings.json`, `routing.json` (incl. its one-time
+dns-forwarding migration write), `rules.json`, `port-forwards.json`, `stats.json`, `connection-state.json`,
+`update-settings.json`, `captured-domains.json`. `ctl.sock` is chmod'd 0700 right after bind — at the umask default
+any local user could hand the running client an `idnet://` URL.
+
+# Self-heal beats refusal
+
+An existing file from an older build is **tightened on load, never refused** — refusing to start would brick real
+installs for a mode the user did not choose. `ReadTokenFileContents` and `ProfileStore.Load` chmod a more-permissive
+file to 0600 after the read (content beats mode: a failing chmod never loses the read, and the read stands regardless).
+
+# Secrets never ride logs or argv echoes
+
+- **Argv tokens warn once.** `--web-token` on the server or the client puts the credential in every local process's
+  `ps`/`/proc` view: both binaries log exactly one Warn naming the channel and the env-file alternative. The message
+  shape guarantees the value is never echoed — the client's is a pure `WebTokenArgvWarning(bool fromArgs)` that takes
+  no value at all. Env supply (`IDNET_WEB_TOKEN`) never warns; it is not the argv channel (`CliOptions` tracks the
+  origin via `StartOptions.WebTokenFromArgs`).
+- **Join URLs are redacted in errors.** `ClientConfig.RedactJoinToken(Uri)` turns `/join/<token>[/config]` into
+  `/join/<redacted>[/config]` in both `FetchAsync` failure messages (timeout, non-404 HTTP). The stable message
+  **prefixes** (`fetching the config timed out`, `join link is expired`, `fetching the config failed`) are a
+  cross-component contract — `JoinActivity.ExplainImportError` prefix-matches them and the tests pin them verbatim;
+  redaction may change only the URL tail.
+- Backups still carry every credential file on purpose (the restore contract; only the server's own root exclusions apply).
+
+# Android: confirm before the token burns
+
+Fetching `/join/<token>/config` **consumes the one-time link**, and any web page can fire
+`idnet://join?url=…`. `JoinActivity` therefore shows a themed confirmation naming the exact target host
+(`JoinConfirm.Body`/`HostOf` — Android-free and unit-tested through the linked-compile pattern) before any request;
+Cancel/Back finishes with zero requests sent and the link stays redeemable. See
+[android-client.md](../clients/android-client.md).
+
+# Test conventions
+
+Mode asserts follow the house style — `if (OperatingSystem.IsWindows()) return;` (no skip attributes), planted
+0644 `.tmp` files proving "born 0600, not adopted", planted loose final files proving self-heal, and the exact
+dir mode `UserRead|UserWrite|UserExecute` for 0700 dirs.
+
+# Related
+
+- [security-and-limitations.md](security-and-limitations.md) — the trust model these files defend
+- [desktop-client.md](../clients/desktop-client.md) — token file + profiles on the client
+- [server.md](../server/server.md) — the server data dir
+- [android-client.md](../clients/android-client.md) — the join confirmation dialog

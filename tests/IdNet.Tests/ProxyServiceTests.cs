@@ -516,4 +516,23 @@ public class ProxyServiceTests
             blocker.Stop();
         }
     }
+
+    [Fact]
+    public async Task Planted_Loose_Tmp_Cannot_Keep_Its_Mode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // POSIX modes only
+        }
+
+        await using var f = new Fixture();
+        var path = Path.Combine(f.Dir.Path, "proxy.json");
+        File.WriteAllText(path + ".tmp", "planted"); // #211: a pre-existing tmp would keep its mode until the late chmod
+        File.SetUnixFileMode(path + ".tmp", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        f.Service.UpdateConfig(username: "proxyuser", password: Password);
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        Assert.False(File.Exists(path + ".tmp")); // deleted by the writer, never adopted
+    }
 }
