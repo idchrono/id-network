@@ -1,5 +1,9 @@
 # Knowledge Base Update Log
 
+## 2026-11-16
+
+* **Update** (dns-forwarding rename migration deleted — #134): [client-dns-modes](features/system-dns/client-dns-modes.md), [routing-settings](features/exit-routing/routing-settings.md), [desktop-client](clients/desktop-client.md) — for [#134 Remove the one-time dns-forwarding rename migration from routing.json](https://github.com/idchrono/id-network/issues/134): `RoutingSettings.MigrateLegacy` + `ClientDnsModes.TryParseMigrationAlias` are gone, so the retired `direct-doh` mode name and `DohProviders` array key now fall under the general no-migration rule ([#5](https://github.com/idchrono/id-network/issues/5)) — read as never-set, dropped by the next save; the API's by-name refusals stay. The docs lose their migration notes; README names `dns-forwarding`. Tests: the migration-pinned cases were replaced by the never-set end-state case (`RoutingSettingsTests`, `ClientDnsModesTests`). Uncommitted work of the #134 implement run; this is its knowledge-base task.
+
 ## 2026-11-15
 
 * **Fix** (publish-release downloads dir — #215 follow-up): [install-service](features/client-updates/install-service.md), [deploy-run](guides/deploy-run.md), [README](README.md) — `idnet-server publish-release` without `--dl-dir` resolved the downloads dir from `./data`, so running it from the staging dir (the one-command wrapper, the deploy guide) published into `/opt/idnet/idnet-downloads` while the service served `/var/lib/idnet-downloads`: the server updated and the clients' manifest never changed. It now reads `IDNET_DL_DIR`/`--dl-dir`/`--data` from the installed `idnet-server.service` (`ExecStart`/`Environment`) before the historical sibling-of-`./data` fallback; the explicit flag and environment still win, and the manual docs pin `--dl-dir /var/lib/idnet-downloads`. Tests: `ReleasePublishCommandTests` +4 (unit environment, `ExecStart` flags with quoting, flag precedence, parser cases). Uncommitted work of the fix.

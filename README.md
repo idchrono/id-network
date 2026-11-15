@@ -187,7 +187,7 @@ is rewritten rather than wrapped, and styles come from primitives — no page-le
 ## Using the network
 
 ```bash
-ssh user@nas.default.idnet      # by name (with the direct-doh DNS mode)
+ssh user@nas.default.idnet      # by name (with the dns-forwarding DNS mode)
 ping 100.64.0.7                 # or by overlay IP, always
 idnet-client-linux peers        # every member's name, IP and status
 ```
@@ -198,8 +198,8 @@ idnet-client-linux peers        # every member's name, IP and status
 - **Exit nodes**: the server's built-in exit carries unmatched traffic; add more with
   `idnet-client-linux --config <link> --exit-node` on a Linux (or macOS) host you trust, and steer apps or domains to
   them. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md).
-- **DNS**: `system` (default) touches nothing — reach peers by IP; `direct-doh` makes `*.idnet` names resolve
-  system-wide and sends other lookups over DoH from this machine. See
+- **DNS**: `system` (default) touches nothing — reach peers by IP; `dns-forwarding` makes `*.idnet` names resolve
+  system-wide and sends other lookups over DoH (and plain DNS, per your ordered forwarder list) from this machine. See
   [client DNS modes](knowledge-base/features/system-dns/client-dns-modes.md).
 - **Per-peer access rules**: an optional, sender-side allow/block layer per peer and port. See
   [accessing peers](knowledge-base/guides/mesh-access.md).

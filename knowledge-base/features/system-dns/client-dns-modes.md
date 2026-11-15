@@ -4,8 +4,11 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T18:40:00+05:00}
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-16T01:00:00+05:00}
 sources:
+  - id: issue-134-drop-migration
+    resource: https://github.com/idchrono/id-network/issues/134
+    title: Remove the one-time dns-forwarding rename migration from routing.json
   - id: issue-167-system-dns
     resource: https://github.com/idchrono/id-network/issues/167
     title: 'System DNS as a live forwarder entry: the `system` chain alias + connect-time expansion, IClientPlatform.DetectSystemDns on every OS, the read-only systemDns key on GET /api/routing, the DNS page detected row'
@@ -41,7 +44,7 @@ sources:
     title: Connect-time entry-aware pre-resolution (plain entries skip DNS entirely), EnsureLocalDns mode matrix, DegradeToSystem, per-provider re-pin loop (plain entries skipped), DnsStatus (DnsProviders/DnsPinned, cache/stale/forward counters), announce of the EFFECTIVE mode + survivor pins (#137)
   - id: mode
     resource: src/IdNet.Client.Core/Tunnel/ClientDnsMode.cs
-    title: ClientDnsMode enum + wire names (ClientDnsModes) — DnsForwarding | System, Default = System; the retired direct-doh name lives ONLY in the one-time load migration (#134)
+    title: ClientDnsMode enum + wire names (ClientDnsModes) — DnsForwarding | System, Default = System; the enum knows only the new names (the direct-doh migration alias was deleted by #134)
   - id: routes
     resource: src/IdNet.Client.Core/Tunnel/DohProviderRoutes.cs
     title: Provider route owner (direct host routes per provider, per-provider state file, CleanupLeftovers)
@@ -68,7 +71,7 @@ sources:
     title: Plain UDP/TCP forwarder transport (retries, timeout, TC→TCP, SO_MARK/protect seams, fixed source-port bind for the macOS loop guard; SourceRangeWidth 16)
   - id: routing
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
-    title: RoutingSettings.DnsMode / DnsProviders (ordered mixed list), SetDns (unknown stored values read as system; retired entries reject the write BY NAME); the one-time load migration (TryParseMigrationAlias / MigrateLegacy) rewrites the retired direct-doh mode and dohProviders slot once — deletion tracked by #134
+    title: RoutingSettings.DnsMode / DnsProviders (ordered mixed list), SetDns (unknown stored values read as system; retired entries reject the write BY NAME); stored retired dns-forwarding names read as never-set — the one-time load migration was deleted by #134
   - id: api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: dnsMode / dnsProviders slots on GET/PUT /api/routing (strict PUT, removed names 400, the retired dohProviders list and dohProvider scalar refused by name); GET also emits the display-only systemDns array (#167)
@@ -137,12 +140,12 @@ removed name reads as `system` (the tolerant parse) and is rewritten on the next
 ([settings](#settings--api)).
 
 **Renamed mode.** Plan dns-forwarding ([#135](https://github.com/idchrono/id-network/issues/135)) renamed
-`direct-doh` → `dns-forwarding` and the `dohProviders` list → `dnsProviders`; nothing else about the mode changed. The
-retired names live **only** in a one-time load migration (`RoutingSettings.TryParseMigrationAlias` / `MigrateLegacy`,
-one deletable unit) that rewrites a stored `routing.json` once at load; the strict API and `SetDns` refuse them **by
-name** so old callers learn the names died. Removing the migration itself is tracked by
-[#134](https://github.com/idchrono/id-network/issues/134) — until then, both spellings of the *stored file* are read
-(exactly once), while the wire, API and enum know only the new names.
+`direct-doh` → `dns-forwarding` and the `dohProviders` list → `dnsProviders`; nothing else about the mode changed.
+The retired names have no readers any more — [#134](https://github.com/idchrono/id-network/issues/134) deleted the
+one-time load migration, so a `routing.json` still carrying them falls under the general rule for retired shapes:
+the unknown mode reads as `system`, the unknown list key as never-set, and the next save drops both
+([#5](https://github.com/idchrono/id-network/issues/5)). The strict API and `SetDns` still refuse them **by name**
+so old callers learn the names died; the wire, API and enum know only the new names.
 
 **`system` alias entry.** Plan system-dns ([#167](https://github.com/idchrono/id-network/issues/167)) admits one more
 chain entry: the literal `system` — not an address but *the DNS servers this machine's OS uses right now*, expanded
@@ -156,8 +159,9 @@ in the honest "could not detect" copy, never as a dial target.
 
 # Settings & API
 
-- **Routing settings, not profile fields** — `RoutingSettings.DnsMode` (`"dns-forwarding"` | `"system"`; the retired
-  `"direct-doh"` is rewritten ONCE by the load migration (#134 will delete it); missing/unknown →
+- **Routing settings, not profile fields** — `RoutingSettings.DnsMode` (`"dns-forwarding"` | `"system"`; missing or
+  unknown — the retired `"direct-doh"` included, its migration was deleted by
+  [#134](https://github.com/idchrono/id-network/issues/134) — reads as
   `system`, so a removed name such as a stored `"tunnel-doh"`/`"gateway"` reads as `system` until the next save rewrites
   it) and `RoutingSettings.DnsProviders` — an **ordered chain of mixed forwarder entries** (each a preset `cloudflare` |
   `google` | `adguard`, the live `system` alias (#167), an `https://` URL, or a plain `IPv4[:port]` server — see the
@@ -168,8 +172,9 @@ in the honest "could not detect" copy, never as a dial target.
   `DnsMode`/`DnsProviders` (JSON array) keys of `~/.config/idnet/routing.json` — plan dns-doh-failover-cache retired
   the single `DohProvider` scalar key (no migration; an old file's scalar reads as the default chain, [#5](https://github.com/idchrono/id-network/issues/5));
   plan dns-forwarding ([#135](https://github.com/idchrono/id-network/issues/135)) renamed the list key to
-  `DnsProviders` with a **one-time** load migration of a stored `dohProviders` array (entries pass the grammar check;
-  the migration unit is deletable as a whole, tracked by [#134](https://github.com/idchrono/id-network/issues/134))
+  `DnsProviders`; the stored `dohProviders` array that survived in old files is an unknown key read as never-set,
+  dropped by the next save ([#5](https://github.com/idchrono/id-network/issues/5) —
+  [#134](https://github.com/idchrono/id-network/issues/134) deleted the one-time migration that used to rewrite it)
   ([store](../exit-routing/routing-settings.md)). DNS egress shapes every connection this device makes and has no
   server-side meaning, so it lives with the LAN-bypass subnets, not in a saved *server* configuration. Never-set keys
   are omitted from the file. `profiles.json` carries no DNS keys: any `DnsMode`/`DohProvider` key found there is ignored
@@ -188,8 +193,7 @@ in the honest "could not detect" copy, never as a dial target.
   stored).
 - **Wire names** — `ClientDnsModes.DnsForwarding` (`"dns-forwarding"`) / `System` (`"system"`); `TryParse` (strict, the
   API validation — anything else is null, retired names included), `ParseOrDefault` (tolerant, stored files — removed
-  names read as the default), `ToWire()`. The one-time migration alias (`TryParseMigrationAlias`) lives in
-  `RoutingSettings`, not here — after #134 even that goes.
+  names read as the default), `ToWire()`.
 - **API** — `GET/PUT /api/routing` carry the `dnsMode` + `dnsProviders` slots: present sets, absent keeps; GET always
   emits `dnsProviders` as an array, in order. A removed or unknown mode is a 400 (`unknown DNS mode '<name>' — use
   dns-forwarding or system`); the list is strict — a non-array is `dnsProviders must be an array of DNS server addresses, provider names or https URLs`, a non-string item names its index, an out-of-grammar entry is the `SetDns`
@@ -197,7 +201,7 @@ in the honest "could not detect" copy, never as a dial target.
   name**: `dohProviders` (`dohProviders is retired — send dnsProviders, an ordered array of DNS server addresses, provider names or https URLs`),
   `dohProvider` likewise, and the
   `direct-doh` mode string — a deliberate deviation from ignore-unknown-keys so old clients learn the names died
-  (the migrations live only in the stored file, never on the wire). Profiles never carry them: `PUT /api/profiles/{id}` accepts only `name`
+  (the refusal lives only on the wire; the stored file just reads the retired names as never-set). Profiles never carry them: `PUT /api/profiles/{id}` accepts only `name`
   (plan #20 — any other key is a 400) and there is no create route. **GET additionally emits `systemDns`** (#167) —
   `[{address, source}]`, the platform's answer from `DetectSystemDns()` at that moment (always present; `[]` means
   could not detect; per-OS caches make repeat GETs cheap). A DISPLAY-ONLY mirror: nothing stores it, PUT never reads
@@ -312,7 +316,8 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 ([Android client](../../clients/android-client.md)):
 
 - The per-device choice lives in `routing.json` (`dnsMode` = `"dns-forwarding"` | `"system"`, default `system`; the
-  retired `"direct-doh"` migrates once on load — #134; a stored `"gateway"` or anything else reads as `system`), with
+  retired `"direct-doh"` reads as `system` like anything unknown — its load migration was deleted by #134; a stored
+  `"gateway"` or anything else likewise reads as `system`), with
   the ordered mixed forwarder list (`dnsProviders`, same grammar) — edited on the SPA DNS page like desktops.
 - `dns-forwarding`: the DNS shape is the ENGINE's, not the platform's (plan [#137](https://github.com/idchrono/id-network/issues/137)):
   the engine pre-resolves every configured DoH entry's host over the ordinary network before the tunnel exists (plain
@@ -365,10 +370,10 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `DnsServer` (Core) | receive-loop resilience + `SIO_UDP_CONNRESET` off at bind (#171) | every exception except cancellation no longer kills the `ReceiveLoopAsync` task — it counts, logs a throttled `dns: resolver receive error: … (loop continues, #N in a row)` warn, pauses 50 ms once faults repeat, and the next datagram resets; success at cancellation still breaks the loop cleanly. Before this a Windows ICMP port-unreachable answering the resolver's connected UDP socket surfaced as an unobserved `SocketException(10054)` and the resolver went silent for the whole session (the #171 field symptom). Additionally on Windows the socket is tuned at bind with `IOControl(unchecked((IOControlCode)0x98000018), [0])` — `SIO_UDP_CONNRESET` off, the behaviour .NET never disabled itself and exposes no enum member for — so connected UDP sockets stop raising 10054 in the first place; the tuner runs before bind, failures are swallowed like everything else on this path |
 | `DnsServer` (Core) | ctor `socketTuner: Action<Socket>? = null`; `ReceiveSeam` (internal) | test seams: the tuner receives the bound `Socket` in both construction shapes (plain/reuseAddress); the seam overrides one receive call (throw/continue) to prove loop resilience without a real ICMP peer |
 | `LocalExitRouter` | ctor `excluded` predicate | pinned provider IPs stay out of the router's per-IP sets for the whole session |
-| `DnsServer` (Core) | `ForwardMode { Direct, Doh }` | `Doh` forwards foreign names over the attached forwarder (no survivors = SERVFAIL); `Direct` (the default) answers the zone only and REFUSES everything else. The forwarding/`Tunnel` kinds and the plain-upstream path are gone (the enum name `Doh` outlives the transport — #134 scope) |
+| `DnsServer` (Core) | `ForwardMode { Direct, Doh }` | `Doh` forwards foreign names over the attached forwarder (no survivors = SERVFAIL); `Direct` (the default) answers the zone only and REFUSES everything else. The forwarding/`Tunnel` kinds and the plain-upstream path are gone (the enum name `Doh` outlives the transport) |
 | `TunDnsResponder` (Core) | `Consume(byte[] ipPacket)` | Android's tunnel-fd DNS answering (zone + pinned host + protected DoH; true = consumed) |
 | `TunDnsResponder` (Core) | ctor `onForwardedAnswer: Action<string, IReadOnlyList<IPAddress>, int>? = null` | plan #160: forwarded NOERROR A answers (name, IPs, longest A TTL — the desktop `DnsServer` hook's semantics; zone/pinned/SERVFAIL answers never fire it, observer faults are swallowed) go to the session's observation sink; the engine gates recording on the live wish |
-| `Engine` | `DnsObservationStatus.DnsMode` / `DnsProviders` / `DnsPinned` (per entry, aligned) / `DoH` / `CacheHits` / `StaleHits` / `ProviderForwards` | effective mode (`"dns-forwarding"` | `"system"` — a degraded session reports `system`, empty list); the frame's entry list carries the stored text (a plain entry's "pin" is its own address); `Mode` stays `"doh"` or `"zone-only"` (the wire shape #134 may retarget); the counter tail is the 1 Hz stats frame's |
+| `Engine` | `DnsObservationStatus.DnsMode` / `DnsProviders` / `DnsPinned` (per entry, aligned) / `DoH` / `CacheHits` / `StaleHits` / `ProviderForwards` | effective mode (`"dns-forwarding"` | `"system"` — a degraded session reports `system`, empty list); the frame's entry list carries the stored text (a plain entry's "pin" is its own address); `Mode` stays `"doh"` or `"zone-only"`; the counter tail is the 1 Hz stats frame's |
 | `Engine` | `DnsObservationStatus.ReceiveErrors` / `BindAddress` (#171) | resolver health tail: receive-loop failures since process start + the socket's actual bind address (a Windows marker alias like `127.0.0.54` when :53 is taken elsewhere); wire keys `receiveErrors`/`bindAddress` in the frame's `dns` object — typed and reported (diagnostic report, `DnsStatus`), deliberately not rendered in the SPA |
 | `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health: whether resolved names are actually reaching the exit rules, and — when rules want them but nothing observes — the reason the once-per-apply `exit-rules inert: …` log line quoted (Routing page's amber label) |
 | `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself |
@@ -398,8 +403,8 @@ Automated (`ClientDnsModesTests`, recording platform + real `CoordinationServer`
 unresolvable host over real sockets, re-pin semantics (incl. two-provider re-pin with cross-provider fallback and
 dead-provider pin freeze), provider-route add/remove/retry/crash cleanup (per provider), local-exit
 exclusion, multi-provider failover / dead-at-connect drop / all-dead degrade to `system`, mixed-list plain entries
-(no DNS lookup at connect, never re-pinned, address stays a direct route exclusion) — and the one-time rename migration
-(old mode/list keys rewritten once, retired names rejected by name), and the engine matrix (dns-forwarding with host routes, Linux direct without routes, system = no redirect and no
+(no DNS lookup at connect, never re-pinned, address stays a direct route exclusion) — and the retired renamed keys'
+end state (an old-shape file reads as never-set, is left byte-intact on load and dropped by the next save; #134), and the engine matrix (dns-forwarding with host routes, Linux direct without routes, system = no redirect and no
 pre-resolution, degrade to system on pre-resolution and on redirect failure, observation fed by DoH answers, re-pin over
 DoH moving routes, and `system`: no pin/routes/redirect + zone-only, the dedicated inert reason with rules, never
 degrades). The settings surface lives in `RoutingSettingsTests` (default chain, `SetDns` validation/merge incl. removed-name
