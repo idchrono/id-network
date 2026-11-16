@@ -1760,7 +1760,40 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         var aliasTypo = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["systemx"]}""");
         Assert.Equal(HttpStatusCode.BadRequest, aliasTypo.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'systemx' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)", await aliasTypo.Content.ReadAsStringAsync());
+        Assert.Contains("unknown DNS forwarder 'systemx' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", await aliasTypo.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Routing_Dns_PlainHttp_Entries_Only_For_Private_Destinations() // plan #221
+    {
+        // a baseline chain to protect — so the 400s below prove nothing was saved
+        var baseline = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["cloudflare"]}""");
+        Assert.Equal(HttpStatusCode.OK, baseline.StatusCode);
+
+        // cleartext DoH to a public destination is refused with the shared wording, public IP literal and hostname alike
+        var publicIp = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["http://203.0.113.53/dns-query"]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, publicIp.StatusCode);
+        Assert.Contains("unknown DNS forwarder 'http://203.0.113.53/dns-query' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", await publicIp.Content.ReadAsStringAsync());
+        var publicName = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["cloudflare","http://doh.example/dns-query"]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, publicName.StatusCode);
+        Assert.Contains("unknown DNS forwarder 'http://doh.example/dns-query'", await publicName.Content.ReadAsStringAsync());
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(["cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the rejected PUTs left the store untouched
+        }
+
+        // the LAN/overlay/loopback cleartext cases are accepted end-to-end (grammar → settings → API) and stored verbatim,
+        // in order — the engine dials them through the unchanged #135 DoH path
+        var lan = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["http://192.168.1.10:8053/dns-query","http://100.64.0.1/dns-query","http://localhost:8053/dns-query"]}""");
+        Assert.Equal(HttpStatusCode.OK, lan.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(["http://192.168.1.10:8053/dns-query", "http://100.64.0.1/dns-query", "http://localhost:8053/dns-query"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
+        }
+
+        // every already-accepted form passes untouched: an https URL to that very public address, presets, the alias, plain IPv4[:port]
+        var unchanged = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["https://203.0.113.53/dns-query","adguard","system","192.168.1.1:5300"]}""");
+        Assert.Equal(HttpStatusCode.OK, unchanged.StatusCode);
     }
 
     [Fact]

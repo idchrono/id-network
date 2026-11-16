@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using IdNet.Core.Net;
 
 namespace IdNet.Core.Dns;
 
@@ -18,10 +19,12 @@ public enum DnsEntryKind
 /// <summary>The one grammar a DNS forwarder entry is validated and classified with (plan dns-forwarding #135), shared VERBATIM
 /// by every door that accepts the list — <c>RoutingSettings.SetDns</c> (and its load filter), the desktop API and the web UI —
 /// so a rejected entry is described identically everywhere. Accepted: preset names, the <c>system</c> alias (plan
-/// system-dns #167 — expanded at connect into the machine's own DNS servers), absolute http(s) URLs, and numeric
-/// <c>IPv4[:port]</c> (port 1–65535, default 53). Rejected: hostnames (a plain server is dialed by number — DNS can't be
-/// used to find DNS), anything loopback-unspecified (<c>127.0.0.0/8</c> — the resolver itself listens there, forwarding
-/// there is a loop; <c>0.0.0.0</c>), IPv6 in any spelling, and out-of-range ports.</summary>
+/// system-dns #167 — expanded at connect into the machine's own DNS servers), absolute <c>https</c> URLs, absolute
+/// <c>http</c> URLs whose host is a private destination (plan #221 — cleartext DoH is for the LAN/overlay, never the
+/// open internet; <see cref="IpPrivacy"/> is the table), and numeric <c>IPv4[:port]</c> (port 1–65535, default 53).
+/// Rejected: hostnames (a plain server is dialed by number — DNS can't be used to find DNS), anything loopback-unspecified
+/// (<c>127.0.0.0/8</c> — the resolver itself listens there, forwarding there is a loop; <c>0.0.0.0</c>), IPv6 in any spelling,
+/// out-of-range ports, and <c>http</c> URLs to any non-private host (public IP literal or hostname alike).</summary>
 public static class DnsForwarderGrammar
 {
     /// <summary>The plain DNS port an entry without <c>:port</c> is dialed at.</summary>
@@ -31,7 +34,7 @@ public static class DnsForwarderGrammar
     /// part of the contract (settings, API 400s and the UI validation message reproduce it; task 13; <c>system</c> joined
     /// with plan system-dns #167 — the UI mirror in Web/ui/src/utils.ts and its vitest pin change together with it).</summary>
     public static string Error(string? entry) =>
-        $"unknown DNS forwarder '{entry}' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)";
+        $"unknown DNS forwarder '{entry}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)";
 
     /// <summary>True when <paramref name="entry"/> is any accepted form — the load-filter / validation one-liner.</summary>
     public static bool IsEntry(string? entry) => TryParseEntry(entry, out _, out _);
@@ -86,7 +89,26 @@ public static class DnsForwarderGrammar
     }
 
     private static bool IsUrl(string v) =>
-        Uri.TryCreate(v, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
+        Uri.TryCreate(v, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || IsPrivateHttpUrl(u));
+
+    /// <summary>Plan #221: cleartext DoH fits inside the local network only — an <c>http</c> URL passes when its host is
+    /// a private destination per <see cref="IpPrivacy"/> (a LAN resolver, or a DoH server on the mesh overlay).
+    /// Hostnames never qualify: nothing is resolved and no hostname is trusted over cleartext.</summary>
+    private static bool IsPrivateHttpUrl(Uri u) => u.Scheme == Uri.UriSchemeHttp && IpPrivacy.IsPrivateHost(u.Host);
+
+    /// <summary>The one rejected class the pre-#221 grammar accepted: a well-formed absolute <c>http</c> URL whose host is
+    /// not a private destination. Lets the settings load filter tell "never was valid" (silent garbage drop, as today)
+    /// from "was stored valid and the rule has since narrowed" (drop plus one Warn naming it) — the entry itself is
+    /// reported with <see cref="Error"/> like every other rejection.</summary>
+    public static bool IsNonPrivateHttpEntry(string? entry)
+    {
+        if (string.IsNullOrWhiteSpace(entry))
+        {
+            return false;
+        }
+
+        return Uri.TryCreate(entry.Trim(), UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttp && !IpPrivacy.IsPrivateHost(u.Host);
+    }
 
     /// <summary><c>IPv4[:port]</c> — dotted-quad only (IPv6 in any spelling and the abbreviated <c>10.1</c> forms of
     /// <see cref="IPAddress.TryParse(string)"/> are out), no loopback, no <c>0.0.0.0</c>, port default 53 and 1–65535;

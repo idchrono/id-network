@@ -743,7 +743,7 @@ public sealed class RoutingSettings : IDisposable
                 shape?.ObserveDns,
                 ClientDnsModes.TryParse(shape?.DnsMode)?.ToWire(),
                 shape?.DnsProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults, like the old scalar did); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
-                    ? [.. dpl.Select(x => (x ?? "").Trim()).Where(x => IdNet.Core.Dns.DnsForwarderGrammar.IsEntry(x))] // presets, https URLs and plain IPv4[:port] survive; a hostname does not (plan dns-forwarding #135)
+                    ? ReadDnsProviders(dpl) // the two drop classes — silent for garbage, one Warn per once-valid http→public entry (plan #221)
                     : null,
                 CleanId(shape?.ExitNodes?.Default),
                 // Every stored rule is read — a rule names its gateway directly (plan static-exit-node-groups); a legacy `Group` key on a row is an unknown key, ignored.
@@ -767,6 +767,34 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>Load with defaults on any failure — first start.</summary>
     private static (List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, string?, List<AppGroup>, List<string>, bool?, bool?, InternetFilter) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
+
+    /// <summary>The DNS provider chain as loaded (plan dns-doh-failover-cache), trimmed and entry-validated by the ONE
+    /// grammar (plan dns-forwarding #135): presets, the <c>system</c> alias, https URLs, http URLs to private
+    /// destinations (plan #221) and plain <c>IPv4[:port]</c> survive. Two drop classes: an entry that never was valid
+    /// drops silently — garbage reads as the defaults, as always — while a stored <c>http</c>-to-public entry,
+    /// which every pre-#221 build accepted and the grammar now rejects, drops with ONE <see cref="AppLog.Warn"/>
+    /// naming it (a configured chain losing a member is not the silent garbage path). Runs on every settled load —
+    /// initial and hot reload alike — one line per offending entry per load.</summary>
+    private static List<string> ReadDnsProviders(IReadOnlyList<string?> stored)
+    {
+        var kept = new List<string>(stored.Count);
+        foreach (var raw in stored)
+        {
+            var entry = (raw ?? "").Trim();
+            if (IdNet.Core.Dns.DnsForwarderGrammar.IsEntry(entry))
+            {
+                kept.Add(entry);
+                continue;
+            }
+
+            if (IdNet.Core.Dns.DnsForwarderGrammar.IsNonPrivateHttpEntry(entry))
+            {
+                AppLog.Warn($"routing.json: {IdNet.Core.Dns.DnsForwarderGrammar.Error(entry)} — dropped from the DNS chain (plain http is allowed only to a LAN/private address)");
+            }
+        }
+
+        return kept;
+    }
 
     /// <summary>A gateway off-list as loaded (plan static-exit-node-groups): entries trimmed, deduped ordinally; <c>""</c> (the
     /// follow-the-target bucket) is a legitimate member. Absent → none.</summary>

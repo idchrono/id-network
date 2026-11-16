@@ -4,8 +4,14 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-16T01:00:00+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T03:00:00+05:00 }
 sources:
+  - id: issue-221-doh-private-only
+    resource: https://github.com/idchrono/id-network/issues/221
+    title: 'DNS forwarding: restrict plain-http DoH entries to private addresses (IpPrivacy table, grammar + load-filter Warn, shared 400 wording, UI mirror)'
+  - id: core-ipprivacy
+    resource: src/IdNet.Core/Net/IpPrivacy.cs
+    title: 'The one plain-http private-destination table (#221, shared with #220)'
   - id: issue-134-drop-migration
     resource: https://github.com/idchrono/id-network/issues/134
     title: Remove the one-time dns-forwarding rename migration from routing.json
@@ -184,10 +190,15 @@ in the honest "could not detect" copy, never as a dial target.
   it, so both accept the same values. Per-entry state (pins, breaker, routes) is keyed by the stored entry string.
 - **Entry grammar** — `DnsForwarderGrammar` (#135) is the ONE parser for a list entry: `TryParseEntry` reads plain
   first (`IPv4[:port]` — strict dotted quad, port defaults to 53, loopback and `0.0.0.0` refused, no abbreviated
-  forms), then a preset name — `system` parses to its own `DnsEntryKind.System` (#167) — then an absolute https URL;
+  forms — plain entries reach ANY address, the #135 feature), then a preset name — `system` parses to its own
+  `DnsEntryKind.System` (#167) — then an absolute https URL, and an absolute **http** URL only when its host is a
+  **private** destination (#221: `IpPrivacy.IsPrivateHost` — loopback 127/8 & `::1`, RFC1918, link-local 169.254/16,
+  CGNAT 100.64/10 incl. the mesh overlay, or the literal name `localhost`; hostnames never resolve, never trusted);
   `Error(entry)` is the single rejection wording
-  (`unknown DNS forwarder '<x>' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)`)
-  quoted verbatim by `SetDns`, the API 400 and the UI's `validateDnsEntry`. Plain entries resolve **nothing** at
+  (`unknown DNS forwarder '<x>' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`)
+  quoted verbatim by `SetDns`, the API 400 and the UI's `validateDnsEntry`. `IsNonPrivateHttpEntry` names the one
+  rejected class that pre-#221 grammars accepted (well-formed http URL + non-private host) so the routing.json load
+  filter can warn on it instead of dropping silently. Plain entries resolve **nothing** at
   connect — the address is the endpoint; DoH entries keep the pre-resolve/pin/re-pin life below; `system` expands to
   plain servers at connect (Lifecycle step 1) and has no static `ResolveEntry` meaning (null — nothing dialable is
   stored).
@@ -389,7 +400,7 @@ and the one-minute highlight — the DNS tab owns the mode words); the dedicated
 ↑/↓/remove + a **DoH/DNS transport chip** per row — presets/URLs ride DoH, numeric entries ride plain DNS — plus an add
 row: preset picker or a free custom entry field (https URL or `IPv4[:port]`), duplicates refused — shown for `dns-forwarding` only) — one machine-wide choice for every profile, stated once in the card's own subtitle ("DNS for foreign
 names while connected — one machine-wide choice for every profile (*.idnet always resolves from the mesh)") — plan #102 dropped the `#dns-mode`
-Field label twin (the select keeps `aria-label="DNS for foreign names"`); the add row's custom entry is validated client-side (plan #72, per entry since plan dns-doh-failover-cache): `validateDnsEntry` (the `DnsForwarderGrammar` mirror, plan #135) flags anything outside the grammar with the server's 400 wording verbatim ("unknown DNS forwarder '<x>' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables both `#dns-provider-add` and `#save-dns` until fixed; an empty entry just means "nothing to add"; `#save-dns` PUTs `dnsProviders` in the visible row order and the dirty dot is order-sensitive; an empty chain renders an in-card warning (a dns-forwarding session would fall back to system DNS at connect). Above the chain sits the **detected System DNS row** (#167): `System DNS — <address> · <source>` per detected server (`#dns-system-row`) with ONE add button (`#dns-system-add`) that appends the `system` literal to the draft chain — disabled and reading "added" while the chain carries it (the preset once-per-chain rule); when detection answers nothing an info notice replaces the row ("Could not detect this machine's DNS servers — a saved `system` entry expands when a network provides them") with no button, and a PUT never carries `systemDns` back. The preset picker lists `system — this machine's DNS` beside the DoH presets; a `system` chain row's transport chip reads **DNS** (`dnsEntryTransport`'s alias rule — it expands to plain servers). The selector offers exactly two
+Field label twin (the select keeps `aria-label="DNS for foreign names"`); the add row's custom entry is validated client-side (plan #72, per entry since plan dns-doh-failover-cache): `validateDnsEntry` (the `DnsForwarderGrammar` mirror, plan #135) flags anything outside the grammar with the server's 400 wording verbatim ("unknown DNS forwarder '<x>' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables both `#dns-provider-add` and `#save-dns` until fixed; an empty entry just means "nothing to add"; `#save-dns` PUTs `dnsProviders` in the visible row order and the dirty dot is order-sensitive; an empty chain renders an in-card warning (a dns-forwarding session would fall back to system DNS at connect). Above the chain sits the **detected System DNS row** (#167): `System DNS — <address> · <source>` per detected server (`#dns-system-row`) with ONE add button (`#dns-system-add`) that appends the `system` literal to the draft chain — disabled and reading "added" while the chain carries it (the preset once-per-chain rule); when detection answers nothing an info notice replaces the row ("Could not detect this machine's DNS servers — a saved `system` entry expands when a network provides them") with no button, and a PUT never carries `systemDns` back. The preset picker lists `system — this machine's DNS` beside the DoH presets; a `system` chain row's transport chip reads **DNS** (`dnsEntryTransport`'s alias rule — it expands to plain servers). The selector offers exactly two
 items: "Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)" and "Forward DNS through
 this device's resolver — list below". The frame also carries the chain (`dnsProviders` — live entry texts (DoH URLs and plain addresses alike), empty when degraded; `dnsPinned` — per-entry pin lists, aligned; a plain entry's pin list is its own address) and the forwarder counters (`cacheHits`, `staleHits`, `providerForwards` — per entry, same order).
 A `system` session reports `dnsMode: "system"`, `dnsProviders: []`, `dnsPinned: []` —
