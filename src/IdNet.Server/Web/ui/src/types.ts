@@ -235,6 +235,46 @@ export interface ProxySettings {
     status: ProxyStatus;
 }
 
+// GET/PUT /api/tls (spec #233) — the built-in Let's Encrypt card. `state` is the certificate service's live state
+// ("disabled" | "issuing" | "issued" | "error"); a failed bind shows ON with an error, never off. domain/email are the
+// card's own form values (the pinned ones while pinnedByFlag, else settings.json — a disable keeps the form filled).
+// issuer/notAfter belong to "issued", error/remediation to "error" (both null-omitted otherwise). `downloads` is the
+// read-only half the card needs for its update-source follow/disable warnings — PUT /api/downloads/source owns it.
+export interface TlsStatus {
+    enabled: boolean;
+    domain: string;
+    email?: string | null;
+    pinnedByFlag: boolean;
+    state: "disabled" | "issuing" | "issued" | "error";
+    issuer?: string | null;
+    notAfter?: string | null;
+    error?: string | null;
+    remediation?: string | null;
+    downloads: {
+        enabled: boolean;
+        pinned: boolean;
+        effectiveBaseUrl?: string | null;
+    };
+}
+
+// PUT /api/tls body — partial like the proxy's: nulls/omissions keep the stored values, so the card can save one field.
+export interface TlsUpdate {
+    enabled?: boolean;
+    domain?: string;
+    email?: string;
+}
+
+// SSE `tls` payload (TlsEndpoints.StatePayload) — one state's half of the card, sent on every service transition so the
+// card repaints issuing → issued / error without waiting for anything else.
+export interface TlsEvent {
+    state: "disabled" | "issuing" | "issued" | "error";
+    domain?: string | null;
+    issuer?: string | null;
+    notAfter?: string | null;
+    error?: string | null;
+    remediation?: string | null;
+}
+
 // PUT /api/proxy body — partial: omitted fields keep the current values; `password` sets a new one.
 export interface ProxyUpdate {
     enabled?: boolean;

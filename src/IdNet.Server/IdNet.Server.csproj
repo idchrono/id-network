@@ -11,6 +11,13 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Built-in Let's Encrypt (spec #233): ACME client behind TlsService — HTTP-01 issuance + RFC 9773 ARI renewal windows. -->
+    <PackageReference Include="Certes" Version="4.1.0" />
+    <!-- The certificate-chain types Tls/ uses directly today via Certes — declared explicitly so a Certes bump cannot
+         silently drop them (keep in step with the version Certes resolves). -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Test access to the web/mesh internals (ServerNodeState transitions drive /api/server/mesh) — same convention as every sibling project. -->
     <InternalsVisibleTo Include="IdNet.Tests" />
   </ItemGroup>
