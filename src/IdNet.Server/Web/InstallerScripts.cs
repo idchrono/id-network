@@ -3,14 +3,17 @@ using IdNet.Core.Updates;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The server-rendered install bootstraps (spec #215): the committed <c>install.sh</c>/<c>install.ps1</c>
-/// templates with the page's validated downloads root and the current catalog offers baked in. The offer resolution
-/// reuses <see cref="UpdateOffers.SelectOffer"/> with an empty current version, so the installer always gets exactly the
-/// release an update check would offer that platform — the two surfaces cannot drift.</summary>
+/// <summary>The server-rendered install bootstraps (specs #215, #234): the committed <c>install.sh</c>/<c>install.ps1</c>/
+/// <c>install-server.sh</c> templates with the page's validated downloads root and the current catalog offers baked in.
+/// The offer resolution reuses <see cref="UpdateOffers.SelectOffer"/> with an empty current version, so the installer
+/// always gets exactly the release an update check would offer that platform — the two surfaces cannot drift.</summary>
 internal static class InstallerScripts
 {
     /// <summary>The platforms the unix bootstrap knows (each gets an <c>OFFER_*</c> assignment; an unpublished one stays empty).</summary>
     public static readonly IReadOnlyList<string> UnixPlatforms = ["linux-x64", "linux-arm64", "osx-arm64"];
+
+    /// <summary>The platforms the server bootstrap knows (spec #234: systemd is the only server service, so Linux only).</summary>
+    public static readonly IReadOnlyList<string> ServerPlatforms = ["server-linux-x64", "server-linux-arm64"];
 
     /// <summary>Validates the <c>base</c> query value: an absolute https URL with a host and no userinfo/query/fragment,
     /// normalized to exactly one trailing slash. Anything else is refused (400) — the page supplies its own
@@ -36,9 +39,18 @@ internal static class InstallerScripts
     /// <summary>Renders the POSIX bootstrap: the base (shell-quoted) and one <c>OFFER_&lt;PLATFORM&gt;_{VERSION,URL,SHA256}</c>
     /// assignment per unix platform.</summary>
     public static string RenderUnix(string template, string baseUrl, DownloadsCatalog catalog)
+        => RenderPosix(template, baseUrl, catalog, UnixPlatforms);
+
+    /// <summary>Renders the POSIX server bootstrap (spec #234): the base + one <c>OFFER_SERVER_*_{VERSION,URL,SHA256}</c>
+    /// assignment per server platform — the same offer rule as the client bootstrap, keyed by the <c>server-*</c> platforms.</summary>
+    public static string RenderServer(string template, string baseUrl, DownloadsCatalog catalog)
+        => RenderPosix(template, baseUrl, catalog, ServerPlatforms);
+
+    /// <summary>The shared POSIX substitution: <c>{{BASE}}</c> + the <c>{{OFFERS}}</c> table, every value shell-quoted.</summary>
+    private static string RenderPosix(string template, string baseUrl, DownloadsCatalog catalog, IReadOnlyList<string> platforms)
     {
         var offers = new StringBuilder();
-        foreach (var platform in UnixPlatforms)
+        foreach (var platform in platforms)
         {
             var offer = OfferFor(catalog, baseUrl, platform);
             var key = "OFFER_" + platform.ToUpperInvariant().Replace('-', '_');

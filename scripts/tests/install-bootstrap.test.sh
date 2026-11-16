@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Test for the server-rendered unix bootstrap src/IdNet.Server/Web/static/install.sh (spec #215).
+# Test for the server-rendered unix bootstraps src/IdNet.Server/Web/installers/install.sh (spec #215) and
+# install-server.sh (spec #234).
 #
 #   bash scripts/tests/install-bootstrap.test.sh
 #
-# The template is rendered here the way the endpoint renders it (base + OFFER_* assignments), then executed with a
+# Each template is rendered here the way the endpoint renders it (base + OFFER_* assignments), then executed with a
 # PATH prepended by fakes: uname/id/curl/sha256sum. The "artifact" is a tiny script that records how it was invoked, so
 # the assertions cover the whole bootstrap contract: a matching sha256 hands over to `install-service` (with the caller's
 # arguments), while a mismatch, an unsupported platform, a missing offer and a non-root run all abort before executing
-# anything. Prints PASS/FAIL per check; exits non-zero when any check fails.
+# anything. The server suite mirrors it for the server template (macOS refuses — there is no server binary for it).
+# Prints PASS/FAIL per check; exits non-zero when any check fails.
 
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TEMPLATE="$REPO_ROOT/src/IdNet.Server/Web/installers/install.sh"
+SERVER_TEMPLATE="$REPO_ROOT/src/IdNet.Server/Web/installers/install-server.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 REAL_SHA256SUM="$(command -v sha256sum)"   # resolved before the fakes shadow the name on PATH
@@ -97,6 +100,14 @@ OFFER_LINUX_X64_SHA256='$3'
 EOF
 }
 
+offer_server() { # $1 = version, $2 = url, $3 = sha (x64 only — the arm64 offer stays at the template default)
+  cat <<EOF
+OFFER_SERVER_LINUX_X64_VERSION='$1'
+OFFER_SERVER_LINUX_X64_URL='$2'
+OFFER_SERVER_LINUX_X64_SHA256='$3'
+EOF
+}
+
 run_script() { # $1 = rendered, rest = arguments; sets OUT/ERR/RC
   OUT="$(MARKER="$MARKER" FAKE_ARTIFACT="$ARTIFACT" FAKE_HASH="$FAKE_HASH" FAKE_OS="$FAKE_OS" FAKE_ARCH="$FAKE_ARCH" FAKE_UID="$FAKE_UID" \
         sh "$1" "${@:2}" 2>"$WORK/stderr")"
@@ -135,6 +146,40 @@ FAKE_HASH="$ARTIFACT_HASH" FAKE_OS=Linux FAKE_ARCH=x86_64 FAKE_UID=1000
 render "$WORK/nonroot.sh" "$(offer_linux '2026.11.15.160000' 'https://x/downloads/v/f' "$ARTIFACT_HASH")" "https://x/downloads/"
 run_script "$WORK/nonroot.sh"
 check "a non-root run aborts before downloading anything" '[ $RC -ne 0 ] && [ ! -s "$MARKER" ] && printf "%s" "$ERR" | grep -q "needs root"'
+
+# ---- second suite: the server bootstrap (spec #234) ---------------------------------------------------------
+TEMPLATE="$SERVER_TEMPLATE"
+
+new_case
+FAKE_HASH="$ARTIFACT_HASH" FAKE_OS=Linux FAKE_ARCH=x86_64 FAKE_UID=0
+render "$WORK/srv_ok.sh" "$(offer_server '2026.11.15.160000' 'https://vpn.example.com/downloads/2026.11.15.160000/idnet-server-linux-x64' "$ARTIFACT_HASH")" "https://vpn.example.com/downloads/"
+run_script "$WORK/srv_ok.sh" --web 8753 --dry-run
+check "server: matching sha256 hands over to install-service with the caller's arguments" '[ $RC -eq 0 ] && grep -qx "install-service --web 8753 --dry-run" "$MARKER"'
+check "server: a successful run reports the version and platform" 'printf "%s" "$OUT" | grep -q "installing idnet server v2026.11.15.160000 for server-linux-x64"'
+
+new_case
+FAKE_HASH="$(printf '0%.0s' $(seq 1 64))" FAKE_OS=Linux FAKE_ARCH=x86_64 FAKE_UID=0
+render "$WORK/srv_mismatch.sh" "$(offer_server '2026.11.15.160000' 'https://vpn.example.com/downloads/2026.11.15.160000/idnet-server-linux-x64' "$ARTIFACT_HASH")" "https://vpn.example.com/downloads/"
+run_script "$WORK/srv_mismatch.sh"
+check "server: a sha256 mismatch aborts before executing anything" '[ $RC -ne 0 ] && [ ! -s "$MARKER" ] && printf "%s" "$ERR" | grep -q "checksum mismatch"'
+
+new_case
+FAKE_HASH="$ARTIFACT_HASH" FAKE_OS=Darwin FAKE_ARCH=arm64 FAKE_UID=0
+render "$WORK/srv_macos.sh" "$(offer_server '2026.11.15.160000' 'https://x/downloads/v/f' "$ARTIFACT_HASH")" "https://x/downloads/"
+run_script "$WORK/srv_macos.sh"
+check "server: macOS aborts with a manual-install pointer" '[ $RC -ne 0 ] && [ ! -s "$MARKER" ] && printf "%s" "$ERR" | grep -q "not supported" && printf "%s" "$ERR" | grep -q "https://x/downloads/"'
+
+new_case
+FAKE_HASH="$ARTIFACT_HASH" FAKE_OS=Linux FAKE_ARCH=aarch64 FAKE_UID=0
+render "$WORK/srv_nooffer.sh" "$(offer_server '2026.11.15.160000' 'https://x/downloads/v/f' "$ARTIFACT_HASH")" "https://x/downloads/"
+run_script "$WORK/srv_nooffer.sh"
+check "server: a platform with no published offer aborts" '[ $RC -ne 0 ] && [ ! -s "$MARKER" ] && printf "%s" "$ERR" | grep -q "no idnet server is published"'
+
+new_case
+FAKE_HASH="$ARTIFACT_HASH" FAKE_OS=Linux FAKE_ARCH=x86_64 FAKE_UID=1000
+render "$WORK/srv_nonroot.sh" "$(offer_server '2026.11.15.160000' 'https://x/downloads/v/f' "$ARTIFACT_HASH")" "https://x/downloads/"
+run_script "$WORK/srv_nonroot.sh"
+check "server: a non-root run aborts before downloading anything" '[ $RC -ne 0 ] && [ ! -s "$MARKER" ] && printf "%s" "$ERR" | grep -q "needs root"'
 
 echo
 if [ "$FAILS" -eq 0 ]; then

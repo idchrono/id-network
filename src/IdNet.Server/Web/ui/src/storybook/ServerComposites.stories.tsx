@@ -92,3 +92,11 @@ export const PublicDownloads: Story = {
     name: "Downloads · catalog",
     render: () => <PublicSurface><Downloads /></PublicSurface>,
 };
+
+// Spec #234: the install panel renders its copyable commands only in a secure context, and Storybook on http://localhost is
+// not one — the same override the vitest cases use shows the panel's four rows (three client + the Linux · server command
+// of install-server.sh) against the very same fixture catalog the demo serves.
+export const PublicDownloadsInstall: Story = {
+    name: "Downloads · install commands",
+    render: () => <PublicSurface><Downloads secureOverride /></PublicSurface>,
+};

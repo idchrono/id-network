@@ -13,6 +13,9 @@ sources:
   - id: tls-endpoints
     resource: src/IdNet.Server/Web/TlsEndpoints.cs
     title: the /api/tls area — TlsView card shape, merged validation, pinned pin, StatePayload for the tls SSE event
+  - id: spec-234
+    resource: https://github.com/idchrono/id-network/issues/234
+    title: 'Downloads page: downloadable server binary + one-command server install — the artifact whitelist gains idnet-server-linux-x64/-arm64 under the new server-linux-x64/-arm64 platform keys'
   - id: spec-229
     resource: https://github.com/idchrono/id-network/issues/229
     title: "Server web UI: devices table — click the overlay IP to copy it (drop the separate copy button)"
@@ -770,7 +773,9 @@ Raw request-body stream (NOT JSON — the bytes go straight to `<dl-dir>/.stagin
 computed on the fly; the only size cap is Kestrel's global 100 MB request-body limit). `version` must be a release
 stamp (`YYYY.MM.DD.HHMMSS`, passing the shape regex AND `DownloadsCatalog.IsSafeName`); `name` must be one of the
 whitelist `idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe |
-idnet-android.apk`. Anything else is rejected **before** any disk touch. A re-stage of the same `(version, name)`
+idnet-android.apk | idnet-server-linux-x64 | idnet-server-linux-arm64` (the two server names of spec #234 — the same
+release train publishes them, under the `server-linux-x64` / `server-linux-arm64` manifest keys no client ever resolves).
+Anything else is rejected **before** any disk touch. A re-stage of the same `(version, name)`
 replaces the previous body. Success echoes the integrity data the client uses for its own cross-check:
 
 ```json

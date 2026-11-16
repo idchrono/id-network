@@ -1,8 +1,9 @@
 // Pure helpers ported 1:1 from app.js for diffing against the vanilla source (plan step 2).
 // relTime and the byte formatter moved to @idnet/ui `format` (plan #66 P1) — the SPA imports fmtBytes/relTime there.
 
-// app.js:574-587 — release-upload helpers, values verbatim from the vanilla source.
-export const ARTIFACT_NAMES = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk"]; // keep in lockstep with ReleasePublisher.ArtifactNames — anything else in the picked folder is skipped
+// app.js:574-587 — release-upload helpers, values verbatim from the vanilla source. Spec #234 added the two server names:
+// the same release train carries the server binaries, so the admin card uploads them like the client ones.
+export const ARTIFACT_NAMES = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk", "idnet-server-linux-x64", "idnet-server-linux-arm64"]; // keep in lockstep with ReleasePublisher.ArtifactNames — anything else in the picked folder is skipped
 export const RELEASE_STAMP = /^\d{4}\.\d{2}\.\d{2}\.\d{6}$/; // date +%Y.%m.%d.%H%M%S — the shape the server's IsReleaseStamp demands
 
 // The staged folder is either <picked>/release-<stamp>/… (a flat staging dir with its artifacts, manifest.json,

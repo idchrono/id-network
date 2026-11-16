@@ -24,24 +24,26 @@ internal static class PublicDownloadsEndpoints
         var indexTemplate = ui.TryGet("downloads.html"); // embedded like the admin UI — the single-binary deploy stays intact
         var unixInstaller = ui.TryGetInstaller("install.sh"); // spec #215: the rendered one-command installers
         var windowsInstaller = ui.TryGetInstaller("install.ps1");
+        var serverInstaller = ui.TryGetInstaller("install-server.sh"); // spec #234: the server bootstrap
 
         app.MapGet("/downloads/", () => RenderIndex(indexTemplate));
         app.MapGet("/downloads/manifest.json", () => ServeFromDisk(dir, "application/json; charset=utf-8", "manifest.json"));
-        app.MapGet("/downloads/install.sh", (HttpContext ctx) => ServeInstaller(ctx, unixInstaller, o, unix: true));
-        app.MapGet("/downloads/install.ps1", (HttpContext ctx) => ServeInstaller(ctx, windowsInstaller, o, unix: false));
+        app.MapGet("/downloads/install.sh", (HttpContext ctx) => ServeInstaller(ctx, unixInstaller, o, InstallerScripts.RenderUnix));
+        app.MapGet("/downloads/install.ps1", (HttpContext ctx) => ServeInstaller(ctx, windowsInstaller, o, InstallerScripts.RenderWindows));
+        app.MapGet("/downloads/install-server.sh", (HttpContext ctx) => ServeInstaller(ctx, serverInstaller, o, InstallerScripts.RenderServer));
         app.MapGet("/downloads/{version}/{file}", (string version, string file) => ServeFromDisk(dir, "application/octet-stream", version, file));
     }
 
-    /// <summary>Serves the rendered install bootstrap (spec #215): <c>?base=</c> must be an absolute https downloads root
-    /// (400 otherwise), the current catalog's per-platform offers are baked in, and the reply is uncacheable text so a
-    /// re-fetched command always installs the current release. The page only shows these commands over https; the base
-    /// itself is validated here because the server may see an <c>http</c> request scheme behind a proxy that does not
-    /// forward headers (the page's <c>location.origin</c> is authoritative).</summary>
-    private static IResult ServeInstaller(HttpContext ctx, byte[]? template, WebOptions o, bool unix)
+    /// <summary>Serves a rendered install bootstrap (specs #215, #234): <c>?base=</c> must be an absolute https downloads root
+    /// (400 otherwise), the current catalog's per-platform offers are baked in by <paramref name="render"/>, and the reply is
+    /// uncacheable text so a re-fetched command always installs the current release. The page only shows these commands over
+    /// https; the base itself is validated here because the server may see an <c>http</c> request scheme behind a proxy that
+    /// does not forward headers (the page's <c>location.origin</c> is authoritative).</summary>
+    private static IResult ServeInstaller(HttpContext ctx, byte[]? template, WebOptions o, Func<string, string, DownloadsCatalog, string> render)
     {
         if (template is null)
         {
-            return Results.NotFound(); // cannot happen — both templates ship in the binary
+            return Results.NotFound(); // cannot happen — all templates ship in the binary
         }
 
         if (!InstallerScripts.TryNormalizeBase(ctx.Request.Query["base"].ToString(), out var baseUrl))
@@ -50,9 +52,7 @@ internal static class PublicDownloadsEndpoints
         }
 
         var catalog = o.DownloadsState?.Current ?? DownloadsCatalog.Load(o.DownloadsDir ?? "");
-        var rendered = unix
-            ? InstallerScripts.RenderUnix(System.Text.Encoding.UTF8.GetString(template), baseUrl, catalog)
-            : InstallerScripts.RenderWindows(System.Text.Encoding.UTF8.GetString(template), baseUrl, catalog);
+        var rendered = render(System.Text.Encoding.UTF8.GetString(template), baseUrl, catalog);
         ctx.Response.Headers.CacheControl = "no-store";
         return Results.Text(rendered, "text/plain; charset=utf-8");
     }
