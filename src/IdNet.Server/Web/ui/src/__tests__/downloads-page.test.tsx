@@ -523,3 +523,72 @@ describe("downloads page — copy dedupe (plan #103)", () => {
         expect([...document.querySelectorAll("h3")].some((h) => h.textContent === "update source for clients")).toBe(true); // the heading owns the phrase
     });
 });
+
+// Spec #234 — `idnet-server-linux-x64` / `idnet-server-linux-arm64` joined ReleasePublisher.ArtifactNames and the card's
+// mirror (utils.ts ARTIFACT_NAMES), so the folder review must accept them instead of silently skipping them: a folder
+// carrying ONLY server files reviews, uploads every one of them and publishes as a server-only release. Strays stay
+// skipped, and the refusal copy now names both halves of the whitelist.
+describe("downloads page — the server artifacts are whitelisted (spec #234)", () => {
+    const STAMP_S = "2026.11.07.093000"; // the staged server-release folder picked below
+
+    beforeEach(() => {
+        FakeXHR.requests = [];
+        FakeXHR.status = 200;
+        vi.stubGlobal("XMLHttpRequest", FakeXHR);
+    });
+
+    it("a folder carrying only the server names reviews, uploads both files and publishes a server-only release", async () => {
+        const published = {
+            version: STAMP_S,
+            latest: true,
+            artifacts: [
+                { platform: "server-linux-x64", file: "idnet-server-linux-x64", sha256: "e".repeat(64), size: 64_000_000 },
+                { platform: "server-linux-arm64", file: "idnet-server-linux-arm64", sha256: "f".repeat(64), size: 61_000_000 },
+            ],
+        };
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/publish": published });
+        await openTab("Maintenance");
+
+        pickFolder([artifactFile(`release-${STAMP_S}/idnet-server-linux-x64`), artifactFile(`release-${STAMP_S}/idnet-server-linux-arm64`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false)); // the server names alone arm the review — nothing gets skipped any more
+
+        expect(document.body.textContent).toContain(`release ${STAMP_S} — 2 artifact(s):`);
+        const review = [...document.querySelectorAll("p.mono.dim")].map((p) => p.textContent ?? "");
+        expect(review).toHaveLength(2);
+        expect(review[0]).toContain("idnet-server-linux-x64");
+        expect(review[1]).toContain("idnet-server-linux-arm64");
+
+        fireEvent.click(publishBtn());
+        await waitFor(() => expect(FakeXHR.requests).toHaveLength(2)); // one raw PUT per server file, same route as the client files
+        expect(FakeXHR.requests.map((r) => r.url)).toEqual([
+            `/api/downloads/artifact/${STAMP_S}/idnet-server-linux-x64`,
+            `/api/downloads/artifact/${STAMP_S}/idnet-server-linux-arm64`,
+        ]);
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain(`published ${STAMP_S} — 2 artifact(s), now latest`));
+        const publishes = fetchMock.mock.calls
+            .filter(([p, init]) => String(p) === "/api/downloads/publish" && (init as RequestInit).method === "POST")
+            .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { version: string });
+        expect(publishes).toEqual([{ version: STAMP_S }]); // the all-server folder publishes as its own release
+    });
+
+    it("a mixed folder uploads the client and the server files, still skips the strays, and the refusal copy names both families", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
+        await openTab("Maintenance");
+
+        pickFolder([
+            artifactFile(`release-${STAMP_S}/idnet-client-linux-x64`),
+            artifactFile(`release-${STAMP_S}/idnet-server-linux-arm64`),
+            artifactFile(`release-${STAMP_S}/manifest.json`),
+            artifactFile(`release-${STAMP_S}/.stamped`),
+            artifactFile(`release-${STAMP_S}/idnet-server-windows-x64`), // no Windows server binary ships — the name stays a stray
+        ]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false));
+        const review = [...document.querySelectorAll("p.mono.dim")].map((p) => (p.textContent ?? "").split(" · ")[0]);
+        expect(review).toEqual(["idnet-client-linux-x64", "idnet-server-linux-arm64"]); // the whitelist admits both families and nothing else
+
+        pickFolder([artifactFile(`release-${STAMP_S}/notes.txt`), artifactFile(`release-${STAMP_S}/idnet-server-windows-x64`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(true));
+        expect(document.body.textContent).toContain("no whitelisted client or server artifacts in that folder"); // #234: the copy covers server files too
+        expect(fetchMock.mock.calls.some(([p, init]) => String(p) === "/api/downloads/publish" && (init as RequestInit).method === "POST")).toBe(false);
+    });
+});

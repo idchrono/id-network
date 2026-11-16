@@ -70,10 +70,10 @@ public sealed class PublishStorageException(string message, Exception inner) : I
 /// debris (plan #83 item 7); what survives is inventory-able via <see cref="EnumerateStaging"/>.</remarks>
 public class ReleasePublisher
 {
-    /// <summary>The whitelist of client artifact names — the array order is also the artifact order inside a manifest entry (the order <c>write_manifest</c> emits).</summary>
-    public static readonly IReadOnlyList<string> ArtifactNames = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk"];
+    /// <summary>The whitelist of artifact names — the five client names plus the two server names (spec #234); the array order is also the artifact order inside a manifest entry (the order <c>write_manifest</c> emits).</summary>
+    public static readonly IReadOnlyList<string> ArtifactNames = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk", "idnet-server-linux-x64", "idnet-server-linux-arm64"];
 
-    /// <summary>The artifact-name → platform mapping, verbatim from the retired deploy script. An unknown name maps to null → rejected.</summary>
+    /// <summary>The artifact-name → platform mapping, verbatim from the retired deploy script plus the <c>server-*</c> keys of spec #234 (the prefix is what keeps a server binary out of every client's own-key offer match). An unknown name maps to null → rejected.</summary>
     public static string? PlatformOf(string name) => name switch
     {
         "idnet-client-linux-x64" => "linux-x64",
@@ -81,6 +81,8 @@ public class ReleasePublisher
         "idnet-client-mac" => "osx-arm64",
         "idnet-client-win.exe" => "win-x64",
         "idnet-android.apk" => "android",
+        "idnet-server-linux-x64" => "server-linux-x64",
+        "idnet-server-linux-arm64" => "server-linux-arm64",
         _ => null,
     };
 

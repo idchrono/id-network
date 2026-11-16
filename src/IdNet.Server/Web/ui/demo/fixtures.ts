@@ -1,8 +1,9 @@
 // Deterministic demo data for the server admin SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 30 devices filling
 // every clients-table column (long names, exit/tcp badges, multi-exit traffic, revoked rows), a dozen backups with a long
-// directory, four releases × five platforms, a selected-mode proxy and ~400 log lines with warn/error. Timestamps are
-// offsets from the plugin's start, so relative times read the same each run.
+// directory, four releases × five platforms (the latest also carrying the two server-* artifacts of spec #234), a
+// selected-mode proxy and ~400 log lines with warn/error. Timestamps are offsets from the plugin's start, so relative
+// times read the same each run.
 //
 // Plan #155: the state matrix of the approved mock is switchable from the environment, so every captured state is one
 // command away (see the plugin header for the variables) — devices on/off, 2FA off/pending/on, proxies off/socks/both,
@@ -155,7 +156,17 @@ function makeLogs(): LogEntryRow[] {
     return out;
 }
 
-const PLATFORMS = ["windows-x64", "linux-x64", "linux-arm64", "osx-arm64", "android-arm64"];
+// The REAL wire keys — the platform values ReleasePublisher.PlatformOf writes into manifest.json (win-x64/android, not
+// invented ones), so the demo tables, the "your device" chip matching and the spec #234 server-* rows all read like production.
+const PLATFORMS = ["win-x64", "linux-x64", "linux-arm64", "osx-arm64", "android"];
+
+// Spec #234 — the server binaries ride the SAME release train under the `server-*` platform keys, with the canonical
+// names ReleasePublisher.ArtifactNames accepts. Only the latest release carries them (older ones stayed client-only), so
+// the public downloads page renders the server rows inside the lead release and the admin table shows the names too.
+const SERVER_ARTIFACTS = [
+    { platform: "server-linux-x64", file: "idnet-server-linux-x64", size: 64_500_000 },
+    { platform: "server-linux-arm64", file: "idnet-server-linux-arm64", size: 61_200_000 },
+];
 
 // Plan #114 — the two GET /api/downloads/source answers the demo can serve. The announced one is the mesh default the real
 // server falls back to (http://{overlayIp}:{web}/downloads/, publicUrl omitted while nothing is stored); the pinned one is
@@ -302,12 +313,16 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
                     : versions.map((version, vi) => ({
                           version,
                           latest: vi === 0 ? true : null,
-                          artifacts: PLATFORMS.filter((_, pi) => vi < 2 || pi < 3).map((platform, pi) => ({
-                              platform,
-                              file: `idnet-client-${version}-${platform}${platform.startsWith("windows") ? ".zip" : platform.startsWith("android") ? ".apk" : ".tar.gz"}`,
-                              sha256: hex(32),
-                              size: 18_000_000 + pi * 2_500_000 + vi * 100_000,
-                          })),
+                          artifacts: [
+                              ...PLATFORMS.filter((_, pi) => vi < 2 || pi < 3).map((platform, pi) => ({
+                                  platform,
+                                  file: `idnet-client-${version}-${platform}${platform === "win-x64" ? ".zip" : platform === "android" ? ".apk" : ".tar.gz"}`,
+                                  sha256: hex(32),
+                                  size: 18_000_000 + pi * 2_500_000 + vi * 100_000,
+                              })),
+                              // spec #234: the lead release also publishes the server binaries (server-* keys, canonical names)
+                              ...(vi === 0 ? SERVER_ARTIFACTS.map(({ platform, file, size }) => ({ platform, file, sha256: hex(32), size })) : []),
+                          ],
                       })),
             // the mock's "staging leftovers" notice: an interrupted upload that is not published
             ...(opts.releases === "none" ? { staging: [] } : { staging: [{ version: versions[0], sizeBytes: 184 * 1024 * 1024 }] }),

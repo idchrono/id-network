@@ -182,7 +182,7 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             return [200, { version: seg[2], name: seg[3], sha256: hex(32), size: 0 }];
         case "POST downloads/publish": {
             const version = String(b.version ?? "demo");
-            const release = { version, latest: true, artifacts: [{ platform: "windows-x64", file: `idnet-client-${version}-windows-x64.zip`, sha256: hex(32), size: 18_000_000 }] };
+            const release = { version, latest: true, artifacts: [{ platform: "win-x64", file: `idnet-client-${version}-win-x64.zip`, sha256: hex(32), size: 18_000_000 }] };
             s.downloads = { ...s.downloads, versions: [release, ...s.downloads.versions.map((v) => ({ ...v, latest: null }))] };
             return [200, release];
         }
@@ -286,6 +286,8 @@ export default function demoPlugin(): Plugin {
             return next();
         }
         if (url.pathname === "/downloads/manifest.json") return send(res, [200, downloadsManifest(s)]);
+        // Artifact paths are answered by shape, never by a name list, so the spec #234 server files
+        // (/downloads/<version>/idnet-server-linux-x64) download from the demo exactly like the client ones.
         if (/^\/downloads\/[^/]+\/[^/]+$/.test(url.pathname)) return send(res, [200, "demo artifact\n", "application/octet-stream"]);
         if (!url.pathname.startsWith("/api/")) return next();
         // GET /api/auth/status is the one public API call (AuthEndpoints.cs: the gate and the header read it before a
