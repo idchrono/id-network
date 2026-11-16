@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-15T16:40:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-16T03:20:00+05:00 }
 sources:
+  - id: spec-220
+    resource: https://github.com/idchrono/id-network/issues/220
+    title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
   - id: issue-205
     resource: https://github.com/idchrono/id-network/issues/205
     title: 'Service mode re-imports --config on every start: a deleted profile is resurrected and auto-connected after self-update / restart'
@@ -243,6 +246,13 @@ device's X25519 node key, stores the record, and shows a **one-time join link**
   `idnet-client-linux --config <link>`.
 - **headless**: `--config <link>` (fetches the config over HTTP and burns the link), or the join page's
   "Download config (.json)" as the file fallback.
+
+Since [#220](https://github.com/idchrono/id-network/issues/220) a plain-`http://` link is fetched only when its host is a
+**private** address — loopback / `localhost`, RFC1918, link-local, or the CGNAT overlay space `100.64.0.0/10` (so joining over
+the mesh at `http://100.64.x.y:8787/join/…` keeps working); any other host over plain http is refused before a request is
+sent. For a server not behind TLS with no mesh or LAN path, put it behind the [reverse proxy](web-admin-public-exposure.md)
+— or, understanding the cleartext key hand-over, pass `--allow-insecure-config-url` (env `IDNET_ALLOW_INSECURE_CONFIG_URL`):
+CLI-only, one `Warn` per fetch, and the desktop web UI import and Android offer no such override.
 
 Treat the link like the old config file — credential material, never log it. An expired/used link of a device that
 has **never connected** is recoverable: **regenerate join link** on its Devices row (burns the old link, fresh

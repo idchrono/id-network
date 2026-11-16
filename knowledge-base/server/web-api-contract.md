@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/deepseek-flash, at: 2026-11-16T01:30:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-16T03:20:00+05:00 }
 sources:
+  - id: spec-220
+    resource: https://github.com/idchrono/id-network/issues/220
+    title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
   - id: issue-212-handshake-hardening
     resource: https://github.com/idchrono/id-network/issues/212
     title: "Coordination and handshake hardening: observe only authenticated sources, bound TAI64N skew, mesh handshake input discipline"
@@ -410,7 +413,11 @@ on either `/join/…` route, and the token is never logged.
 
 Clients import via `ClientConfig.FetchAsync(url)` (Core): it normalizes a bare page link (`/join/<token>` →
 `/join/<token>/config`) and maps `404` to "join link is expired, already used, or unknown — generate a new one in
-the server web ui".
+the server web ui". The #220 transport guard runs **before any request**: a plain-`http://` url whose host is not
+private (loopback, the literal `localhost`, RFC1918, link-local, or the CGNAT overlay space `100.64.0.0/10` —
+`IpPrivacy` in Core, IP literals only, never DNS) throws the stable `insecure config url: …` sentence and sends
+nothing, no DNS either; the desktop importer maps it to `400` like any fetch failure, and the override is CLI-only
+(`--allow-insecure-config-url`, see [deploy-run](../guides/deploy-run.md)).
 
 ### GET /api/clients — configured clients (IClientAdmin.GetClients + live presence)
 
