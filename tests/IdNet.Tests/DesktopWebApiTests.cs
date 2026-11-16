@@ -633,6 +633,20 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
     }
 
+    [Fact]
+    public async Task Import_Link_Public_Plain_Http_Url_Is_400_With_The_Transport_Rejection()
+    {
+        // #220 transport guard on the web UI door: no override exists here, and the public literal proves the refusal
+        // happens before any request or DNS lookup — the loopback stub stays untouched, nothing is fetched.
+        var res = await SendAsync(HttpMethod.Post, "/api/import-link", new { url = "http://203.0.113.10:8787/join/" + JoinToken });
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        var body = await res.Content.ReadAsStringAsync();
+        Assert.Contains("insecure config url:", body); // the same sentence FetchAsync writes — the SPA shows this error verbatim
+        Assert.Contains("https://", body);             // names the fix…
+        Assert.Contains("--allow-insecure-config-url", body); // …and the (CLI-only) escape hatch
+        Assert.DoesNotContain(JoinToken, body); // #211 rule: the rejection names the host, never the token
+    }
+
     // ---- connect validation (no TUN needed for these paths) --------------------------------
 
     [Fact]

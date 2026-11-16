@@ -5,7 +5,8 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan #221 (shared with #220): the ONE private-destination table a plain-http URL may target. Every range
-/// edge, the IPv6 rules (::1 in, everything else out — no resolution, no guessing) and the literal name localhost.</summary>
+/// edge, the IPv6 rules (only ::1 as IPv6; an IPv4-mapped literal is judged as the IPv4 it carries), the bracketed
+/// URL spelling and the literal name localhost — no resolution, no guessing.</summary>
 public class IpPrivacyTests
 {
     [Theory]
@@ -19,8 +20,9 @@ public class IpPrivacyTests
     [InlineData("169.254.1.1")]       // link-local
     [InlineData("100.64.0.1")]        // CGNAT lower edge — the mesh overlay lives here
     [InlineData("100.127.255.255")]   // CGNAT upper edge (100.64.0.0/10)
-    public void IsPrivate_accepts_every_allowed_range(string ip) =>
-        Assert.True(IpPrivacy.IsPrivate(IPAddress.Parse(ip)));
+    [InlineData("::ffff:10.0.0.1")]       // IPv4-mapped forms are judged as the IPv4 they carry (#220 rule)
+    public void IsPrivateAddress_accepts_every_allowed_range(string ip) =>
+        Assert.True(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
     [Theory]
     [InlineData("8.8.8.8")]           // public DNS
@@ -33,21 +35,21 @@ public class IpPrivacyTests
     [InlineData("169.253.9.9")]       // just below link-local
     [InlineData("224.0.0.1")]         // multicast
     [InlineData("255.255.255.255")]   // broadcast
-    public void IsPrivate_rejects_everything_else_v4(string ip) =>
-        Assert.False(IpPrivacy.IsPrivate(IPAddress.Parse(ip)));
+    public void IsPrivateAddress_rejects_everything_else_v4(string ip) =>
+        Assert.False(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
     [Theory]
     [InlineData("::1")]               // the one IPv6 address admitted
-    public void IsPrivate_accepts_ipv6_loopback(string ip) =>
-        Assert.True(IpPrivacy.IsPrivate(IPAddress.Parse(ip)));
+    public void IsPrivateAddress_accepts_ipv6_loopback(string ip) =>
+        Assert.True(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
     [Theory]
     [InlineData("2001:4860:4860::8888")] // public IPv6 DNS
     [InlineData("fe80::1")]               // IPv6 link-local is NOT on the allowed table
     [InlineData("fc00::5")]               // ULA stays out too
-    [InlineData("::ffff:10.0.0.1")]       // IPv4-mapped forms are judged as IPv6 — out
-    public void IsPrivate_rejects_other_ipv6(string ip) =>
-        Assert.False(IpPrivacy.IsPrivate(IPAddress.Parse(ip)));
+    [InlineData("::ffff:8.8.8.8")]        // a mapped PUBLIC address stays public through the mapping
+    public void IsPrivateAddress_rejects_other_ipv6(string ip) =>
+        Assert.False(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
     [Theory]
     [InlineData("localhost")]
@@ -55,6 +57,8 @@ public class IpPrivacyTests
     [InlineData("127.0.0.1")]
     [InlineData("192.168.1.10")]
     [InlineData("100.64.0.1")]
+    [InlineData("[::1]")]                     // Uri.Host spells IPv6 bracketed — the brackets are the URL's, not the address
+    [InlineData("[::ffff:10.0.0.1]")]         // …and a bracketed IPv4-mapped literal is judged as the IPv4 it carries
     public void IsPrivateHost_accepts_localhost_and_private_literals(string host) =>
         Assert.True(IpPrivacy.IsPrivateHost(host));
 
@@ -64,7 +68,6 @@ public class IpPrivacyTests
     [InlineData("8.8.8.8")]
     [InlineData("2001:4860:4860::8888")]
     [InlineData("")]
-    [InlineData(null)]
-    public void IsPrivateHost_rejects_everything_else(string? host) =>
+    public void IsPrivateHost_rejects_everything_else(string host) =>
         Assert.False(IpPrivacy.IsPrivateHost(host));
 }

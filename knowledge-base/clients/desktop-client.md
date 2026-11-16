@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-16T01:30:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-16T03:20:00+05:00 }
 sources:
+  - id: spec-220
+    resource: https://github.com/idchrono/id-network/issues/220
+    title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
   - id: issue-210
     resource: https://github.com/idchrono/id-network/issues/210
     title: 'Client updates: signed downloads manifest — profile pin updateSignPublicHex (import, registration refresh, never un-set by a keyless reply)'
@@ -475,7 +478,9 @@ no "+ new profile" button); `DesktopApp.AddProfile` is internal, for test fixtur
 
 **Import** comes in two shapes and both end in the same path: `POST /api/import` (raw body = a config JSON
 verbatim) or `POST /api/import-link { "url": "http://…/join/…" }` (the one-time link — the server's web UI is the
-primary path; the link is fetched via Core's `ClientConfig.FetchAsync`, which burns it on the server). The config is
+primary path; the link is fetched via Core's `ClientConfig.FetchAsync`, which burns it on the server — since #220 a
+plain-`http://` link to a non-private host is refused there before any request and the import surfaces the rejection
+as `400`; the web UI offers no override). The config is
 parsed via `ClientConfig.Parse` (same validation as the CLI — it must carry `server`, a 32-byte
 `nodeKeyHex`, a 32-byte `serverPubHex` and a valid `network` id), copied, and the imported profile is made the active one. Re-importing the same
 device — matched by `ClientId`, else by `NodeKeyHex` — **updates the existing profile in place** (same `Id`), so a

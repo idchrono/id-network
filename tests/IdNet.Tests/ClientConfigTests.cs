@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
+using IdNet.Core.Net;
 using System.Text;
 using Xunit;
 
@@ -344,4 +345,89 @@ public class ClientConfigTests
     [InlineData("http://h:8787/cfg.json", "http://h:8787/cfg.json")]                       // non-join urls pass through
     public void RedactJoinToken_Covers_The_Token_Segment(string url, string expected)
         => Assert.Equal(expected, ClientConfig.RedactJoinToken(new Uri(url)));
+
+    // ---- #220 transport guard: plain http only to a private destination (IpPrivacy matrix + FetchAsync refusal) ----
+
+    [Theory]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("127.9.9.9", true)]                                                       // the whole /8, not just .1
+    [InlineData("10.0.0.1", true)]
+    [InlineData("172.16.0.1", true)]
+    [InlineData("172.31.255.255", true)]                                                  // 172.16.0.0/12 upper edge
+    [InlineData("192.168.1.5", true)]
+    [InlineData("169.254.1.1", true)]
+    [InlineData("100.64.0.1", true)]
+    [InlineData("100.127.255.255", true)]                                                 // CGNAT 100.64.0.0/10 upper edge — the mesh overlay
+    [InlineData("::1", true)]
+    [InlineData("[::1]", true)]                                                           // Uri.Host spells IPv6 in brackets
+    [InlineData("::ffff:192.168.1.5", true)]                                              // IPv4-mapped judged as the v4 it carries
+    [InlineData("localhost", true)]
+    [InlineData("LOCALHOST", true)]
+    [InlineData("172.15.0.1", false)]                                                     // one below 172.16/12
+    [InlineData("172.32.0.1", false)]                                                     // one above it
+    [InlineData("100.128.0.1", false)]                                                    // one above the overlay space
+    [InlineData("169.253.0.1", false)]
+    [InlineData("193.168.0.1", false)]
+    [InlineData("203.0.113.10", false)]                                                   // TEST-NET-3 — a public literal
+    [InlineData("8.8.8.8", false)]
+    [InlineData("[2001:db8::1]", false)]
+    [InlineData("::ffff:203.0.113.10", false)]
+    [InlineData("public.example.com", false)]                                             // hostnames are never private (no DNS at validation)
+    [InlineData("localhost.localdomain", false)]                                          // only the literal name localhost counts
+    [InlineData("", false)]
+    public void IpPrivacy_Matrix(string host, bool expected)
+        => Assert.Equal(expected, IpPrivacy.IsPrivateHost(host));
+
+    [Fact]
+    public async Task Fetch_Plain_Http_To_Public_Ip_Is_Refused_Before_Any_Request()
+    {
+        const string token = "AbCdef1234567890123456";
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => ClientConfig.FetchAsync($"http://203.0.113.10:8787/join/{token}/config"));
+        Assert.StartsWith(ClientConfig.InsecureHttpPrefix, ex.Message, StringComparison.Ordinal);
+        Assert.Contains("https://", ex.Message);              // the sentence names the fix…
+        Assert.Contains("--allow-insecure-config-url", ex.Message); // …and the escape hatch
+        Assert.DoesNotContain(token, ex.Message);             // #211 rule: it may name the host, never the token
+        // the ArgumentException is the proof no request was attempted: a sent request can only fail as a connect error.
+    }
+
+    [Fact]
+    public async Task Fetch_Plain_Http_Hostname_Is_Refused_Without_Dns()
+    {
+        // the guard consults only the literal: the outcome is its own sentence, not a name-resolution error —
+        // even a hostname that resolves nowhere rejects identically (AC3).
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => ClientConfig.FetchAsync("http://public.example.com/join/tok"));
+        Assert.StartsWith(ClientConfig.InsecureHttpPrefix, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Fetch_Scheme_Case_Does_Not_Leak_Past_The_Guard()
+    {
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => ClientConfig.FetchAsync("HTTP://203.0.113.10:8787/join/tok/config"));
+        Assert.StartsWith(ClientConfig.InsecureHttpPrefix, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Fetch_Private_Http_And_The_Override_Keep_Working_As_Today()
+    {
+        using var s = new LoopbackServer(_ => (200, JoinCfgJson()));
+        Assert.Equal("c-abc123", (await ClientConfig.FetchAsync(s.Prefix + "cfg.json")).ClientId); // loopback http: unchanged
+        Assert.Equal("c-abc123", (await ClientConfig.FetchAsync(s.Prefix + "cfg.json", allowInsecureHttp: true)).ClientId); // override: fetches anyway
+    }
+
+    [Fact]
+    public async Task Fetch_Https_Skips_The_Guard_And_Reaches_The_Network()
+    {
+        // closed loopback port under https://: the request IS built — a connect error, never the guard sentence (AC6).
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => ClientConfig.FetchAsync($"https://127.0.0.1:{FreePort()}/cfg.json"));
+        Assert.DoesNotContain(ClientConfig.InsecureHttpPrefix, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/etc/idnet/config.json", false)]     // a file path is not a url at all
+    [InlineData("https://203.0.113.10/join/tok", false)] // https never warns
+    [InlineData("http://100.64.0.1:8787/join/tok", false)] // overlay http is allowed — nothing to warn about
+    [InlineData("http://203.0.113.10:8787/join/tok", true)] // the refused shape — what the CLI Warn gates on
+    [InlineData("not a url", false)]
+    public void IsInsecureConfigUrl_Gates_The_Warn_Without_Throwing(string url, bool expected)
+        => Assert.Equal(expected, ClientConfig.IsInsecureConfigUrl(url));
 }

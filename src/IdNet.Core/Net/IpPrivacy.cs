@@ -3,56 +3,54 @@ using System.Net.Sockets;
 
 namespace IdNet.Core.Net;
 
-/// <summary>The one plain-http destination policy (plan #221): which hosts a cleartext (http) URL may legitimately
-/// target under the transport policy "encrypted everywhere, plain HTTP only inside a local network". Private here
-/// means the RFC-keepable spaces a LAN resolver lives in: loopback <c>127.0.0.0/8</c> / <c>::1</c>, RFC1918
-/// (<c>10.0.0.0/8</c>, <c>172.16.0.0/12</c>, <c>192.168.0.0/16</c>), link-local <c>169.254.0.0/16</c> and CGNAT
-/// <c>100.64.0.0/10</c> — the last one carrying the <c>100.64.0.0/16</c> mesh overlay, whose traffic rides the
-/// encrypted tunnel anyway. Plus the literal name <c>localhost</c>. Hostnames are never resolved (a name can move to
-/// public space at any time — nothing outside this table and <c>localhost</c> counts). Shared by every door that
-/// admits an http URL — the DNS forwarder grammar (plan #221) and the join/config URL guard (plan #220) — so no door
-/// grows its own range table. This is NOT <see cref="IdNet.Core.Protocol.LanEndpoints"/>: that one decides which
-/// self-declared LAN claims a peer may register (RFC1918 only, loopback/overlay out) — a different question.</summary>
+/// <summary>#220: the transport policy is "encrypted everywhere, plain text only inside a local network" — this is
+/// the shared classifier deciding whether a plain-<c>http</c> destination counts as local: loopback, the RFC1918
+/// LANs, link-local, and the CGNAT block the mesh overlay allocates from (100.64.0.0/10 — overlay join urls like
+/// <c>http://100.64.x.y:8787/…</c> ride the encrypted tunnel and must keep working). A hostname is never resolved
+/// here: only IP literals and the literal name <c>localhost</c> are private, so classifying never touches DNS and
+/// never trusts a name the network could rewrite. Consumed by the join/config transport guard (#220) and reusable
+/// by the plain-http DoH entries of the DNS forwarder (sister spec).</summary>
 public static class IpPrivacy
 {
-    /// <summary>True for an address inside the table above: the IPv4 ranges named in the class doc; over IPv6 only
-    /// <c>::1</c> (no other IPv6 form — link-local or otherwise — joins the cleartext set). IPv4-mapped IPv6 forms
-    /// are judged as IPv6, i.e. rejected: a caller hands what it actually parsed.</summary>
-    public static bool IsPrivate(IPAddress ip)
+    /// <summary>True when the address sits in one of the private ranges of the class summary. An IPv4-mapped IPv6
+    /// literal (<c>::ffff:10.0.0.1</c>) is judged as the IPv4 address it carries.</summary>
+    public static bool IsPrivateAddress(IPAddress address)
     {
-        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        var a = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        if (a.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            return IPAddress.IsLoopback(ip); // ::1 only — every other IPv6 spelling is not a private cleartext destination
+            return a.Equals(IPAddress.IPv6Loopback); // ::1 is the only private IPv6 literal in the policy
         }
 
-        var b = ip.GetAddressBytes();
-        return b[0] switch
-        {
-            10 => true, // RFC1918
-            100 => b[1] is >= 64 and <= 127, // CGNAT 100.64.0.0/10 — includes the 100.64.0.0/16 mesh overlay
-            127 => true, // loopback
-            169 => b[1] == 254, // link-local
-            172 => b[1] is >= 16 and <= 31, // RFC1918
-            192 => b[1] == 168, // RFC1918
-            _ => false
-        };
+        var b = a.GetAddressBytes();
+        return b[0] == 127                                       // loopback 127.0.0.0/8
+            || b[0] == 10                                        // RFC1918 10.0.0.0/8
+            || (b[0] == 172 && b[1] is >= 16 and <= 31)          // RFC1918 172.16.0.0/12
+            || (b[0] == 192 && b[1] == 168)                      // RFC1918 192.168.0.0/16
+            || (b[0] == 169 && b[1] == 254)                      // link-local 169.254.0.0/16
+            || (b[0] == 100 && (b[1] & 0xC0) == 64);             // CGNAT 100.64.0.0/10 — the mesh overlay space
     }
 
-    /// <summary>The policy as a URL host answers it: true when <paramref name="host"/> is the literal name
-    /// <c>localhost</c> (any case) or an IP literal whose address <see cref="IsPrivate"/> accepts. Any other host —
-    /// a public IP literal or any hostname, however it might resolve — is false: no DNS is involved in the decision.</summary>
-    public static bool IsPrivateHost(string? host)
+    /// <summary>True when a url host (the spelling of <see cref="Uri.Host"/>; an IPv6 literal may carry its
+    /// brackets) is a private destination: a private-range IP literal or the literal name <c>localhost</c>, any
+    /// case. Every other hostname is not private — a plain-http door must not resolve it to decide.</summary>
+    public static bool IsPrivateHost(string host)
     {
         if (string.IsNullOrEmpty(host))
         {
-            return false; // an http URL with no host is not a destination at all
+            return false;
+        }
+
+        if (host.Length > 2 && host[0] == '[' && host[^1] == ']')
+        {
+            host = host[1..^1]; // Uri.Host spells IPv6 as [::1]
         }
 
         if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
         {
-            return true; // the loopback by name — the spelling a LAN DoH guide hands you
+            return true;
         }
 
-        return IPAddress.TryParse(host, out var ip) && IsPrivate(ip);
+        return IPAddress.TryParse(host, out var ip) && IsPrivateAddress(ip);
     }
 }

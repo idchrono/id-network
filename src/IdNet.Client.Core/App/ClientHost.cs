@@ -193,7 +193,12 @@ public static class ClientHost
         {
             try
             {
-                var cfg = await ClientConfig.FetchAsync(url);
+                if (InsecureConfigFetchWarning(opts, url) is { } insecureWarn)
+                {
+                    AppLog.Warn(insecureWarn); // #220: one Warn per fetch the hatch lets through
+                }
+
+                var cfg = await ClientConfig.FetchAsync(url, allowInsecureHttp: opts.AllowInsecureConfigUrl);
                 var profile = app.ImportConfig(cfg.ToJson());
                 AppLog.Info($"deep link: imported '{profile.Name}' (a running instance only imports — press Connect in the web ui to switch)");
             }
@@ -235,7 +240,15 @@ public static class ClientHost
             {
                 ClientConfig cfg;
                 var isUrl = CliOptions.IsConfigUrl(opts.ConfigPath);
-                try { cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath) : ClientConfig.LoadFile(opts.ConfigPath); }
+                try
+                {
+                    if (isUrl && InsecureConfigFetchWarning(opts, opts.ConfigPath) is { } insecureWarn)
+                    {
+                        AppLog.Warn(insecureWarn); // #220: one Warn per insecure fetch the hatch lets through
+                    }
+
+                    cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath, allowInsecureHttp: opts.AllowInsecureConfigUrl) : ClientConfig.LoadFile(opts.ConfigPath);
+                }
                 catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{opts.ConfigPath}': {ex.Message}"); return 2; }
 
                 var profile = app.ImportConfig(cfg.ToJson());
@@ -465,6 +478,14 @@ public static class ClientHost
     /// pure and value-free BY CONSTRUCTION (it takes only the origin flag), so the token itself can never reach a log line.</summary>
     internal static string? WebTokenArgvWarning(bool fromArgs) =>
         fromArgs ? "--web-token: the web token passed in the command line is visible to every local process (ps, /proc) — prefer IDNET_WEB_TOKEN or the 0600 token file; the value itself is never logged." : null;
+
+    /// <summary>#220: the one Warn line when <c>--allow-insecure-config-url</c> lets a fetch through that the transport
+    /// guard would have refused — pure and token-free BY CONSTRUCTION (it reads only the url's scheme + host shape through
+    /// <see cref="ClientConfig.IsInsecureConfigUrl"/>), so the join token can never ride a log line.</summary>
+    internal static string? InsecureConfigFetchWarning(StartOptions opts, string url) =>
+        opts.AllowInsecureConfigUrl && ClientConfig.IsInsecureConfigUrl(url)
+            ? "insecure config transport: --allow-insecure-config-url let a plain http:// join link to a public address through — the device key and the server key cross this network unencrypted; an https:// url (or a LAN/mesh-overlay address) needs no override."
+            : null;
 
     /// <summary>The ONE token-file content contract (plan manage-running-client task 04; shared with
     /// <see cref="Cli.OneShotClient"/> so reader and writer cannot drift): the token is the file's LAST non-empty
