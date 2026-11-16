@@ -269,7 +269,15 @@ function makeLogs(peers: PeerInfo[]): DemoLogEntry[] {
     const p = peers[i % peers.length];
     let level: DemoLogEntry["level"] = "info";
     let message = `peer ${p.name} (${p.overlayIp}) handshake ok, rtt ${12 + (i % 40)} ms`;
-    if (i % 23 === 0) {
+    if (i === 297) {
+      // plan #230: a >1 000-char sentence — the wrapped continuations must align under the message column (word-wrap proof).
+      // Near the newest end (the list is newest-first) so the default view shows the wrap without scrolling.
+      level = "warn";
+      message = `path probe ${p.name}: ${"the tunnel interface kept renegotiating routes while the dns forwarder list cycled through the mixed doh and plain upstreams and the capture table stayed empty across the whole sample window ".repeat(6)}(word-wrap proof, plan #230)`;
+    } else if (i === 296) {
+      // plan #230: a 4 000-char whitespace-free token — the run must hard-break at the console edge, never x-scroll.
+      message = `wire key dump ${p.nodeId}: ${"0123456789abcdef".repeat(250)} (hard-break proof, plan #230)`;
+    } else if (i % 23 === 0) {
       level = "error";
       message = `session to ${p.name} failed: control link timeout after 15000 ms (attempt ${1 + (i % 4)}), reconnecting with backoff 4 s — udp 203.0.113.77:51820 unreachable`;
     } else if (i % 9 === 0) {

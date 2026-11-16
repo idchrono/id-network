@@ -1,8 +1,8 @@
 /* Component-local styles of the kit LogConsole family (plan log-search-console task 06; into the kit with plan #66 P6). Plain classes
    on the @idnet/ui/themes.css tokens (--bg/--panel/--line/--text/--dim/--accent/--warn/--err/--on-accent/--mono), so embedding looks
    native; the console's compact facets keep their own look here — everything shared goes through a kit primitive (its ui.css rules).
-   Row height is fixed here AND as LOG_ROW_HEIGHT in LogConsole.tsx — keep them in sync or windowing math drifts.
-   Import it through the component, never by hand. */
+   Rows wrap their message to the console width (plan #230): 24 px is the single-line height — LOG_ROW_HEIGHT's min/estimate in
+   LogConsole.tsx, whose windowing measures the real per-row height. Import it through the component, never by hand. */
 .log-console { display: flex; flex-direction: column; gap: 8px; color: var(--text); }
 
 /* controls row — one wrapping strip of facets, chips and actions; searches stay manual (submit button / Enter only) */
@@ -32,9 +32,12 @@
 .log-console-matches { display: flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; color: var(--dim); }
 .log-console-prev, .log-console-next { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 1px 8px; font-size: 12px; cursor: pointer; }
 
-/* virtualized strip: fixed viewport height (matches FALLBACK_VIEWPORT_H in LogConsole.tsx), rows are nowrap with per-row x-scroll */
+/* virtualized strip: fixed viewport height (matches FALLBACK_VIEWPORT_H in LogConsole.tsx). Rows are variable-height (plan #230):
+   the message wraps to the console width — pre-wrap keeps author newlines and spaces, overflow-wrap breaks a whitespace-free run
+   at the edge — and the component measures each row for its window math. No row-level x-scroll anymore. */
 .log-console-list { height: 480px; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; outline: none; }
-.log-console-row { box-sizing: border-box; display: flex; align-items: baseline; gap: 8px; padding: 0 12px; white-space: nowrap; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 24px; }
+.log-console-row { box-sizing: border-box; display: flex; align-items: baseline; gap: 8px; padding: 0 12px; min-height: 24px; font-family: var(--mono); font-size: 12px; line-height: 24px; }
+.log-console-row .lr-msg { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; } /* the flex item owns the wrapped lines: continuations align under the message column, never under the stamp */
 .log-console-row.lr-warn { color: var(--warn); } /* level colouring on the hosts' own tokens, like their current log cards */
 .log-console-row.lr-error { color: var(--err); }
 .log-console-row.lr-debug { color: var(--dim); } /* diagnostic detail reads dimmed in both hosts */

@@ -4,7 +4,7 @@ title: Incident log analysis (client ↔ server)
 description: 'Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-14T21:20:12+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T13:05:00+05:00 }
 sources:
   - id: issue-171-report
     resource: https://github.com/idchrono/id-network/issues/171
@@ -50,7 +50,7 @@ Retention is fixed at **7 whole UTC days**: rows strictly older than that are de
 Open the client's local web UI → **Diagnostics → Logs** sub-tab (`#/diagnostics/logs`; the old `#/logs` bookmark rewrites in place, plan #124): the management strip (level selector + source badge, **download .log** / **download .gz**, **clean older than 7 days**) above the shared console (see "Using the search console" below).
 
 * Narrow to the problem: uncheck `debug`/`info` in the level facet (or type a *contains* term), pick a preset window (`15m | 1h | 6h | today`) and press **search**; turn **follow** on to watch new lines arrive (~2 s polling).
-* Rows are display-only — a click opens nothing (the row click used to pin a detail pane with ±20 context lines; it was removed by request). The full message stays readable through the row's own x-scroll.
+* Rows are display-only — a click opens nothing (the row click used to pin a detail pane with ±20 context lines; it was removed by request). The full message stays readable because long lines wrap to the console width, continuations under the message column (#230).
 * Note the **UTC window** around it — the row's `tsUtc` give or take the minutes you care about. The committed query also sits in the URL hash (`#/diagnostics/logs?…`), so a client-side search is shareable as a link.
 
 ## 2. Server side: search the same window

@@ -133,7 +133,15 @@ function makeLogs(): LogEntryRow[] {
         const name = NAMES[i % NAMES.length];
         let level: LogEntryRow["level"] = "info";
         let message = `presence: ${name} joined from 198.51.100.${i % 250} (udp, rtt ${10 + (i % 60)} ms)`;
-        if (i % 29 === 0) {
+        if (i === 398) {
+            // plan #230: a >1 000-char sentence — wrapped continuations must align under the message column (word-wrap proof).
+            // Top of the newest-first list (i near the newest) so the default capture view shows the wrap without scrolling.
+            level = "warn";
+            message = `route audit: ${"the exit path through the european gateway cluster crossed a reevaluated latency budget while the mesh recomputed preferred peers and the failover ranking stayed stable across the whole window ".repeat(6)}(word-wrap proof, plan #230)`;
+        } else if (i === 397) {
+            // plan #230: a 4 000-char whitespace-free token — the run must hard-break at the console edge, never x-scroll.
+            message = `server key : ${"0123456789abcdef".repeat(250)}  (public half of the session handshake static key; hard-break proof, plan #230)`;
+        } else if (i % 29 === 0) {
             level = "error";
             message = `backup: snapshot failed — IOException: The process cannot access the file 'D:\\idnet-server-data\\clients.json' because it is being used by another process`;
         } else if (i % 11 === 0) {
