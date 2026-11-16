@@ -42,6 +42,28 @@ export const Logs: Story = { render: () => <AdminSurface><LogsPage /></AdminSurf
 export const Access: Story = { render: () => <AdminSurface><AccessPage /></AdminSurface> };
 export const Maintenance: Story = { render: () => <AdminSurface><MaintenancePage /></AdminSurface> };
 
+// Spec #233 — the Access page through the TLS card's state matrix (the same IDNET_UI_DEMO_TLS fixtures the dev demo
+// answers): issued is the default story above; each switch renders the whole page with the card in that state.
+export const AccessTlsOff: Story = {
+    name: "Access · TLS off",
+    render: () => <AdminSurface tls="off"><AccessPage /></AdminSurface>,
+};
+
+export const AccessTlsIssuing: Story = {
+    name: "Access · TLS issuing",
+    render: () => <AdminSurface tls="issuing"><AccessPage /></AdminSurface>,
+};
+
+export const AccessTlsError: Story = {
+    name: "Access · TLS error",
+    render: () => <AdminSurface tls="error"><AccessPage /></AdminSurface>,
+};
+
+export const AccessTlsPinned: Story = {
+    name: "Access · TLS pinned",
+    render: () => <AdminSurface tls="pinned"><AccessPage /></AdminSurface>,
+};
+
 export const TokenGateStory: Story = {
     name: "Token gate",
     render: () => (

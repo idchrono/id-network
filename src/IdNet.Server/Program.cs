@@ -9,6 +9,7 @@ using IdNet.Server.Backup;
 using IdNet.Server.Logging;
 using IdNet.Server.Net;
 using IdNet.Core;
+using TlsEndpoints = IdNet.Server.Web.TlsEndpoints; // the domain/email validator shared by the CLI parse and PUT /api/tls (spec #233)
 
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
@@ -23,6 +24,7 @@ const string Usage = """
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
                     [--web [PORT]] [--web-host HOST] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
                     [--dl] [--dl-dir DIR] [--public-downloads-url URL] [--flood-guard on|off]
+                    [--tls-domain DOMAIN] [--tls-email EMAIL] [--tls-ca-staging]
 
         --data DIR             data directory holding networks.json, clients.json + server-key.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
@@ -59,6 +61,19 @@ const string Usage = """
         --public-ip IP         pin the server's WAN address for new client configs + join links (env
                                IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
                                regardless, but a pin always wins — the escape hatch for tunneled egress / CGNAT / multiple egress.
+        --tls-domain DOMAIN            serve the web ui over HTTPS with a built-in Let's Encrypt certificate (ACME HTTP-01) for this
+                               domain: the server binds the public :443 (admin ui + /downloads/ + /join/) and :80 (the ACME
+                               challenge, then a redirect to https) — 127.0.0.1:<web port> and the mesh address stay plain HTTP.
+                               Needs --web and a contact email: enabling TLS without one exits 2. The value is also a deploy PIN —
+                               it wins over the domain set in the web ui, whose TLS card then renders read-only (PUT /api/tls
+                               answers 400). Certificate + ACME keys land in <data>/tls/ (0600, never in a backup archive);
+                               renewal is automatic and hot-swapped. Env IDNET_TLS_DOMAIN. Off unless a flag/env names a domain
+                               or the TLS card enabled one.
+        --tls-email EMAIL      the ACME account contact Let's Encrypt reaches about this certificate (env IDNET_TLS_EMAIL).
+                               Required with --tls-domain (without it: exit 2); wins over the email set in the web ui.
+        --tls-ca-staging       get the certificate from the Let's Encrypt STAGING CA instead of production (env
+                               IDNET_TLS_CA_STAGING=1) — use it while setting the domain up: a staging leaf is not trusted by
+                               browsers by default, but a setup mistake cannot burn the production rate limits.
         --log-level LEVEL      minimum level kept in <data>/logs + the web ui log: debug|info|warn|error (env IDNET_LOG_LEVEL;
                                the flag wins; default debug). stdout (journald) always gets info and above only.
         --flood-guard on|off   admission budget in front of the coordination ports (plan #213): token buckets for new connections,
@@ -69,7 +84,8 @@ const string Usage = """
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST (127.0.0.1),
          IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1; needs the web ui), IDNET_DL_DIR,
-         IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL. IDNET_DL_PORT is ignored (downloads use the web port).
+         IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_TLS_DOMAIN, IDNET_TLS_EMAIL, IDNET_TLS_CA_STAGING (0/1),
+         IDNET_LOG_LEVEL. IDNET_DL_PORT is ignored (downloads use the web port).
 
          The server always joins its own mesh as its own node (device `server`) — a full mesh node with its own
        TUN, the overlay host of the web ui and the proxies. It is NOT an internet exit: the gateway role and NAT are
@@ -98,6 +114,9 @@ switch (args[0])
     case "--dl-dir":
     case "--public-downloads-url":
     case "--public-ip":
+    case "--tls-domain":
+    case "--tls-email":
+    case "--tls-ca-staging":
     case "--log-level": return Serve(args);
     case "install-service": return IdNet.Server.Install.ServerInstallService.RunInstall(args, Console.In, Console.Out, Console.Error);
     case "publish-release": return IdNet.Server.Install.ReleasePublishCommand.Run(args, Console.Out, Console.Error);
@@ -181,6 +200,22 @@ int Serve(string[] a)
     ServerLog.MinimumLevel = seedLevel;
     ServerLog.LevelSource = seedSource;
 
+    // Built-in Let's Encrypt (spec #233 task 02): --tls-domain / --tls-email / --tls-ca-staging and their IDNET_TLS_* twins are
+    // optional deploy pins; with neither, the TLS card's persisted tlsEnabled + tlsDomain + tlsEmail auto-enables HTTPS at boot.
+    // Precedence flag > env > settings.json — resolved HERE because settings.json participates, and a bad option must fail before
+    // anything binds. A --tls-domain flag with no email anywhere, a malformed hostname/email, or one without --web is a bad option
+    // (exit 2 + usage, the shape every other option takes — spec AC); env- or settings-only requests that cannot run WARN and boot
+    // without TLS instead (an installed unit must not restart-loop over a half-configured card — the --dl precedent).
+    var (tlsConfig, tlsError) = TlsArg.Resolve(a,
+        Environment.GetEnvironmentVariable(TlsArg.DomainEnvVar),
+        Environment.GetEnvironmentVariable(TlsArg.EmailEnvVar),
+        IsTruthyEnv(TlsArg.StagingEnvVar),
+        webPort is not null,
+        settings.Get<bool?>(SettingsStore.TlsEnabledKey, null),
+        settings.Get<string?>(SettingsStore.TlsDomainKey, null),
+        settings.Get<string?>(SettingsStore.TlsEmailKey, null));
+    if (tlsError is not null) { Console.Error.WriteLine(tlsError + "\n" + Usage); return 2; }
+
     // File logging (plan file-logging-incident-analysis task 03): one shared sink under <data>/logs + the live ring every ServerLog
     // call feeds. Initialized HERE, before anything logs through it — the CLI/error paths above stay raw stdout/stderr: they run with
     // no usable data dir and their output IS the product (--help/--version, usage echoes).
@@ -248,6 +283,12 @@ int Serve(string[] a)
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
     IdNet.Server.Web.WebServer? web = null;
+
+    // The built-in Let's Encrypt service (spec #233): constructed whenever the web ui is up — the TLS card must be able to
+    // enable HTTPS on a server booted with no flag, so the service exists even when this boot resolved to "off" — and started
+    // only when it did (below, after the web host). Its cert/account keys live under <data>/tls/ (0600, excluded from backups);
+    // the ACME directory follows --tls-ca-staging. Disposed with the web host in the finally-block.
+    IdNet.Server.Tls.TlsService? tls = null;
 
     // Every diag channel below is wired to ServerLog.Debug unconditionally; --log-level / IDNET_LOG_LEVEL decides whether
     // those lines are kept.
@@ -564,6 +605,20 @@ int Serve(string[] a)
                 // the announcement and the public index without a restart. No --dl ⇒ no holder ⇒ no publisher ⇒ the
                 // write routes answer 503 and the card lists nothing.
                 var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload, signingKeyPath: Path.Combine(dataDir, IdNet.Core.Updates.UpdateSigningKeyStore.FileName)) : null;
+                // The built-in certificate service (spec #233) exists whenever the web ui is up: the TLS card must be able to
+                // enable HTTPS on a server booted with no flag at all. Started below — after the web host — only when this boot's
+                // resolved config asks for it. A service that cannot even be constructed degrades to the card answering 503;
+                // coordination and the loopback admin ui are untouched (the graceful-degradation posture of every side subsystem).
+                try
+                {
+                    tls = new IdNet.Server.Tls.TlsService(new IdNet.Server.Tls.TlsServiceOptions
+                    {
+                        DataDir = dataDir,
+                        AcmeDirectoryUrl = tlsConfig.Staging ? Certes.Acme.WellKnownServers.LetsEncryptStagingV2 : Certes.Acme.WellKnownServers.LetsEncryptV2, // the CA the order goes to — the staging pair for a setup run
+                        Email = tlsConfig.Email, // the ACME account contact resolved above (flag > env > settings.json)
+                    });
+                }
+                catch (Exception ex) { ServerLog.Warn($"[tls] certificate service unavailable — {ex.Message} (TLS stays off this run; the admin ui is unaffected)"); }
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState, UpdateSignPublicKey: updateSignPublicKey,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
@@ -574,8 +629,23 @@ int Serve(string[] a)
                     // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
                     Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir),
                     // The public update source (plan #38 task 08) behind GET/PUT /api/downloads/source — null with --dl off (→ 503).
-                    DownloadsSource: dlSource)
+                    DownloadsSource: dlSource,
+                    // The built-in Let's Encrypt card (spec #233): the service behind GET/PUT /api/tls + the SSE tls event, plus the
+                    // deploy pin when --tls-domain / IDNET_TLS_DOMAIN set the domain — the card then renders read-only and PUT is 400.
+                    Tls: tls,
+                    TlsPinned: tlsConfig.Pinned && tlsConfig.Domain is { } pinnedDomain
+                        ? new IdNet.Server.Web.TlsPinConfig(pinnedDomain, tlsConfig.Email)
+                        : null)
                 { Host = webHost.Address });
+                // Boot-time wiring, before the listener opens (spec #233): the public https host serves the admin route
+                // table — the very one the primary + mesh listeners map — so https://domain/, /join/ and /downloads/ are
+                // the same control plane, not a 404 shell. The host takes its route snapshot when it binds, which is
+                // never before here.
+                if (tls is { } tlsRoutes)
+                {
+                    tlsRoutes.ConfigureRoutes = web.MapAdminRoutes;
+                }
+
                 web.Start();
                 if (dlSource is { } meshRootSource)
                 {
@@ -659,6 +729,40 @@ int Serve(string[] a)
             }
         }
 
+        // Built-in Let's Encrypt (spec #233 task 02): started AFTER the web host, so a public bind failure — the unprivileged
+        // service user whose unit lacks CAP_NET_BIND_SERVICE, or an :80 a proxy already holds — can never keep the loopback
+        // admin ui down. TlsService.Start never throws (the failure lands in its Error state, which /api/tls renders with the
+        // repair hint); the catch is a belt for a future throw site, mapped to the same remediation and logged, never fatal.
+        if (tlsConfig.Warning is { } tlsWarning)
+        {
+            ServerLog.Warn(tlsWarning);
+        }
+
+        if (tlsConfig.Requested && tls is { } tlsService && tlsConfig.Domain is { } tlsDomain)
+        {
+            if (proxyTrust is not null)
+            {
+                ServerLog.Warn($"{TlsArg.DomainFlag} + {TrustProxyArg.Flag}: both configured — the built-in TLS binds the public :443/:80 itself while --web-trust-proxy only trusts forwarded headers, so the two serve different clients. Nothing on :80 is reachable for the ACME HTTP-01 challenge while a proxy holds that port: front this server with the proxy OR with the built-in TLS, and drop whichever one is not serving the domain");
+            }
+
+            try
+            {
+                tlsService.Start(tlsDomain);
+            }
+            catch (Exception ex) // Start maps a bind failure into the error state itself; this guards a future throw site — either way the server keeps serving loopback
+            {
+                ServerLog.Error($"[tls] cannot start the built-in https host for {tlsDomain}: {ex.Message}   → {IdNet.Server.Web.TlsEndpoints.Remediation(ex, IdNet.Server.Tls.TlsService.DefaultRemediation)}");
+            }
+
+            ServerLog.Info(tlsService.State switch
+            {
+                IdNet.Server.Tls.TlsState.Issued issued => $"tls      : https://{issued.Domain}   certificate from {issued.Issuer} valid until {issued.NotAfter:u}  (auto-renewed + hot-swapped; the plain http admin ui on this host stays as it was)",
+                IdNet.Server.Tls.TlsState.Issuing issuing => $"tls      : https://{issuing.Domain}   issuing a certificate (ACME HTTP-01 over :80) … watch the TLS card  (CA: {(tlsConfig.Staging ? "Let's Encrypt STAGING — not trusted by browsers by default" : "Let's Encrypt production")})",
+                IdNet.Server.Tls.TlsState.Error error => $"tls      : ERROR for {tlsDomain} — {error.Message}   → {IdNet.Server.Web.TlsEndpoints.Remediation(error)}  (retries keep coming in the background; the admin ui on this host keeps serving)",
+                _ => $"tls      : {tlsDomain} — the certificate service is not running  (check the TLS card / GET /api/tls)",
+            });
+        }
+
         if (dlEnabled) // dir + holder were resolved above with the server wiring — no second load here
         {
             // /downloads/* is mapped by the web host itself (issue #40) — loopback and mesh listener, outside the /api session gate; no separate listener.
@@ -690,6 +794,7 @@ int Serve(string[] a)
         proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // its listener sits on the server node's overlay IP — close it (and its relays) before the node goes
         serverNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the node leaves the mesh first (server still up → clean PeerLeft), then the rest
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        tls?.Dispose(); // the public :443/:80 hosts close with the admin hosts; <data>/tls/ (account key + cert) stays for the next boot
         security.Dispose(); // stops the session sweeper timer (no HTTP can be in flight any more once the web hosts are down)
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
         trafficPersister?.Dispose(); // task 07 final flush: relaying stopped with the server, so this drains every delta taken up to the last frame (also covers a shutdown path where the CTS never fired); before ServerLog.Shutdown so persist warnings still land
@@ -875,5 +980,180 @@ internal static class WebHostArg
     /// so the mesh endpoint needs no second Kestrel host. Only ever a configured value — never the default.</summary>
     internal static bool IsWildcard(IPAddress address) =>
         address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
+}
+
+/// <summary>Resolution of the built-in Let's Encrypt config (spec #233 task 02). The deploy pins win: <c>--tls-domain</c> /
+/// <c>--tls-email</c> / <c>--tls-ca-staging</c> beat <c>IDNET_TLS_DOMAIN</c> / <c>IDNET_TLS_EMAIL</c> /
+/// <c>IDNET_TLS_CA_STAGING</c>, which beat what the TLS card persisted in <c>&lt;data&gt;/settings.json</c>
+/// (<c>tlsDomain</c> / <c>tlsEmail</c> / <c>tlsEnabled</c>) — with no flag and no env, a complete persisted triple
+/// auto-enables HTTPS at the next boot (that is what "enable it in the web ui" means for a restart).
+/// <para>Rules, same shape as every other option: TLS rides on the web ui (the https host serves its route table, and its api
+/// is what manages the feature), so a <c>--tls-domain</c> flag without <c>--web</c> is a bad option; enabling needs an ACME
+/// contact, so a <c>--tls-domain</c> flag with no email anywhere is a bad option too — both <b>exit 2 with the usage echo</b>
+/// (spec AC). A flag/env value that does not parse is likewise an error: a typo in a deploy pin must never silently mean
+/// "TLS off". The env pair and settings.json take the mild path — an installed unit must not restart-loop over a
+/// half-configured card, so those boot with TLS off and one Warn naming what is missing (the <c>IDNET_DL=1</c> precedent).
+/// A domain coming from a flag or the env also PINS the config: <see cref="Config.Pinned"/> makes the card read-only and
+/// <c>PUT /api/tls</c> a 400. A malformed value inside settings.json is not an error but reads as unset — the same stance
+/// <see cref="SettingsStore"/> takes on garbage it cannot type.</para>
+/// <remarks>Internal so the precedence matrix is pinned by tests without spawning the server.</remarks>
+internal static class TlsArg
+{
+    internal const string DomainFlag = "--tls-domain";
+    internal const string EmailFlag = "--tls-email";
+    internal const string StagingFlag = "--tls-ca-staging";
+    internal const string DomainEnvVar = "IDNET_TLS_DOMAIN";
+    internal const string EmailEnvVar = "IDNET_TLS_EMAIL";
+    internal const string StagingEnvVar = "IDNET_TLS_CA_STAGING";
+
+    /// <summary>The resolved boot posture. <see cref="Requested"/> = bind the public https host for
+    /// <see cref="Domain"/> after the web host comes up; <see cref="Pinned"/> = the domain came from a flag/env, so the
+    /// deploy value outranks settings.json and the api treats it read-only; <see cref="Warning"/> is the "asked for TLS,
+    /// booting without it" line for a non-fatal gap (null when there is nothing to say).</summary>
+    internal sealed record Config(bool Requested, string? Domain, string? Email, bool Staging, bool Pinned, string? Warning);
+
+    /// <param name="a">The raw arguments (the flags are scanned here, like <see cref="WebHostArg"/>).</param>
+    /// <param name="domainEnv">The raw <see cref="DomainEnvVar"/> value, if set.</param>
+    /// <param name="emailEnv">The raw <see cref="EmailEnvVar"/> value, if set.</param>
+    /// <param name="stagingEnv"><c>IDNET_TLS_CA_STAGING</c> read as truthy by the caller's <c>IsTruthyEnv</c>.</param>
+    /// <param name="webEnabled">Whether <c>--web</c> / <c>IDNET_WEB</c> resolved to a running web host (TLS needs it).</param>
+    /// <param name="enabledSetting"><c>tlsEnabled</c> from settings.json — null when the card never touched it.</param>
+    /// <param name="domainSetting"><c>tlsDomain</c> from settings.json.</param>
+    /// <param name="emailSetting"><c>tlsEmail</c> from settings.json.</param>
+    internal static (Config Config, string? Error) Resolve(
+        string[] a, string? domainEnv, string? emailEnv, bool stagingEnv, bool webEnabled,
+        bool? enabledSetting, string? domainSetting, string? emailSetting)
+    {
+        var staging = Flag(a, StagingFlag).Present || stagingEnv;
+        var (hasDomain, domainFlag) = Flag(a, DomainFlag);
+        var (hasEmail, emailFlag) = Flag(a, EmailFlag);
+        if (hasDomain && domainFlag is null)
+        {
+            return (Off(staging), $"error: {DomainFlag} needs a DOMAIN argument (e.g. {DomainFlag} vpn.example.com)");
+        }
+
+        if (hasEmail && emailFlag is null)
+        {
+            return (Off(staging), $"error: {EmailFlag} needs an EMAIL argument (e.g. {EmailFlag} ops@example.com)");
+        }
+
+        // Domain: flag > env > settings.json. A flag/env value must parse (a typo must not read as "TLS off"); a settings
+        // value that does not parse is simply not a domain — the card shows it empty and the persisted request degrades to a Warn.
+        string? domain = null;
+        var pinned = false;
+        if (hasDomain)
+        {
+            domain = TlsEndpoints.TryNormalizeDomain(domainFlag);
+            if (domain is null)
+            {
+                return (Off(staging), $"error: {DomainFlag} '{domainFlag}' is not {TlsEndpoints.DomainHint}");
+            }
+
+            pinned = true;
+        }
+        else if (Trim(domainEnv) is { } envDomain)
+        {
+            domain = TlsEndpoints.TryNormalizeDomain(envDomain);
+            if (domain is null)
+            {
+                return (Off(staging), $"error: {DomainEnvVar} '{envDomain}' is not {TlsEndpoints.DomainHint}");
+            }
+
+            pinned = true;
+        }
+        else
+        {
+            domain = TlsEndpoints.TryNormalizeDomain(domainSetting);
+        }
+
+        // Email: same precedence, same strictness split.
+        string? email = null;
+        if (hasEmail)
+        {
+            if (!TlsEndpoints.IsContactEmail(emailFlag))
+            {
+                return (Off(staging), $"error: {EmailFlag} '{emailFlag}' is not {TlsEndpoints.EmailHint}");
+            }
+
+            email = emailFlag!.Trim();
+        }
+        else if (Trim(emailEnv) is { } envEmail)
+        {
+            if (!TlsEndpoints.IsContactEmail(envEmail))
+            {
+                return (Off(staging), $"error: {EmailEnvVar} '{envEmail}' is not {TlsEndpoints.EmailHint}");
+            }
+
+            email = envEmail;
+        }
+        else if (TlsEndpoints.IsContactEmail(emailSetting))
+        {
+            email = emailSetting!.Trim();
+        }
+
+        // Who asked for TLS this boot — a deploy pin always asks, the stored switch asks when nothing is pinned.
+        var wanted = pinned || enabledSetting == true;
+        if (!wanted)
+        {
+            return (new Config(false, domain, email, staging, false, null), null);
+        }
+
+        var source = pinned ? (hasDomain ? DomainFlag : DomainEnvVar) : SettingsStore.TlsEnabledKey;
+        var off = new Config(false, domain, email, staging, pinned, null);
+        if (!webEnabled)
+        {
+            // The one rule the flag path may not degrade: the operator typed it, so name the mistake and stop (the --dl rule).
+            var why = "the built-in https host serves the web ui and its api is what manages TLS";
+            return hasDomain
+                ? (off, $"error: {DomainFlag} needs --web — start the web ui with --web [PORT]; {why}")
+                : (off with { Warning = $"{source}: TLS stays off — the web ui is off, so start it with --web [PORT]; {why}" }, null);
+        }
+
+        // Each gap names where THIS source closes it — a deploy pin is fixed in the unit file, a card half-saved from the
+        // browser is finished in the browser.
+        if (email is null)
+        {
+            var why = "no ACME contact email — Let's Encrypt reaches the operator about this certificate there";
+            if (hasDomain)
+            {
+                return (off, $"error: {DomainFlag} needs a contact email — pass {EmailFlag} EMAIL or set {EmailEnvVar}; Let's Encrypt reaches the operator about this certificate there");
+            }
+
+            var where = pinned
+                ? $"set {EmailEnvVar} / {EmailFlag}"
+                : $"settings.json has no usable {SettingsStore.TlsEmailKey} — save the contact in the web ui's TLS card, or set {EmailEnvVar} / {EmailFlag}";
+            return (off with { Warning = $"{source}: TLS stays off — {why}; {where}" }, null);
+        }
+
+        if (domain is null)
+        {
+            // Only the stored request can land here (a flag/env domain always parses first): settings.json has no usable tlsDomain.
+            return (off with { Warning = $"{source}: TLS stays off — settings.json has no usable {SettingsStore.TlsDomainKey}; save the domain in the web ui's TLS card" }, null);
+        }
+
+        return (new Config(true, domain, email, staging, pinned, null), null);
+    }
+
+    private static Config Off(bool staging) => new(false, null, null, staging, false, null);
+
+    private static string? Trim(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>The flag's presence plus its value (the next token, as <see cref="WebHostArg"/> reads it). A missing value
+    /// yields <c>Present: true, Value: null</c> and the caller turns that into the usage error — which includes a value
+    /// that is really the NEXT flag (<c>--tls-domain --tls-email …</c>): no tls flag value starts with <c>--</c>, so a
+    /// swallowed flag reads as "no argument given", the precise message, not as a bizarre domain.</summary>
+    private static (bool Present, string? Value) Flag(string[] a, string flag)
+    {
+        for (var i = 0; i < a.Length; i++)
+        {
+            if (a[i] == flag)
+            {
+                var value = i + 1 < a.Length ? a[i + 1] : null;
+                return (true, value is { } v && v.StartsWith("--", StringComparison.Ordinal) ? null : value);
+            }
+        }
+
+        return (false, null);
+    }
 }
 

@@ -64,6 +64,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         const srv = armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
         expect(fieldInput("interval (hours)").value).toBe("24"); // seeded from the first payload
 
         fireEvent.change(fieldInput("interval (hours)"), { target: { value: "6" } });
@@ -80,6 +81,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         const srv = armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
 
         srv.set({ config: { enabled: true, intervalHours: 48, keep: 5, directory: "/srv/bk" }, running: false, backups: [FIRST] });
         FakeEventSource.last!.fire("backup", { status: "completed", fileName: SECOND.fileName });
@@ -95,6 +97,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
 
         fireEvent.change(fieldInput("keep (count)"), { target: { value: "3" } });
         const discard = pageButton("discard");
@@ -109,6 +112,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         const srv = armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
 
         fireEvent.change(fieldInput("interval (hours)"), { target: { value: "6" } });
         fireEvent.change(fieldInput("directory (optional)"), { target: { value: "/mnt/bk" } });
@@ -131,6 +135,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         const srv = armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
 
         const sw = document.querySelector<HTMLElement>("#backups-enabled")!;
         expect(sw.tagName).toBe("BUTTON");
@@ -150,6 +155,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
         const patchCalls = () =>
             fetchMock.mock.calls.filter(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
 
@@ -164,6 +170,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
         const patchCalls = () =>
             fetchMock.mock.calls.filter(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
 
@@ -188,6 +195,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock, { createConflict: true }); // someone else started a backup; this POST hits the single-flight gate
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
         expect(createBtn().disabled).toBe(false); // idle payload → the button is live
 
         fireEvent.click(createBtn());
@@ -202,6 +210,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
 
         const intro = [...document.querySelectorAll("p")].find((p) => p.textContent?.includes("Restoring"));
         expect(intro).toBeDefined();
@@ -215,6 +224,7 @@ describe("backups page form", () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock);
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
 
         const writeText = vi.fn(() => Promise.resolve());
         vi.stubGlobal("navigator", { userAgent: "jsdom", platform: "", clipboard: { writeText } });
@@ -235,6 +245,7 @@ describe("the credential-dump warning is said once (plan #103)", () => {
     it("the intro holds the full warning while create-now and download tooltips say only the action", async () => {
         await renderAuthed({ "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [FIRST] } });
         await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed — the form is seeded, not still "loading…" (a fixed settle() raced the shared worker pool under load)
 
         expect(createBtn().getAttribute("title")).toBe("snapshot the data dir now");
         const link = [...document.querySelectorAll<HTMLAnchorElement>(".row-actions a")].find((a) => a.textContent === "download")!;

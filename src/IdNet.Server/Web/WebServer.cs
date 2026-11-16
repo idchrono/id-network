@@ -53,8 +53,13 @@ namespace IdNet.Server.Web;
 /// <see cref="ServerNodeId"/> resolves the embedded server node's node id (its identity loads asynchronously) — the clients
 /// area refuses to rotate it (#197); null in tests that do not care, and the name guard still applies.
 /// <see cref="UpdateSignPublicKey"/> supplies the hex update-signing public key stamped into redeemed join-configs (spec #210);
-/// null = the field stays absent (downloads off / no key).</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null)
+/// null = the field stays absent (downloads off / no key). <see cref="Tls"/> is the built-in Let's Encrypt service (spec #233)
+/// behind <c>/api/tls</c> and the SSE <c>tls</c> event — Program.cs constructs it whenever the web ui is up (the card must be
+/// able to enable TLS on a server booted with no flag) and starts it only when the resolved config asks for it; null in tests
+/// that don't wire it, where the routes answer 503. <see cref="TlsPinned"/> carries the deploy-pinned domain + email when
+/// <c>--tls-domain</c> / <c>IDNET_TLS_DOMAIN</c> set them: the card then renders read-only and PUT answers 400; null when TLS
+/// is edited from the ui (the common case).</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null, IdNet.Server.Tls.TlsService? Tls = null, TlsPinConfig? TlsPinned = null)
 {
     /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Set only from
     /// <c>--web-host</c> / <c>IDNET_WEB_HOST</c>; a wildcard makes the primary listener cover the mesh endpoint too,
@@ -62,6 +67,13 @@ public sealed record WebOptions(int Port, string Token, INetworkRegistry Registr
     /// it loopback, which keeps every existing test on the safe, unprivileged bind.</summary>
     public IPAddress Host { get; init; } = IPAddress.Loopback;
 }
+
+/// <summary>The built-in TLS config pinned at deploy time (spec #233): present only when <c>--tls-domain</c> /
+/// <c>IDNET_TLS_DOMAIN</c> named the domain, in which case that value — not settings.json — is what the service runs with,
+/// so <c>GET /api/tls</c> renders the pinned pair and reports <c>pinnedByFlag</c> (the card read-only), and PUT is refused.
+/// The pair is what the card must still SHOW while pinned: a bind failure leaves the service in an error state that
+/// carries no domain, and an operator debugging it needs to see which domain the flag pinned.</summary>
+public sealed record TlsPinConfig(string Domain, string? Email);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -323,7 +335,12 @@ public sealed class WebServer : IAsyncDisposable
 
     // ---- route table (order preserved from the original single MapApi) ----------------------
 
-    /// <summary>Maps every endpoint area onto one host — called for the primary app at construction and again for each mesh host, so both serve byte-identical routes behind the same token.</summary>
+    /// <summary>Maps the admin route table onto ANOTHER Kestrel host — the built-in TLS host uses this (spec #233, wired
+    /// in Program.cs): <c>https://&lt;domain&gt;/</c>, <c>/join/</c> and <c>/downloads/</c> are then the same control
+    /// plane as loopback — full route + token parity by construction, like the mesh hosts.</summary>
+    public void MapAdminRoutes(WebApplication app) => MapRoutes(app);
+
+    /// <summary>Maps every endpoint area onto one host — called for the primary app at construction, for each mesh host, and for the public TLS host (spec #233), so all serve byte-identical routes behind the same token.</summary>
     private void MapRoutes(WebApplication app)
     {
         var o = _options;
@@ -352,6 +369,7 @@ public sealed class WebServer : IAsyncDisposable
         ProxyEndpoints.Map(app, o); // GET/PUT /api/proxy — the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
         LogsEndpoints.Map(app, o); // GET /api/logs — day files + live ring for the admin UI (plan file-logging-incident-analysis task 04)
         DownloadsEndpoints.Map(app, o);
+        TlsEndpoints.Map(app, o); // GET/PUT /api/tls + POST /api/tls/renew — the built-in Let's Encrypt card (spec #233)
         EventsEndpoint.Map(app, o);
         MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ServerNodeState holder + this host's live mesh bind
         DashboardEndpoint.Map(app, o); // GET /api/dashboard — host vitals + per-device monthly traffic for the SPA dashboard (plan sqlite-storage-and-server-dashboard task 09)

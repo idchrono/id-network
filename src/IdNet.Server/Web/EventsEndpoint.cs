@@ -2,13 +2,14 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Coordination;
 using IdNet.Server.Backup;
+using IdNet.Server.Tls; // TlsState of the built-in certificate service, bridged to the `tls` event (spec #233)
 using Microsoft.AspNetCore.Http;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The /api/events SSE stream: bridges INetworkRegistry.PresenceChanged (plus the server-address, backup and
-/// catalog-holder reload events when those are wired) onto one text/event-stream. The contract pins a 15 s ping so
-/// proxies don't drop idle streams.</summary>
+/// <summary>The /api/events SSE stream: bridges INetworkRegistry.PresenceChanged (plus the server-address, backup,
+/// catalog-holder reload and TLS state-change events when those are wired) onto one text/event-stream. The contract pins
+/// a 15 s ping so proxies don't drop idle streams.</summary>
 internal static class EventsEndpoint
 {
     public static void Map(WebApplication app, WebOptions o)
@@ -46,6 +47,14 @@ internal static class EventsEndpoint
                 dlState!.Changed += onDownloads;
             }
 
+            var tls = o.Tls; // null in tests / servers without the built-in certificate service — no tls events then
+            Action<TlsState>? onTls = tls is null ? null
+                : s => _ = Push(ctx, gate, "tls", TlsEndpoints.StatePayload(s));
+            if (onTls is not null)
+            {
+                tls!.StateChanged += onTls;
+            }
+
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so clients see the stream as open (not after the first 15 s ping)
@@ -73,6 +82,11 @@ internal static class EventsEndpoint
                 if (onDownloads is not null)
                 {
                     dlState!.Changed -= onDownloads;
+                }
+
+                if (onTls is not null)
+                {
+                    tls!.StateChanged -= onTls;
                 }
             }
         });

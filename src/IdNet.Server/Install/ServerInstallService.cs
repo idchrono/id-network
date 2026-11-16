@@ -56,8 +56,9 @@ public sealed record ServerUninstallOptions
 /// <summary>The server's self-installer (spec #215): the product owns what the deleted shell installer did — the
 /// service account, the data/downloads directories, the 0600 <c>web.env</c>, the systemd unit (rendered by the shared
 /// <see cref="SystemdUnit"/>) and the enable/start/restart cycle. Re-running it updates the binary and restarts the
-/// service while keeping state, unit and env file intact. Every outside call goes through <see cref="IProcessRunner"/>,
-/// so the whole matrix is testable off a systemd host.</summary>
+/// service while keeping state and the env file intact — the unit too, apart from gaining the missing
+/// <c>CAP_NET_BIND_SERVICE</c> (#233) or being rewritten from the flags on <c>--force</c>. Every outside call goes
+/// through <see cref="IProcessRunner"/>, so the whole matrix is testable off a systemd host.</summary>
 public sealed class ServerInstallService
 {
     /// <summary>The canonical installed binary name (the unit's <c>ExecStart</c> target).</summary>
@@ -84,6 +85,13 @@ public sealed class ServerInstallService
     private IProcessRunner Process => Runner ??= new ProcessRunner();
 
     private string UnitFileFor(string unit) => unit.EndsWith(".service", StringComparison.Ordinal) ? unit : unit + ".service";
+
+    /// <summary>The capability the built-in TLS host binds :443/:80 with (#233). On an update re-run an existing unit is
+    /// checked for it: a unit written before #233 does not carry it, and the TLS card names "re-run
+    /// <c>install-service</c>" as the repair for a refused bind — so re-running must grant it.</summary>
+    internal const string BindServiceCapability = "CAP_NET_BIND_SERVICE";
+
+    private static bool GrantsBindService(string unitText) => unitText.Contains(BindServiceCapability, StringComparison.Ordinal);
 
     /// <summary><c>install-service</c> entry point: parse, install/update, return the process exit code.</summary>
     public static int RunInstall(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr)
@@ -221,7 +229,8 @@ public sealed class ServerInstallService
                                             [--web-token-stdin | --web-token-file PATH] [--force] [--dry-run]
         install this server as a systemd service, or update the installed one in place.
         The admin token is read from stdin or a file — never from argv. A re-run keeps the
-        unit; --force rewrites it from the flags given (the supported way to change --web,
+        unit (a unit predating CAP_NET_BIND_SERVICE is rewritten to grant it); --force
+        rewrites it from the flags given (the supported way to change --web,
         --dl, --web-host or --trust-proxy). A supplied token always replaces web.env.
         """;
 
@@ -267,7 +276,9 @@ public sealed class ServerInstallService
             }
 
             stdout.WriteLine($"+ systemctl daemon-reload && systemctl enable --now {unitFile}");
-            stdout.WriteLine(o.Force ? "+ --force: an existing unit is rewritten from these flags" : "+ an existing unit is kept (pass --force to rewrite it)");
+            stdout.WriteLine(o.Force
+                ? "+ --force: an existing unit is rewritten from these flags"
+                : "+ an existing unit is kept (pass --force to rewrite it; one predating CAP_NET_BIND_SERVICE is rewritten to grant it)");
             return 0;
         }
 
@@ -282,9 +293,11 @@ public sealed class ServerInstallService
             if (File.Exists(unitPath))
             {
                 // UPDATE IN PLACE: state and the unit stay untouched (the unit is rewritten only on --force, which is
-                // the supported way to change --web/--dl/--web-host/--trust-proxy on an existing install); a supplied
+                // the supported way to change --web/--dl/--web-host/--trust-proxy on an existing install) — with one
+                // deliberate exception (#233): a unit written before CAP_NET_BIND_SERVICE existed is rewritten so the
+                // re-run grants it, which is exactly the repair the TLS card names for a refused :443 bind. A supplied
                 // token always replaces /etc/idnet/web.env, exactly like the retired installer did.
-                if (o.Force)
+                if (o.Force || !GrantsBindService(File.ReadAllText(unitPath)))
                 {
                     File.WriteAllText(unitPath, unitText);
                     var forceReload = Run("systemctl", ["daemon-reload"]);
@@ -458,8 +471,12 @@ public sealed class ServerInstallService
             Environment = env,
             EnvironmentFile = WebEnvFile,
             RestartSec = 2,
-            AmbientCapabilities = "CAP_NET_ADMIN",
-            CapabilityBoundingSet = "CAP_NET_ADMIN",
+            // CAP_NET_ADMIN + /dev/net/tun: the embedded mesh node. CAP_NET_BIND_SERVICE (#233): the built-in
+            // Let's Encrypt host binds the public :443/:80 while the service runs as the unprivileged `idnet`
+            // user, so the unit grants it unconditionally — enabling TLS from the Web UI needs no flag and no
+            // re-install. The bounding set carries the same pair: ambient capabilities outside it are dropped.
+            AmbientCapabilities = "CAP_NET_ADMIN CAP_NET_BIND_SERVICE",
+            CapabilityBoundingSet = "CAP_NET_ADMIN CAP_NET_BIND_SERVICE",
             DeviceAllow = "/dev/net/tun rw",
             NoNewPrivileges = true,
             ProtectSystemFull = true,

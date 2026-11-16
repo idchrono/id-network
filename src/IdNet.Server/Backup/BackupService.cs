@@ -29,8 +29,10 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// A backup is a tar.gz of the whole data dir (networks.json, clients.json, the server static key
 /// server-key.json, the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, the
 /// root-level security.json (its base32 TOTP secret must not ride in downloadable archives — audit
-/// finding #4), and the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
-/// consistently; logs/metrics are not credentials). Consequence: restoring an archive brings the web
+/// finding #4), the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
+/// consistently; logs/metrics are not credentials), and the root-level <c>tls/</c> subtree (the built-in
+/// Let's Encrypt ACME account key and certificate keys — spec #233; a restored host re-mints the account
+/// and re-issues). Consequence: restoring an archive brings the web
 /// admin up with 2FA OFF (re-enroll via the UI or --web-totp-reset) and empty logs/metrics. The stores
 /// persist atomically (tmp+rename), so a snapshot is always a set of complete files. The manifest
 /// (backups.json) is reconciled against the
@@ -47,6 +49,7 @@ public class BackupService
     public const string DefaultFileNamePrefix = "idnet-backup-";
     private const string ManifestName = "backups.json";
     private const string SecurityJsonName = "security.json"; // holds the TOTP secret — never archived
+    private const string TlsDirName = "tls"; // the built-in Let's Encrypt subtree (ACME account key + cert key) — never archived
 
     // Root-level file names that never get archived: security.json plus the live SQLite store (idnet.db
     // and its WAL sidecars). A hot WAL database cannot be snapshotted consistently into a tar, and
@@ -54,6 +57,13 @@ public class BackupService
     // exact relative-path equality against the data-dir root only (same mechanism as security.json);
     // nested files of those names belong to other data and stay in the archive.
     private static readonly string[] RootExcludedNames = [SecurityJsonName, "idnet.db", "idnet.db-wal", "idnet.db-shm"];
+
+    // Root-level directory NAMES never archived, with their whole subtree: <data>/tls/ is the built-in Let's Encrypt
+    // family — the ACME account key plus a private key per issued certificate (spec #233). Archives are downloadable
+    // through the admin api, so shipping them would put both keys on the operator's laptop; a restored host re-mints the
+    // ACME account and re-issues. Only the data-dir ROOT is matched (the security.json rule) — a nested dir of that name
+    // belongs to other data and stays in the archive.
+    private static readonly string[] RootExcludedDirs = [TlsDirName];
     private const string TmpSuffix = ".tmp";
     private const string PartSuffix = ".part"; // a <name>.part never looks like a finished archive
     private const int SchedulerIdleSeconds = 60; // re-read the config this often while disabled
@@ -405,8 +415,9 @@ public class BackupService
         throw new InvalidOperationException("could not allocate a free backup file name (1000 consecutive seconds taken)");
     }
 
-    /// <summary>Walk the data dir (all directories + files, minus the backup dir, *.tmp and the root-level
-    /// excluded names in <see cref="RootExcludedNames"/>) and write the ustar archive into
+    /// <summary>Walk the data dir (all directories + files, minus the backup dir, *.tmp, the root-level
+    /// excluded names in <see cref="RootExcludedNames"/> and the root-level excluded subtrees in
+    /// <see cref="RootExcludedDirs"/>) and write the ustar archive into
     /// <paramref name="part"/>. Directory entries precede
     /// files. SHA-256 is computed over the archive bytes as they are written.</summary>
     private void CreateArchive(string dir, string fileName, string part, out long size, out string sha)
@@ -417,6 +428,17 @@ public class BackupService
             var full = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             return full.StartsWith(dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.Ordinal);
         };
+
+        // True for an entry whose FIRST path segment under the data dir is an excluded root dir — so the dir itself AND
+        // everything below it drop out (tls/account-key, tls/key.pem, …). Only the root counts: Path.GetRelativePath of a
+        // nested "sub/tls/x" starts with "sub", which is not one of ours.
+        var inExcludedDir = (string p) =>
+        {
+            var rel = Path.GetRelativePath(root, p).Replace('\\', '/');
+            var slash = rel.IndexOf('/');
+            var first = slash < 0 ? rel : rel[..slash];
+            return Array.IndexOf(RootExcludedDirs, first) >= 0;
+        };
         // The root security.json carries the base32 TOTP secret: a downloadable archive containing it
         // would be a full 2FA bypass (audit finding #4), so it never gets archived. A restore therefore
         // comes up with 2FA off — re-enroll via the UI or --web-totp-reset. Likewise the root idnet.db*
@@ -424,9 +446,9 @@ public class BackupService
         // credentials, so a restore comes up with empty logs/metrics. Only exact data-dir-root entries
         // are skipped; nested dirs may keep files of those names (not ours).
         var directories = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
-                                   .Where(d => !isBackupPath(d)).ToArray();
+                                   .Where(d => !isBackupPath(d) && !inExcludedDir(d)).ToArray();
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-                             .Where(f => !isBackupPath(f) && !f.EndsWith(TmpSuffix, StringComparison.OrdinalIgnoreCase))
+                             .Where(f => !isBackupPath(f) && !inExcludedDir(f) && !f.EndsWith(TmpSuffix, StringComparison.OrdinalIgnoreCase))
                              .Where(f => Array.IndexOf(RootExcludedNames, Path.GetRelativePath(root, f)) < 0)
                              .ToArray();
 

@@ -44,6 +44,7 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Program.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
   Proxy/         ProxyConfig.cs ProxyService.cs   # SOCKS5/HTTP proxy settings + lifecycle (server/socks-proxy.md)
+  Tls/           TlsService.cs TlsState.cs PublicTlsHost.cs CertStore.cs AcmeAccountStore.cs AcmeChallengeSource.cs   # built-in Let's Encrypt (ACME HTTP-01): issuance, renewal loop + hot-swap, the public :443/:80 host (#233, server/server.md)
   Backup/        BackupService.cs TarGz.cs
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
   Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs PublicDownloadsEndpoints.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs PublicDownloadsSource.cs
