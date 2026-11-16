@@ -41,6 +41,8 @@
     <Compile Include="..\..\src\IdNet.Client.Droid\DownloadBridge.cs" Link="Droid\DownloadBridge.cs" />
     <!-- JoinConfirmTests exercises the join confirmation's PURE half (issue #211 task 10): same link pattern as above — JoinConfirm.cs stays Android-free so the wording and host extraction run on the host test runner while JoinActivity owns the dialog. -->
     <Compile Include="..\..\src\IdNet.Client.Droid\JoinConfirm.cs" Link="Droid\JoinConfirm.cs" />
+    <!-- JoinErrorsTests exercises the join import error mapping's PURE half (#220): the mapping moved out of JoinActivity the same way so the #220 transport-guard sentence reaching the toast verbatim is proven on the host runner. -->
+    <Compile Include="..\..\src\IdNet.Client.Droid\JoinErrors.cs" Link="Droid\JoinErrors.cs" />
   </ItemGroup>
 
 </Project>

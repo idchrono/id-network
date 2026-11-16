@@ -5,8 +5,11 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/deepseek, at: 2026-11-15T23:30:00+05:00 }
+generated: { by: agent/deepseek, at: 2026-11-16T03:20:00+05:00 }
 sources:
+  - id: spec-220
+    resource: https://github.com/idchrono/id-network/issues/220
+    title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
   - id: spec-211
     resource: https://github.com/idchrono/id-network/issues/211
     title: "Secrets at rest and in logs: atomic 0600 everywhere, dirs 0700, live join URLs and token leaks closed"
@@ -68,9 +71,12 @@ file to 0600 after the read (content beats mode: a failing chmod never loses the
   origin via `StartOptions.WebTokenFromArgs`).
 - **Join URLs are redacted in errors.** `ClientConfig.RedactJoinToken(Uri)` turns `/join/<token>[/config]` into
   `/join/<redacted>[/config]` in both `FetchAsync` failure messages (timeout, non-404 HTTP). The stable message
-  **prefixes** (`fetching the config timed out`, `join link is expired`, `fetching the config failed`) are a
-  cross-component contract — `JoinActivity.ExplainImportError` prefix-matches them and the tests pin them verbatim;
-  redaction may change only the URL tail.
+  **prefixes** (`fetching the config timed out`, `join link is expired`, `fetching the config failed`, and the #220
+  guard's `insecure config url:`) are a cross-component contract — `JoinErrors.Explain` (the #106 mapping, moved out
+  of `JoinActivity` into an Android-free file in #220 and linked into the test suite) prefix-matches them and the
+  tests pin them verbatim; redaction may change only the URL tail. The #220 rejection is token-free by construction —
+  `ClientConfig.InsecureHttpMessage(host)` is handed the host, never the uri, and the CLI's matching `Warn`
+  (`ClientHost.InsecureConfigFetchWarning`) takes only the flag + the url's scheme/host shape.
 - Backups still carry every credential file on purpose (the restore contract; only the server's own root exclusions apply).
 
 # Android: confirm before the token burns

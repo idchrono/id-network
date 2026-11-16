@@ -36,8 +36,6 @@ public sealed class JoinActivity : Activity
     /// promise here is tighter so the user gets the readable "did not answer" line before they start doubting the app.</summary>
     private static readonly TimeSpan ImportBudget = TimeSpan.FromSeconds(15);
 
-    private const string TimeoutLine = "server did not answer in time — check the connection and tap the link again";
-
     private readonly CancellationTokenSource _cts = new();
     private AlertDialog? _confirm; // #211: the pre-fetch confirmation, dismissed by Join/Cancel — never leaked
     private AlertDialog? _overlay;
@@ -107,7 +105,7 @@ public sealed class JoinActivity : Activity
                 RunOnUiThread(() =>
                 {
                     if (_cancelled) return; // CancelImport already said "cancelled — the link was not used"
-                    FinishWithError(ExplainImportError(ex)); // the toast + log get the mapped, human line (#106)
+                    FinishWithError(JoinErrors.Explain(ex)); // the toast + log get the mapped, human line (#106)
                 });
             }
         });
@@ -182,19 +180,6 @@ public sealed class JoinActivity : Activity
         private readonly Action _onCancel;
         public CancelToImport(Action onCancel) => _onCancel = onCancel;
         public void OnCancel(Android.Content.IDialogInterface? dialog) => _onCancel();
-    }
-
-    /// <summary>Stable-prefix mapping, the web connectErrors.ts idiom: the sentences FetchAsync writes for the known
-    /// failures become friendlier lines, unknown-but-readable text (the server's own 4xx explanations) is kept
-    /// verbatim, and an empty message falls back to a generic line — never a raw stack trace.</summary>
-    private static string ExplainImportError(Exception ex)
-    {
-        if (ex is System.OperationCanceledException) return TimeoutLine; // reached only via CancelAfter — Back funnels through CancelImport, guarded by _cancelled upstream
-        var m = ex.Message ?? "";
-        if (m.StartsWith("fetching the config timed out", StringComparison.Ordinal)) return TimeoutLine;
-        if (m.StartsWith("join link is expired", StringComparison.Ordinal)) return m; // already the human-readable sentence FetchAsync wrote for a 404
-        if (ex is System.Net.Http.HttpRequestException) return "could not reach the server — check the connection and tap the link again";
-        return string.IsNullOrWhiteSpace(m) ? "import failed — check the server address and try again" : m;
     }
 
     private static string? ConfigUrlFrom(Android.Net.Uri? data)

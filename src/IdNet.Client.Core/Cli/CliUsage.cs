@@ -176,6 +176,11 @@ public static class CliUsage
           --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config
                              FILE (offline / old-server fallback); a bare argument works too. The link is
                              single-use: this fetch burns it on the server.
+          --allow-insecure-config-url
+                             let --config fetch a plain http:// join link from a PUBLIC address (default: refused —
+                             the config carries the device's key and must not cross a public network unencrypted;
+                             use an https:// url or a LAN/mesh-overlay address). Env
+                             IDNET_ALLOW_INSECURE_CONFIG_URL applies when the flag is absent.
           --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
           --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
           --web-token TOKEN  UI token — env IDNET_WEB_TOKEN applies when the flag is absent, then the token
