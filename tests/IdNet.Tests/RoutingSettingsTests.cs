@@ -1,3 +1,4 @@
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -817,7 +818,7 @@ public class RoutingSettingsTests
             Assert.Contains("unknown DNS mode 'split' — use dns-forwarding or system", r.SetDns("split", null)); // strict mode parse…
             Assert.Contains("use dns-forwarding or system", r.SetDns("tunnel-doh", null));  // …removed names are refused with the same hint (plan dns-two-mode-unification)…
             Assert.Contains("use dns-forwarding or system", r.SetDns("gateway", null));     // …both of them
-            Assert.Contains("unknown DNS forwarder 'ftp://nope/' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["google", "ftp://nope/"])); // the FIRST bad entry names itself, shared #135 wording…
+            Assert.Contains("unknown DNS forwarder 'ftp://nope/' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", r.SetDns(null, ["google", "ftp://nope/"])); // the FIRST bad entry names itself, shared #135 wording…
             Assert.Contains("unknown DNS forwarder '' — use", r.SetDns(null, [" "]));    // …and a blank entry is a bad entry (no silent default reset any more)
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);  // …a rejection changes nothing on disk or in memory…
             Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders);  // …the never-set chain stays
@@ -966,7 +967,7 @@ public class RoutingSettingsTests
             Assert.Equal(["192.168.1.1", "192.168.1.1:5300", "cloudflare"], r.DnsProviders);
             Assert.Contains("\"192.168.1.1:5300\"", File.ReadAllText(path)); // …and round-trips verbatim, order kept
 
-            Assert.Contains("unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["dns.example.com"])); // a hostname is refused…
+            Assert.Contains("unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", r.SetDns(null, ["dns.example.com"])); // a hostname is refused…
             Assert.Contains("unknown DNS forwarder '127.0.0.1'", r.SetDns(null, ["127.0.0.1"]));                    // …loopback is…
             Assert.Contains("unknown DNS forwarder '::1'", r.SetDns(null, ["::1"]));                                // …IPv6 is…
             Assert.Contains("unknown DNS forwarder '1.2.3.4:99999'", r.SetDns(null, ["1.2.3.4:99999"]));            // …an out-of-range port is…
@@ -976,6 +977,38 @@ public class RoutingSettingsTests
             File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":["192.168.1.1","dns.example.com","cloudflare"]}"""); // a hand edit: the entry filter keeps the good ones…
             using var reloaded = new RoutingSettings(path);
             Assert.Equal(["192.168.1.1", "cloudflare"], reloaded.DnsProviders); // …a plain entry SURVIVES, the hostname drops out (plan dns-forwarding #135)
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Stored_Public_Http_Entry_Drops_On_Load_With_One_Warn_And_Garbage_Stay_Silent() // plan #221
+    {
+        var path = TempPath();
+        try
+        {
+            // A routing.json written before #221: the http entry to a public destination was valid then, the private-only rule rejects it now.
+            File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":["cloudflare","http://203.0.113.53/dns-query","http://192.168.1.10:8053/dns-query","192.168.1.1"]}""");
+            var before = AppLog.Snapshot().Split('\n'); // AppLog is process-wide — assert only the lines this load adds (the DnsCaptureIntegrationTests pattern)
+            using var r = new RoutingSettings(path);
+            Assert.Equal(["cloudflare", "http://192.168.1.10:8053/dns-query", "192.168.1.1"], r.DnsProviders); // ONLY the public entry drops — order and every other entry intact
+
+            var named = AppLog.Snapshot().Split('\n').Where(l => !before.Contains(l) && l.Contains("http://203.0.113.53/dns-query")).ToList();
+            Assert.Single(named); // exactly one line about it…
+            Assert.Contains("dropped from the DNS chain", named[0]); // …the drop Warn naming it (the only log text this store ever emits for the class)
+
+            // The garbage path stays as it was: an entry that never was valid drops silently — no Warn for garbage.
+            File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":["dns.example.com","cloudflare"]}""");
+            var before2 = AppLog.Snapshot().Split('\n');
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal(["cloudflare"], reloaded.DnsProviders);
+            Assert.Empty(AppLog.Snapshot().Split('\n').Where(l => !before2.Contains(l) && l.Contains("dns.example.com")));
         }
         finally
         {

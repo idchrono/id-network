@@ -532,7 +532,7 @@ describe("gatewayStatusLine", () => {
 // The mirror of IdNet.Core/Dns/DnsForwarderGrammar — the rejection string must stay the server's 400
 // wording VERBATIM (the same string C# DnsForwarderGrammar.Error produces; kept in sync by this pin).
 const GRAMMAR_400 = (entry: string) =>
-  `unknown DNS forwarder '${entry}' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)`;
+  `unknown DNS forwarder '${entry}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`;
 
 describe("validateDnsEntry (plan dns-forwarding #135)", () => {
   it("accepts presets (any case), https URLs and IPv4[:port] entries", () => {
@@ -540,6 +540,15 @@ describe("validateDnsEntry (plan dns-forwarding #135)", () => {
       expect(validateDnsEntry(ok)).toBeNull();
     }
     expect(validateDnsEntry("   ")).toBeNull(); // empty means nothing entered, not invalid
+  });
+
+  it("accepts plain-http entries only to private destinations (plan #221)", () => {
+    for (const ok of ["http://192.168.1.10:8053/dns-query", "http://10.0.0.5/dns-query", "http://100.64.0.1/dns-query", "http://127.0.0.1:8053/dns-query", "http://169.254.1.1/dns-query", "http://localhost:8053/dns-query", "http://LOCALHOST/dns-query", "http://[::1]:8053/dns-query"]) {
+      expect(validateDnsEntry(ok)).toBeNull();
+    }
+    for (const bad of ["http://203.0.113.53/dns-query", "http://8.8.8.8/dns-query", "http://2001:4860:4860::8888/dns-query", "http://100.128.0.1/dns-query", "http://172.32.0.1/dns-query", "http://LOCAL.example/dns-query"]) {
+      expect(validateDnsEntry(bad)).toBe(GRAMMAR_400(bad));
+    }
   });
 
   it("rejects hostnames and loopback with the server's 400 wording verbatim", () => {
@@ -556,7 +565,7 @@ describe("validateDnsEntry (plan dns-forwarding #135)", () => {
 
   it("reproduces the exact C# grammar text (pinned here, lives in DnsForwarderGrammar.cs)", () => {
     expect(validateDnsEntry("dns.example.com")).toBe(
-      "unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)",
+      "unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)",
     );
   });
 

@@ -604,11 +604,11 @@ export function validateCidrList(draft: string): string | null {
 }
 
 // The custom DoH URL draft (DnsCard): blank defers to the server (it resets to the default preset); anything else must
-// be an https URL — the refusal below is SetDns's 400 verbatim. (The server's DohProviders.Resolve also admits http://;
-// the UI deliberately holds custom endpoints to https, so an http draft is flagged with that same wording.)
+// be an https URL — or an http one whose host is a private destination (plan #221) — and the refusal below is SetDns's
+// 400 verbatim.
 // The forwarder entry gate (plan dns-forwarding #135): mirror of the server's DnsForwarderGrammar.TryParseEntry —
-// preset name, the `system` alias (plan system-dns #167), https URL, or IPv4[:port] (strict dotted quad, not
-// loopback/any, port 1..65535, default 53). The
+// preset name, the `system` alias (plan system-dns #167), https URL, http URL to a private host (plan #221), or
+// IPv4[:port] (strict dotted quad, not loopback/any, port 1..65535, default 53). The
 // rejection string is the server's 400 wording VERBATIM, copied from IdNet.Core/Dns/DnsForwarderGrammar.cs (task 06) —
 // if that string ever changes, this one changes with it and utils.test.ts pins both.
 const DNS_ENTRY_PRESETS = ["cloudflare", "google", "adguard", "system"];
@@ -628,10 +628,25 @@ function plainEntryValid(text: string): boolean {
   return true;
 }
 
-function httpsUrlEntryValid(text: string): boolean {
+// The private-destination table a plain-http URL may target — the UI mirror of Core's IpPrivacy.IsPrivateHost (plan
+// #221): loopback, RFC1918, link-local, CGNAT (the mesh overlay rides inside it), ::1 and the literal localhost.
+// Hostnames are never resolved, so no hostname is trusted over cleartext — except that one by convention.
+function privateHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[(.*)\]$/, "$1"); // a URL's IPv6 host arrives bracketed
+  if (h === "localhost") return true;
+  if (h === "::1") return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false; // any other spelling — public literal, hostname, IPv6 — is not a private destination
+  const b = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (b.some((x) => x > 255)) return false;
+  return b[0] === 127 || b[0] === 10 || (b[0] === 172 && b[1] >= 16 && b[1] <= 31) || (b[0] === 192 && b[1] === 168) || (b[0] === 169 && b[1] === 254) || (b[0] === 100 && b[1] >= 64 && b[1] <= 127);
+}
+
+function urlEntryValid(text: string): boolean {
   try {
     const u = new URL(text);
-    return u.protocol === "https:" && u.hostname !== "";
+    if (u.protocol === "https:") return u.hostname !== ""; // encrypted: any destination
+    return u.protocol === "http:" && u.hostname !== "" && privateHost(u.hostname); // cleartext: LAN/private only (plan #221)
   } catch {
     return false;
   }
@@ -648,8 +663,8 @@ export function validateDnsEntry(entry: string): string | null {
   if (!t) return null; // empty means "nothing entered" — the row itself never adds it
   if (DNS_ENTRY_PRESETS.includes(t.toLowerCase())) return null;
   if (plainEntryValid(t)) return null; // like the server grammar, a plain read wins before the URL read
-  if (httpsUrlEntryValid(t)) return null;
-  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)`;
+  if (urlEntryValid(t)) return null;
+  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`;
 }
 
 // ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------
