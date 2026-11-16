@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/deepseek-flash, at: 2026-11-16T03:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T12:20:00+05:00 }
 sources:
+  - id: spec-229
+    resource: https://github.com/idchrono/id-network/issues/229
+    title: "Server web UI: devices table — click the overlay IP to copy it (drop the separate copy button)"
   - id: spec-220
     resource: https://github.com/idchrono/id-network/issues/220
     title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
@@ -475,7 +478,9 @@ returns the moment the network has a device. Since plan #83 the table carries a 
 case-insensitive name or overlay-IP fragment, filtered client-side; a search matching nothing reads "no devices match
 the search", distinct from the zero-device state) and an **online first** switch (the kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156); default on: online → waiting to
 join → offline, stable, so creation order survives inside each group; off restores plain creation order) — the overlay
-IP cell has a kit `CopyButton`, the relative "last seen" carries the full timestamp as its `title`, and a non-revoked
+IP cell **is** a kit `CopyButton` (plan [#229](https://github.com/idchrono/id-network/issues/229): clicking the
+address copies it — kit `.copy-plain`; a device without one renders a plain "—"), the relative "last seen" carries
+its full timestamp as the `title`, and a non-revoked
 row with a node id gets a **traffic** action scrolling onto the per-device `#traffic` table rendered on the same
 **Devices** tab below the client list (plan #84 moved it off the Dashboard; the scroll is in-page — onto the device's
 row by `nodeIdHex`, or onto the table when it has none, briefly outlined). The table's own columns are name / status /

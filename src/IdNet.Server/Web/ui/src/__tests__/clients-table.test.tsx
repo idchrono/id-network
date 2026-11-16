@@ -10,9 +10,9 @@
 //   4. plan #82 task 01: the never-joined row reads "waiting to join" (seen rows keep online/offline), and the
 //      zero-device empty state is a "+ add device" button that opens the add-device card;
 //   5. plan #83 items 3 + 5: the toolbar (search by name/IP fragment, online-first sort with its toggle), the kit
-//      CopyButton on the overlay IP, the full-timestamp "last seen" title, the row's traffic jump onto the
-//      traffic table below it (#84 task 07 moved that table onto this tab), and the collapsed revoked block
-//      fed from the same store rows;
+//      CopyButton on the overlay IP (plan #229: the address itself is the copy control), the full-timestamp
+//      "last seen" title, the row's traffic jump onto the traffic table below it (#84 task 07 moved that table
+//      onto this tab), and the collapsed revoked block fed from the same store rows;
 //   6. plan #83 item 4: the rename row action — the prefilled card PATCHes /api/clients/{id} (task 06), the 204
 //      closes it and the refetched list carries the new name, a 409 surfaces the server's message in the sticky
 //      error toast while the row keeps its old name, and a revoked device renders no rename action;
@@ -328,20 +328,28 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
         expect(clientNames()).toEqual(["tablet", "laptop", "phone"]); // off → the raw API/creation order
     });
 
-    it("copies the overlay IP through the kit CopyButton and exposes the full last-seen timestamp as its title", async () => {
-        await bootDevices(); // JOINED: overlayIp 100.64.0.2, lastSeen 2026-01-15T11:59Z
+    it("copies the overlay IP by clicking the address itself (plan #229) and exposes the full last-seen timestamp as its title", async () => {
+        await bootDevices(); // JOINED: overlayIp 100.64.0.2, lastSeen 2026-01-15T11:59Z; WAITING (phone): no overlay ip
         expect((navigator as Navigator & { clipboard?: unknown }).clipboard).toBeUndefined(); // jsdom = plain-http → execCommand fallback
         let copied = "";
         document.execCommand = vi.fn(() => {
             copied = document.querySelector("textarea")?.value ?? ""; // the fallback's off-screen textarea, read at copy time
             return true;
         });
-        const copy = rowButton(rowFor("laptop"), "copy");
+        const cell = rowFor("laptop").querySelector('td[data-label="overlay ip"]')!;
+        const copy = cell.querySelector("button");
         if (!copy) throw new Error("the overlay-ip cell renders no copy control");
+        expect(copy.textContent).toBe("100.64.0.2"); // plan #229 (the client's #206 idiom): the address IS the control
+        expect([...cell.querySelectorAll("button")]).toHaveLength(1); // …and it is the cell's only one — no separate "copy" button
+        expect(copy.getAttribute("title")).toContain("copy"); // the tooltip names the copy action
         fireEvent.click(copy);
         await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith("copy"));
         expect(copied).toBe("100.64.0.2"); // the exact IP went to the clipboard
-        expect(copy.textContent).toBe("copied"); // the kit's 1500 ms flip label
+        expect(cell.textContent).toBe("copied"); // the kit's 1500 ms flip label
+
+        const waiting = rowFor("phone").querySelector('td[data-label="overlay ip"]'); // never joined → no address assigned
+        expect(waiting?.textContent).toBe("—");
+        expect(waiting?.querySelector("button")).toBeNull();
 
         const seen = rowFor("laptop").querySelector("td[data-label='last seen']");
         expect(seen?.getAttribute("title")).toBe(new Date("2026-01-15T11:59:00.000Z").toLocaleString()); // full local timestamp

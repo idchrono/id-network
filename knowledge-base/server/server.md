@@ -5,7 +5,11 @@ description: 'VPS coordination server: registry, IP allocation, registration, UD
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T13:05:00+05:00 }
+=======
 sources:
+  - id: spec-229
+    resource: https://github.com/idchrono/id-network/issues/229
+    title: "Server web UI: devices table — click the overlay IP to copy it (drop the separate copy button)"
   - id: spec-213
     resource: https://github.com/idchrono/id-network/issues/213
     title: "Server admission hardening: pre-auth rate limits (flood guard) and a server-approved gateway role (claim && approval, registration echo)"
@@ -56,7 +60,7 @@ sources:
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on every non-revoked row (never-connected: silent re-mint; joined: a confirmed replacement — #197) + plan #82 "waiting to join" badge on never-seen (everConnected==false) rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on every non-revoked row (never-connected: silent re-mint; joined: a confirmed replacement — #197) + plan #82 "waiting to join" badge on never-seen (everConnected==false) rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), the overlay IP copying on click — the address IS the control (#229 kit .copy-plain), full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
     title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"; gate + 401 copy composed from ADMIN_TOKEN_TERM (glossary.ts, plan #84)
@@ -364,7 +368,10 @@ now says what is actually paused (pushed events) while the polling feeds keep wo
 toolbar sits above the table: a **search** box (case-insensitive name or overlay-IP fragment, client-side linear
 filter; a no-match search says "no devices match the search", distinct from the zero-device state) and an **online
 first** toggle (default on — online → waiting to join → offline, a stable sort so creation order survives inside each
-group; toggling off restores plain creation order). Row tools: the overlay IP carries a kit `CopyButton`, the relative
+group; toggling off restores plain creation order). Row tools: the overlay IP **is** a kit `CopyButton` — plan
+[#229](https://github.com/idchrono/id-network/issues/229) made the address itself the copy control (the client's
+plan #206 idiom, kit `.copy-plain`: dotted underline, 1500 ms "copied" flip; a device with no address stays a plain
+"—"), the relative
 "last seen" carries the full timestamp as its `title`, a **traffic** action scrolls onto the per-device traffic table —
 #84 moved it from the Dashboard to directly below this device list, so the jump is in-page — and outlines the device's
 row (keyed on `nodeIdHex`; the table itself when the device has no traffic row yet), and a

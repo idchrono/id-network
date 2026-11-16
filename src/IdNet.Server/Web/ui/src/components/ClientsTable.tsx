@@ -15,6 +15,8 @@
 // Plan #84 task 01: the row is re-cut — the columns read name/status/overlay ip/last seen/version/(actions) and the two
 // that earned no rows (exit traffic, created) moved into a per-row expandable detail under it (collapsed by default,
 // toggled by the row's "details" action); the revoke success toast went past tense ("revoked <name>").
+// Plan #229: the overlay-IP cell copies by clicking the address itself (the client's plan #206 kit idiom, .copy-plain);
+// the separate copy button is gone.
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
@@ -273,12 +275,12 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                     )}
                 </Td>
                 <Td label="overlay ip" className="mono">
+                    {/* plan #229 (the client's plan #206 idiom): the address itself IS the copy control — kit .copy-plain
+                        renders the CopyButton as plain text, the dotted underline says clickable, the 1500 ms "copied"
+                        flip is the feedback (clipboard API + execCommand fallback live in the kit). The separate
+                        "copy" button plan #83 item 3 put here is gone. */}
                     {c.overlayIp ? (
-                        // plan #83 item 3: one-click copy of the overlay IP via the kit CopyButton (MeshAccessCard's idiom —
-                        // clipboard API with the execCommand fallback + the 1500 ms "copied" flip, all inside the kit).
-                        <>
-                            {c.overlayIp} <CopyButton text={c.overlayIp} title="copy the overlay IP to the clipboard" />
-                        </>
+                        <CopyButton className="copy-plain" text={c.overlayIp} title="copy overlay IP">{c.overlayIp}</CopyButton>
                     ) : (
                         "—"
                     )}
