@@ -3,6 +3,8 @@
 // slice of a 5000-row dataset that programmatic scroll moves through deterministically, match cycling spans loaded pages, cursor paging and
 // follow polling dedupe on ts|level|message, and server errors pass through verbatim. The server UI mirrors a smoke subset.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultQueryState, LogConsole, LOG_ROW_HEIGHT } from "@idnet/ui"; // the kit LogConsole family (plan #66 P6)
 import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
@@ -288,5 +290,153 @@ describe("LogConsole no-match empty state", () => {
     await screen.findByText("search"); // the single boot load settled (button back from "searching…")
     expect(container.querySelector(".log-console-list")).toBeTruthy(); // console mounted and empty…
     expect(container.querySelector(".log-console-no-match")).toBeNull(); // …but nothing was searched, so no false claim
+  });
+});
+
+// Plan #230: wrapped rows are taller than LOG_ROW_HEIGHT and the windowing MEASURES them. jsdom has no layout, so the row stub
+// below is the measurement stand-in: a .log-console-row whose text carries "tall" reports a three-line height, the rest 24 px.
+const offsetHeightNative = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+function stubRowHeights(tallPx: number): () => void {
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement): number {
+      if (!this.classList?.contains("log-console-row")) return 0;
+      return this.textContent?.includes("tall") ? tallPx : LOG_ROW_HEIGHT;
+    },
+  });
+  return () => { if (offsetHeightNative) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightNative); };
+}
+
+describe("LogConsole windowing over wrapped variable-height rows (plan #230)", () => {
+  const OVERSCAN_ROWS = 20; // the component's fixed overscan — walked window math subtracts it
+
+  it("keeps the top spacer equal to the summed measured heights while walking a mixed-height list", async () => {
+    const restore = stubRowHeights(72);
+    try {
+      const rows = Array.from({ length: 600 }, (_, i) => row(599 - i, "info", i % 10 === 5 ? `tall line-${599 - i}` : `line-${599 - i}`)); // a 72 px row every tenth
+      const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok(rows));
+      const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-wrap-window" />);
+      await screen.findByText("line-599");
+
+      // Walk in steps smaller than one viewport so every passed row renders — and is measured — once.
+      const finalTop = 240 * 54; // the walk ends here — 12960 == offsets[450] EXACTLY: rowAt's `offsets[mid] <= y`
+      // tie-break puts a boundary y into the next row, which the strict `>` loop below mirrors — keep the two in lockstep.
+      for (let top = 240; top <= finalTop; top += 240) {
+        scrollTo(container, top);
+        await act(async () => { await Promise.resolve(); });
+      }
+
+      const heightOf = (i: number): number => (i % 10 === 5 ? 72 : 24); // the stub's truth after the walk measured every passed row
+      let cum = 0;
+      let atScroll = 0;
+      for (let i = 0; i < 600; i++) { if (cum + heightOf(i) > finalTop) { atScroll = i; break; } cum += heightOf(i); }
+
+      const rendered = Array.from(container.querySelectorAll<HTMLElement>(".log-console-row")).map((el) => Number(el.dataset.row));
+      expect(rendered.length).toBeGreaterThan(0);
+      expect(rendered[0]).toBe(atScroll - OVERSCAN_ROWS); // the slice window follows the MEASURED offsets, no blank gaps
+      const topSpacer = container.querySelector<HTMLElement>(".log-console-list > div[aria-hidden]");
+      expect(topSpacer).not.toBeNull();
+      const expectedTop = Array.from({ length: rendered[0] }, (_, i) => heightOf(i)).reduce((a, b) => a + b, 0);
+      expect(parseFloat(topSpacer!.style.height)).toBe(expectedTop); // spacer == Σ heights of the rows above the window (measured)
+      expect(screen.queryByText("line-599")).toBeNull(); // the head row is far out of the window
+    } finally { restore(); }
+  });
+
+  it("anchors the viewport on a follow prepend by the added rows' heights (estimate until first render, plan #230)", async () => {
+    const restore = stubRowHeights(72);
+    try {
+      const A: WireLogEntry = { tsUtc: T(10), level: "info", message: "base A" };
+      const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([A]));
+      const pollNewer = vi.fn(async (_s: string): Promise<WireLogEntry[]> => [
+        { tsUtc: T(30), level: "info", message: "tall fresh one" }, // not rendered when the anchor is computed →
+        { tsUtc: T(31), level: "info", message: "tall fresh two" }, // …both anchor at the LOG_ROW_HEIGHT estimate, never 0
+      ]);
+      const { container } = render(<LogConsole fetchPage={fetchPage} follow={{ pollNewer }} storageKeyPrefix="lc-wrap-anchor" />);
+      await screen.findByText("base A");
+      const list = container.querySelector<HTMLElement>(".log-console-list")!;
+      scrollTo(container, 400);
+      expect(list.scrollTop).toBe(400);
+
+      vi.useFakeTimers();
+      fireEvent.click(screen.getByLabelText("follow"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+
+      expect(list.scrollTop).toBe(400 + 2 * 72); // estimate anchored the viewport at once (48 px), then the rendered 72 px
+      // heights landed and the anchor corrected itself to the rows' true heights (plan #230; the old fixed-row world had
+      // no estimate/measured split, so this two-stage hold is the wrap-era contract)
+      const first = container.querySelector<HTMLElement>(".log-console-row")!;
+      expect(first.textContent).toContain("tall fresh two"); // newest-first prepend order kept
+    } finally { restore(); }
+  });
+
+  it("centers a match on its measured prefix offset when the rows above it wrapped (plan #230)", async () => {
+    const restore = stubRowHeights(72);
+    try {
+      const rows = Array.from({ length: 40 }, (_, i) => row(39 - i, "info", i === 20 ? "needle here" : `tall fill-${i}`)); // idx 20 sits inside the window even after the tall rows shrink it
+      const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok(rows));
+      const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-wrap-cycle" />);
+      await screen.findByText("needle here");
+      scrollTo(container, 0); // pins clientHeight 600 and starts at the head
+
+      fireEvent.change(screen.getByLabelText("contains"), { target: { value: "needle" } });
+      fireEvent.click(screen.getByText("search"));
+      await screen.findByText("0/1"); // committed q found the one needle
+
+      fireEvent.click(container.querySelector(".log-console-next") as HTMLElement);
+      // Rows 0..19 measured at 72 px each → the needle's offset is 20×72; centering: offset − h/2 + LOG_ROW_HEIGHT.
+      // The fixed-height math would have parked it at 20×24 − 300 + 24 = 204 instead.
+      expect((container.querySelector(".log-console-list") as HTMLElement).scrollTop).toBe(20 * 72 - 300 + LOG_ROW_HEIGHT);
+    } finally { restore(); }
+  });
+
+  it("hands a message with author newlines to the pre-wrap stylesheet intact (plan #230)", async () => {
+    // The line break itself is CSS the jsdom never computes, so the test pins both halves of the contract: the DOM
+    // delivers the raw message verbatim into `.lr-msg` (newlines and space runs survive), and the message cell
+    // declares `pre-wrap` — pinned stylesheet-side like the other style guards.
+    let dir = process.cwd(); // vitest runs from the app workspace; walk up to the repo root
+    for (let up = 0; up < 8 && !existsSync(join(dir, "packages/ui/src/logconsole/LogConsole.css")); up++) {
+      dir = join(dir, "..");
+    }
+    const css = readFileSync(join(dir, "packages/ui/src/logconsole/LogConsole.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).toMatch(/\.log-console-row \.lr-msg\s*\{[^}]*white-space:\s*pre-wrap/);
+    expect(css).toMatch(/\.log-console-row \.lr-msg\s*\{[^}]*overflow-wrap:\s*anywhere/);
+
+    const msg = "stack frame one\n  indented cause   with runs\nlast";
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([row(5, "error", msg)]));
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-wrap-nl" />);
+    await screen.findByText(/stack frame one/);
+    expect(container.querySelector(".log-console-row .lr-msg")!.textContent).toBe(msg);
+  });
+
+  it("keeps a deep next-match on screen while wrapped rows above it are still being measured (plan #230)", async () => {
+    // The hazard the fixed math never had: the click scrolls to the ESTIMATE prefix sum, then the rows that render around
+    // the jump grow from the estimate to their measured heights and push the target down. The component must keep chasing
+    // the match until the measurements land — otherwise next-match navigation silently lands pages below the hit.
+    const restore = stubRowHeights(72);
+    try {
+      const rows = Array.from({ length: 220 }, (_, i) => row(219 - i, "info", i === 190 ? "needle here" : `tall fill-${i}`));
+      const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok(rows));
+      const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-wrap-chase" />);
+      await screen.findByText("tall fill-0");
+      scrollTo(container, 0); // pins clientHeight 600
+
+      fireEvent.change(screen.getByLabelText("contains"), { target: { value: "needle" } });
+      fireEvent.click(screen.getByText("search"));
+      await screen.findByText("0/1"); // one match, deep in the page and far below the rendered window
+
+      fireEvent.click(container.querySelector(".log-console-next") as HTMLElement);
+      await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); // let the measure→chase cascade settle
+
+      const list = container.querySelector(".log-console-list") as HTMLElement;
+      const hit = container.querySelector<HTMLElement>('[data-row="190"]');
+      expect(hit, "the matched row is inside the rendered window").not.toBeNull();
+      // Its screen position, computed from the DOM's own truth: top spacer = Σ the rows above the window, and every row
+      // between the window start and the hit renders at the stub's 72 px (the needle itself is below the sum).
+      const first = Number(container.querySelector<HTMLElement>(".log-console-list > .log-console-row")!.dataset.row);
+      const topSpacer = container.querySelector<HTMLElement>(".log-console-list > div[aria-hidden]")!;
+      const offsetOfHit = parseFloat(topSpacer.style.height) + (190 - first) * 72;
+      expect(offsetOfHit - list.scrollTop).toBeGreaterThanOrEqual(0); // not pushed below the fold…
+      expect(offsetOfHit - list.scrollTop).toBeLessThanOrEqual(600 - LOG_ROW_HEIGHT); // …nor scrolled above it
+    } finally { restore(); }
   });
 });

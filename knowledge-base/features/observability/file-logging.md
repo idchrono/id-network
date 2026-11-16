@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:12:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T13:05:00+05:00 }
 sources:
+  - id: spec-230-wrap
+    resource: https://github.com/idchrono/id-network/issues/230
+    title: 'Web log console: wrap long lines to console width instead of horizontal scroll — .lr-msg pre-wrap + overflow-wrap, row min-height 24 px, windowing on measured per-row heights (prefix-sum offsets; follow anchor and match centering in measured px); demo fixtures and the Storybook story carry a >1 000-char sentence and a 4 000-char hex run'
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -396,7 +399,8 @@ package barrel — the separate shared folder, its Vite/tsconfig alias and its w
 `types.ts` (wire shapes mirroring GET /api/logs), `queryState.ts` (control state ↔ URL-hash
 round-trip, preset-window math, param building — the control field `exclude` maps to wire name `qnot`),
 `highlight.ts` (match ranges for `<mark>`s, mirroring the endpoints' text predicate; invalid regex yields no ranges
-instead of throwing), `LogConsole.tsx` (virtualized fixed-height row strip) and `LogManagement.tsx` (the management
+instead of throwing), `LogConsole.tsx` (virtualized variable-height row strip — rows wrap since #230, see **Row
+wrapping** below) and `LogManagement.tsx` (the management
 strip, below). Its `LogConsole.css` is component-local — imported by the components themselves, never through the
 barrel — and carries only the console's own dense facet look; its chips, dialog, buttons, level badge and select are
 the kit `ChipGroup` / `Modal`+`Confirm` / `Button` / `Badge` / `Select`. Each host injects its own auth'd fetcher plus
@@ -415,8 +419,22 @@ Row stamps (#106): `.lr-ts` carries the full UTC string (`<span class="lr-ts-ful
 Date parsing (unparseable stamps render verbatim — a row never loses its time); the kit compact zone (`max-width
 599.98px`, `LogConsole.css`) swaps which span shows, so phone rows lead with 19 characters instead of the 24-char ISO
 prefix that ate ~60% of a 360 px screen. The row's `title` keeps the full ISO at every
-width, long lines still x-scroll as before, and the swap is CSS-only — no `matchMedia` in the virtualized path, the
-fixed-row-height windowing math is untouched.
+width and the swap is CSS-only — no `matchMedia` in the virtualized path.
+
+**Row wrapping** (#230): a long message no longer x-scrolls — the message cell (`.log-console-row .lr-msg`) carries
+`white-space: pre-wrap` + `overflow-wrap: anywhere` inside a `flex: 1 1 auto; min-width: 0` track, so text wraps to the
+console width (author newlines and runs of spaces survive, a whitespace-free run hard-breaks at the edge) and every
+continuation line aligns under the message column, never under the stamp; `.log-console-row` is `min-height: 24px`
+with no horizontal scrollbar. Rows are therefore variable-height and the windowing no longer multiplies rows by 24 px:
+each rendered row's `offsetHeight` is measured once per entry (a ref callback keyed by `entryKey`) into a height cache,
+a prefix sum over it drives both spacers, the visible slice (binary search over the sums), the follow-prepend scroll
+anchor and the prev/next match centering; an unmeasured row stands at `LOG_ROW_HEIGHT` (24 px, also the min). While
+heights keep landing the geometry self-corrects: a freshly prepended row anchors at its estimate and the viewport is
+shifted by measured − used once it has rendered, and a just-cycled match is re-centered while the rows around the jump
+grow past their estimates (bounded passes; a user scroll or a fresh search drops the chase). A strip-width change
+(window resize or `ResizeObserver`) drops all measurements since the wraps differ, and every new search clears the
+cache — it is a viewport cache, not a store. Purely a rendering concern — one entry is still one
+line in the ring, SQLite and GET /api/logs.
 
 Controls: level facet checkboxes `debug | info | warn | error` (all checked by default — debug is shown unless
 unchecked; all-checked sends no `levels`; empty normalizes back to all; debug rows render dimmed), contains
@@ -427,7 +445,7 @@ now in UTC; custom reveals a naive-UTC datetime-local pair), a search button, an
 poll source — a **follow** toggle (~2 s interval prepending deduped newer rows, scroll-position anchored). With a
 committed `q`: every match highlights and a `n/m` counter with prev/next buttons cycles matches across loaded pages.
 Rows are display-only — a row click opens nothing (the pinned detail pane and its host `contextFetcher` prop were
-removed by request; the full message stays readable through the row's own x-scroll). When the last paged answer carried `nextCursor`, a **load older** button appends the next older
+removed by request; the full message stays readable because rows wrap — see **Row wrapping** above). When the last paged answer carried `nextCursor`, a **load older** button appends the next older
 page (deduped) without disturbing scroll position.
 
 **Management strip** (`LogManagement.tsx`, rendered above the console by both hosts; host-specific bits — JSON

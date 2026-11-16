@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node (not an internet exit since #189), SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T17:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T13:05:00+05:00 }
 sources:
   - id: spec-213
     resource: https://github.com/idchrono/id-network/issues/213
@@ -451,7 +451,8 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
   the kit `Modal` becomes a full-screen sheet with a sticky `ModalFooter` action bar (its bodies are kit components now, so
   the old "flatten the inner `.card`" rule is gone with #66 P5); toasts go full width.
 - **medium (600–1199 px)**: tables stay tables with tighter padding and scroll inside their `.table-wrap`; `main` is a
-  `minmax(0, 1fr)` grid track, so nowrap log lines or a wide table scroll in their own box instead of widening the page.
+  `minmax(0, 1fr)` grid track, so a wide table scrolls in its own box instead of widening the page (log lines no
+  longer need that box — they wrap at the console edge since [#230](https://github.com/idchrono/id-network/issues/230)).
   `#clients` is the plan #100 `.rt.wide` case (its `details / traffic / rename / revoke` column clipped at 768 px): cards up
   to <840 px, and 840–1199.98 its actions column pins to the scroller's right edge behind a `var(--shadow)` seam — pinned in
   `src/__tests__/responsive-conventions.test.tsx`, physical check the demo fixture at 601/768/900 px.
