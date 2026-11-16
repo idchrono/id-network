@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-16T03:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T22:34:00+05:00 }
 sources:
+  - id: spec-234
+    resource: https://github.com/idchrono/id-network/issues/234
+    title: 'Downloads page: downloadable server binary + one-command server install — build.sh --release also emits idnet-server-linux-x64/-arm64, and the /downloads/install-server.sh bootstrap installs/updates the server over https'
   - id: spec-220
     resource: https://github.com/idchrono/id-network/issues/220
     title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
@@ -60,7 +63,7 @@ sources:
     title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, in on idnetE* — no downloads port since #40, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
   - id: build-script
     resource: scripts/build.sh
-    title: --release emits the canonical artifact names + .release-stamp; the git-keyed reuse markers live here now (spec #215)
+    title: --release emits the canonical client AND server artifact names + .release-stamp; the git-keyed reuse markers live here now (spec #215, server names spec #234)
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -125,7 +128,7 @@ plus the install flags, takes the admin token over ssh stdin and `--no-clients` 
 steps:
 
 ```bash
-./scripts/build.sh --release --out release          # server + desktop clients under canonical names (one Linux RID per pass)
+./scripts/build.sh --release --out release          # server (idnet-server + copied idnet-server-linux-x64/-arm64) + desktop clients under canonical names (one Linux RID per pass)
 ssh root@1.2.3.4 mkdir -p /opt/idnet
 scp -r release/. root@1.2.3.4:/opt/idnet/
 ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
@@ -154,7 +157,10 @@ never reads.
 - **One `--release` pass covers the server and one Linux RID's clients**; a second pass
   (`--release -r linux-arm64 --out release`) adds that client and merges `.release-stamp`. macOS/Windows cross-builds
   ride the first pass as before. Reuse markers (server binary + release stamp) now live in `build.sh`, keyed by the
-  clean HEAD commit.
+  clean HEAD commit. The pass also **copies** `idnet-server` to the canonical artifact name for its RID
+  (`idnet-server-linux-x64` / `idnet-server-linux-arm64`, spec #234) — a copy, not a rename, so `install-service` still
+  finds the plain `idnet-server` in the release dir; the merged `.release-stamp` RID set then carries the `server-*`
+  names alongside the client ones.
 - **Client artifacts ship with the server** when you publish as above. The admin web UI's Downloads card remains the
   browser path (upload a staged folder); both go through the same kernel. Downloads are configured by
   `install-service` (`--web [PORT]` default 8787, `--dl-dir DIR` default `/var/lib/idnet-downloads`; the unit gets

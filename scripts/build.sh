@@ -52,8 +52,11 @@ Usage: scripts/build.sh [options]
   --no-android            Skip the Android APK even when a toolchain exists.
   --out DIR               Output directory (default ./artifacts).
   --release               Emit the publishable release layout: canonical artifact names (idnet-client-linux-x64 /
-                          -linux-arm64 / idnet-client-mac / idnet-client-win.exe) and .release-stamp, ready for
-                          `idnet-server publish-release <dir>`. Two passes (one per Linux RID) accumulate in the dir.
+                          -linux-arm64 / idnet-client-mac / idnet-client-win.exe, plus the server copies
+                          idnet-server-linux-x64 / -linux-arm64) and .release-stamp, ready for
+                          `idnet-server publish-release <dir>`. The server binary is COPIED to its canonical name —
+                          the original idnet-server stays for install-service. Two passes (one per Linux RID)
+                          accumulate in the dir.
   --version V             Pin the version string instead of using the current date.
    -h, --help              Show this help.
 
@@ -188,10 +191,12 @@ if [[ "$WINDOWS" == on ]]; then
   publish_win
 fi
 
-# ---- release layout (spec #215) ------------------------------------------------------
+# ---- release layout (spec #215, server names spec #234) ---------------------------------
 # The canonical names the server's publish-release / ReleasePublisher whitelist expects. The Linux binary is stamped
-# per RID, so a --release pass renames it; the mac/win/android names are already canonical. .release-stamp carries the
-# version and the RID set and is MERGED across passes (a linux-x64 pass + a linux-arm64 pass into one dir).
+# per RID, so a --release pass renames it; the mac/win/android names are already canonical. The server binary is
+# COPIED (not renamed) to its canonical name — scripts/update-server.sh and install-service keep needing idnet-server
+# itself in the dir. .release-stamp carries the version and the RID set and is MERGED across passes (a linux-x64 pass
+# + a linux-arm64 pass into one dir).
 LINUX_BIN="$OUT/idnet-client-linux"
 if [[ "$RELEASE" == true ]]; then
   case "$RID" in
@@ -199,8 +204,13 @@ if [[ "$RELEASE" == true ]]; then
     linux-arm64) cp "$OUT/idnet-client-linux" "$OUT/idnet-client-linux-arm64"; rm -f "$OUT/idnet-client-linux"; LINUX_BIN="$OUT/idnet-client-linux-arm64" ;;
     *)           echo "note: --release has no canonical name for RID '$RID' — the Linux client stays '$OUT/idnet-client-linux'" >&2 ;;
   esac
+  case "$RID" in
+    linux-x64)   cp "$OUT/idnet-server" "$OUT/idnet-server-linux-x64" ;;
+    linux-arm64) cp "$OUT/idnet-server" "$OUT/idnet-server-linux-arm64" ;;
+    *)           echo "note: --release has no canonical server name for RID '$RID' — only '$OUT/idnet-server' stays" >&2 ;;
+  esac
   rids=""
-  for pair in "linux-x64:idnet-client-linux-x64" "linux-arm64:idnet-client-linux-arm64" "osx-arm64:idnet-client-mac" "win-x64:idnet-client-win.exe"; do
+  for pair in "linux-x64:idnet-client-linux-x64" "linux-arm64:idnet-client-linux-arm64" "osx-arm64:idnet-client-mac" "win-x64:idnet-client-win.exe" "server-linux-x64:idnet-server-linux-x64" "server-linux-arm64:idnet-server-linux-arm64"; do
     platform="${pair%%:*}"; name="${pair#*:}"
     [[ -f "$OUT/$name" ]] && rids="${rids:+$rids }$platform"
   done

@@ -1,11 +1,14 @@
 ---
 type: Component
 title: Client and server install (install-service / uninstall-service, page bootstraps)
-description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1` bootstraps the public page renders, the one-command https rule, and the retired shell installers/deploy scripts.'
+description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-15T16:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T22:30:00+05:00 }
 sources:
+  - id: spec-234
+    resource: https://github.com/idchrono/id-network/issues/234
+    title: 'Downloads page: downloadable server binary + one-command server install — the Linux-only install-server.sh bootstrap handing the verified binary to idnet-server install-service'
   - id: spec-215
     resource: https://github.com/idchrono/id-network/issues/215
     title: 'Self-installing client and server: install/update from the downloads page and retire the install/deploy scripts'
@@ -32,10 +35,10 @@ sources:
     title: idnet-server install-service / uninstall-service — user, dirs, 0600 web.env (token via stdin/file), systemd unit, enable/start, in-place update
   - id: bootstraps
     resource: src/IdNet.Server/Web/InstallerScripts.cs
-    title: Server-rendered install bootstraps — https base validation + per-platform offers baked from the catalog
+    title: Server-rendered install bootstraps — https base validation + per-platform offers baked from the catalog (client platforms RenderUnix/RenderWindows, server platforms RenderServer)
   - id: installer-templates
-    resource: src/IdNet.Server/Web/static/install.sh
-    title: POSIX bootstrap (Linux + macOS) and its PowerShell twin install.ps1
+    resource: src/IdNet.Server/Web/installers/install-server.sh
+    title: The committed bootstrap templates — POSIX install.sh (Linux + macOS), its PowerShell twin install.ps1, and (spec #234) the server bootstrap install-server.sh (all under Web/installers/, embedded, never served raw)
   - id: page-install-block
     resource: src/IdNet.Server/Web/ui/src/downloads.tsx
     title: Public downloads page — the install/update Panel, the https gate, the demo-only ?demo-https=1 escape
@@ -129,23 +132,40 @@ printf '%s\n' "$TOKEN" | sudo ./idnet-server install-service --web-token-stdin  
 
 # Page bootstraps and the https rule
 
-`GET /downloads/install.sh?base=<https-root>` and `/downloads/install.ps1?base=…` (see
-[downloads endpoint](downloads-endpoint.md#install-bootstraps-spec-215)) render committed templates with the current
-per-platform offer (version, absolute URL, sha256) baked in. The bootstrap downloads, verifies the hash and execs
-`install-service`, so the install logic stays in the binary; a mismatch, unsupported OS, missing offer or non-root run
+`GET /downloads/install.sh?base=<https-root>`, `/downloads/install.ps1?base=…` and — since spec
+[#234](https://github.com/idchrono/id-network/issues/234) — `/downloads/install-server.sh?base=…` (see
+[downloads endpoint](downloads-endpoint.md#install-bootstraps-specs-215-234)) render committed templates with the current
+per-platform offer (version, absolute URL, sha256) baked in. The bootstrap downloads, verifies the hash and hands the
+verified file to `install-service`, so the install logic stays in the binary; a mismatch, unsupported OS, missing offer or non-root run
 aborts before anything executes.
 
-The public page (`downloads.tsx`) renders three copyable commands — Linux (x64/arm64 auto), macOS (Apple Silicon),
-Windows (x64, elevated) — built from `location.origin`:
+The public page (`downloads.tsx`) renders four copyable commands — Linux (x64/arm64 auto), macOS (Apple Silicon),
+Windows (x64, elevated) and **Linux · server** — built from `location.origin`:
 
 ```sh
 curl -fsSL 'https://<server>/downloads/install.sh?base=<url-encoded root>' | sudo sh
 irm 'https://<server>/downloads/install.ps1?base=<url-encoded root>' | iex
+curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh
+curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh -s -- --web 8787 --run-as idnet
 ```
 
 **Commands are shown only when the page is served over https.** Over http the block renders a single hint instead:
 piping a script over cleartext is unverifiable code execution, and the server cannot repair that from inside the
 script. (The fixtures demo serves http, so a dev-only `?demo-https=1` flag renders the block for the visual checks.)
+
+**The `Linux · server` row installs or updates `idnet-server` itself** (spec #234, note `#downloads-install-server-note`
+under the block): a **one-command server install/update** for machines that have no build checkout — the rendered
+`install-server.sh` bakes the `server-linux-x64` / `server-linux-arm64` offers, needs root, detects `uname -s/-m`, and
+after a matching sha256 runs the downloaded binary's own `install-service "$@"` (the EXIT trap removes the temp file
+when it returns). Re-running it after publishing a
+new release replaces the binary in place, **keeping the unit and `web.env`** (the same re-run semantics as
+`install-service` above). Anything after `sh -s --` is forwarded verbatim to `install-service` — install flags like
+`--web 8787` or `--run-as idnet` arrive untouched. The one-command form carries **no token flag**: without
+`--web-token-stdin`/`--web-token-file` (which a plain `| sudo sh` never supplies) the server **mints its own admin code
+at first start** (0600 in the data dir). The scope is **Linux only** — systemd is the only server service, so the
+`server-*` offers stop at `server-linux-x64` / `server-linux-arm64`, and any other OS aborts with a pointer to the
+downloads page and a manual `idnet-server install-service` run. The row needs no extra trust story: whoever reaches the
+public page may install a server, and it sits behind the same https gate as the client commands.
 
 # Compatibility
 
@@ -155,7 +175,9 @@ script. (The fixtures demo serves http, so a dev-only `?demo-https=1` flag rende
   place by the new verbs.
 - `idnet-server publish-release` (see [downloads endpoint](downloads-endpoint.md)) and `idnet-server restore`
   (`sudo idnet-server restore <archive>.tar.gz`, host-side) replace the deploy script's publishing and restore steps;
-  `scripts/build.sh --release` emits the canonical artifact names + `.release-stamp` the command consumes.
+  `scripts/build.sh --release` emits the canonical artifact names + `.release-stamp` the command consumes — since spec
+  #234 that includes the `idnet-server-linux-x64` / `-linux-arm64` copies (COPIED, so `install-service` still finds the
+  original `idnet-server` in the release dir).
 - **Retired (spec #215):** `scripts/install-service-linux.sh`, `install-service-macos.sh`,
   `install-service-windows.ps1`, `deploy-client-node.sh`, `deploy-server.sh` and their build-reuse test. Developers
   install from a local build with `scripts/build.sh` and run the binary directly (no service registration); bulk

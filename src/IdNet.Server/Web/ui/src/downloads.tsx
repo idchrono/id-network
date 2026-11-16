@@ -72,6 +72,8 @@ async function fetchCatalog(): Promise<CatalogResult> {
 // Unknown → null, never a guess: a false "this one!" is worse than no mark (the plan's risk note), so anything the
 // heuristics cannot pin down (Linux of unknown arch, Windows on ARM with no arm artifact, iOS with no shipped
 // artifact) degrades to "no mark".
+// Spec #234: the map is deliberately CLIENT-keyed — no browser string resolves to a `server-*` platform, so the server
+// rows of the release table never claim to be "your device" on the machine reading the page.
 function detectPlatform(userAgent: string, platform: string): string | null {
     const ua = userAgent;
     if (/android/i.test(ua)) return "android"; // checked before Linux/Mac: Android UAs carry "Linux" (and old ones "Mac OS X") too
@@ -100,20 +102,26 @@ function isSecureInstallContext(): boolean {
 type InstallRow = { os: string; detail: string; command: string };
 
 // Linux and macOS share one POSIX bootstrap (it detects the OS/arch from the baked offer table); Windows gets PowerShell.
+// Spec #234 adds the fourth row: the same one-command idiom pointed at install-server.sh, which hands the binary over to
+// `idnet-server install-service` instead of to the client. It is a row like the others — shown to every visitor, on the
+// same https gate as the client commands — because whoever reaches this page is allowed to install a server.
 function installRows(origin: string): InstallRow[] {
     const root = `${origin}/downloads/`;
     const base = encodeURIComponent(root);
     const unix = `curl -fsSL '${origin}/downloads/install.sh?base=${base}' | sudo sh`;
     const windows = `irm '${origin}/downloads/install.ps1?base=${base}' | iex`;
+    const server = `curl -fsSL '${origin}/downloads/install-server.sh?base=${base}' | sudo sh`;
     return [
         { os: "Linux", detail: "x64 / arm64", command: unix },
         { os: "macOS", detail: "Apple Silicon", command: unix },
         { os: "Windows", detail: "x64 · elevated PowerShell", command: windows },
+        { os: "Linux", detail: "server", command: server },
     ];
 }
 
-// The install/update block: one copyable command per OS. The command downloads the current release, verifies its
-// sha-256 and hands over to the client's own install-service (service registration, or an in-place update + restart).
+// The install/update block: one copyable command per OS, plus the server bootstrap (spec #234). The client commands
+// download the current release, verify its sha-256 and hand over to the client's own install-service (service
+// registration, or an in-place update + restart); the server command does the same for the server binary.
 function InstallPanel({ origin, secure }: { origin: string; secure: boolean }): ReactNode {
     if (!secure) {
         return (
@@ -126,10 +134,10 @@ function InstallPanel({ origin, secure }: { origin: string; secure: boolean }): 
     }
 
     return (
-        <Panel id="downloads-install-panel" title="install or update" subtitle="installs the latest client as a system service, or updates the installed one in place">
+        <Panel id="downloads-install-panel" title="install or update" subtitle="installs the latest release as a system service, or updates the installed one in place">
             <RowsGrid id="downloads-install">
                 {installRows(origin).map((row) => (
-                    <Fragment key={row.os}>
+                    <Fragment key={`${row.os}·${row.detail}`}>
                         <RowGrid label={`${row.os} · ${row.detail}`}>
                             <CopyButton text={row.command}>copy</CopyButton>
                         </RowGrid>
@@ -143,12 +151,18 @@ function InstallPanel({ origin, secure }: { origin: string; secure: boolean }): 
                 sudo / administrator is required: the command verifies the release&apos;s sha-256, then the client installs itself
                 (systemd unit, LaunchDaemon or Windows service) and restarts. Android: download the APK below.
             </p>
+            <p className="dim" id="downloads-install-server-note">
+                the <code>Linux · server</code> command installs or updates <code>idnet-server</code> itself as a systemd service
+                (its unit and settings are kept) — re-run it after publishing a new release.
+            </p>
         </Panel>
     );
 }
 
 // One release: a Panel whose head carries the version and the latest badge, the artifact table in its body.
-// Rendered for the lead release above the fold and, unchanged, for every older release inside the disclosure.
+// Rendered for the lead release above the fold and, unchanged, for every older release inside the disclosure. The platform
+// cell renders the manifest's key verbatim, which is what puts the spec #234 `server-*` artifacts among the client rows —
+// the key reads as the distinction, so the table needs no server-specific markup.
 function VersionSection({ v, latest, visitor }: { v: VersionEntry; latest: string | null; visitor: string | null }): ReactNode {
     return (
         <Panel title={v.version} subtitle={v.artifacts?.length ? `${v.artifacts.length} artifacts · sha-256 per file` : undefined} actions={v.version === latest ? <Badge tone="accent">latest</Badge> : undefined}>

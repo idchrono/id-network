@@ -137,6 +137,26 @@ public class UpdateManifestOfferTests
     }
 
     [Fact]
+    public void Server_Artifacts_Never_Shadow_The_Client_Offer()
+    {
+        // Spec #234: the server binaries ride the same version entry under server-* platform keys — selection is keyed by
+        // platform, so they must never shadow the client's offer (whatever their order in the entry) and never substitute
+        // for a missing client artifact.
+        var manifest = Manifest(Newer,
+            Entry(Newer,
+                Artifact("server-linux-x64", "idnet-server-linux-x64"), // first on purpose: order must not matter
+                Artifact("linux-x64", "idnet-client-linux-x64")));
+
+        var linux = UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current);
+        Assert.NotNull(linux);
+        Assert.Equal(Newer, linux.Version);
+        Assert.Equal(HashFor("idnet-client-linux-x64"), linux.Sha256); // the client artifact, not the leading server one
+        Assert.Equal($"{BaseUrl}/{Newer}/idnet-client-linux-x64", linux.Url);
+
+        Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "win-x64", Current)); // a server artifact is not a client artifact: a platform with no client artifact gets nothing
+    }
+
+    [Fact]
     public void Blank_Hash_On_The_Newest_Artifact_Falls_To_The_Older_One()
     {
         // An artifact with nothing verifiable in it does not count for the platform pick — the newest USABLE copy is offered.

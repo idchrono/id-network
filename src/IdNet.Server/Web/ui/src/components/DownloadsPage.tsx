@@ -175,7 +175,7 @@ function UploadSection() {
     return (
         <div>
             {/* app.js:673 explainer, verbatim */}
-            <p>Publish a staged release folder built locally: a release-&lt;stamp&gt;/ folder holding the artifacts + manifest.json, or a publish dir holding a &lt;stamp&gt;/ subdir + root manifest.json. Only the known client artifact names are uploaded; everything else is skipped.</p>
+            <p>Publish a staged release folder built locally: a release-&lt;stamp&gt;/ folder holding the artifacts + manifest.json, or a publish dir holding a &lt;stamp&gt;/ subdir + root manifest.json. Only the known client and server artifact names are uploaded; everything else is skipped.</p>
             <Field label="release folder">
                 {/* app.js:614 — file input with webkitdirectory (set via effect above); disabled only while a run flies (:653) */}
                 <Input
@@ -199,12 +199,13 @@ function UploadSection() {
                                     if (!manifestFile) manifestFile = f; // :632 first one wins, continue either way
                                     continue;
                                 }
-                                if (!ARTIFACT_NAMES.includes(base)) continue; // :633 — .stamped, idnet-server, strays: silently skipped
+                                if (!ARTIFACT_NAMES.includes(base)) continue; // :633 — .stamped, evidence files, strays: silently skipped
                                 artifacts.push(f);
                                 if (!version) version = detectReleaseStamp(segments); // :635 first artifact's folder decides
                             }
                             if (artifacts.length === 0) {
-                                setErr("no whitelisted client artifacts in that folder — pick the release folder itself"); // :637 verbatim
+                                // spec #234: the copy says what the whitelist holds now — client AND server names
+                                setErr("no whitelisted client or server artifacts in that folder — pick the release folder itself"); // :637 wording, extended with the server names
                                 return;
                             }
                             if (!version) {

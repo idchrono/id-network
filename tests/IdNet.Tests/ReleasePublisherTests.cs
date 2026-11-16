@@ -359,6 +359,104 @@ public class ReleasePublisherTests
         }
     }
 
+    // ---- server artifacts (spec #234) ---------------------------------------------------------
+
+    [Fact]
+    public void Server_Artifacts_Publish_Under_The_Server_Platform_Keys_And_The_Manifest_Stays_Signed()
+    {
+        var dir = TempDir();
+        var keyFile = Path.Combine(dir + "-keys", "update-sign-key.json");
+        try
+        {
+            // A server-only release dir (the shape build.sh --release produces per Linux RID; spec #234).
+            var x64 = Content(1, 64);
+            var arm64 = Content(2, 48);
+            var publisher = new ReleasePublisher(dir, signingKeyPath: keyFile);
+
+            var staged = publisher.Stage(Stamp(1), "idnet-server-linux-x64", new MemoryStream(x64));
+            publisher.Stage(Stamp(1), "idnet-server-linux-arm64", new MemoryStream(arm64));
+            var merged = publisher.Publish(Stamp(1));
+
+            var entry = Assert.Single(merged.Versions);
+            Assert.Equal(["idnet-server-linux-x64", "idnet-server-linux-arm64"], entry.Artifacts.Select(a => a.File)); // whitelist order (x64 before arm64)
+            Assert.Equal(["server-linux-x64", "server-linux-arm64"], entry.Artifacts.Select(a => a.Platform)); // the prefixed keys never collide with a client's own-key offer match
+            Assert.Equal(Sha256Hex(x64), staged.Sha256);
+            Assert.Equal(Sha256Hex(x64), entry.Artifacts[0].Sha256);
+            Assert.Equal(arm64.LongLength, entry.Artifacts[1].Size);
+            Assert.Equal(x64, File.ReadAllBytes(Path.Combine(dir, Stamp(1), "idnet-server-linux-x64")));
+
+            // The signature (spec #210) covers the extended payload — the artifact list grew, nothing about signing changed.
+            var onDisk = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
+            var store = UpdateSigningKeyStore.LoadOrMint(keyFile, out _);
+            Assert.NotNull(onDisk.Signature);
+            Assert.True(UpdateSigning.TryVerify(onDisk, store.PublicHex));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+            if (Directory.Exists(dir + "-keys"))
+            {
+                Directory.Delete(dir + "-keys", true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Newer_Server_Publish_Replaces_Only_The_Older_Server_Copies_Client_Platforms_Survive()
+    {
+        var dir = TempDir();
+        try
+        {
+            var publisher = NewPublisher(dir);
+            publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(1, 16)));
+            publisher.Stage(Stamp(1), "idnet-server-linux-x64", new MemoryStream(Content(2, 16)));
+            publisher.Stage(Stamp(1), "idnet-server-linux-arm64", new MemoryStream(Content(3, 16)));
+            publisher.Publish(Stamp(1));
+
+            publisher.Stage(Stamp(2), "idnet-server-linux-x64", new MemoryStream(Content(4, 16))); // carries only the x64 server platform
+            var merged = publisher.Publish(Stamp(2));
+
+            Assert.True(File.Exists(Path.Combine(dir, Stamp(2), "idnet-server-linux-x64"))); // the x64 server copy moved forward…
+            Assert.False(File.Exists(Path.Combine(dir, Stamp(1), "idnet-server-linux-x64"))); // …the superseded one is gone
+            Assert.True(File.Exists(Path.Combine(dir, Stamp(1), "idnet-server-linux-arm64"))); // arm64 + the client platforms of the older dir survive — retention is per name
+            Assert.True(File.Exists(Path.Combine(dir, Stamp(1), "idnet-client-linux-x64")));
+
+            var v1 = merged.Versions.Single(v => v.Version == Stamp(1));
+            Assert.Equal(["idnet-client-linux-x64", "idnet-server-linux-arm64"], v1.Artifacts.Select(a => a.File)); // trimmed to what survived, whitelist order
+            Assert.Equal(["idnet-server-linux-x64"], merged.Versions.Single(v => v.Version == Stamp(2)).Artifacts.Select(a => a.File));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Publishing_Byte_Identical_Server_Artifacts_Is_Rejected_As_Nothing_Changed()
+    {
+        var dir = TempDir();
+        try
+        {
+            var x64 = Content(1, 32);
+            var arm64 = Content(2, 32);
+            var publisher = NewPublisher(dir);
+            publisher.Stage(Stamp(1), "idnet-server-linux-x64", new MemoryStream(x64));
+            publisher.Stage(Stamp(1), "idnet-server-linux-arm64", new MemoryStream(arm64));
+            publisher.Publish(Stamp(1));
+
+            publisher.Stage(Stamp(2), "idnet-server-linux-x64", new MemoryStream(x64));
+            publisher.Stage(Stamp(2), "idnet-server-linux-arm64", new MemoryStream(arm64)); // every staged server platform matches its retained copy byte for byte
+            var before = Snapshot(dir);
+
+            Assert.Throws<NothingChangedToPublishException>(() => publisher.Publish(Stamp(2)));
+            Assert.Equal(before, Snapshot(dir)); // the server platforms join the gate exactly like the client ones
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     // ---- single-flight + re-publish -----------------------------------------------------------
 
     [Fact]
@@ -558,8 +656,11 @@ public class ReleasePublisherTests
         Assert.Equal("osx-arm64", ReleasePublisher.PlatformOf("idnet-client-mac"));
         Assert.Equal("win-x64", ReleasePublisher.PlatformOf("idnet-client-win.exe"));
         Assert.Equal("android", ReleasePublisher.PlatformOf("idnet-android.apk"));
+        Assert.Equal("server-linux-x64", ReleasePublisher.PlatformOf("idnet-server-linux-x64"));
+        Assert.Equal("server-linux-arm64", ReleasePublisher.PlatformOf("idnet-server-linux-arm64"));
         Assert.Null(ReleasePublisher.PlatformOf("idnet-client-linux"));
-        Assert.Equal(["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk"], ReleasePublisher.ArtifactNames);
+        Assert.Null(ReleasePublisher.PlatformOf("idnet-server")); // the raw build output is not an artifact name — only the canonical server names are
+        Assert.Equal(["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk", "idnet-server-linux-x64", "idnet-server-linux-arm64"], ReleasePublisher.ArtifactNames); // server names after the five client names = manifest artifact order
         Assert.True(ReleasePublisher.IsReleaseStamp("2025.12.31.235959"));
         Assert.False(ReleasePublisher.IsReleaseStamp("202.12.31.235959"));
     }
