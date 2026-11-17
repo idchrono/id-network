@@ -1,4 +1,5 @@
 using System.IO;
+using IdNet.Core.Maintenance;
 
 namespace IdNet.Client.Updates;
 
@@ -48,6 +49,26 @@ public static class SelfInstall
             try { File.Delete(leftover); } catch { /* best effort: absence is the normal case */ }
         }
     }
+
+    /// <summary>Start sweep (spec #237 S2): reclaim the OS-temp artifacts of abandoned update downloads — the file a killed
+    /// or crashed run leaves behind, and the one whose delete raced a successful install's restart. It is the shared
+    /// <see cref="TempFiles.Clean"/> path over this process's own artifact name (<see cref="ArtifactPattern"/> in the
+    /// effective temp dir), so sweep and the storage panel (S3) can never disagree about what is debris. The stale window
+    /// carries a 1 h FLOOR — a caller can widen it, never shrink it, because an instance still streaming its download
+    /// (which only ever produces files younger than the download timeout) must never be swept out from under; the return
+    /// carries what went, so each entry point logs it. Best effort by construction: unreadable roots and undeletable
+    /// entries are swallowed/reported inside <see cref="TempFiles"/>, never thrown at start.</summary>
+    public static TempFilesCleanResult SweepUpdateArtifacts(TimeSpan? staleAfter = null, string? tempDirectory = null)
+    {
+        var window = staleAfter is { } requested && requested > SweepStaleFloor ? requested : SweepStaleFloor;
+        var root = tempDirectory ?? Path.GetTempPath();
+        return TempFiles.Clean([new TempFilesSource("update-downloads", "downloaded updates", root, ArtifactPattern, Directories: false, StaleAfter: window)]);
+    }
+
+    // The name UpdateService.DownloadAsync writes its artifacts under, kept here as the sweep's own constant (that file is
+    // outside this change's write scope; S3 gives the service its public source and this reads from it).
+    private static readonly string[] ArtifactPattern = ["idnet-update-*"];
+    private static readonly TimeSpan SweepStaleFloor = TimeSpan.FromHours(1);
 
     /// <summary>The Unix half of an in-place self-update (plan client-auto-update): copy the verified artifact next to the install path as `<target>.new`, give it 0755 and rename it over — atomic on one filesystem, so a crash never leaves a half-written binary at the install path. Returns null on success or a human-readable actionable error when the install path cannot be written (a non-root install must get an error, not a crash).</summary>
     public static string? ReplaceExecutable(string stagedFile, string target)

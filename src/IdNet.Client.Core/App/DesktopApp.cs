@@ -208,10 +208,19 @@ public sealed class DesktopApp
     /// unattended auto-apply: hand the verified artifact to the platform installer (service manager or re-exec —
     /// null = installed + restart triggered, non-null is actionable text surfaced verbatim). No reconnect bookkeeping
     /// here: whether the install succeeds and replaces this process or fails and keeps it running, restart restoration
-    /// is desired state's job (plan client-desired-state-reconnect) — the desire is already on disk from the connect request.</summary>
+    /// is desired state's job (plan client-desired-state-reconnect) — the desire is already on disk from the connect
+    /// request. Spec #237 S2: on success the downloaded artifact has served its purpose and is deleted right here (a
+    /// failed install keeps it — the retry must stay possible without a re-fetch); the delete races the restart, and
+    /// whatever the exit wins the race against, the start sweep reclaims.</summary>
     public async Task<string?> ApplyStagedUpdateAsync(string stagedFile)
     {
-        return await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
+        var err = await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
+        if (err is null)
+        {
+            try { System.IO.File.Delete(stagedFile); } catch (Exception) { /* best effort: the start sweep (SelfInstall.SweepUpdateArtifacts) reclaims what a restart-race or a locked file leaves */ }
+        }
+
+        return err;
     }
 
     /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —

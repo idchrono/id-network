@@ -1,3 +1,4 @@
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Updates;
 using IdNet.Client.Windows;
@@ -65,6 +66,9 @@ const string Usage = """
     """;
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
+
+var updateSweep = SelfInstall.SweepUpdateArtifacts(); // spec #237 S2: abandoned idnet-update-* downloads in the OS temp are reclaimed at start (the service too — its --service branch is below) — the 1 h floor never touches a live instance's in-flight file
+if (updateSweep.Removed > 0) { AppLog.Info($"update: swept {updateSweep.Removed} artifacts ({updateSweep.FreedBytes} bytes)"); }
 
 // plan windows-client-real-service: `--service` is the installer's machine-facing contract (binPath = "<exe> --service"),
 // deliberately NOT in the user-facing usage above — it enters the SCM dispatcher (ServiceRuntime), which only means
