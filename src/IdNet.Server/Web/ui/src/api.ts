@@ -1,4 +1,4 @@
-import type { DownloadsSource, ProxySettings, ProxyUpdate } from "./types";
+import type { DownloadsSource, ProxySettings, ProxyUpdate, TlsStatus, TlsUpdate } from "./types";
 
 // The three source tokens the /api/settings area reports (spec #236 task 02) — same vocabulary the server uses:
 // env (the boot-time hard override) > settings (persisted in <data>/settings.json, written from this ui) > default.
@@ -194,3 +194,18 @@ export interface DownloadsConfig {
 export const getDownloadsConfig = (api: ApiFn): Promise<DownloadsConfig> => api<DownloadsConfig>("/api/downloads/config");
 export const putDownloadsConfig = (api: ApiFn, body: { enabled?: boolean; dir?: string }): Promise<DownloadsConfig> =>
     api<DownloadsConfig>("/api/downloads/config", { method: "PUT", body: JSON.stringify(body) });
+
+// ---- built-in TLS / Let's Encrypt (spec #233) -------------------------------------------------------------------
+// The three /api/tls routes the TLS card owns, through the normal api() wrapper — every error throws with the server's
+// {error} text verbatim (the domain/email 400s name the exact shape the CA accepts; the pinned 400 says which flag wins).
+
+// GET /api/tls — the card's whole state + the read-only downloads block behind it.
+export const getTls = (api: ApiFn): Promise<TlsStatus> => api<TlsStatus>("/api/tls");
+
+// PUT /api/tls — partial save (nulls keep the stored values); the server validates the MERGED result, persists it and
+// starts/stops the service, answering the full GET shape. 400 while pinned by --tls-domain / IDNET_TLS_DOMAIN.
+export const putTls = (api: ApiFn, body: TlsUpdate): Promise<TlsStatus> =>
+    api<TlsStatus>("/api/tls", { method: "PUT", body: JSON.stringify(body) });
+
+// POST /api/tls/renew — wake the issuance/renewal loop now instead of on its plan; 409 while the TLS is off.
+export const renewTls = (api: ApiFn): Promise<TlsStatus> => api<TlsStatus>("/api/tls/renew", { method: "POST" });

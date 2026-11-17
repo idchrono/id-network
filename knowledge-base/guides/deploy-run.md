@@ -9,6 +9,9 @@ sources:
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down — deploy surface sync: install-service renders --web-port and writes IDNET_WEB_TRUST_PROXY as Environment=; bind/trust-proxy/public-IP/downloads edited in the Web UI (settings.json); --log-level default warn; update-server.sh --keep-stage + post-publish artifact pruning; breaking for old units that pass the removed flags"
+  - id: spec-233
+    resource: https://github.com/idchrono/id-network/issues/233
+    title: 'Built-in Let''s Encrypt: the unit grants CAP_NET_BIND_SERVICE (an update re-run grants it to a pre-233 unit), open-firewall.sh --tls adds the 80/tcp + 443/tcp pair, the TLS card on the Access page'
   - id: spec-234
     resource: https://github.com/idchrono/id-network/issues/234
     title: 'Downloads page: downloadable server binary + one-command server install — build.sh --release also emits idnet-server-linux-x64/-arm64, and the /downloads/install-server.sh bootstrap installs/updates the server over https'
@@ -182,7 +185,9 @@ never reads.
 
 On the target itself `./idnet-server install-service` re-runs the same install/update path (`--dry-run` previews). The unit runs as a dedicated **`idnet`** system user
 (non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded mesh node (the
-server's one mesh member — device `server`). The server always joins its own mesh but as a **plain member** (#189):
+server's one mesh member — device `server`) plus `CAP_NET_BIND_SERVICE` for the built-in Let's Encrypt's public
+:443/:80 ([#233](https://github.com/idchrono/id-network/issues/233)) — a host installed before #233 gains the
+capability on the next re-run (state, token and unit otherwise kept). The server always joins its own mesh but as a **plain member** (#189):
 no gateway role, no NAT, no `ip_forward` change; the web UI and the proxies answer on its overlay IP. An internet exit
 is a deliberate, external choice — an exit-role client on another
 host ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
@@ -214,8 +219,13 @@ host ([External exit gateway & full tunnel via services](#external-exit-gateway-
   in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
   startup `Warn` names the path; the file is re-minted on every unpinned start —
   [#81](https://github.com/idchrono/id-network/issues/81)): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
-  Exposing the UI publicly through a TLS reverse proxy is documented in
-  [web-admin-public-exposure](web-admin-public-exposure.md); trusted proxies are set per deploy with repeatable
+  Exposing the UI publicly over HTTPS is documented in
+  [web-admin-public-exposure](web-admin-public-exposure.md) — leading with the **built-in TLS** path
+  ([#233](https://github.com/idchrono/id-network/issues/233)): a TLS card on the Access page (enable it over the
+  `ssh -L` tunnel) that binds the public :443 + :80 with a Let's Encrypt certificate and renews it automatically;
+  `scripts/open-firewall.sh --tls` opens the two ports, the unit already carries `CAP_NET_BIND_SERVICE` (see the
+  install paragraph above). The Nginx-Proxy-Manager path stays for the hosts that already run NPM or need a
+  non-standard shape; trusted proxies are set per deploy with repeatable
   `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
   `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
@@ -617,6 +627,7 @@ no copy left behind) **after** the install and the first start, so the mesh TUN 
 ssh root@<host> 'sudo sh -s' < scripts/open-firewall.sh                                  # no reverse proxy
 ssh root@<host> 'sudo sh -s -- --trust-proxy 172.31.99.0/24' < scripts/open-firewall.sh  # + dockerized NPM → admin web port
 ssh root@<host> 'sudo sh -s -- --web-allow 192.168.1.0/24' < scripts/open-firewall.sh    # LAN admin bind + the matching allow
+ssh root@<host> 'sudo sh -s -- --tls' < scripts/open-firewall.sh                          # + built-in TLS: the 80/443 pair for the Let's Encrypt https host (#233)
 ```
 
 ufw (preferred when installed) — the rules in the order they are applied:
@@ -625,17 +636,19 @@ ufw (preferred when installed) — the rules in the order they are applied:
 |---|---|---|
 | 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
 | 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
-| 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
-| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
-| 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
-| 6 | `ufw --force enable` | **last**, when every allow is in place |
+| 3 | `ufw allow 80/tcp` · `ufw allow 443/tcp` | **only with `--tls`** (#233): the built-in Let's Encrypt https host — :443 serves the web admin, `/downloads/` and `/join/`, :80 answers the ACME HTTP-01 challenge and redirects to https. Enable [built-in TLS](web-admin-public-exposure.md#built-in-tls-lets-encrypt) from the Access page and pass this flag on every redeploy |
+| 4 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
+| 5 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
+| 6 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
+| 7 | `ufw --force enable` | **last**, when every allow is in place |
 
 There is no downloads-port rule (client downloads ride the web port since issue #40); an old unit's `IDNET_DL_PORT` env is
 accepted and ignored with a note. A rule for the removed downloads port left on an older host is not deleted by the
 script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
 
 - **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet
-  ports, the TUN(s) into the `trusted` zone, a rich rule per `--trust-proxy` / `--web-allow` (`ipv4`/`ipv6` by the value),
+  ports (plus a second one with `--add-port=80/tcp --add-port=443/tcp` when `--tls` is passed), the TUN(s) into the
+  `trusted` zone, a rich rule per `--trust-proxy` / `--web-allow` (`ipv4`/`ipv6` by the value),
   then `--reload`; the public zone is already default-deny. **Neither**: the script prints what to open and exits 0.
 - **Idempotent**: re-running `--firewall` (every redeploy) adds no duplicate rules — ufw/firewalld skip existing ones.
   A rule you added by hand stays.
@@ -646,7 +659,8 @@ script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
   `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` by hand.
 - **Embedded server node**: its mesh socket's ephemeral UDP port needs no rule — it rides a loopback data-link, and
   every member reaches it through the server relay (a mesh member is never on the server's LAN; LAN-direct does not apply).
-- **Cloud firewall**: still open the idnet ports (and 80/443 for a reverse proxy) in the provider's firewall if it
+- **Cloud firewall**: still open the idnet ports (and 80/443 for the built-in TLS or a reverse proxy) in the
+  provider's firewall if it
   has one — `--firewall` only manages the host.
 - **Preview** without changing anything — the script has its own `--dry-run` (it prints every `ufw`/`firewall-cmd`
   call it would make):

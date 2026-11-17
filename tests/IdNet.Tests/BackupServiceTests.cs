@@ -145,6 +145,37 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public async Task Create_Excludes_Root_Tls_Dir_But_Archives_Nested_Decoy()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        Directory.CreateDirectory(Path.Combine(td.Path, "tls"));
+        File.WriteAllText(Path.Combine(td.Path, "tls", "account.key"), "acme-account-private-key");
+        File.WriteAllText(Path.Combine(td.Path, "tls", "cert.pem"), "private-key-leaf-and-chain");
+        Directory.CreateDirectory(Path.Combine(td.Path, "sub", "tls"));
+        File.WriteAllText(Path.Combine(td.Path, "sub", "tls", "note.txt"), "unrelated nested dir of that name");
+        var svc = new BackupService(td.Path);
+
+        // spec #233: <data>/tls/ holds the ACME account key and the certificate's private key. An archive is a downloadable,
+        // restorable artifact — importing another host's ACME account key would be a hijack, not a restore — so the whole
+        // subtree stays out (a restored host mints its own account and re-issues, which is what a certificate is for: it
+        // belongs to the host that holds the domain).
+        var info = await svc.CreateAsync();
+        var raw = ReadArchive(svc, info);
+        var files = ExtractTar(raw);
+        Assert.False(files.Keys.Any(k => k.StartsWith("tls/", StringComparison.Ordinal)),
+            $"the tls/ subtree leaked into the archive: {string.Join(", ", files.Keys)}");
+        Assert.DoesNotContain("account.key", Encoding.UTF8.GetString(raw)); // no entry name survives under any other spelling either
+
+        // the key material is gone, the rest of the data dir is archived exactly as before
+        Assert.True(files.ContainsKey("networks.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("clients.json"), "neighbors must still be archived");
+
+        // only the data-dir-root tls/ dir is skipped; a nested dir of that name is not ours and stays in
+        Assert.Equal("unrelated nested dir of that name", Encoding.UTF8.GetString(files["sub/tls/note.txt"]));
+    }
+
+    [Fact]
     public async Task Create_Excludes_Root_IdNet_Db_Files_But_Archives_Nested_Decoy()
     {
         using var td = new TempDataDir();

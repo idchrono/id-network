@@ -46,6 +46,22 @@ public sealed class SettingsStore
     /// changing it reloads the catalog live. Env <c>IDNET_DL_DIR</c> wins at boot; absent = the sibling of the data dir.</summary>
     public const string DownloadsDirKey = "downloadsDir";
 
+    /// <summary>The well-known key of the built-in Let's Encrypt certificate domain (spec #233): a bare hostname written as
+    /// the TLS card saves it (punycode for an IDN — the shape <c>TlsEndpoints.TryNormalizeDomain</c> accepts and stores). The
+    /// ACME order, the certificate and the public :443/:80 bind all key on it; <c>--tls-domain</c> / <c>IDNET_TLS_DOMAIN</c>
+    /// override it for the process and pin the card read-only.</summary>
+    public const string TlsDomainKey = "tlsDomain";
+
+    /// <summary>The well-known key of the ACME account contact (spec #233): the email Let's Encrypt reaches about this
+    /// certificate, required to enable TLS. Flag/env twin <c>--tls-email</c> / <c>IDNET_TLS_EMAIL</c>.</summary>
+    public const string TlsEmailKey = "tlsEmail";
+
+    /// <summary>The well-known key of the built-in TLS switch (spec #233): a JSON bool written by the TLS card's
+    /// enable/disable. True with a complete domain + email auto-enables HTTPS at the next start; the flag/env pair implies
+    /// it and wins. The certificate files themselves live under <c>&lt;data&gt;/tls/</c> (never in this document, never in a
+    /// backup archive).</summary>
+    public const string TlsEnabledKey = "tlsEnabled";
+
     // Indented + trailing newline on disk — the same human-readable style as networks.json and the backup manifest. Keys inside
     // "settings" are written exactly as stored (no naming policy): they are data, not DTO properties.
     private static readonly JsonSerializerOptions DiskJson = new() { WriteIndented = true };

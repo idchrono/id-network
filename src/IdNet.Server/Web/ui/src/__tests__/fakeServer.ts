@@ -304,6 +304,68 @@ function answerDlConfig(state: DlConfigState, init?: RequestInit) {
     return jsonOk({ enabled: state.enabled, dir: state.dir });
 }
 
+// Spec #233 — live TLS state for /api/tls, mirroring TlsEndpoints: the seeded row (a TlsStatus-shaped object; its
+// embedded `downloads` block is what the card's follow/disable warnings read) is merged on PUT — shape validation on
+// the MERGED result, enabling/disabling or a domain change (re)starts the order → "issuing", disable → "disabled",
+// pinned answers the pin 400 and changes nothing. POST /api/tls/renew 409s while off, like the endpoint.
+// setTlsState() jumps the live state the way the real service transitions (issuing → issued/error): a test pairs it
+// with FakeEventSource.fire("tls", …) and the card's refetch renders the new truth.
+interface TlsMirror {
+    enabled: boolean;
+    domain: string;
+    email?: string | null;
+    pinnedByFlag: boolean;
+    state: "disabled" | "issuing" | "issued" | "error";
+    issuer?: string | null;
+    notAfter?: string | null;
+    error?: string | null;
+    remediation?: string | null;
+    downloads: { enabled: boolean; pinned: boolean; effectiveBaseUrl?: string | null };
+}
+const TLS_DOMAIN_HINT = "a hostname like vpn.example.com — no scheme, port, path or IP address (unicode hostnames are accepted and stored as punycode)";
+const TLS_EMAIL_HINT = "a contact address like ops@example.com";
+const TLS_DOMAIN_OK = /^(?!\d+(\.\d+){3}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const TLS_EMAIL_OK = /^[^@\s]+@[^@\s]+(\.[^@\s.]+)+$/;
+const TLS_OFF: TlsMirror = { enabled: false, domain: "", email: null, pinnedByFlag: false, state: "disabled", downloads: { enabled: false, pinned: false, effectiveBaseUrl: null } };
+let tlsState: TlsMirror = TLS_OFF;
+export const setTlsState = (patch: Partial<TlsMirror>): void => {
+    tlsState = { ...tlsState, ...patch };
+};
+
+function putTlsMirror(init?: RequestInit) {
+    if (tlsState.pinnedByFlag) {
+        return jsonErr(400, `the built-in TLS is pinned by --tls-domain / IDNET_TLS_DOMAIN (domain ${tlsState.domain}) — it is read-only while pinned; drop the pin to manage TLS here`);
+    }
+    let body: Record<string, unknown>;
+    try {
+        body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    } catch {
+        return jsonErr(400, "invalid JSON body");
+    }
+    const rawDomain = body.domain != null ? String(body.domain).trim().toLowerCase() : null;
+    const rawEmail = body.email != null ? String(body.email).trim() : null;
+    if (rawDomain !== null && rawDomain !== "" && !TLS_DOMAIN_OK.test(rawDomain)) return jsonErr(400, `domain must be ${TLS_DOMAIN_HINT}, got "${rawDomain}"`);
+    if (rawEmail !== null && rawEmail !== "" && !TLS_EMAIL_OK.test(rawEmail)) return jsonErr(400, `email must be ${TLS_EMAIL_HINT}, got "${rawEmail}"`);
+    const domain = rawDomain !== null ? rawDomain : tlsState.domain;
+    const email = rawEmail !== null ? rawEmail : tlsState.email;
+    const enabled = body.enabled != null ? body.enabled === true : tlsState.enabled;
+    if (enabled && !domain) return jsonErr(400, `domain is required to enable TLS — it must be ${TLS_DOMAIN_HINT}`);
+    if (enabled && !(email && TLS_EMAIL_OK.test(email))) return jsonErr(400, `email is required to enable TLS — Let's Encrypt uses it as the account contact (${TLS_EMAIL_HINT})`);
+    const restarts = enabled && (!tlsState.enabled || domain !== tlsState.domain);
+    tlsState = enabled
+        ? restarts
+            ? { ...tlsState, enabled: true, domain, email, state: "issuing", issuer: null, notAfter: null, error: null, remediation: null }
+            : { ...tlsState, enabled: true, domain, email }
+        : { ...tlsState, enabled: false, domain, email, state: "disabled", issuer: null, notAfter: null, error: null, remediation: null };
+    return jsonOk(tlsState);
+}
+
+function renewTlsMirror() {
+    if (tlsState.state === "disabled") return jsonErr(409, "the built-in TLS is off — enable it first (the TLS card, or --tls-domain DOMAIN --tls-email EMAIL)");
+    if (!tlsState.domain) return jsonErr(409, "the built-in TLS has no domain to renew — save one in the TLS card first");
+    return jsonOk(tlsState);
+}
+
 // Plan #81 task 11 knobs (reset by every stubServer):
 // requireTotp enforces the central session gate like AuthEndpoints.UseSessionGate — a live session credential or 401.
 // expireSession() flips the issued SESSION_TOKEN to the expired state: the sliding TTL ran out while the operator
@@ -494,6 +556,10 @@ export function stubServer(
         enabled: dlCfgSeed.enabled ?? dlRow?.enabled ?? true,
         dir: dlCfgSeed.dir ?? dlRow?.dir ?? "/var/lib/idnet/downloads",
     };
+    // Live TLS state for /api/tls (spec #233): seeded from the override row (defaults = off), mutated by PUT like
+    // TlsEndpoints; setTlsState() scripts the service's own transitions for the SSE-driven tests.
+    const tlsSeed = (table["/api/tls"] ?? {}) as Partial<TlsMirror>;
+    tlsState = { ...TLS_OFF, ...tlsSeed, downloads: { ...TLS_OFF.downloads, ...(tlsSeed.downloads ?? {}) } };
     const fetchMock = vi.fn(async (path: string | URL, _init?: RequestInit) => {
         const p = String(path);
         // Plan #81 task 11 — mirror of the central session gate (AuthEndpoints.UseSessionGate): while 2FA is on, every
@@ -532,6 +598,12 @@ export function stubServer(
                 versions: dlCfg.enabled ? dlRow.versions ?? [] : [],
                 staging: dlCfg.enabled ? dlRow.staging ?? [] : [],
             });
+        }
+        if (p === "/api/downloads/source") return answerDownloadsSource(dlSource, _init);
+        if (p === "/api/tls" || p === "/api/tls/renew") {
+            if (p === "/api/tls" && _init?.method === "PUT") return putTlsMirror(_init);
+            if (p === "/api/tls/renew") return renewTlsMirror();
+            return jsonOk(tlsState);
         }
         if (p === "/api/logs/level") {
             if (_init?.method === "PUT") {

@@ -41,8 +41,8 @@ public class ServiceInstallCoreTests : IDisposable
         Environment = ["DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/idnet/bundle-extract", "IDNET_DL=1", "IDNET_DL_DIR=/var/lib/idnet-downloads", "IDNET_WEB_TRUST_PROXY=127.0.0.1,10.0.0.0/8"],
         EnvironmentFile = "/etc/idnet/web.env",
         RestartSec = 2,
-        AmbientCapabilities = "CAP_NET_ADMIN",
-        CapabilityBoundingSet = "CAP_NET_ADMIN",
+        AmbientCapabilities = "CAP_NET_ADMIN CAP_NET_BIND_SERVICE",
+        CapabilityBoundingSet = "CAP_NET_ADMIN CAP_NET_BIND_SERVICE",
         DeviceAllow = "/dev/net/tun rw",
         NoNewPrivileges = true,
         ProtectSystemFull = true,
@@ -82,6 +82,18 @@ public class ServiceInstallCoreTests : IDisposable
     }
 
     [Fact]
+    public void Only_the_server_unit_carries_cap_net_bind_service()
+    {
+        // #233: the built-in Let's Encrypt host binds the public :443/:80 as the unprivileged `idnet` service user,
+        // so the SERVER unit grants CAP_NET_BIND_SERVICE. The desktop client runs as root and its unit stays exactly
+        // what the retired installer wrote — no ambient capabilities of any kind.
+        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n", SystemdUnit.Render(Server()), StringComparison.Ordinal);
+        var client = SystemdUnit.Render(Client());
+        Assert.DoesNotContain("CAP_NET_BIND_SERVICE", client, StringComparison.Ordinal);
+        Assert.DoesNotContain("AmbientCapabilities=", client, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Server_unit_carries_the_hardening_and_downloads_environment()
     {
         var unit = SystemdUnit.Render(Server());
@@ -91,8 +103,8 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Contains("NoNewPrivileges=true\n", unit, StringComparison.Ordinal);
         Assert.Contains("ProtectSystem=full\n", unit, StringComparison.Ordinal);
         Assert.Contains("ProtectHome=true\n", unit, StringComparison.Ordinal);
-        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN\n", unit, StringComparison.Ordinal);
-        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN\n", unit, StringComparison.Ordinal);
+        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n", unit, StringComparison.Ordinal);
+        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n", unit, StringComparison.Ordinal);
         Assert.Contains("DeviceAllow=/dev/net/tun rw\n", unit, StringComparison.Ordinal);
         Assert.Contains("Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/idnet/bundle-extract\n", unit, StringComparison.Ordinal);
         Assert.Contains("Environment=IDNET_DL=1\n", unit, StringComparison.Ordinal);
