@@ -177,7 +177,7 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         TrafficLedger? traffic = null, // plan sqlite-storage-and-server-dashboard task 07: wire the additive per-node byte tap (null = disabled, every pre-feature caller unchanged)
         TimeSpan? firstFrameTimeout = null, // bound on the first frame (m1 / data-link hello); null = the server's 30 s default
         Action<IdNet.Core.Logging.LogLevel, string>? serverLog = null, // the server's always-on lifecycle channel (refusal reasons land here)
-        FloodGuardOptions? floodGuard = null, // plan #213: admission budget override (null = defaults on; tests shrink rates or disable)
+        FloodGuardOptions? floodGuard = null, // plan #213: admission budget override (null = production defaults; tests shrink rates or the log window — gates are unconditional since spec #236)
         Func<string?>? updateSignPublicKey = null) // spec #210: hex update-signing public key stamped into Registered (null = omitted, pre-feature shape)
     {
         var networks = new NetworkStore(null);

@@ -4,8 +4,11 @@ title: Server web UI Control Center
 description: 'The server admin SPA and the two public pages after #155: every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-13T01:55:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — the overview gains the `server access` card (bind / trusted proxies / public address over /api/settings/*) and the Downloads card leads with the live enable switch + dir and the undeleted warn line"
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -57,10 +60,10 @@ Logs · Access · Maintenance) and `TokenGate` — and renders each tab inside `
 
 | Tab | Composition |
 |---|---|
-| Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
+| Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy) → **server access** `Panel` (#236, below the mesh card: bind-address field with a `restart required` notice, trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
 | Logs | `PageHeader` → one full-width `Panel` holding the kit `LogConsole` with `compactTime`, `showCount` and `toolbarActions={<LogManagement mode="toolbar">}` (one toolbar row: search, level chips, line count, a `Switch` for follow, download, `.gz`, clean 7 d) → a second `Panel` with the log-level control (`GET/PUT /api/logs/level`) outside that row |
 | Access | `PageHeader` → `SummaryStrip` of live states (2FA · SOCKS5 · HTTP · credential; the children report their loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) → the proxies `Panel` (status lines, connection strings, form with `Switch` run toggles, the allowed-devices `CheckList` grid; once-shown credentials as `Panel inset`) |
-| Maintenance | `PageHeader` → `SummaryStrip` (releases · latest · archives · download endpoint) → downloads `Panel` (upload, versions table, staging leftovers, update source — the separate public-link row was removed by request after the mock approval) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) |
+| Maintenance | `PageHeader` → `SummaryStrip` (releases · latest · archives · download endpoint) → downloads `Panel` (live enable switch + dir field (#236) first in both states, `#dl-undeleted` warn line above it when the prune reported undeletable paths, upload, versions table, staging leftovers, update source — the separate public-link row was removed by request after the mock approval) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) |
 
 ## Public pages
 

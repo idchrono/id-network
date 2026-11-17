@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T22:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — install-service renders --web-port in ExecStart and writes --trust-proxy as Environment=IDNET_WEB_TRUST_PROXY (no --web-host); update-server.sh --web-port forwarding, --keep-stage and post-publish remote+local artifact pruning"
   - id: spec-234
     resource: https://github.com/idchrono/id-network/issues/234
     title: 'Downloads page: downloadable server binary + one-command server install — the Linux-only install-server.sh bootstrap handing the verified binary to idnet-server install-service'
@@ -58,7 +61,7 @@ idnet-client-linux uninstall-service  [--prefix DIR] [--unit NAME] [--purge-data
 # same shape for idnet-client-mac and idnet-client-win.exe
 
 idnet-server install-service          [--prefix DIR] [--unit NAME] [--run-as USER] [--tcp PORT] [--udp PORT]
-                                      [--data DIR] [--web [PORT]|off] [--web-host HOST] [--trust-proxy IP|CIDR]...
+                                      [--data DIR] [--web-port [PORT]|off] [--trust-proxy IP|CIDR]...
                                       [--dl|--no-dl] [--dl-dir DIR]
                                       [--web-token-stdin | --web-token-file PATH] [--force] [--dry-run]
 idnet-server uninstall-service        [--prefix DIR] [--unit NAME] [--data DIR] [--purge-data] [--dry-run]
@@ -111,14 +114,20 @@ A first run copies the binary to `/usr/local/bin/idnet-server`, creates the `idn
 --no-create-home --shell /usr/sbin/nologin`, `--run-as` overrides), `/var/lib/idnet` + `bundle-extract` (0700) and the
 downloads dir (default `/var/lib/idnet-downloads`), writes `/etc/idnet/web.env` `0600 root:root` when a token was
 supplied — `--web-token-stdin` (the deploy procedure pipes it, so it never reaches argv, #211) or `--web-token-file` —
-renders the `idnet-server.service` unit (hardening, `CAP_NET_ADMIN`, `/dev/net/tun`, `IDNET_DL`/`IDNET_DL_DIR`,
+renders the `idnet-server.service` unit (hardening, `CAP_NET_ADMIN`, `/dev/net/tun`, `Environment=IDNET_DL`/`IDNET_DL_DIR`,
 `DOTNET_BUNDLE_EXTRACT_BASE_DIR`, `EnvironmentFile=-/etc/idnet/web.env`), then `daemon-reload`, `enable --now` and a
-bounded `is-active` wait. Re-running it **updates the binary and restarts the service, keeping `/var/lib/idnet` (the
+bounded `is-active` wait. `--trust-proxy` entries are never per-entry `ExecStart` arguments — since
+[#236](https://github.com/idchrono/id-network/issues/236) they land in one `Environment=IDNET_WEB_TRUST_PROXY=<comma-list>` line (the
+bind address is not a deploy flag at all anymore; it is the Web UI bind setting persisted in `settings.json`). Re-running it **updates the binary and restarts the service, keeping `/var/lib/idnet` (the
 server key) and the unit**; a supplied `--web-token-stdin`/`--web-token-file` **always replaces `web.env`** (token
 rotation works on a re-run), and `--force` **rewrites the unit from the flags given** — the supported way to change
-`--web`, `--dl`, `--web-host` or `--trust-proxy` on an existing install. The one-command wrapper
+`--web-port`, `--dl` or `--trust-proxy` on an existing install (and the fix for an old unit still passing a flag the server binary no
+longer accepts). The one-command wrapper
 `scripts/update-server.sh <user@host>` builds a release, copies it over and runs both verbs for you (rollback copy at
-`/opt/idnet/idnet-server.prev`, admin token over ssh stdin, `--no-clients` for a server-only update).
+`/opt/idnet/idnet-server.prev`, admin token over ssh stdin, `--no-clients` for a server-only update). After a successful `publish-release` the wrapper
+**prunes the release artifacts** — remote target dir minus `idnet-server` + `idnet-server.prev`, and the local `artifacts/release-<version>/` —
+keeping the server's downloads dir the single copy of the bytes (#236; `--keep-stage` opts out); its forwarding flags read `--web-port`
+(the old `--web` / `--web-host` pair is gone).
 `uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. `publish-release` writes into the dir the unit
 serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the installed unit, so a publish run from
 `/opt/idnet` cannot silently land in `/opt/idnet/idnet-downloads` while the server serves `/var/lib/idnet-downloads`.
@@ -126,7 +135,7 @@ serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the installed
 would escape the data dir (the extraction runs as root) and reports a failed post-restore `chown` as a visible note.
 
 ```bash
-sudo ./idnet-server install-service --web 8787 --dl --dl-dir /var/lib/idnet-downloads
+sudo ./idnet-server install-service --web-port 8787 --dl --dl-dir /var/lib/idnet-downloads
 printf '%s\n' "$TOKEN" | sudo ./idnet-server install-service --web-token-stdin   # pin the admin code without argv
 ```
 
@@ -146,7 +155,7 @@ Windows (x64, elevated) and **Linux · server** — built from `location.origin`
 curl -fsSL 'https://<server>/downloads/install.sh?base=<url-encoded root>' | sudo sh
 irm 'https://<server>/downloads/install.ps1?base=<url-encoded root>' | iex
 curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh
-curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh -s -- --web 8787 --run-as idnet
+curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh -s -- --web-port 8787 --run-as idnet
 ```
 
 **Commands are shown only when the page is served over https.** Over http the block renders a single hint instead:
@@ -160,7 +169,7 @@ after a matching sha256 runs the downloaded binary's own `install-service "$@"` 
 when it returns). Re-running it after publishing a
 new release replaces the binary in place, **keeping the unit and `web.env`** (the same re-run semantics as
 `install-service` above). Anything after `sh -s --` is forwarded verbatim to `install-service` — install flags like
-`--web 8787` or `--run-as idnet` arrive untouched. The one-command form carries **no token flag**: without
+`--web-port 8787` or `--run-as idnet` arrive untouched. The one-command form carries **no token flag**: without
 `--web-token-stdin`/`--web-token-file` (which a plain `| sudo sh` never supplies) the server **mints its own admin code
 at first start** (0600 in the data dir). The scope is **Linux only** — systemd is the only server service, so the
 `server-*` offers stop at `server-linux-x64` / `server-linux-arm64`, and any other OS aborts with a pointer to the

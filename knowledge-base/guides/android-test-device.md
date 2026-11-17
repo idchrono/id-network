@@ -4,7 +4,7 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
@@ -32,7 +32,7 @@ sources:
     title: App log mirrored to logcat under tag "idnet"
   - id: join-endpoints
     resource: src/IdNet.Server/Web/ClientsEndpoints.cs
-    title: /join/{token} page + /join/{token}/config redemption (served by the loopback-bound admin web UI)
+    title: /join/{token} page + /join/{token}/config redemption (served by the admin web UI, loopback-bound by default)
 ---
 
 # Android test device — emulator or real phone
@@ -195,9 +195,9 @@ adb shell appops set network.idnet.app ACTIVATE_VPN allow                     # 
 
 You need a running server ([deploy-run.md](deploy-run.md)) whose control port **7443 is open for both TCP and
 UDP** from where the device sits. The address baked into minted configs is the server's public IP (auto-detected;
-pin it with `--public-ip` / `IDNET_PUBLIC_IP` — e.g. a host LAN IP for a server in a local VM).
+pin it with env `IDNET_PUBLIC_IP` or the public-address field of the overview server access card (#236, live) — e.g. a host LAN IP for a server in a local VM).
 
-The admin web UI binds the server's loopback only (`127.0.0.1:8787`), and the join link follows the origin you opened
+The admin web UI binds the server's loopback by default (`127.0.0.1:8787`), and the join link follows the origin you opened
 it on (`http://127.0.0.1:8787/join/<token>` through the tunnel below), so it is generally **not** reachable from the
 device as printed. On a dev machine, forward it and hand the device the config URL directly — no camera, no QR:
 

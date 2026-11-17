@@ -46,7 +46,7 @@ Options:
   --trust-proxy IP|CIDR allow this reverse proxy to the web port (repeatable), e.g. a dockerized
                         Nginx Proxy Manager subnet whose traffic is DNATed to the loopback admin
   --web-allow IP|CIDR   allow this network to reach the admin web port directly (repeatable) — for a
-                        non-loopback --web-host bind; unlike --trust-proxy it grants no header trust
+                        web UI bound beyond loopback; unlike --trust-proxy it grants no header trust
   --tls                 also allow 80/tcp + 443/tcp — the server's built-in Let's Encrypt https host:
                         :443 serves the web admin, /downloads/ and /join/, :80 answers the ACME
                         HTTP-01 challenge and redirects to https

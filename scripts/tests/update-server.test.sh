@@ -7,8 +7,9 @@
 # Every case runs in a fresh sandbox: the SUT is copied to a temp repo root together with a stubbed scripts/build.sh,
 # and PATH is prepended with fakes for `ssh` and `rsync`. The fakes log their argv (and the ssh stdin, for the token
 # path), so the assertions cover the command contract — build flags per RID, the upload target, the remote
-# install/publish commands and their order, the token never in argv, --no-clients and the dry run. Prints PASS/FAIL per
-# check; exits non-zero when any check fails.
+# install/publish commands and their order, the token never in argv, --no-clients and the dry run, and the spec #236
+# post-publish prune (remote staging files go except idnet-server, idnet-server.prev and .release-stamp; the local
+# artifacts/release-* dir is removed) with --keep-stage disabling both. Prints PASS/FAIL per check; exits non-zero when any check fails.
 
 set -uo pipefail
 
@@ -109,11 +110,13 @@ check "no-clients: succeeds" '[ $RC -eq 0 ]'
 check "no-clients: builds without the macOS/Windows cross artifacts" 'grep -q "^build .*--no-windows" "$LOG"'
 check "no-clients: never publishes" '! grep -q "publish-release" "$LOG"'
 check "no-clients: says it skipped" 'grep -q "skipping publish-release" "$WORK/case$CASE/stdout"'
+check "no-clients: no publish means no remote prune" '! grep -qF "maxdepth 1 -type f" "$LOG"'
+check "no-clients: keeps the local staging dir" '[ -d "$OUT" ]'
 
 # ---- C4: --force + install flags reach the remote command ------------------------------------
 make_sandbox
-run_sut "$CASE" "" root@vps --force --web 8787 --trust-proxy 10.0.0.0/8
-check "force: install-service gets --force and the flags" "grep -q \"install-service --force --web 8787 --trust-proxy 10.0.0.0/8\" '$LOG'"
+run_sut "$CASE" "" root@vps --force --web-port 8787 --trust-proxy 10.0.0.0/8
+check "force: install-service gets --force and the flags" "grep -q \"install-service --force --web-port 8787 --trust-proxy 10.0.0.0/8\" '$LOG'"
 
 # ---- C5: the token travels over ssh stdin, never in the remote argv ---------------------------
 make_sandbox
@@ -134,8 +137,25 @@ bash "$WORK/case$CASE/scripts/update-server.sh" --bogus vps >/dev/null 2>&1; rc_
 bash "$WORK/case$CASE/scripts/update-server.sh" >/dev/null 2>&1; rc_missing=$?
 check "usage: unknown option exits 2" '[ "$rc_bad" -eq 2 ]'
 check "usage: missing target exits 2" '[ "$rc_missing" -eq 2 ]'
+run_sut "$CASE" "" root@vps --web-host 0.0.0.0
+check "usage: --web-host is gone from the CLI" '[ $RC -eq 2 ] && grep -qE "unknown option .*--web-host" "$WORK/case$CASE/stderr"'
 
-echo
+# ---- C8: post-publish prune — remote staging files and the local release dir go ----------------
+make_sandbox
+run_sut "$CASE" "" root@vps
+check "prune: succeeds" '[ $RC -eq 0 ]'
+check "prune: the remote staging files are deleted after publish" 'grep -qF "find . -maxdepth 1 -type f ! -name idnet-server ! -name idnet-server.prev ! -name .release-stamp -delete" "$LOG"'
+check "prune: .release-stamp survives (the manual publish-release fallback reads it)" 'grep -qF "! -name .release-stamp" "$LOG"'
+check "prune: the prune runs after the publish" "[ \"\$(grep -n 'publish-release' '$LOG' | head -1 | cut -d: -f1)\" -lt \"\$(grep -n 'maxdepth 1' '$LOG' | head -1 | cut -d: -f1)\" ]"
+check "prune: the local release dir is removed" '[ ! -d "$OUT" ]'
+
+# ---- C9: --keep-stage keeps BOTH copies ---------------------------------------------------------
+make_sandbox
+run_sut "$CASE" "" root@vps --keep-stage
+check "keep-stage: succeeds" '[ $RC -eq 0 ]'
+check "keep-stage: no remote prune command" '! grep -qF "maxdepth 1 -type f" "$LOG"'
+check "keep-stage: the local release dir stays" '[ -d "$OUT" ]'
+check "keep-stage: publish still ran" "grep -q \"publish-release\" '$LOG'"
 if [ "$FAILS" -eq 0 ]; then
   echo "all update-server checks passed ($CASE cases)"
   exit 0

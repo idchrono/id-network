@@ -26,6 +26,7 @@ import type { DashboardHost, DashboardHostPoint, DashboardResponse, MeshStatus }
 import { useAdmin } from "../store";
 import { applyDeltaResponse, applyFullResponse, DEFAULT_BUCKET_SECONDS, trimHistory, type DashboardCache, type DashboardRange } from "../dashboardCache";
 import MeshAccessCard from "./MeshAccessCard";
+import ServerAccessCard from "./ServerAccessCard";
 
 const POLL_MS = 5_000; // the server samples the host every 5 s — polling faster would only re-read the same bucket
 const RANGES: readonly DashboardRange[] = [1, 4, 12];
@@ -199,6 +200,10 @@ export default function DashboardPage() {
             {/* plan #84 task 07: the full mesh-access card — the address, copy button and stale line live here once;
                 the summary tile above only counts states. */}
             <MeshAccessCard />
+
+            {/* spec #236 task 04: the three /api/settings cards — bind, trusted proxies, public-IP pin — beside the
+                address they all shape: where this server listens and what it announces. */}
+            <ServerAccessCard />
         </Stack>
     );
 }

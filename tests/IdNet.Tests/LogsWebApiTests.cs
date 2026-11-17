@@ -33,7 +33,11 @@ public class LogsWebApiTests : IAsyncLifetime
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
-    public LogsWebApiTests() => ServerLog.ResetForTests(); // clean ring/sink/dir even if a previous test died mid-swap.
+    public LogsWebApiTests()
+    {
+        ServerLog.ResetForTests(); // clean ring/sink/dir even if a previous test died mid-swap.
+        ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — these fixtures log at Info.
+    }
 
     public Task InitializeAsync()
     {

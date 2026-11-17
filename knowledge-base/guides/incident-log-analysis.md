@@ -4,7 +4,7 @@ title: Incident log analysis (client ↔ server)
 description: 'Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T13:05:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
   - id: issue-171-report
     resource: https://github.com/idchrono/id-network/issues/171
@@ -27,7 +27,7 @@ sources:
     title: SQLite log store — logs(id, ts_utc ms, day yyyyMMdd, level, message); 7-day prune at open + day rollover; Prune powers POST /api/logs/clean
   - id: issue-192-server-web-host
     resource: https://github.com/idchrono/id-network/issues/192
-    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
+    title: 'Server web UI: opt-in bind address with deploy and firewall support (the bind later became a settings.json-backed Web UI setting in #236)'
 ---
 
 # Incident log analysis (client ↔ server)

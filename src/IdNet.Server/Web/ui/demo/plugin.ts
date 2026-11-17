@@ -11,7 +11,7 @@
 // #106 audit fixtures: /api/security/* walks the Security tab through its 2FA states, and the PUBLIC /join/{token} (+
 // /status) routes serve the join page over seeded tokens — /join/demo-link-live, /join/demo-link-expired, unknown.
 // #114 (plan #104 decision 3): GET /api/downloads/source answers the announced mesh default; IDNET_UI_DEMO_PINNED=1 makes
-// it answer the pinned variant (--public-downloads-url) so the Downloads tab's pinned state is demoable end-to-end.
+// it answer the pinned variant (--public-url) so the Downloads tab's pinned state is demoable end-to-end.
 // Plan #155 — the approved mock's state matrix, one command per state (the fixture matrix lives in fixtures.ts):
 //   IDNET_UI_DEMO_DEVICES=none      no device has joined yet (empty Overview)
 //   IDNET_UI_DEMO_SECURITY=pending  a 2FA setup is issued but unconfirmed (QR panel); =on 2FA enabled
@@ -20,6 +20,12 @@
 //   IDNET_UI_DEMO_RELEASES=none     no release published (empty catalog + empty public downloads)
 //   IDNET_UI_DEMO_BACKUPS=none      no archive yet
 //   IDNET_UI_DEMO_PINNED=1          the pinned update source (kept from #114)
+// Spec #236 task 04 adds the settings-card states:
+//   IDNET_UI_DEMO_BIND=restart      a saved 0.0.0.0 under a loopback socket — the bind section shows the restart notice
+//   IDNET_UI_DEMO_TRUST=env         trust-proxy pinned by IDNET_WEB_TRUST_PROXY — the list and its editor are locked
+//   IDNET_UI_DEMO_DOWNLOADS=off     the download endpoint starts off — empty card, 503 source, switch demoable
+// All three route groups are LIVE in the demo: PUTs mutate the state (bind re-computes restartRequired, a public-IP pin
+// swaps /api/server/address, the downloads switch empties and restores the catalog) so every save path is clickable.
 // Spec #233 — IDNET_UI_DEMO_TLS=off|issuing|issued|error|pinned seeds the TLS card's state (default issued);
 //   PUT /api/tls and POST /api/tls/renew walk the LIVE state exactly like TlsEndpoints (validation, pin 400, renew
 //   409), a started order publishes `issuing` and finishes `issued` 4 s later, and every transition is pushed to the
@@ -28,7 +34,7 @@
 // The PUBLIC pages are served here too: /join/{token} (+ /status), /downloads/ (rewritten to downloads.html, the browser
 // URL kept) and /downloads/manifest.json from the fixture catalog — so all seven mock surfaces render without a server.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, dashboardFor, hex, tlsApplyPut, tlsApplyRenew, tlsEventOf, tlsFinishOrder, tlsViewOf, type DemoOptions, type DemoState } from "./fixtures";
+import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, hex, tlsApplyPut, tlsApplyRenew, tlsEventOf, tlsFinishOrder, tlsViewOf, type DemoOptions, type DemoState } from "./fixtures";
 import type { BackupConfig, LogEntryRow, ProxySettings } from "../src/types";
 
 type Req = Connect.IncomingMessage;
@@ -39,7 +45,7 @@ type Reply = [status: number, body: unknown, contentType?: string];
 function send(res: Res, [status, body, contentType]: Reply): void {
     res.statusCode = status;
     res.setHeader("Content-Type", contentType ?? "application/json; charset=utf-8");
-    res.end(contentType ? String(body) : JSON.stringify(body ?? {}));
+    res.end(status === 204 ? null : contentType ? String(body) : JSON.stringify(body ?? {})); // PUT /api/settings/bind answers a bodyless 204
 }
 
 function readBody(req: Req): Promise<Body> {
@@ -108,7 +114,19 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
 }
 
 // Fixed sub-paths; any other second segment is an id (client id, backup file name, release version).
-const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "logs/download", "security/status", "security/totp", "tls/renew"]);
+const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "downloads/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp", "tls/renew"]);
+
+// The /api/settings/* validators — the same coarse mirrors the vitest fake runs: separate literals from garbage, keep the
+// endpoints' exact 400 wordings, and let the ProxyTrust phrasing name the offending entry.
+const isV4 = (v: string): boolean => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(v) && v.split(".").every((p) => Number(p) <= 255);
+const isIpLiteral = (v: string): boolean => isV4(v) || v.includes(":");
+function trustEntryError(e: string): string | null {
+    const [ip, prefix, extra] = e.split("/");
+    if (extra !== undefined || !isIpLiteral(ip)) return `trust-proxy: '${e}' is neither an IP address nor an IP/CIDR network`;
+    if (prefix === undefined) return null;
+    const n = Number(prefix);
+    return Number.isInteger(n) && n >= 0 && n <= (isV4(ip) ? 32 : 128) ? null : `trust-proxy: '${e}' has an invalid /prefix (IPv4 ≤ 32, IPv6 ≤ 128)`;
+}
 
 export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
     const seg = url.pathname.split("/").slice(2).map(decodeURIComponent); // after "/api/"
@@ -180,12 +198,28 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             s.backups = { ...s.backups, backups: s.backups.backups.filter((x) => x.fileName !== a) };
             return [200, {}];
         case "GET downloads":
-            return [200, s.downloads];
+            // spec #236: a disabled endpoint answers an empty card regardless of what the dir holds — same view rule here.
+            return [200, s.downloads.enabled ? s.downloads : { ...s.downloads, versions: [], staging: [] }];
         case "GET downloads/source": // #114 — the announced mesh default, or the pinned variant under IDNET_UI_DEMO_PINNED=1
+            if (!s.downloads.enabled) return [503, { error: "downloads are disabled on this server" }]; // the server-verbatim 503 body (DownloadsEndpoints.cs)
             return [200, s.downloadsSource];
+        // spec #236 task 04: the LIVE endpoint switch — GET/PUT /api/downloads/config, applied without a restart.
+        case "GET downloads/config":
+            return [200, { enabled: s.downloads.enabled, dir: s.downloads.dir }];
+        case "PUT downloads/config": {
+            if (b.enabled === undefined && b.dir === undefined) return [400, { error: 'a JSON body with "enabled" (bool) and/or "dir" (string) is required' }];
+            if (b.enabled !== undefined && typeof b.enabled !== "boolean") return [400, { error: "bad 'enabled' — expected true|false" }];
+            if (b.dir !== undefined && (typeof b.dir !== "string" || b.dir.trim() === "")) return [400, { error: "bad 'dir' — expected a non-empty path string" }];
+            s.downloads = {
+                ...s.downloads,
+                enabled: typeof b.enabled === "boolean" ? b.enabled : s.downloads.enabled,
+                dir: typeof b.dir === "string" ? b.dir.trim() : s.downloads.dir,
+            };
+            return [200, { enabled: s.downloads.enabled, dir: s.downloads.dir }];
+        }
         case "PUT downloads/source": // spec #233: the TLS follow-confirm writes through this route — mirror the real one:
             // pinned → 409, blank → mesh default, anything else normalized (trailing / appended) like DownloadsEndpoints.
-            if (s.downloadsSource.pinned) return [409, { error: "the public update source is pinned by --public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL" }];
+            if (s.downloadsSource.pinned) return [409, { error: "the public update source is pinned by --public-url / IDNET_PUBLIC_URL" }];
             {
                 const raw = String((b as { publicUrl?: unknown }).publicUrl ?? "").trim();
                 if (!raw) {
@@ -244,6 +278,50 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             }
             return [404, { error: `demo: no fixture for POST security/totp/${String(step)}` }];
         }
+        // spec #236 task 04: the three server-access sections, live. PUT /api/settings/bind persists and 204s — a running
+        // Kestrel cannot rebind, so restartRequired flips when the saved value stops matching the live socket.
+        case "GET settings/bind":
+            return [200, s.bind];
+        case "PUT settings/bind": {
+            if (!("host" in b) || (b.host !== null && typeof b.host !== "string"))
+                return [400, { error: 'bad \'host\' — expected an IP literal (e.g. "0.0.0.0") or null' }];
+            const raw = typeof b.host === "string" ? b.host.trim() : "";
+            if (raw === "") s.bind = { host: s.bind.effectiveHost, effectiveHost: s.bind.effectiveHost, restartRequired: false };
+            else if (!isIpLiteral(raw)) return [400, { error: 'bad \'host\' — expected an IP literal (e.g. "0.0.0.0", "192.168.1.5", "::")' }];
+            else s.bind = { host: raw, effectiveHost: s.bind.effectiveHost, restartRequired: raw !== s.bind.effectiveHost };
+            return [204, null];
+        }
+        case "GET settings/trust-proxy":
+            return [200, s.trustProxy];
+        case "PUT settings/trust-proxy": {
+            // The real route accepts the raw JSON ARRAY as its body — readBody passes it through untyped.
+            if (!Array.isArray(b) || b.some((e) => typeof e !== "string"))
+                return [400, { error: 'bad \'entries\' — expected a JSON array of IP/CIDR strings (e.g. ["10.0.0.0/24"])' }];
+            const entries = (b as unknown as string[]).map((e) => e.trim()).filter((e) => e !== "");
+            for (const e of entries) {
+                const err = trustEntryError(e);
+                if (err !== null) return [400, { error: err }];
+            }
+            if (s.trustProxy.source === "env") return [200, s.trustProxy]; // persisted server-side; the env seed keeps winning the view
+            s.trustProxy = { entries, source: "settings" };
+            return [200, s.trustProxy];
+        }
+        case "GET settings/public-ip":
+            return [200, s.publicIp];
+        case "PUT settings/public-ip": {
+            if (!("ip" in b) || (b.ip !== null && typeof b.ip !== "string"))
+                return [400, { error: "bad 'ip' — expected an IPv4 address string or null" }];
+            const raw = typeof b.ip === "string" ? b.ip.trim() : "";
+            if (raw === "") {
+                s.publicIp = { ip: null, source: "default" };
+                s.address = { ...DEMO_AUTO_ADDRESS }; // clearing hands the effective host straight back to auto-detection
+            } else if (!isV4(raw)) return [400, { error: 'bad \'ip\' — expected an IPv4 address (e.g. "203.0.113.9")' }];
+            else {
+                s.publicIp = { ip: raw, source: "settings" };
+                s.address = { host: raw, source: "pin" }; // join links and new configs follow this address from now on
+            }
+            return [200, s.publicIp];
+        }
         // spec #233: the TLS card's fixtures — GET answers the live view, PUT/POST renew mutate the seed exactly like
         // TlsEndpoints (merge, validation, pin 400, renew 409 — see tlsApplyPut/tlsApplyRenew in fixtures.ts). A save
         // that (re)starts the order leaves the seed at `issuing`; the plugin emits the frame and finishes it seconds
@@ -291,6 +369,9 @@ export default function demoPlugin(): Plugin {
         logs: envSwitch("IDNET_UI_DEMO_LOGS", ["full", "none"] as const, "full"),
         releases: envSwitch("IDNET_UI_DEMO_RELEASES", ["full", "none"] as const, "full"),
         backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none"] as const, "full"),
+        bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart"] as const, "clean"),
+        trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
+        downloads: envSwitch("IDNET_UI_DEMO_DOWNLOADS", ["on", "off"] as const, "on"),
         tls: envSwitch("IDNET_UI_DEMO_TLS", ["off", "issuing", "issued", "error", "pinned"] as const, "issued"),
     };
     const s = createDemoState(options);

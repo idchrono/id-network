@@ -153,8 +153,8 @@ TEMPLATE="$SERVER_TEMPLATE"
 new_case
 FAKE_HASH="$ARTIFACT_HASH" FAKE_OS=Linux FAKE_ARCH=x86_64 FAKE_UID=0
 render "$WORK/srv_ok.sh" "$(offer_server '2026.11.15.160000' 'https://vpn.example.com/downloads/2026.11.15.160000/idnet-server-linux-x64' "$ARTIFACT_HASH")" "https://vpn.example.com/downloads/"
-run_script "$WORK/srv_ok.sh" --web 8753 --dry-run
-check "server: matching sha256 hands over to install-service with the caller's arguments" '[ $RC -eq 0 ] && grep -qx "install-service --web 8753 --dry-run" "$MARKER"'
+run_script "$WORK/srv_ok.sh" --web-port 8753 --dry-run
+check "server: matching sha256 hands over to install-service with the caller's arguments" '[ $RC -eq 0 ] && grep -qx "install-service --web-port 8753 --dry-run" "$MARKER"'
 check "server: a successful run reports the version and platform" 'printf "%s" "$OUT" | grep -q "installing idnet server v2026.11.15.160000 for server-linux-x64"'
 
 new_case

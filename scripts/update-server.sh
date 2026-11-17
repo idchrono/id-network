@@ -20,6 +20,7 @@ STAGE=""
 VERSION=""
 RIDS="linux-x64"          # target RIDs to include in the release (space-separated); the host's own RID is added
 NO_CLIENTS=false
+KEEP_STAGE=false
 FORCE=false
 DRY_RUN=false
 SSH_PORT=""
@@ -52,12 +53,15 @@ Options:
                          added automatically). Keys: linux-x64 linux-arm64 (macOS/Windows/Android ride the first pass).
   --remote-dir DIR       target staging dir (default /opt/idnet)
   --no-clients           server-only update: build just the server binary, skip publish-release
+  --keep-stage           keep the staging artifacts after a successful publish-release: by default the released
+                         files are pruned from the target dir (idnet-server, idnet-server.prev and .release-stamp stay) and the
+                         local artifacts/release-<version>/ dir is removed — the published copies in the server's
+                         downloads dir are the single canonical store (spec #236)
   --force                rewrite the service definition from the flags below (on a re-run the existing unit wins
-                         without it); required to change --web/--dl/--trust-proxy on an installed host
+                         without it); required to change --web-port/--dl/--trust-proxy on an installed host
   --tcp PORT             control TCP port (forwarded to install-service)
   --udp PORT             data UDP port (forwarded to install-service)
-  --web PORT|off         embedded web UI port or off (forwarded to install-service)
-  --web-host HOST        web UI bind address (forwarded)
+  --web-port PORT|off    embedded web UI port or off (forwarded to install-service)
   --trust-proxy IP|CIDR  trusted reverse proxy (repeatable, forwarded)
   --dl-dir DIR           client-artifact downloads dir (forwarded to install-service; publish-release then reads it
                          from the unit, so a re-run without --force keeps the existing dir)
@@ -72,7 +76,7 @@ Options:
 Examples:
   scripts/update-server.sh root@vps
   scripts/update-server.sh vps --rids "linux-x64 linux-arm64"          # publish both Linux client arches
-  scripts/update-server.sh vps --force --web 8787 --trust-proxy 172.31.99.0/24
+  scripts/update-server.sh vps --force --web-port 8787 --trust-proxy 172.31.99.0/24
   printf '%s\n' "$TOKEN" | scripts/update-server.sh vps --web-token-stdin
   scripts/update-server.sh vps --no-clients -n
 USAGE
@@ -112,11 +116,11 @@ while [[ $# -gt 0 ]]; do
     --rids)      [[ -n "${2:-}" ]] || usage_die "--rids needs a space-separated RID list"; RIDS="$2"; shift 2 ;;
     --remote-dir) [[ -n "${2:-}" ]] || usage_die "--remote-dir needs a DIRECTORY"; REMOTE_DIR="$2"; shift 2 ;;
     --no-clients) NO_CLIENTS=true; shift ;;
+    --keep-stage) KEEP_STAGE=true; shift ;;
     --force)     FORCE=true; shift ;;
     --tcp)       [[ -n "${2:-}" ]] || usage_die "--tcp needs a PORT"; INSTALL_FLAGS+=(--tcp "$2"); shift 2 ;;
     --udp)       [[ -n "${2:-}" ]] || usage_die "--udp needs a PORT"; INSTALL_FLAGS+=(--udp "$2"); shift 2 ;;
-    --web)       [[ -n "${2:-}" ]] || usage_die "--web needs a PORT or 'off'"; INSTALL_FLAGS+=(--web "$2"); shift 2 ;;
-    --web-host)  [[ -n "${2:-}" ]] || usage_die "--web-host needs a HOST"; INSTALL_FLAGS+=(--web-host "$2"); shift 2 ;;
+    --web-port)  [[ -n "${2:-}" ]] || usage_die "--web-port needs a PORT or 'off'"; INSTALL_FLAGS+=(--web-port "$2"); shift 2 ;;
     --trust-proxy) [[ -n "${2:-}" ]] || usage_die "--trust-proxy needs an IP or CIDR"; INSTALL_FLAGS+=(--trust-proxy "$2"); shift 2 ;;
     --dl-dir)    [[ -n "${2:-}" ]] || usage_die "--dl-dir needs a DIRECTORY"; INSTALL_FLAGS+=(--dl-dir "$2"); shift 2 ;;
     --no-dl)     INSTALL_FLAGS+=(--no-dl); shift ;;
@@ -223,6 +227,26 @@ if $NO_CLIENTS; then
 else
   say "publishing the client release on $TARGET"
   rsh "cd '$REMOTE_DIR' && ${SUDO_PREFIX}./idnet-server publish-release '$REMOTE_DIR'"
+  # Post-publish prune (spec #236): the published copies in the server's downloads dir are the single canonical
+  # store — drop the staged release artifacts from the target dir, keeping the running binary and its rollback
+  # copy. Only ever after a SUCCESSFUL publish-release (a failed one aborts above via set -e).
+  if ! $KEEP_STAGE; then
+    # `.release-stamp` stays: the documented manual re-publish (`idnet-server publish-release <dir>` without
+    # --version) reads it from the target dir (ReleasePublishCommand), and a future update re-uploads it anyway.
+    say "pruning the release artifacts from $TARGET:$REMOTE_DIR (keeping idnet-server, idnet-server.prev, .release-stamp)"
+    { rsh "cd '$REMOTE_DIR' && ${SUDO_PREFIX}find . -maxdepth 1 -type f ! -name idnet-server ! -name idnet-server.prev ! -name .release-stamp -delete" \
+      || say "WARN: the remote prune failed — the deploy itself succeeded; stale files under $REMOTE_DIR are harmless"; }
+    # …and the local release dir — same reasoning, it is fully superseded by the published copies.
+    case "$STAGE" in
+      "$REPO_ROOT/artifacts/release-"*)
+        say "removing the local release dir $STAGE"
+        { run rm -rf "$STAGE" || say "WARN: could not remove $STAGE — harmless, delete it by hand"; }
+        ;;
+      *)
+        say "keeping the local staging dir $STAGE (only artifacts/release-* dirs are pruned)"
+        ;;
+    esac
+  fi
 fi
 
 # ---- status -------------------------------------------------------------------------------

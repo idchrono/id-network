@@ -49,7 +49,7 @@ const cardTitle = (): string => document.querySelector("#modal-card h2")?.textCo
 async function openAddDeviceCard(
     extra: Record<string, unknown> = {},
 ): Promise<{ posts: { body: string }[]; resolveNext: (resp: unknown, status?: number) => void; fetch: ReturnType<typeof stubServer> }> {
-    const base = stubServer({ "/api/server/address": { host: "10.0.0.9", source: "public-ip" }, ...extra });
+    const base = stubServer({ "/api/server/address": { host: "10.0.0.9", source: "pin" }, ...extra });
     const posts: { body: string }[] = [];
     const waiting: ((v: unknown) => void)[] = [];
     vi.stubGlobal("fetch", vi.fn(async (p: string | URL, init?: RequestInit) => {

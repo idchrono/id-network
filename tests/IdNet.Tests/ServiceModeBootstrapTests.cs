@@ -157,7 +157,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         AppLog.Entries().Any(e => e.TimestampUtc >= sinceUtc && e.Message.Contains(marker, StringComparison.Ordinal));
 
     /// <summary>One service-mode <see cref="ClientHost.RunAsync"/> (web off, console captured): poll <paramref name="seen"/>
-    /// until the start reached the point the test asserts on (10 s deadline), settle a beat so anything WRONG the start
+    /// until the start reached the point the test asserts on (30 s deadline), settle a beat so anything WRONG the start
     /// might still do would land, then stop through the seam and return the exit code.</summary>
     private static async Task<int> RunService(string cfgPath, RecordingPlatform platform, Func<bool> seen, int settleMs = 0)
     {
@@ -171,13 +171,17 @@ public sealed class ServiceModeBootstrapTests : IDisposable
             Console.SetError(new StringWriter());
             var host = ClientHost.RunAsync(["--config", cfgPath, "--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
 
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            // A quiet host boots a service-mode ClientHost in well under a second, but this wait lost the old 10 s budget in
+            // ~1 of 3 runs even at a pristine HEAD (reproduced 2/5 isolated) — real starts stall on shared-host contention
+            // (ThreadPool/IO under parallel collections), not on product logic. 30 s stays a real deadline: a start that
+            // never reaches its marker is still a bug, just a slower-to-report one.
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
             while (!seen() && DateTime.UtcNow < deadline)
             {
                 await Task.Delay(20);
             }
 
-            Assert.True(seen(), "the service start never reached the expected point within 10 s");
+            Assert.True(seen(), "the service start never reached the expected point within 30 s");
             if (settleMs > 0)
             {
                 await Task.Delay(settleMs); // a wrongful re-import/connect would show within this window

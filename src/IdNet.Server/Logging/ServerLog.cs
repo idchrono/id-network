@@ -8,7 +8,7 @@ namespace IdNet.Server.Logging;
 /// sqlite-storage-and-server-dashboard task 05): every call mirrors to stdout EXACTLY as the raw Console.WriteLine it replaced did —
 /// same string, same order, so journald output is unchanged — while also landing in a live ring and the shared SQLite store log
 /// (<see cref="IdNetLogging.CreateStoreLog"/>) writing `<dataDir>/idnet.db` through an async buffer. <see cref="MinimumLevel"/>
-/// (`--log-level` / IDNET_LOG_LEVEL, default debug) gates ring + store; the stdout mirror applies
+/// (`--log-level` / IDNET_LOG_LEVEL, default warn since #236) gates ring + store; the stdout mirror applies
 /// <see cref="IdNetLogging.ConsoleMinimumFor"/> = max(info, that level), so debug lines never reach journald. Before
 /// <see cref="Initialize"/> runs there is no data dir to write into, so calls mirror + buffer only; Program initializes it right after
 /// the directory resolves. The /api/logs endpoint merges <see cref="Recent"/> with queries against <see cref="Store"/>.</summary>
