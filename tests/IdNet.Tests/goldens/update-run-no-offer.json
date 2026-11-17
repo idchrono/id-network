@@ -4,6 +4,6 @@
   "status": 409,
   "contentType": "application/json; charset=utf-8",
   "body": {
-    "error": "no update available — nothing to apply"
+    "error": "no downloaded update — press Download first"
   }
 }

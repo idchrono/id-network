@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using IdNet.Core;
+using IdNet.Core.Maintenance;
 using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
 
@@ -30,6 +31,7 @@ public sealed class UpdateService
     private string? _error;          // human-readable message while in Error state
     private string? _latestVersion;  // newest stamp seen in the selected source's manifest (monotonic until a reset) — the "latest" for the UI
     private string? _stagedFile;     // last verified staged artifact path, consumed by the install step
+    private string? _downloadingPath; // in-flight download target (spec #237 S1) — non-null ⇔ IsDownloading
     private UpdateAnnouncement? _lastAnnouncement; // the connected server's latest announcement — recorded only, never an offer (plan #38)
 
     /// <param name="currentVersion">The build stamp announcements are compared against (<see cref="AppVersion.Current"/> by default). Tests pin a known value so the newer/equal/older matrix is deterministic.</param>
@@ -50,8 +52,64 @@ public sealed class UpdateService
     /// <summary>The error message while in Error state — null otherwise.</summary>
     public string? Error { get { lock (_gate) { return _error; } } }
 
-    /// <summary>The last verified staged artifact (after a successful download), or null. The install step consumes it and the process restarts, so nothing else does.</summary>
+    /// <summary>The last verified staged artifact (after a successful download), or null. The install step consumes it and the process
+    /// restarts, so nothing else does. Spec #237 S1: this is the manual flow's <c>staged</c> flag — the Download press fills it, the
+    /// Install press (or the unattended run) applies it; the download half never touches it until the artifact is verified.</summary>
     public string? StagedFile { get { lock (_gate) { return _stagedFile; } } }
+
+    /// <summary>True while a download is in flight (spec #237 S1) — the web card renders the busy label from it and
+    /// <see cref="SnapshotLocked"/> dedups <see cref="StateChanged"/> on this flip alongside the offer state.</summary>
+    public bool IsDownloading => Volatile.Read(ref _downloadingPath) is not null;
+
+    /// <summary>The file-name prefix <see cref="DownloadAsync"/> writes every artifact under (spec #237 S3): the one name
+    /// of this debris class, exposed so the storage panel, the start sweep (<see cref="SelfInstall.SweepUpdateArtifacts"/>)
+    /// and the writer itself can never disagree about what an update artifact is called.</summary>
+    public const string ArtifactPrefix = "idnet-update-";
+
+    /// <summary><see cref="ArtifactPrefix"/> as the win32 pattern the shared scanner matches against the temp root's
+    /// top-level entries — the same list every recycler hands <c>TempFilesSource</c> (spec #237 S2/S3).</summary>
+    public static IReadOnlyList<string> ArtifactPatterns { get; } = [ArtifactPrefix + "*"];
+
+    /// <summary>The age floor of the artifact debris class (spec #237 S2/S3): an entry younger than this may belong to a
+    /// download still streaming (this instance's or a concurrent one — a shared temp is shared), so the start sweep and
+    /// the storage panel treat it as live work: never listed, never deleted. A caller may widen it, never shrink it.</summary>
+    public static readonly TimeSpan ArtifactStaleAfter = TimeSpan.FromHours(1);
+
+    /// <summary>The exact paths this service still holds (spec #237 S3): the staged artifact and the in-flight download
+    /// target. The scanner skips these regardless of age — a staged artifact is only protected while it stands, so the
+    /// panel's Live-path set is the single authority, never the timestamp alone.</summary>
+    public IReadOnlyList<string> LiveTempPaths
+    {
+        get
+        {
+            List<string> paths = [];
+            lock (_gate)
+            {
+                if (_stagedFile is { } staged)
+                {
+                    paths.Add(staged);
+                }
+            }
+
+            if (Volatile.Read(ref _downloadingPath) is { } downloading)
+            {
+                paths.Add(downloading);
+            }
+
+            return paths;
+        }
+    }
+
+    /// <summary>The OS-temp debris source for the shared scanner (spec #237 S3): top-level <see cref="ArtifactPrefix"/>*
+    /// files in this instance's effective temp dir (the <see cref="TempDirectory"/> seam, else the OS temp), carrying the
+    /// age floor and the exact <see cref="LiveTempPaths"/> skip — the source the storage panel lists and cleans through.</summary>
+    public TempFilesSource ArtifactTempFiles => new(
+        "update-downloads", "downloaded updates", EffectiveTempDirectory, ArtifactPatterns,
+        Directories: false, StaleAfter: ArtifactStaleAfter, LivePaths: () => LiveTempPaths);
+
+    /// <summary>Where <see cref="DownloadAsync"/> writes artifacts and where <see cref="ArtifactTempFiles"/> reads them —
+    /// one resolution, so the writer and the inventory can never aim at different directories.</summary>
+    private string EffectiveTempDirectory => TempDirectory ?? Path.GetTempPath();
 
     /// <summary>Bytes received in the current/last download run — optional progress surface for the UI (plan client-auto-update).</summary>
     public long DownloadedBytes { get; private set; }
@@ -78,6 +136,8 @@ public sealed class UpdateService
     internal Func<string, Task<string?>>? Installer { get; set; }
 
     private bool _autoRunning; // one unattended pipeline at a time — repeated announcements while one runs must not stack downloads
+
+    private readonly SemaphoreSlim _downloadGate = new(1, 1); // spec #237 S1: single-flight DownloadAsync — at most one HTTP fetch of the offer at a time; a caller that arrives mid-flight waits it out and reads back the staged artifact instead of re-fetching
 
     // Test seams (house style, cf. Engine's internal seams): production keeps the real detection / the OS temp dir.
 
@@ -344,12 +404,19 @@ public sealed class UpdateService
         try
         {
             var offer = Update;
-            AppLog.Info($"update(auto): applying v{offer?.Version} — download started from {offer?.Url}"); // step 1: the run begins (bytes/hash-ok are logged by DownloadAsync itself)
-
-            var staged = await DownloadAsync().ConfigureAwait(false); // streams + verifies against the offer's own hash (from the selected source's manifest); a mismatch aborts, deletes the temp file and sets Error with the reason already logged
+            var staged = StagedFile; // spec #237 S1: an artifact the operator already downloaded is applied directly — the unattended run never re-fetches a standing offer
             if (staged is null)
             {
-                return; // failure: state is Error with an actionable message — tunnel/session untouched, no exit; the offer survives for a retry on the next announcement/reconnect
+                AppLog.Info($"update(auto): applying v{offer?.Version} — download started from {offer?.Url}"); // step 1: the run begins (bytes/hash-ok are logged by DownloadAsync itself)
+                staged = await DownloadAsync().ConfigureAwait(false); // streams + verifies against the offer's own hash (from the selected source's manifest); a mismatch aborts, deletes the temp file and sets Error with the reason already logged
+                if (staged is null)
+                {
+                    return; // failure: state is Error with an actionable message — tunnel/session untouched, no exit; the offer survives for a retry on the next announcement/reconnect
+                }
+            }
+            else
+            {
+                AppLog.Info($"update(auto): applying v{offer?.Version} — installing the already-downloaded artifact at {staged}"); // spec #237 S1: no fetch, straight to the platform installer
             }
 
             var installer = Installer;
@@ -394,7 +461,24 @@ public sealed class UpdateService
         if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. OnAnnouncement
     }
 
-    private (Status Status, Available? Offer, string? Error) SnapshotLocked() => (_status, _available, _error); // caller holds _gate — the observable surface StateChanged dedups on (Available is a record: content equality, so re-announcing an identical offer never counts as a change)
+    private (Status Status, Available? Offer, string? Error, bool Staged, bool Downloading) SnapshotLocked() => (_status, _available, _error, _stagedFile is not null, Volatile.Read(ref _downloadingPath) is not null); // caller holds _gate — the observable surface StateChanged dedups on (Available is a record: content equality, so re-announcing an identical offer never counts as a change); spec #237 S1 adds the staged/downloading phases: their flips are observable too (the card swaps Download↔Install, shows "downloading…")
+
+    /// <summary>The install step consumed the staged artifact (spec #237 S1): POST /api/update/run calls this after the platform
+    /// installer answered success — the snapshot stops reporting <c>staged</c> even though the offer stands (the new binary takes
+    /// over), and the staged flip raises StateChanged. Deletes nothing itself: removing the file on the install success path is
+    /// the install path's job (#237 S2) and the start sweep collects what a crash left behind.</summary>
+    internal void ClearStagedFile()
+    {
+        bool changed;
+        lock (_gate)
+        {
+            var before = SnapshotLocked();
+            _stagedFile = null;
+            changed = !before.Equals(SnapshotLocked());
+        }
+
+        if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. FailWith
+    }
 
     private static void NoteLatestLocked(string version, ref string? latest) // caller holds _gate
     {
@@ -453,97 +537,126 @@ public sealed class UpdateService
 
     // ---- download pipeline --------------------------------------------------------------------------------------
 
-    /// <summary>Downloads the current offer and verifies it against the hash the OFFER itself carries — the selected
+    /// <summary>The download half of the two-step flow (spec #237 S1): fetches the current offer and verifies it against the hash the OFFER itself carries — the selected
     /// source manifest's (never a hash taken from anywhere
     /// else): HTTP GET streamed to a temp file while incrementally hashing SHA-256. Returns the staged temp path on success — state stays
     /// UpdateAvailable, with <see cref="StagedFile"/> set for the install step; null on failure, with the Error state carrying
-    /// why (a hash mismatch aborts and deletes the temp file). A caller cancellation propagates as OperationCanceledException.</summary>
+    /// why (a hash mismatch aborts and deletes the temp file). Single-flight: with a verified artifact already staged on disk this returns
+    /// it without any HTTP fetch, and concurrent callers queue on <see cref="_downloadGate"/> so exactly one fetch of the offer runs at a
+    /// time (the second one reads back what the first staged). <see cref="StateChanged"/> fires on the downloading flip at the start and on
+    /// the staged flip at the end. A caller cancellation propagates as OperationCanceledException.</summary>
     public async Task<string?> DownloadAsync(CancellationToken ct = default)
     {
-        Available? target;
-        lock (_gate) { target = _available; } // retryable from Error state: the offer outlives a failed run
-        if (target is null)
-        {
-            FailWith("no update available — nothing to download");
-            return null;
-        }
-
-        var tempPath = Path.Combine(TempDirectory ?? Path.GetTempPath(), $"idnet-update-{target.Version}-{Guid.NewGuid():N}");
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct); // one wall-clock budget for connect + full body — HttpClient.Timeout does not reliably bound streaming reads, so a stalled stream is bounded here instead (cf. ClientConfig.FetchAsync's explicit timeout)
-        budget.CancelAfter(DownloadTimeout);
-
-        var succeeded = false;
+        await _downloadGate.WaitAsync(ct).ConfigureAwait(false); // single-flight (spec #237 S1): mid-flight a repeat waits it out and gets the staged artifact, never a second fetch
         try
         {
-            using var client = new HttpClient { Timeout = DownloadTimeout }; // same wall-clock budget as the linked token (which starts first and wins the race deterministically) — cf. ClientConfig.FetchAsync's bounded client; .NET rejects Zero here, so no "infinite" second clock
-            HttpResponseMessage res;
+            Available? target;
+            string? alreadyStaged;
+            lock (_gate) { target = _available; alreadyStaged = _stagedFile; } // retryable from Error state: the offer outlives a failed run
+            if (target is null)
+            {
+                FailWith("no update available — nothing to download");
+                return null;
+            }
+
+            if (alreadyStaged is not null && File.Exists(alreadyStaged))
+            {
+                return alreadyStaged; // a verified artifact stands: a repeat press answers what is on disk — zero additional fetches (spec #237 S1)
+            }
+
+            var tempPath = Path.Combine(EffectiveTempDirectory, $"{ArtifactPrefix}{target.Version}-{Guid.NewGuid():N}");
+            Volatile.Write(ref _downloadingPath, tempPath);
+            StateChanged?.Invoke(); // downloading flipped false→true — the SSE "update" frame carries it, the card reads "downloading…" (spec #237 S1)
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct); // one wall-clock budget for connect + full body — HttpClient.Timeout does not reliably bound streaming reads, so a stalled stream is bounded here instead (cf. ClientConfig.FetchAsync's explicit timeout)
+            budget.CancelAfter(DownloadTimeout);
+
+            var succeeded = false;
+            void FailDownload(string message) // every failure path clears the phase BEFORE FailWith so the pushed frame never lies about downloading
+            {
+                Volatile.Write(ref _downloadingPath, null);
+                FailWith(message);
+            }
+
             try
             {
-                res = await client.GetAsync(target.Url!, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+                using var client = new HttpClient { Timeout = DownloadTimeout }; // same wall-clock budget as the linked token (which starts first and wins the race deterministically) — cf. ClientConfig.FetchAsync's bounded client; .NET rejects Zero here, so no "infinite" second clock
+                HttpResponseMessage res;
+                try
+                {
+                    res = await client.GetAsync(target.Url!, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
+                { throw new TimeoutException($"downloading the update timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); }
+
+                using (res)
+                {
+                    if (!res.IsSuccessStatusCode)
+                    {
+                        FailDownload($"download failed: HTTP {(int)res.StatusCode} from {target.Url} — try again, or download manually from the server's /downloads page");
+                        return null;
+                    }
+
+                    DownloadedBytes = 0; // optional progress surface (plan client-auto-update): bytes received so far in this run
+                    using var sha256 = SHA256.Create();
+                    await using var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    var stream = await res.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
+                    await using var body = stream;
+                    var buffer = new byte[81_920];
+                    int read; long total = 0;
+                    while ((read = await body.ReadAsync(buffer.AsMemory(), budget.Token).ConfigureAwait(false)) > 0)
+                    {
+                        sha256.TransformBlock(buffer, 0, read, null, 0); // hash incrementally — the artifact is verified as it lands, never after the fact
+                        await file.WriteAsync(buffer.AsMemory(0, read), budget.Token).ConfigureAwait(false);
+                        total += read;
+                        DownloadedBytes = total;
+                    }
+
+                    sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                    var actual = Convert.ToHexString(sha256.Hash!).ToLowerInvariant(); // the ONLY hash this run is verified against: the one carried by the offer, i.e. the selected source manifest's
+                    if (!string.Equals(actual, target.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        FailDownload($"download failed: sha256 mismatch — expected {target.Sha256} (from the update offer) but got {actual}; the file was discarded. Try again, or download manually from the server's /downloads page");
+                        return null; // finally deletes tempPath below — an unverified artifact must not survive on disk
+                    }
+
+                    lock (_gate)
+                    {
+                        _stagedFile = tempPath;
+                        if (_status == Status.Error)
+                        {
+                            _status = Status.UpdateAvailable; // a successful run clears the previous failure — the offer is live again, now with a verified artifact staged
+                            _error = null;
+                        }
+                    }
+
+                    Volatile.Write(ref _downloadingPath, null);
+                    succeeded = true;
+                    StateChanged?.Invoke(); // staged flipped false→true (and downloading true→false, error line cleared when one stood) — the card swaps Download for Install (spec #237 S1)
+                    AppLog.Info($"update: downloaded + hash-verified v{target.Version} ({total:N0} bytes, sha256 ok) -> staged at {tempPath}");
+                    return tempPath;
+                }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
-            { throw new TimeoutException($"downloading the update timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); }
-
-            using (res)
+            { FailDownload($"download timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); return null; } // a stalled stream is not "cancelled by the user" — surface it as an error, never hang
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            { FailDownload($"download failed: {WhyFailed(e)} from {target.Url!} — try again, or download manually from the server's /downloads page"); return null; } // network/IO/TLS failure mid-download: the REAL reason (the rejected certificate, the TLS alert — not .NET's generic wrapper) + the URL are the whole diagnosis; a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
+            finally
             {
-                if (!res.IsSuccessStatusCode)
+                if (Volatile.Read(ref _downloadingPath) is not null)
                 {
-                    FailWith($"download failed: HTTP {(int)res.StatusCode} from {target.Url} — try again, or download manually from the server's /downloads page");
-                    return null;
+                    Volatile.Write(ref _downloadingPath, null); // a caller cancellation propagated through the catch filters — settle the phase flip too…
+                    StateChanged?.Invoke(); // …the card must leave "downloading…" on whatever pushed this frame
                 }
 
-                DownloadedBytes = 0; // optional progress surface (plan client-auto-update): bytes received so far in this run
-                using var sha256 = SHA256.Create();
-                await using var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                var stream = await res.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
-                await using var body = stream;
-                var buffer = new byte[81_920];
-                int read; long total = 0;
-                while ((read = await body.ReadAsync(buffer.AsMemory(), budget.Token).ConfigureAwait(false)) > 0)
+                if (!succeeded)
                 {
-                    sha256.TransformBlock(buffer, 0, read, null, 0); // hash incrementally — the artifact is verified as it lands, never after the fact
-                    await file.WriteAsync(buffer.AsMemory(0, read), budget.Token).ConfigureAwait(false);
-                    total += read;
-                    DownloadedBytes = total;
+                    try { File.Delete(tempPath); } catch { /* not created yet, or already gone */ } // every failure path — HTTP error, timeout, mismatch, IO fault, cancellation — leaves no partial artifact behind
                 }
-
-                sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                var actual = Convert.ToHexString(sha256.Hash!).ToLowerInvariant(); // the ONLY hash this run is verified against: the one carried by the offer, i.e. the selected source manifest's
-                if (!string.Equals(actual, target.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
-                {
-                    FailWith($"download failed: sha256 mismatch — expected {target.Sha256} (from the update offer) but got {actual}; the file was discarded. Try again, or download manually from the server's /downloads page");
-                    return null; // finally deletes tempPath below — an unverified artifact must not survive on disk
-                }
-
-                var recovered = false; // did this run clear a previous Error? the card's error line must go away without waiting for its poll (plan update-push-on-publish task 03)
-                lock (_gate)
-                {
-                    _stagedFile = tempPath;
-                    if (_status == Status.Error)
-                    {
-                        _status = Status.UpdateAvailable; // a successful run clears the previous failure — the offer is live again, now with a verified artifact staged
-                        _error = null;
-                        recovered = true;
-                    }
-                }
-
-                if (recovered) { StateChanged?.Invoke(); } // outside _gate: the SSE "update" frame carries the cleared state
-
-                AppLog.Info($"update: downloaded + hash-verified v{target.Version} ({total:N0} bytes, sha256 ok) -> staged at {tempPath}");
-                succeeded = true;
-                return tempPath;
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
-        { FailWith($"download timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); return null; } // a stalled stream is not "cancelled by the user" — surface it as an error, never hang
-        catch (Exception e) when (!ct.IsCancellationRequested)
-        { FailWith($"download failed: {WhyFailed(e)} from {target.Url!} — try again, or download manually from the server's /downloads page"); return null; } // network/IO/TLS failure mid-download: the REAL reason (the rejected certificate, the TLS alert — not .NET's generic wrapper) + the URL are the whole diagnosis; a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
         finally
         {
-            if (!succeeded)
-            {
-                try { File.Delete(tempPath); } catch { /* not created yet, or already gone */ } // every failure path — HTTP error, timeout, mismatch, IO fault, cancellation — leaves no partial artifact behind
-            }
+            _downloadGate.Release();
         }
     }
 }

@@ -48,7 +48,7 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
   });
 
   it("Updates panel on Connection: one inline Install, no disclosure/summary and no modal", async () => {
-    stubServer({ "/api/update": { state: "update-available", version: "2.0", latestVersion: "2.0" } });
+    stubServer({ "/api/update": { state: "update-available", version: "2.0", latestVersion: "2.0", staged: true, stagedBytes: 1024 } });
     const { view } = await renderAuthed();
     const card = view.container.querySelector("#updates-card")!;
     expect(card.querySelector("summary")).toBeNull();

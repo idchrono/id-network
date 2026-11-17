@@ -194,11 +194,12 @@ describe("hash routing", () => {
     expect(location.hash).toBe("#/diagnostics"); // …and stays canonical (no rewrite to "#/diagnostics/checks")
     const panel = (sub: string) => root.querySelector(`[data-diag-panel="${sub}"]`) as HTMLElement;
     const tab = (sub: string) => root.querySelector<HTMLButtonElement>(`[data-diag-sub="${sub}"]`)!;
-    expect([...root.querySelectorAll("[data-diag-sub]")].map((b) => b.textContent)).toEqual(["Checklist", "Statistics", "Logs"]);
-    expect([...root.querySelectorAll("[data-diag-panel]")].map((p) => p.getAttribute("data-diag-panel"))).toEqual(["checks", "stats", "logs"]);
+    expect([...root.querySelectorAll("[data-diag-sub]")].map((b) => b.textContent)).toEqual(["Checklist", "Statistics", "Logs", "Storage"]); // spec #237 S3 joined the strip
+    expect([...root.querySelectorAll("[data-diag-panel]")].map((p) => p.getAttribute("data-diag-panel"))).toEqual(["checks", "stats", "logs", "storage"]);
     expect(panel("checks").classList.contains("hidden")).toBe(false); // exactly one visible surface at a time…
     expect(panel("stats").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
     expect(panel("logs").classList.contains("hidden")).toBe(true);
+    expect(panel("storage").classList.contains("hidden")).toBe(true);
     expect(tab("checks").getAttribute("aria-selected")).toBe("true");
 
     act(() => tab("stats").click());

@@ -1,6 +1,6 @@
 // The Diagnostics page (plan diagnostics-doctor-page task 08): since plan #124 collapsed the eight tabs into four it carries
-// three sub-tabs — Checklist (the doctor), Statistics and Logs — as a segmented strip (the RoutingPage NavBar pattern) over
-// three always-mounted panels, so drafts, the loaded logs pages and the report survive every switch exactly like the pages do.
+// four sub-tabs — Checklist (the doctor), Statistics, Logs and Storage (the temporary-files card, spec #237 S3) — as a
+// segmented strip (the RoutingPage NavBar pattern) over four always-mounted panels, so drafts, the loaded logs pages and the report survive every switch exactly like the pages do.
 // The checklist (the default, bare "#/diagnostics"): one "Run diagnostics" button over the layer-ordered doctor
 // checklist, plus a "download report" action saving the report as shown (spec #99: bridge first, anchor in browsers). On
 // mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
@@ -21,6 +21,7 @@ import { fmtTime } from "../utils";
 import CheckList, { diagTone, fmtDiagDuration } from "./diagnostics/CheckList";
 import StatisticsPage from "./StatisticsPage";
 import LogsPage from "./LogsPage";
+import StoragePage from "./StoragePage";
 
 // GET /api/diag/last answers either the cached report or {"never": true} — layers' presence is what distinguishes them here.
 type LastResponse = Partial<DiagRunReport> & { never?: boolean };
@@ -33,6 +34,7 @@ const SUB_TABS: { sub: DiagSub; label: string }[] = [
   { sub: "checks", label: "Checklist" },
   { sub: "stats", label: "Statistics" },
   { sub: "logs", label: "Logs" },
+  { sub: "storage", label: "Storage" },
 ];
 
 export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
@@ -263,6 +265,11 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
       <div id="diag-panel-logs" role="tabpanel" data-diag-panel="logs" aria-labelledby="subtab-logs" className={diagSub === "logs" ? undefined : " hidden"}>
         {/* the console's lazy-mount latch keys off this panel's first visibility — entering the app never fires a logs request */}
         <LogsPage hidden={hidden || diagSub !== "logs"} />
+      </div>
+
+      <div id="diag-panel-storage" role="tabpanel" data-diag-panel="storage" aria-labelledby="subtab-storage" className={diagSub === "storage" ? undefined : " hidden"}>
+        {/* same lazy discipline as the logs console (spec #237 S3): the temp inventory loads on this sub-tab's first opening */}
+        <StoragePage hidden={hidden || diagSub !== "storage"} />
       </div>
     </div>
   );

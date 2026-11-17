@@ -11,6 +11,7 @@ using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Settings;
 using IdNet.Client.Diagnostics;
+using IdNet.Client.Maintenance;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -75,6 +76,13 @@ public sealed class DesktopApp
     /// <summary>The client self-update service (plan client-auto-update): offers come only from the update source's manifest
     /// (plan client-update-sources #38), checked by this app's update-check loop. The web UI layer reads its state and runs downloads through it.</summary>
     public UpdateService Updates { get; }
+
+    /// <summary>The temporary-file inventory behind the Diagnostics → Storage panel (spec #237 S3): built over the same
+    /// state directory every store resolved (the profiles.json directory — an Android override travels with it) and this
+    /// process's own executable (null on exotic hosts, where that debris class simply has no row). The internal setter is
+    /// the house test seam: fixtures replace it with a service over throwaway directories so CI never scans the real
+    /// install path or OS temp.</summary>
+    public TempFilesService TempFiles { get; internal set; }
 
     /// <summary>The persisted auto-update switch (~/.config/idnet/update-settings.json, plan client-auto-update) — written ONLY by the web-UI toggle (POST /api/update/settings); a CLI/env override still wins at runtime so a service install can pin it at deploy time without fighting the UI.</summary>
     public UpdateSettings UpdateSettings { get; }
@@ -176,6 +184,10 @@ public sealed class DesktopApp
         Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
 
         Updates = new UpdateService(); // plan client-auto-update; plan #53: the announced update source's manifest is its only offer feed
+        // spec #237 S3: the storage panel's inventory over this machine's debris — the state directory the stores resolve
+        // (profiles.json's own directory, so the Android ConfigPaths override travels through the profilesPath seam) and
+        // this process's executable as the replace-debris owner (null answer = that class has no row, never a scan of a guessed path).
+        TempFiles = new TempFilesService(Updates, System.IO.Path.GetDirectoryName(_profilesPath) ?? ".", SelfInstall.CurrentExecutablePath());
         UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent); plan #53: + the single announcement-fed update source
         Updates.SourceProvider = () => UpdateSettings.Source;     // every check reads the CURRENT source — no host fallback leg
         _checkedSource = UpdateSettings.Source;
@@ -208,10 +220,19 @@ public sealed class DesktopApp
     /// unattended auto-apply: hand the verified artifact to the platform installer (service manager or re-exec —
     /// null = installed + restart triggered, non-null is actionable text surfaced verbatim). No reconnect bookkeeping
     /// here: whether the install succeeds and replaces this process or fails and keeps it running, restart restoration
-    /// is desired state's job (plan client-desired-state-reconnect) — the desire is already on disk from the connect request.</summary>
+    /// is desired state's job (plan client-desired-state-reconnect) — the desire is already on disk from the connect
+    /// request. Spec #237 S2: on success the downloaded artifact has served its purpose and is deleted right here (a
+    /// failed install keeps it — the retry must stay possible without a re-fetch); the delete races the restart, and
+    /// whatever the exit wins the race against, the start sweep reclaims.</summary>
     public async Task<string?> ApplyStagedUpdateAsync(string stagedFile)
     {
-        return await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
+        var err = await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
+        if (err is null)
+        {
+            try { System.IO.File.Delete(stagedFile); } catch (Exception) { /* best effort: the start sweep (SelfInstall.SweepUpdateArtifacts) reclaims what a restart-race or a locked file leaves */ }
+        }
+
+        return err;
     }
 
     /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —

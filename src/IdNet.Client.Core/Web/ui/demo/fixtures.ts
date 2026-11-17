@@ -20,6 +20,8 @@ import type {
   RoutingResponse,
   StateFrame,
   StatsFrame,
+  TempItem,
+  TempReport,
   UpdateResponse,
   WireAppAssignment,
 } from "../src/types";
@@ -41,6 +43,7 @@ export interface DemoState {
   domains: CapturedDomain[];
   update: UpdateResponse;
   logs: DemoLogEntry[];
+  temp: TempReport; // GET /api/temp — the Diagnostics → Storage inventory; POST clean zeroes it (spec #237 S3)
   filterDemo: DemoFilterState; // the IDNET_UI_DEMO_FILTER switch the routing seed was built from (statsFrame reads it for the inert dns block)
 }
 
@@ -117,25 +120,42 @@ const demoExitNat = (): { ok: boolean; reason?: string } | undefined => {
   return d === "role" ? { ok: true } : undefined;
 };
 
-// The Updates snapshot per state (`IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo`, default `available` — the
-// committed #146 captures stay comparable; plan #183): the three shapes UpdateService projects — live offer, up-to-date, and an
-// Error row that keeps the offer's version/url (they survive an Error so the card still names what was being applied).
-// Issue #183 adds the auto-update switch state: `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned` (default `off`), `pinned` raising
-// autoUpdatePinned so the disabled read-only state is reviewable too.
+// The Updates snapshot per state (`IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error npm run dev:demo`, default `available` — the
+// committed #146 captures stay comparable; plan #183): the shapes UpdateService projects — live offer, a spec #237 S1 staged offer
+// (the desktop panel's Install half), up-to-date, and an Error row that keeps the offer's version/url (they survive an Error so the
+// card still names what was being applied). Issue #183 adds the auto-update switch state: `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`
+// (default `off`), `pinned` raising autoUpdatePinned so the disabled read-only state is reviewable too.
 const demoUpdate = (): UpdateResponse => {
   const env = typeof process !== "undefined" && process.env ? process.env : undefined;
   const k = env?.IDNET_UI_DEMO_UPDATES;
   const auto = env?.IDNET_UI_DEMO_AUTOUPDATE;
   const autoFields = { autoUpdate: auto === "on" || auto === "pinned", ...(auto === "pinned" ? { autoUpdatePinned: true } : {}) };
   const url = "https://mesh-control.example-company-infrastructure.net/downloads/2026.10.26-9f8e7d/idnet-client-windows-x64.zip";
-  if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", ...autoFields };
+  const version = "2026.10.26-9f8e7d";
+  if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", staged: false, downloading: false, ...autoFields };
   if (k === "error")
-    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "error", version: "2026.10.26-9f8e7d", url, error: "download failed: sha256 mismatch — the artifact was not applied", ...autoFields };
-  return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "update-available", version: "2026.10.26-9f8e7d", url, ...autoFields };
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "error", version, url, error: "download failed: sha256 mismatch — the artifact was not applied", staged: false, downloading: false, ...autoFields };
+  if (k === "staged")
+    // spec #237 S1: the artifact is verified and on disk — the desktop panel shows Install + "vX downloaded (…) — install to apply and restart"
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, staged: true, downloading: false, stagedBytes: 47_312_896, ...autoFields };
+  return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, staged: false, downloading: false, ...autoFields };
 };
 
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
 // (bundle ids) — long labels on purpose.
+// The Temporary files seed for Diagnostics → Storage (spec #237 S3). Default: a machine that installed a couple of
+// updates and survived one crashed replace — debris in all three classes, fixed sizes so captures compare byte-for-byte.
+// `IDNET_UI_DEMO_TEMP=none npm run dev:demo` starts the clean machine: an empty panel with nothing to clean.
+const demoTemp = (): TempReport => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_TEMP : undefined;
+  const items: TempItem[] = k === "none" ? [] : [
+    { id: "update-downloads", label: "downloaded updates", root: "/tmp", bytes: 111_042_304, count: 2 }, // two un-installed artifacts of past updates
+    { id: "exe-leftovers", label: "crashed-update binaries", root: "/usr/local/bin", bytes: 37_748_736, count: 1 }, // the .old the crashed replace parked
+    { id: "settings-tmp", label: "abandoned settings writes", root: "/home/alice/.config/idnet", bytes: 21_504, count: 3 }, // half-written saves nobody renames
+  ];
+  return { totalBytes: items.reduce((a, i) => a + i.bytes, 0), totalCount: items.reduce((a, i) => a + i.count, 0), items };
+};
+
 const LINUX_APPS: AppEntry[] = [
   ["Firefox Web Browser", "firefox.desktop"],
   ["Chromium", "chromium.desktop"],
@@ -379,6 +399,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
     domains: makeCaptured(),
     update: demoUpdate(),
     logs: makeLogs(peers),
+    temp: demoTemp(),
     filterDemo: filterKey,
   };
 }

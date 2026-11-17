@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node (not an internet exit since #189), SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T08:57:00+05:00 }
 sources:
+  - id: spec-237
+    resource: https://github.com/idchrono/id-network/issues/237
+    title: 'Temporary-files reclamation — the crashed .part / abandoned .staging-* / atomic *.tmp classes are declared for GET /api/temp + POST /api/temp/clean; the server side is the contract the #237 S4 slice wires (not mapped yet), the client side shipped with its two-step Download → Install update'
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down: fewer flags, Web UI settings, always-on flood guard, no duplicate artifacts (removed flags/env gone per #236; --web renamed --web-port, --public-downloads-url renamed --public-url / IDNET_PUBLIC_URL; log default warn; settings.json gains webHost/publicIpPin/trustProxy/downloadsEnabled/downloadsDir)"
@@ -767,6 +770,7 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
   success; `running` in the config response is true while a snapshot is in flight (the UI keeps its button off —
   and since plan #82 a 409 "a backup is already running" from **Create now** keeps it off too, cleared only by the
   next `running:false` payload; any other failure re-enables the button).
+- **Temporary-file reclamation (#237 — contract, not yet wired):** that crashed-write `<name>.part` and its cousins — abandoned release-upload `.staging-*` dirs, data/downloads-dir atomic-write `*.tmp` siblings — are the debris classes [#237](https://github.com/idchrono/id-network/issues/237) declares for `GET /api/temp` / `POST /api/temp/clean` ([contract](web-api-contract.md)), **unmapped on the server until the #237 S4 slice wires it** through the shared `IdNet.Core.Maintenance.TempFiles` scanner. That scanner already ships client-side: the Diagnostics → Storage inventory, delete-on-install and the 1 h `idnet-update-*` start sweep, alongside the manual update's two-step Download → Install ([client self-update](../features/client-updates/client-self-update.md)).
 - The `Completed` event (result + optional error) drives the web UI's SSE toast; the UI refetches
   `GET /api/backups` after.
 

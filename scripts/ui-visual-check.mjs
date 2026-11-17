@@ -5,7 +5,7 @@
 //   node scripts/ui-visual-check.mjs
 // Plan internet-filter #161 env knobs (deterministic per-state captures from an env-switched demo — the state itself
 // comes from IDNET_UI_DEMO_FILTER / IDNET_UI_DEMO_PLATFORM of the RUNNING demo, this only picks what lands where):
-//   UI_VIEWS=routing,connection   capture only these views (default: all six)
+//   UI_VIEWS=routing,connection   capture only these views (default: all six; "storage" navigates the sub-hash #/diagnostics/storage — spec #237 S3)
 //   UI_SHOT_SUFFIX=filter-all     write <view>-<size>-filter-all.png instead of overwriting the default captures
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -15,6 +15,8 @@ import { join } from "node:path";
 const base = process.env.UI_DEMO_URL || "http://localhost:5201";
 const out = join(process.cwd(), ".tmp", "docs", "design", "146-control-center");
 const views = (process.env.UI_VIEWS || "connection,profiles,dns,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
+// A view name may ride a sub-tab hash (spec #237 S3): "storage" captures Diagnostics → Storage at #/diagnostics/storage.
+const VIEW_HASH = { storage: "diagnostics/storage" };
 const suffix = process.env.UI_SHOT_SUFFIX ? (process.env.UI_SHOT_SUFFIX.startsWith("-") ? process.env.UI_SHOT_SUFFIX : `-${process.env.UI_SHOT_SUFFIX}`) : "";
 const sizes = [{ name: "1440", width: 1440, height: 1000 }, { name: "390", width: 390, height: 844 }];
 mkdirSync(out, { recursive: true });
@@ -60,7 +62,7 @@ async function capture(view, size) {
     await send("Runtime.enable", {}, sessionId);
     await send("Page.addScriptToEvaluateOnNewDocument", { source: 'document.documentElement.setAttribute("data-theme", "dark")' }, sessionId);
     await send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.width < 600 }, sessionId);
-    await send("Page.navigate", { url: `${base}/?token=demo#/${view}` }, sessionId);
+    await send("Page.navigate", { url: `${base}/?token=demo#/${VIEW_HASH[view] ?? view}` }, sessionId);
     await sleep(600);
     await send("Runtime.evaluate", { expression: 'document.documentElement.setAttribute("data-theme", "dark")' }, sessionId);
     await sleep(2900);
