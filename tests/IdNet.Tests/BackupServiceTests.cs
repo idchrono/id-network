@@ -156,10 +156,10 @@ public class BackupServiceTests
         File.WriteAllText(Path.Combine(td.Path, "sub", "tls", "note.txt"), "unrelated nested dir of that name");
         var svc = new BackupService(td.Path);
 
-        // spec #233: <data>/tls/ holds the ACME account key and the certificate's private key. An archive is a downloadable,
-        // restorable artifact — importing another host's ACME account key would be a hijack, not a restore — so the whole
-        // subtree stays out (a restored host mints its own account and re-issues, which is what a certificate is for: it
-        // belongs to the host that holds the domain).
+        // The removed built-in TLS feature (#252) left its keys in <data>/tls/: the ACME account key and the
+        // certificate's private key. The exclusion stays so stale private keys never ride a downloadable, restorable
+        // archive — importing another host's ACME account key would be a hijack, not a restore — and the directory
+        // itself stays untouched on disk (the operator may delete it or reuse the PEM pair behind a proxy).
         var info = await svc.CreateAsync();
         var raw = ReadArchive(svc, info);
         var files = ExtractTar(raw);

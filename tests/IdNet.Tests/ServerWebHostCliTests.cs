@@ -208,6 +208,105 @@ public sealed class ServerWebHostCliTests
         }
     }
 
+    // ---- removed built-in TLS (spec #252) -----------------------------------------------------------------
+
+    [Fact]
+    public async Task Removed_Tls_Domain_Flag_Exits_2_With_The_Usage_And_No_Tls_Surface()
+    {
+        // The dispatch arm is gone, so the flag now takes the unknown-option path: exit 2 + the usage echo.
+        await using var run = await ServerRun.Start(["--tls-domain", "vpn.example.com"]);
+
+        Assert.True(await run.WaitExit(20_000), run.Dump());
+        Assert.Equal(2, run.ExitCode);
+        Assert.True(await run.WaitOut(l => l.Contains("unknown option '--tls-domain'"), 10_000), run.Dump()); // stderr names the flag
+        Assert.True(await run.WaitOut(l => l.Contains("idnet-server — self-hosted Home Lab Network"), 10_000), run.Dump()); // …and the usage follows
+
+        var output = run.OutSnapshot();
+        var usage = output.Where(l => !l.Contains("unknown option")).ToList(); // the usage echo excluded the one line that must name the flag
+        Assert.DoesNotContain(usage, l => l.Contains("--tls-")); // no removed flag survives in the help text
+        Assert.DoesNotContain(output, l => l.Contains("IDNET_TLS_")); // nor its env twin
+    }
+
+    [Fact]
+    public async Task Removed_Tls_Flag_After_A_Valid_ExecStart_Also_Exits_2()
+    {
+        // A unit's ExecStart never starts with the TLS pin: the flag rides AFTER --tcp/--udp/--data/--web-port, where the
+        // generic unknown-option arm (args[0] only) does not look. Serve rejects the removed pins anywhere in its argv, so
+        // the exposure guide's "a unit still passing --tls-* exits 2" holds — it must not boot silently without TLS.
+        var data = Directory.CreateTempSubdirectory("idnet-tls-removed-").FullName;
+        try
+        {
+            await using var run = await ServerRun.Start(
+                ["--tcp", "0", "--udp", "0", "--data", data, "--web-port", "0", "--tls-domain", "vpn.example.com", "--tls-email", "ops@example.com"]);
+
+            Assert.True(await run.WaitExit(20_000), run.Dump());
+            Assert.Equal(2, run.ExitCode);
+            Assert.True(await run.WaitOut(l => l.Contains("unknown option '--tls-domain'"), 10_000), run.Dump());
+            Assert.True(await run.WaitOut(l => l.Contains("idnet-server — self-hosted Home Lab Network"), 10_000), run.Dump());
+            Assert.DoesNotContain(run.OutSnapshot(), l => l.StartsWith("web ui    :", StringComparison.Ordinal)); // never reached serving
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task Removed_Tls_Routes_Answer_404_And_The_Event_Stream_Emits_No_Tls_Frame()
+    {
+        var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
+        try
+        {
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"],
+                ("IDNET_WEB_TOKEN", Token));
+
+            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:"), 45_000), run.Dump());
+            var port = BannerPort(run.OutSnapshot().First(l => l.Contains("web ui    : http://127.0.0.1:")));
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+
+            using (var tlsReq = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/tls"))
+            {
+                tlsReq.Headers.Authorization = new("Bearer", Token); // authed on purpose: the 404 must be "no route", not a bare-token 401
+                using var tlsResp = await http.SendAsync(tlsReq);
+                Assert.Equal(HttpStatusCode.NotFound, tlsResp.StatusCode);
+            }
+
+            using (var tlsPut = new HttpRequestMessage(HttpMethod.Put, $"http://127.0.0.1:{port}/api/tls"))
+            {
+                tlsPut.Headers.Authorization = new("Bearer", Token);
+                using var tlsPutResp = await http.SendAsync(tlsPut);
+                Assert.True(tlsPutResp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed,
+                    $"PUT /api/tls must not be a TLS route, got {(int)tlsPutResp.StatusCode}");
+            }
+
+            using var eventsReq = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/events");
+            eventsReq.Headers.Authorization = new("Bearer", Token);
+            using var eventsResp = await http.SendAsync(eventsReq, HttpCompletionOption.ResponseHeadersRead);
+            Assert.Equal(HttpStatusCode.OK, eventsResp.StatusCode);
+
+            // Read the live SSE for a short window: the ": connected" marker proves the stream is really open, and no
+            // `event: tls` frame may arrive (the bridge is gone, not merely quiet on this boot).
+            var lines = new List<string>();
+            try
+            {
+                using var reader = new StreamReader(await eventsResp.Content.ReadAsStreamAsync());
+                using var window = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                while (await reader.ReadLineAsync(window.Token) is { } line)
+                {
+                    lines.Add(line);
+                }
+            }
+            catch (OperationCanceledException) { /* the sampling window closed — expected, the stream has no 15 s ping to wait for */ }
+
+            Assert.Contains(lines, l => l.Contains(": connected"));
+            Assert.DoesNotContain(lines, l => l.StartsWith("event: tls", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------
 
     /// <summary>True when the exact endpoint can be bound right now — a TcpListener bind+release probe. A third process
@@ -295,6 +394,24 @@ public sealed class ServerWebHostCliTests
 
             return false;
         }
+
+        /// <summary>Waits for the process to exit (the bad-option paths never serve); false on timeout, so the caller's
+        /// Assert.True prints the dump before anything touches <see cref="ExitCode"/>. Output may still be draining —
+        /// callers follow with <see cref="WaitOut"/> for the line they assert.</summary>
+        public async Task<bool> WaitExit(int timeoutMs)
+        {
+            try
+            {
+                await _proc.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+
+        public int ExitCode => _proc.ExitCode;
 
         public List<string> OutSnapshot() => [.. _out];
 

@@ -3,13 +3,11 @@
 // Spec #236 task 04: the /api/settings/* and /api/downloads/config routes answer live (PUTs mutate the state like the
 // dev plugin does), and DemoApiOptions.demo passes the fixture state switches, so composite stories can show the
 // env-pinned trust list, the restart-required bind and the downloads-off card without a server.
-import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, tlsApplyPut, tlsApplyRenew, tlsViewOf, type DemoOptions, type DemoState } from "../../demo/fixtures";
-import type { TlsDemoState } from "../../demo/fixtures";
+import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, type DemoOptions, type DemoState } from "../../demo/fixtures";
 
 export interface DemoApiOptions {
     join?: "live" | "expired" | "unknown";
     demo?: DemoOptions;
-    tls?: TlsDemoState; // spec #233: seeds the TLS card's state on the Access composite + card stories (IDNET_UI_DEMO_TLS mirror)
 }
 
 // Same coarse validators the dev plugin and the vitest fake run — see demo/plugin.ts.
@@ -69,12 +67,12 @@ async function mutate(s: DemoState, p: string, init: RequestInit | undefined): P
 }
 
 export function installDemoApi(opts: DemoApiOptions = {}): () => void {
-    const s = createDemoState({ ...opts.demo, ...(opts.tls ? { tls: opts.tls } : {}) });
+    const s = createDemoState(opts.demo);
     const origFetch = globalThis.fetch;
     const origEventSource = (globalThis as { EventSource?: unknown }).EventSource;
     const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-    // spec #233: error replies must carry their status — api() throws on !res.ok with the {error} text, so a 200
-    // carrying an error object would read as success.
+    // Error replies must carry their status — api() throws on !res.ok with the {error} text, so a 200 carrying an
+    // error object would read as success.
     const httpError = (status: number, message: string): Response =>
         new Response(JSON.stringify({ error: message }), { status, headers: { "Content-Type": "application/json" } });
 
@@ -111,19 +109,6 @@ export function installDemoApi(opts: DemoApiOptions = {}): () => void {
                 ? json(s.downloadsSource)
                 : new Response(JSON.stringify({ error: "downloads are disabled on this server" }), { status: 503, headers: { "Content-Type": "application/json" } }); // the server-verbatim 503 body (DownloadsEndpoints.cs)
         if (p === "/api/backups") return json(s.backups);
-        // spec #233 — the TLS card's surface: GET answers the fixture view, PUT/renew apply the same live merge the
-        // dev demo serves (validation + pin 400 + renew 409), so the Access stories' saves behave like the server.
-        if (p === "/api/tls") {
-            if (init?.method === "PUT") {
-                const err = tlsApplyPut(s, bodyOf());
-                return err ? httpError(err[0], err[1]) : json(tlsViewOf(s));
-            }
-            return json(tlsViewOf(s));
-        }
-        if (p === "/api/tls/renew") {
-            const err = tlsApplyRenew(s);
-            return err ? httpError(err[0], err[1]) : json(tlsViewOf(s));
-        }
         if (p === "/api/downloads/source") {
             if (init?.method === "PUT") {
                 const raw = String(bodyOf().publicUrl ?? "").trim();

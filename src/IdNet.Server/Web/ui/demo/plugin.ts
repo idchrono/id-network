@@ -26,15 +26,10 @@
 //   IDNET_UI_DEMO_DOWNLOADS=off     the download endpoint starts off — empty card, 503 source, switch demoable
 // All three route groups are LIVE in the demo: PUTs mutate the state (bind re-computes restartRequired, a public-IP pin
 // swaps /api/server/address, the downloads switch empties and restores the catalog) so every save path is clickable.
-// Spec #233 — IDNET_UI_DEMO_TLS=off|issuing|issued|error|pinned seeds the TLS card's state (default issued);
-//   PUT /api/tls and POST /api/tls/renew walk the LIVE state exactly like TlsEndpoints (validation, pin 400, renew
-//   409), a started order publishes `issuing` and finishes `issued` 4 s later, and every transition is pushed to the
-//   open /api/events streams as a `tls` frame — the card's live repaint is demoable end-to-end. PUT /api/downloads/source
-//   now answers too, so the TLS follow-confirm flow works against the same live source.
 // The PUBLIC pages are served here too: /join/{token} (+ /status), /downloads/ (rewritten to downloads.html, the browser
 // URL kept) and /downloads/manifest.json from the fixture catalog — so all seven mock surfaces render without a server.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, hex, tlsApplyPut, tlsApplyRenew, tlsEventOf, tlsFinishOrder, tlsViewOf, type DemoOptions, type DemoState } from "./fixtures";
+import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, hex, type DemoOptions, type DemoState } from "./fixtures";
 import type { BackupConfig, LogEntryRow, ProxySettings } from "../src/types";
 
 type Req = Connect.IncomingMessage;
@@ -114,7 +109,7 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
 }
 
 // Fixed sub-paths; any other second segment is an id (client id, backup file name, release version).
-const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "downloads/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp", "tls/renew"]);
+const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "downloads/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp"]);
 
 // The /api/settings/* validators — the same coarse mirrors the vitest fake runs: separate literals from garbage, keep the
 // endpoints' exact 400 wordings, and let the ProxyTrust phrasing name the offending entry.
@@ -217,7 +212,7 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             };
             return [200, { enabled: s.downloads.enabled, dir: s.downloads.dir }];
         }
-        case "PUT downloads/source": // spec #233: the TLS follow-confirm writes through this route — mirror the real one:
+        case "PUT downloads/source": // the Downloads tab's update-source editor — mirror the real route:
             // pinned → 409, blank → mesh default, anything else normalized (trailing / appended) like DownloadsEndpoints.
             if (s.downloadsSource.pinned) return [409, { error: "the public update source is pinned by --public-url / IDNET_PUBLIC_URL" }];
             {
@@ -322,20 +317,6 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             }
             return [200, s.publicIp];
         }
-        // spec #233: the TLS card's fixtures — GET answers the live view, PUT/POST renew mutate the seed exactly like
-        // TlsEndpoints (merge, validation, pin 400, renew 409 — see tlsApplyPut/tlsApplyRenew in fixtures.ts). A save
-        // that (re)starts the order leaves the seed at `issuing`; the plugin emits the frame and finishes it seconds
-        // later, so the SSE-driven card repaint is demoable.
-        case "GET tls":
-            return [200, tlsViewOf(s)];
-        case "PUT tls": {
-            const err = tlsApplyPut(s, b);
-            return err ? [err[0], { error: err[1] }] : [200, tlsViewOf(s)];
-        }
-        case "POST tls/renew": {
-            const err = tlsApplyRenew(s);
-            return err ? [err[0], { error: err[1] }] : [200, tlsViewOf(s)];
-        }
         default:
             return [404, { error: `demo: no fixture for ${method} ${url.pathname}` }];
     }
@@ -372,17 +353,8 @@ export default function demoPlugin(): Plugin {
         bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart"] as const, "clean"),
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
         downloads: envSwitch("IDNET_UI_DEMO_DOWNLOADS", ["on", "off"] as const, "on"),
-        tls: envSwitch("IDNET_UI_DEMO_TLS", ["off", "issuing", "issued", "error", "pinned"] as const, "issued"),
     };
     const s = createDemoState(options);
-
-    // Spec #233: the open /api/events streams — every TLS state transition of the fixture service is pushed to them as
-    // a `tls` frame, exactly the SSE contract the card lives off (the SPA repaints the card from the event).
-    const tlsStreams = new Set<Res>();
-    const emitTls = (): void => {
-        const frame = `event: tls\ndata: ${JSON.stringify(tlsEventOf(s.tls))}\n\n`;
-        for (const stream of tlsStreams) stream.write(frame);
-    };
 
     const handler: Connect.NextHandleFunction = (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://demo");
@@ -422,30 +394,17 @@ export default function demoPlugin(): Plugin {
 
         if (url.pathname === "/api/events") {
             // The SPA flips to "● live" on open; its data events (presence/backup/downloads/address) are cache invalidations, so
-            // the demo sends none — only comment frames that keep the stream (and the indicator) up. Spec #233 adds the
-            // `tls` frames: every fixture TLS transition is pushed to the registered streams.
+            // the demo sends none — only comment frames that keep the stream (and the indicator) up.
             res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
             res.write(": demo stream open\n\n");
-            tlsStreams.add(res);
             const timer = setInterval(() => res.write(": keepalive\n\n"), 15_000);
-            req.on("close", () => {
-                tlsStreams.delete(res);
-                clearInterval(timer);
-            });
+            req.on("close", () => clearInterval(timer));
             return;
         }
 
         void readBody(req).then((b) => {
-            const before = s.tls;
             const reply = route(s, req.method ?? "GET", url, b);
             send(res, reply);
-            // spec #233: a TLS mutation publishes its transition like the real StateChanged does — the frame goes out
-            // after the PUT/renew reply, and an order that started finishes `issued` 4 s later (the scripted CA wait),
-            // so the card's issuing → issued repaint is reviewable in the demo.
-            if (s.tls !== before) {
-                emitTls();
-                if (s.tls.state === "issuing") setTimeout(() => { tlsFinishOrder(s); emitTls(); }, 4000);
-            }
         });
     };
 

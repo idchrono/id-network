@@ -30,9 +30,9 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// server-key.json, the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, the
 /// root-level security.json (its base32 TOTP secret must not ride in downloadable archives — audit
 /// finding #4), the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
-/// consistently; logs/metrics are not credentials), and the root-level <c>tls/</c> subtree (the built-in
-/// Let's Encrypt ACME account key and certificate keys — spec #233; a restored host re-mints the account
-/// and re-issues). Consequence: restoring an archive brings the web
+/// consistently; logs/metrics are not credentials), and the root-level <c>tls/</c> subtree (the removed
+/// built-in TLS feature's leftover ACME account key and certificate keys; a restore never re-imports
+/// stale private keys). Consequence: restoring an archive brings the web
 /// admin up with 2FA OFF (re-enroll via the UI or --web-totp-reset) and empty logs/metrics. The stores
 /// persist atomically (tmp+rename), so a snapshot is always a set of complete files. The manifest
 /// (backups.json) is reconciled against the
@@ -49,7 +49,7 @@ public class BackupService
     public const string DefaultFileNamePrefix = "idnet-backup-";
     private const string ManifestName = "backups.json";
     private const string SecurityJsonName = "security.json"; // holds the TOTP secret — never archived
-    private const string TlsDirName = "tls"; // the built-in Let's Encrypt subtree (ACME account key + cert key) — never archived
+    private const string TlsDirName = "tls"; // the removed built-in TLS feature's leftover keys (ACME account key + cert key) — never archived
 
     // Root-level file names that never get archived: security.json plus the live SQLite store (idnet.db
     // and its WAL sidecars). A hot WAL database cannot be snapshotted consistently into a tar, and
@@ -58,11 +58,11 @@ public class BackupService
     // nested files of those names belong to other data and stay in the archive.
     private static readonly string[] RootExcludedNames = [SecurityJsonName, "idnet.db", "idnet.db-wal", "idnet.db-shm"];
 
-    // Root-level directory NAMES never archived, with their whole subtree: <data>/tls/ is the built-in Let's Encrypt
-    // family — the ACME account key plus a private key per issued certificate (spec #233). Archives are downloadable
-    // through the admin api, so shipping them would put both keys on the operator's laptop; a restored host re-mints the
-    // ACME account and re-issues. Only the data-dir ROOT is matched (the security.json rule) — a nested dir of that name
-    // belongs to other data and stays in the archive.
+    // Root-level directory NAMES never archived, with their whole subtree: <data>/tls/ holds the removed built-in TLS
+    // feature's leftover keys — the ACME account key plus a private key per issued certificate. Archives are downloadable
+    // through the admin api, so shipping them would put stale private keys on the operator's laptop; the directory is left
+    // in place on upgraded hosts but a restored archive never re-imports it. Only the data-dir ROOT is matched (the
+    // security.json rule) — a nested dir of that name belongs to other data and stays in the archive.
     private static readonly string[] RootExcludedDirs = [TlsDirName];
     private const string TmpSuffix = ".tmp";
     private const string PartSuffix = ".part"; // a <name>.part never looks like a finished archive

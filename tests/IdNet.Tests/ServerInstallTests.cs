@@ -83,7 +83,8 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(0, code);
         var text = stdout.ToString();
         Assert.Contains("ExecStart=", text, StringComparison.Ordinal);
-        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", text, StringComparison.Ordinal);
+        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("CAP_NET_BIND_SERVICE", text, StringComparison.Ordinal);
         Assert.Contains("IDNET_WEB_TOKEN=***", text, StringComparison.Ordinal);
         Assert.Empty(runner.Calls);
         Assert.False(File.Exists(UnitPath()));
@@ -114,8 +115,9 @@ public class ServerInstallTests : IDisposable
         var unit = File.ReadAllText(UnitPath());
         Assert.Contains("User=idnet", unit, StringComparison.Ordinal);
         Assert.Contains("Group=idnet", unit, StringComparison.Ordinal);
-        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", unit, StringComparison.Ordinal);
-        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", unit, StringComparison.Ordinal);
+        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN\n", unit, StringComparison.Ordinal);
+        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN\n", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("CAP_NET_BIND_SERVICE", unit, StringComparison.Ordinal);
         Assert.Contains("DeviceAllow=/dev/net/tun rw", unit, StringComparison.Ordinal);
         Assert.Contains("Environment=IDNET_DL=1", unit, StringComparison.Ordinal);
         Assert.Contains("EnvironmentFile=-", unit, StringComparison.Ordinal);
@@ -206,19 +208,21 @@ public class ServerInstallTests : IDisposable
     }
 
     [Fact]
-    public async Task Re_run_grants_cap_net_bind_service_to_a_unit_written_before_it()
+    public async Task Re_run_keeps_a_unit_with_the_removed_capability_until_force_rewrites_it()
     {
-        // The TLS card names "re-run idnet-server install-service" as the repair for a refused :443 bind (#233), so an
-        // update re-run on a pre-capability host must grant CAP_NET_BIND_SERVICE while keeping the state and the
-        // stored token — and the capability pair must be the only thing the rewritten unit adds.
+        // The removed built-in TLS host was the only reason for CAP_NET_BIND_SERVICE (#252), so a fresh unit carries
+        // CAP_NET_ADMIN only. A unit installed before the removal still carries it: the #236 rule — an existing unit is
+        // kept unless --force — leaves it alone on a re-run, and --force rewrites it without the capability while
+        // keeping the state and the stored token.
         var service = Service(new RecordingRunner());
         var options = Options() with { WebToken = "first-token" };
         await service.InstallAsync(options, new StringWriter(), new StringWriter());
         var unit = File.ReadAllText(UnitPath());
+        Assert.DoesNotContain("CAP_NET_BIND_SERVICE", unit, StringComparison.Ordinal);
         var legacy = unit
-            .Replace("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", "AmbientCapabilities=CAP_NET_ADMIN", StringComparison.Ordinal)
-            .Replace("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", "CapabilityBoundingSet=CAP_NET_ADMIN", StringComparison.Ordinal);
-        Assert.DoesNotContain("CAP_NET_BIND_SERVICE", legacy, StringComparison.Ordinal);
+            .Replace("AmbientCapabilities=CAP_NET_ADMIN", "AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", StringComparison.Ordinal)
+            .Replace("CapabilityBoundingSet=CAP_NET_ADMIN", "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE", StringComparison.Ordinal);
+        Assert.Contains("CAP_NET_BIND_SERVICE", legacy, StringComparison.Ordinal);
         File.WriteAllText(UnitPath(), legacy);
 
         var runner = new RecordingRunner();
@@ -227,12 +231,19 @@ public class ServerInstallTests : IDisposable
         var code = await updating.InstallAsync(options with { WebToken = null }, new StringWriter(), new StringWriter());
 
         Assert.Equal(0, code);
-        var granted = File.ReadAllText(UnitPath());
-        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n", granted, StringComparison.Ordinal);
-        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n", granted, StringComparison.Ordinal);
-        Assert.Contains("User=idnet\n", granted, StringComparison.Ordinal); // the rest of the unit renders as before
+        Assert.Equal(legacy, File.ReadAllText(UnitPath())); // a re-run keeps the existing unit
         Assert.Equal("IDNET_WEB_TOKEN=first-token\n", File.ReadAllText(Path.Combine(_dir, "etc", "web.env"))); // state kept
         Assert.True(Directory.Exists(Path.Combine(_dir, "data")));
+        Assert.DoesNotContain(runner.Calls, c => c.File == "systemctl" && c.Args[0] == "daemon-reload");
+
+        var forced = await updating.InstallAsync(options with { WebToken = null, Force = true }, new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, forced);
+        var rewritten = File.ReadAllText(UnitPath());
+        Assert.DoesNotContain("CAP_NET_BIND_SERVICE", rewritten, StringComparison.Ordinal);
+        Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN\n", rewritten, StringComparison.Ordinal);
+        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN\n", rewritten, StringComparison.Ordinal);
+        Assert.Contains("User=idnet\n", rewritten, StringComparison.Ordinal); // the rest of the unit renders as before
         Assert.Contains(runner.Calls, c => c.File == "systemctl" && c.Args[0] == "daemon-reload");
         Assert.Contains(runner.Calls, c => c.File == "systemctl" && c.Args[0] == "restart" && c.Args[1] == "idnet-server.service");
     }
