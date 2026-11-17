@@ -120,6 +120,8 @@ export { Sparkline } from "./components/Sparkline";
 export type { SparklineProps, SparklineSeries } from "./components/Sparkline";
 export { StatTile } from "./components/StatTile";
 export type { StatTileProps } from "./components/StatTile";
+export { TempFilesPanel } from "./components/TempFilesPanel";
+export type { TempFilesPanelItem, TempFilesPanelProps } from "./components/TempFilesPanel";
 export { Table } from "./components/Table";
 export type { TableProps } from "./components/Table";
 export { TableWrap } from "./components/TableWrap";

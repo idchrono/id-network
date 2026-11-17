@@ -313,6 +313,34 @@ export interface DiagRunReport {
   layers: DiagLayerReport[];
 }
 
+// GET /api/temp + POST /api/temp/clean (spec #237 S3): the temporary-files inventory — one row per debris class with
+// matches (bytes and file counts already skip live work), and the clean answer: what went, plus the per-entry failures
+// that stayed (another user's file under a shared temp, the parked running image).
+export interface TempItem {
+  id: string;
+  label: string;
+  root: string;
+  bytes: number;
+  count: number;
+}
+
+export interface TempReport {
+  totalBytes: number;
+  totalCount: number;
+  items: TempItem[];
+}
+
+export interface TempFailure {
+  path: string;
+  error: string;
+}
+
+export interface TempCleanResult {
+  freedBytes: number;
+  removed: number;
+  failed: TempFailure[];
+}
+
 // GET /api/apps (plan android-web-ui-parity task 09, linux-per-app-split-tunnel): the apps a host offers for its app groups (plan
 // traffic-rules-app-groups) — Android launchable packages, Linux application-menu entries (`package` carries the .desktop id there).
 // The route answers 404 wherever no inventory capability is registered, and the app groups editor fetches it only when

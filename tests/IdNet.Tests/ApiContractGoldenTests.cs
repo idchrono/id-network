@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using IdNet.Client;
 using IdNet.Client.App;
+using IdNet.Client.Maintenance;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -456,6 +457,47 @@ public sealed class ApiContractGoldenTests
     public async Task DiagRun_Unauthorized_Golden()
         => await CaptureAsync("diag-run-unauthorized", HttpMethod.Post, "/api/diag/run", fx => fx.Http.PostAsync("/api/diag/run", null));
 
+    // ---- temporary files (spec #237 S3) --------------------------------------------------------------
+    // One seeded scenario pins both answers: the fake OS temp holds one aged idnet-update-* artifact (4096 B) and a fresh
+    // one that is never old enough to be proven abandoned, the fake state dir one aged settings .tmp (512 B), and the exe
+    // class resolves to no executable — so exactly two rows with fixed sizes ride on roots that are per-run directories.
+    // Normalize collapses "root" (a key only these fixtures carry) to @root@; bytes/counts/labels stay pinned byte-for-byte.
+
+    [Fact]
+    public async Task Temp_Report_Golden()
+        => await CaptureAsync("temp-report", HttpMethod.Get, "/api/temp", fx =>
+        {
+            SeedTempDebris(fx);
+            return fx.SendAsync(HttpMethod.Get, "/api/temp");
+        });
+
+    [Fact]
+    public async Task Temp_Clean_Golden()
+        => await CaptureAsync("temp-clean", HttpMethod.Post, "/api/temp/clean", fx =>
+        {
+            SeedTempDebris(fx);
+            return fx.SendAsync(HttpMethod.Post, "/api/temp/clean");
+        });
+
+    /// <summary>Aims the app's temp inventory at fixture-owned dirs with the pinned debris above (the internal-seam
+    /// discipline of TempWebApiTests, sized down for one deterministic byte-pin).</summary>
+    private static void SeedTempDebris(Fixture fx)
+    {
+        var temp = Path.Combine(fx.Dir, "tmp");
+        var state = Path.Combine(fx.Dir, "state");
+        Directory.CreateDirectory(temp);
+        Directory.CreateDirectory(state);
+        var stale = Path.Combine(temp, "idnet-update-golden-artifact"); // fixed name — deterministically listed, never swept live
+        File.WriteAllBytes(stale, new byte[4096]);
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow - TimeSpan.FromHours(2));
+        File.WriteAllBytes(Path.Combine(temp, "idnet-update-golden-streaming"), new byte[64]); // fresh: invisible to both routes
+        var staleTmp = Path.Combine(state, "profiles.json.tmp"); // the atomic save's sibling, left by a crash
+        File.WriteAllBytes(staleTmp, new byte[512]);
+        File.SetLastWriteTimeUtc(staleTmp, DateTime.UtcNow - TimeSpan.FromHours(2));
+        fx.App.Updates.TempDirectory = temp;
+        fx.App.TempFiles = new TempFilesService(fx.App.Updates, state, executablePath: null);
+    }
+
 
     // ---- capture / pin ------------------------------------------------------------------------------
 
@@ -508,6 +550,9 @@ public sealed class ApiContractGoldenTests
         // one of its hanging loopback listener — fold the two port numbers, the host and the words around them stay pinned. No other
         // golden carries a "control :" text, so older fixtures are untouched.
         body = System.Text.RegularExpressions.Regex.Replace(body, @"control :\d+, data udp :\d+", "control :@port@, data udp :@port@");
+        // spec #237 S3: temp-source roots are per-run machine directories — the row's SHAPE (a string here) is what gets
+        // pinned, the concrete folder is not. The "root" key exists only in the temp fixtures, so older fixtures are untouched.
+        body = System.Text.RegularExpressions.Regex.Replace(body, "\"root\":\"[^\"]*\"", "\"root\":\"@root@\"");
         return body;
     }
 

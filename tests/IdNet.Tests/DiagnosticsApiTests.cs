@@ -222,13 +222,16 @@ public class DiagnosticsApiTests
     }
 
     [Fact]
-    public void Registry_Appends_The_Diagnostics_Area_At_The_End_Of_All()
+    public void Registry_Appends_The_Diagnostics_Then_Temp_Areas_At_The_End_Of_All()
     {
         var paths = ClientApiRegistry.All.Select(r => $"{r.Method} {r.Path}").ToList();
-        var area = ClientApiRegistry.Diagnostics.Select(r => $"{r.Method} {r.Path}");
-        Assert.Equal(area, paths.TakeLast(ClientApiRegistry.Diagnostics.Count)); // historical order intact; diag APPENDS at the end
-        Assert.DoesNotContain(paths.Take(paths.Count - ClientApiRegistry.Diagnostics.Count), p => p.Contains("/api/diag", StringComparison.Ordinal));
-        Assert.Contains("GET /api/diag/report", ClientApiRegistry.Diagnostics.Select(r => $"{r.Method} {r.Path}")); // plan #171 route rides the area it belongs to
+        var diag = ClientApiRegistry.Diagnostics.Select(r => $"{r.Method} {r.Path}").ToList();
+        var temp = ClientApiRegistry.Temp.Select(r => $"{r.Method} {r.Path}").ToList();
+        // spec #237 S3: the temp area APPENDS last, after diag; the historical order stays intact and diag now ends just before it.
+        Assert.Equal(temp, paths.TakeLast(temp.Count));
+        Assert.Equal(diag, paths.Skip(paths.Count - temp.Count - diag.Count).Take(diag.Count));
+        Assert.DoesNotContain(paths.Take(paths.Count - temp.Count - diag.Count), p => p.Contains("/api/diag", StringComparison.Ordinal));
+        Assert.Contains("GET /api/diag/report", diag); // plan #171 route rides the area it belongs to
     }
 
     private static async Task<Stream> ContentAsync(Fixture fx, HttpMethod method, string path)

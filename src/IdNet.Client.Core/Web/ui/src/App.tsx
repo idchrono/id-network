@@ -69,7 +69,7 @@ const NAV: NavBarItem[] = [
   { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
   { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets drafts (plan #74/#144)
   { id: "firewall", label: "Devices" },
-  { id: "diagnostics", label: "Diagnostics" }, // checks · stats · logs as its sub-tabs (plan #124)
+  { id: "diagnostics", label: "Diagnostics" }, // checks · stats · logs · storage as its sub-tabs (plan #124, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
 
 // GET /api/routing → the working-set shape "routing-settings" carries: rules and app assignments get their client uids, the rules

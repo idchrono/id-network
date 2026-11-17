@@ -3,9 +3,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { ReactNode } from "react";
 import { ConfirmProvider } from "@idnet/ui";
-import { createStore, initStore, reducer, StoreContext, type ClientStore } from "../store";
+import { createStore, initStore, reducer, StoreContext, type ClientStore, type DiagSub } from "../store";
 import { ClientContext, type ClientCtx } from "../client";
-import type { Profile, StateFrame, UpdateResponse } from "../types";
+import type { Profile, StateFrame, TempReport, UpdateResponse } from "../types";
 import ConnectionPage from "../pages/ConnectionPage";
 import DnsPage from "../pages/DnsPage";
 import FirewallPage from "../pages/FirewallPage";
@@ -62,6 +62,18 @@ const REPORT = {
   ],
 };
 
+// Spec #237 S3: the Diagnostics → Storage fixture — the same three debris classes the demo seeds, so the composite and
+// the demo captures show one and the same machine.
+const TEMP: TempReport = {
+  totalBytes: 148_812_544,
+  totalCount: 6,
+  items: [
+    { id: "update-downloads", label: "downloaded updates", root: "/tmp", bytes: 111_042_304, count: 2 },
+    { id: "exe-leftovers", label: "crashed-update binaries", root: "/usr/local/bin", bytes: 37_748_736, count: 1 },
+    { id: "settings-tmp", label: "abandoned settings writes", root: "/home/alice/.config/idnet", bytes: 21_504, count: 3 },
+  ],
+};
+
 type Role = "off" | "exit" | "exit-degraded";
 
 // Plan exit-node-role honesty (#181): the exit ROLE patch for the same fixtures — st.exitNode is the process role (true in
@@ -73,10 +85,11 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}): ClientStore {
+function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub): ClientStore {
   return createStore(reducer, {
     ...initStore(),
     page,
+    ...(diagSub !== undefined && { diagSub }),
     profiles: PROFILES,
     activeId: "p1",
     st: { ...STATE, ...rolePatch(role), ...stPatch } as never,
@@ -92,14 +105,16 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
   });
 }
 
-function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; children: ReactNode }) {
-  const store = makeStore(page, role, stPatch);
+function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; children: ReactNode }) {
+  const store = makeStore(page, role, stPatch, diagSub);
   const api = async (path: string) => {
     const key = path.split("?")[0];
     if (key === "/api/update") return update === PENDING ? new Promise<UpdateResponse>(() => {}) : update;
     if (key === "/api/routing") return ROUTING;
     if (key === "/api/profiles") return { profiles: PROFILES, activeId: "p1" };
     if (key === "/api/diag/last") return REPORT;
+    if (key === "/api/temp") return TEMP; // the Storage panel's inventory (spec #237 S3)
+    if (key === "/api/temp/clean") return { freedBytes: TEMP.totalBytes, removed: TEMP.totalCount, failed: [] };
     if (key === "/api/access-rules") return { rules: store.getState().accessRules };
     if (key === "/api/port-forwards") return { forwards: store.getState().portForwards };
     if (key === "/api/apps") return { apps: [] };
@@ -155,6 +170,8 @@ export const RuleGroupList: Story = { render: () => <Providers page="routing"><R
 export const InternetFilter: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
+// Spec #237 S3: the same page opened on its Storage sub-tab — the temporary-files card with its inventory and Clean.
+export const DiagnosticsStorage: Story = { name: "Diagnostics — Storage (temp files)", render: () => <Providers page="diagnostics" diagSub="storage"><DiagnosticsPage hidden={false} /></Providers> };
 export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
 export const ProfilesManagement: Story = { render: () => <Providers page="profiles"><ProfilesPage hidden={false} /></Providers> };
 export const DnsSettings: Story = { render: () => <Providers page="dns"><DnsPage hidden={false} /></Providers> };

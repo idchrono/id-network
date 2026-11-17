@@ -118,11 +118,12 @@ export interface Store {
 export const PAGES: readonly PageName[] = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // nav order — plan #144: six first-level views; Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
 
 // The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
-// "checks" is the default), plus the retired Statistics and Logs tabs as panels. Mirrored as "#/diagnostics/<sub>",
-// the bare form meaning checks — so an old doctor bookmark lands untouched.
-export type DiagSub = "checks" | "stats" | "logs";
+// "checks" is the default), plus the retired Statistics and Logs tabs as panels, plus Storage (spec #237 S3): the
+// temporary-files card. Mirrored as "#/diagnostics/<sub>", the bare form meaning checks — so an old doctor bookmark
+// lands untouched.
+export type DiagSub = "checks" | "stats" | "logs" | "storage";
 
-export const DIAG_SUBS: readonly DiagSub[] = ["checks", "stats", "logs"];
+export const DIAG_SUBS: readonly DiagSub[] = ["checks", "stats", "logs", "storage"];
 
 // Retired page ids that still parse, so old bookmarks keep landing: "#/updates" moved onto the Connection page,
 // "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" is its own page again (plan #144). A Map, not an object literal: the

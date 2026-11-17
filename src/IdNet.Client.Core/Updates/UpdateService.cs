@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using IdNet.Core;
+using IdNet.Core.Maintenance;
 using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
 
@@ -59,6 +60,56 @@ public sealed class UpdateService
     /// <summary>True while a download is in flight (spec #237 S1) — the web card renders the busy label from it and
     /// <see cref="SnapshotLocked"/> dedups <see cref="StateChanged"/> on this flip alongside the offer state.</summary>
     public bool IsDownloading => Volatile.Read(ref _downloadingPath) is not null;
+
+    /// <summary>The file-name prefix <see cref="DownloadAsync"/> writes every artifact under (spec #237 S3): the one name
+    /// of this debris class, exposed so the storage panel, the start sweep (<see cref="SelfInstall.SweepUpdateArtifacts"/>)
+    /// and the writer itself can never disagree about what an update artifact is called.</summary>
+    public const string ArtifactPrefix = "idnet-update-";
+
+    /// <summary><see cref="ArtifactPrefix"/> as the win32 pattern the shared scanner matches against the temp root's
+    /// top-level entries — the same list every recycler hands <c>TempFilesSource</c> (spec #237 S2/S3).</summary>
+    public static IReadOnlyList<string> ArtifactPatterns { get; } = [ArtifactPrefix + "*"];
+
+    /// <summary>The age floor of the artifact debris class (spec #237 S2/S3): an entry younger than this may belong to a
+    /// download still streaming (this instance's or a concurrent one — a shared temp is shared), so the start sweep and
+    /// the storage panel treat it as live work: never listed, never deleted. A caller may widen it, never shrink it.</summary>
+    public static readonly TimeSpan ArtifactStaleAfter = TimeSpan.FromHours(1);
+
+    /// <summary>The exact paths this service still holds (spec #237 S3): the staged artifact and the in-flight download
+    /// target. The scanner skips these regardless of age — a staged artifact is only protected while it stands, so the
+    /// panel's Live-path set is the single authority, never the timestamp alone.</summary>
+    public IReadOnlyList<string> LiveTempPaths
+    {
+        get
+        {
+            List<string> paths = [];
+            lock (_gate)
+            {
+                if (_stagedFile is { } staged)
+                {
+                    paths.Add(staged);
+                }
+            }
+
+            if (Volatile.Read(ref _downloadingPath) is { } downloading)
+            {
+                paths.Add(downloading);
+            }
+
+            return paths;
+        }
+    }
+
+    /// <summary>The OS-temp debris source for the shared scanner (spec #237 S3): top-level <see cref="ArtifactPrefix"/>*
+    /// files in this instance's effective temp dir (the <see cref="TempDirectory"/> seam, else the OS temp), carrying the
+    /// age floor and the exact <see cref="LiveTempPaths"/> skip — the source the storage panel lists and cleans through.</summary>
+    public TempFilesSource ArtifactTempFiles => new(
+        "update-downloads", "downloaded updates", EffectiveTempDirectory, ArtifactPatterns,
+        Directories: false, StaleAfter: ArtifactStaleAfter, LivePaths: () => LiveTempPaths);
+
+    /// <summary>Where <see cref="DownloadAsync"/> writes artifacts and where <see cref="ArtifactTempFiles"/> reads them —
+    /// one resolution, so the writer and the inventory can never aim at different directories.</summary>
+    private string EffectiveTempDirectory => TempDirectory ?? Path.GetTempPath();
 
     /// <summary>Bytes received in the current/last download run — optional progress surface for the UI (plan client-auto-update).</summary>
     public long DownloadedBytes { get; private set; }
@@ -513,7 +564,7 @@ public sealed class UpdateService
                 return alreadyStaged; // a verified artifact stands: a repeat press answers what is on disk — zero additional fetches (spec #237 S1)
             }
 
-            var tempPath = Path.Combine(TempDirectory ?? Path.GetTempPath(), $"idnet-update-{target.Version}-{Guid.NewGuid():N}");
+            var tempPath = Path.Combine(EffectiveTempDirectory, $"{ArtifactPrefix}{target.Version}-{Guid.NewGuid():N}");
             Volatile.Write(ref _downloadingPath, tempPath);
             StateChanged?.Invoke(); // downloading flipped false→true — the SSE "update" frame carries it, the card reads "downloading…" (spec #237 S1)
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct); // one wall-clock budget for connect + full body — HttpClient.Timeout does not reliably bound streaming reads, so a stalled stream is bounded here instead (cf. ClientConfig.FetchAsync's explicit timeout)

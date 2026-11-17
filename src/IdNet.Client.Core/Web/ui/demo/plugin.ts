@@ -8,6 +8,7 @@
 //   IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
+//   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -338,6 +339,17 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       }
       if (id === "check") return [200, s.update]; // the panel's "check" (plan #183): like the real endpoint, a demo check fetches nothing and answers the fresh snapshot
       return [409, { error: "demo mode — updates are not downloaded or installed" }]; // /api/update/run
+    case "GET /api/temp": // the Diagnostics → Storage inventory (spec #237 S3)
+      return [200, s.temp];
+    case "POST /api/temp/:id": // /api/temp/clean
+      if (id === "clean") {
+        // like the real sweep: everything listed goes in one pass — the demo has no live paths, so nothing can refuse —
+        // and the report after it is the zero one the panel reloads into its empty state
+        const [freedBytes, removed] = [s.temp.totalBytes, s.temp.totalCount];
+        s.temp = { totalBytes: 0, totalCount: 0, items: [] };
+        return [200, { freedBytes, removed, failed: [] }];
+      }
+      return [404, { error: `demo: no fixture for ${method} ${path}` }];
     default:
       return [404, { error: `demo: no fixture for ${method} ${path}` }];
   }

@@ -1,0 +1,26 @@
+{
+  "method": "GET",
+  "path": "/api/temp",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "totalBytes": 4608,
+    "totalCount": 2,
+    "items": [
+      {
+        "id": "update-downloads",
+        "label": "downloaded updates",
+        "root": "@root@",
+        "bytes": 4096,
+        "count": 1
+      },
+      {
+        "id": "settings-tmp",
+        "label": "abandoned settings writes",
+        "root": "@root@",
+        "bytes": 512,
+        "count": 1
+      }
+    ]
+  }
+}

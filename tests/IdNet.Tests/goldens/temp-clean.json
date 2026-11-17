@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/api/temp/clean",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "freedBytes": 4608,
+    "removed": 2,
+    "failed": []
+  }
+}

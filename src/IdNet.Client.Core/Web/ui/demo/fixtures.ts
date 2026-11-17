@@ -20,6 +20,8 @@ import type {
   RoutingResponse,
   StateFrame,
   StatsFrame,
+  TempItem,
+  TempReport,
   UpdateResponse,
   WireAppAssignment,
 } from "../src/types";
@@ -41,6 +43,7 @@ export interface DemoState {
   domains: CapturedDomain[];
   update: UpdateResponse;
   logs: DemoLogEntry[];
+  temp: TempReport; // GET /api/temp — the Diagnostics → Storage inventory; POST clean zeroes it (spec #237 S3)
   filterDemo: DemoFilterState; // the IDNET_UI_DEMO_FILTER switch the routing seed was built from (statsFrame reads it for the inert dns block)
 }
 
@@ -140,6 +143,19 @@ const demoUpdate = (): UpdateResponse => {
 
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
 // (bundle ids) — long labels on purpose.
+// The Temporary files seed for Diagnostics → Storage (spec #237 S3). Default: a machine that installed a couple of
+// updates and survived one crashed replace — debris in all three classes, fixed sizes so captures compare byte-for-byte.
+// `IDNET_UI_DEMO_TEMP=none npm run dev:demo` starts the clean machine: an empty panel with nothing to clean.
+const demoTemp = (): TempReport => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_TEMP : undefined;
+  const items: TempItem[] = k === "none" ? [] : [
+    { id: "update-downloads", label: "downloaded updates", root: "/tmp", bytes: 111_042_304, count: 2 }, // two un-installed artifacts of past updates
+    { id: "exe-leftovers", label: "crashed-update binaries", root: "/usr/local/bin", bytes: 37_748_736, count: 1 }, // the .old the crashed replace parked
+    { id: "settings-tmp", label: "abandoned settings writes", root: "/home/alice/.config/idnet", bytes: 21_504, count: 3 }, // half-written saves nobody renames
+  ];
+  return { totalBytes: items.reduce((a, i) => a + i.bytes, 0), totalCount: items.reduce((a, i) => a + i.count, 0), items };
+};
+
 const LINUX_APPS: AppEntry[] = [
   ["Firefox Web Browser", "firefox.desktop"],
   ["Chromium", "chromium.desktop"],
@@ -383,6 +399,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
     domains: makeCaptured(),
     update: demoUpdate(),
     logs: makeLogs(peers),
+    temp: demoTemp(),
     filterDemo: filterKey,
   };
 }
