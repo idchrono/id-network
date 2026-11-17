@@ -15,8 +15,10 @@ public static class IdNetLogging
     /// <summary>The environment variable naming the file/ring/UI minimum level.</summary>
     public const string LevelEnvVar = "IDNET_LOG_LEVEL";
 
-    /// <summary>Default file/ring/UI minimum while the project is in stabilization: everything, debug included, is written.</summary>
-    public const LogLevel DefaultLevel = LogLevel.Debug;
+    /// <summary>Default file/ring/UI minimum (spec #236): the server ships quiet — debug is opt-in via <c>--log-level</c> /
+    /// <see cref="LevelEnvVar"/> / settings. The SERVER default only: the client binaries keep their own debug default
+    /// (<c>AppLog.ClientDefaultLevel</c> in IdNet.Client.Core), which #236 deliberately left untouched.</summary>
+    public const LogLevel DefaultLevel = LogLevel.Warn;
 
     /// <summary>The lowest level the console mirror (client stderr, server stdout → journald) ever shows: debug never reaches it.</summary>
     public const LogLevel ConsoleFloor = LogLevel.Info;

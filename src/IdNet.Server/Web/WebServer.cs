@@ -6,7 +6,6 @@ using IdNet.Core.Settings; // SettingsStore in WebOptions (plan sqlite-storage-a
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.HttpOverrides; // ForwardedHeadersOptions / ForwardedHeaders enum for --web-trust-proxy (the IPNetwork type itself stays aliased inside ProxyTrust.cs)
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,8 +14,9 @@ using Microsoft.Extensions.Logging;
 namespace IdNet.Server.Web;
 
 /// <summary>Options for the embedded web control plane. Plain HTTP on a configurable bind address — 127.0.0.1 by
-/// default (the safe posture: outside access normally goes through ssh -L); <c>--web-host</c> / <c>IDNET_WEB_HOST</c>
-/// is the only way to widen it, and that is an explicit operator choice. The server node's overlay listener is added
+/// default (the safe posture: outside access normally goes through ssh -L); since #236 the bind is the
+/// <c>webHost</c> setting (Web UI card, applied at the next start), and widening it is an explicit operator choice.
+/// The server node's overlay listener is added
 /// separately by <see cref="WebServer.StartMeshListener"/> (never a public interface, never a wildcard). The port is
 /// configurable; in tests pass 0 for an ephemeral one.
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
@@ -41,25 +41,34 @@ namespace IdNet.Server.Web;
 /// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503. <see cref="Security"/>
 /// is the web-admin 2FA service (plan server-web-2fa-totp): it backs /api/auth/* plus the central session gate guarding
 /// every other /api route while TOTP is enabled — null in tests that don't wire it, keeping today's bare-token behavior.
-/// <see cref="TrustProxy"/> is the parsed <c>--web-trust-proxy</c> list (plan admin-public-exposure-hardening task 04):
-/// when set, forwarded-headers processing (X-Forwarded-For + X-Proto trusted ONLY from those peers) runs before every
-/// route on both hosts; null registers no such middleware — byte-for-byte the pre-feature behavior. <see cref="Settings"/> is the shared
+/// <see cref="TrustProxy"/> is the LIVE forwarded-headers trust (plan admin-public-exposure-hardening task 04; mutable
+/// snapshot since spec #236 task 02): when set, the per-request X-Forwarded-For / X-Proto check (trusted peers only) runs
+/// before every route on both hosts and follows <c>PUT /api/settings/trust-proxy</c> on the next request; null registers
+/// no such middleware — byte-for-byte the pre-feature behavior. <see cref="Settings"/> is the shared
 /// <c>&lt;data&gt;/settings.json</c> store (plan sqlite-storage-and-server-dashboard task 06) that PUT /api/logs/level persists through —
 /// null in tests that don't wire it, where the level still applies live but nothing is persisted. <see cref="Dashboard"/> is the ONE
 /// combined handle for GET /api/dashboard (plan sqlite-storage-and-server-dashboard task 09) — monthly traffic + host-sample stores plus the
 /// data dir for the live disk path; null in tests that don't wire it, where the endpoint answers with empty rows and no host block.
 /// <see cref="DownloadsSource"/> is the server's public update source (plan client-update-sources #38, task 08) behind
 /// GET/PUT /api/downloads/source — Program.cs builds it only when downloads are on, so null answers those routes 503.
+/// <see cref="Downloads"/> (spec #236 task 02) is the LIVE downloads runtime — enabled, dir, holder, publisher, sign key,
+/// announcement source, all switchable through <c>GET/PUT /api/downloads/config</c>; when present every downloads endpoint
+/// reads it per request and the four boot-snapshot fields above are only the legacy fallback for test hosts without a
+/// runtime. <see cref="SetPublicIp"/> applies a runtime public-IP pin to the concrete
+/// <see cref="IdNet.Server.Net.PublicAddress"/> behind <see cref="ServerAddress"/> (spec #236 —
+/// <c>PUT /api/settings/public-ip</c>); null in tests that don't wire the detector, where the route answers 503.
 /// <see cref="ServerNodeId"/> resolves the embedded server node's node id (its identity loads asynchronously) — the clients
 /// area refuses to rotate it (#197); null in tests that do not care, and the name guard still applies.
 /// <see cref="UpdateSignPublicKey"/> supplies the hex update-signing public key stamped into redeemed join-configs (spec #210);
 /// null = the field stays absent (downloads off / no key).</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null)
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null, DownloadsRuntime? Downloads = null, Action<string?>? SetPublicIp = null)
 {
-    /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Set only from
-    /// <c>--web-host</c> / <c>IDNET_WEB_HOST</c>; a wildcard makes the primary listener cover the mesh endpoint too,
-    /// so <see cref="WebServer.StartMeshListener"/> records it instead of opening a conflicting second host. Tests leave
-    /// it loopback, which keeps every existing test on the safe, unprivileged bind.</summary>
+    /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Read at startup from
+    /// <c>settings.json</c>'s <c>webHost</c> key (spec #236 — the flag/env is gone, the Web UI bind card writes it);
+    /// a wildcard makes the primary listener cover the mesh endpoint too, so <see cref="WebServer.StartMeshListener"/>
+    /// records it instead of opening a conflicting second host. PUT does NOT rebind — the card reports
+    /// <c>restartRequired</c> until the next start. Tests leave it loopback, which keeps every existing test on the
+    /// safe, unprivileged bind.</summary>
     public IPAddress Host { get; init; } = IPAddress.Loopback;
 }
 
@@ -99,7 +108,7 @@ public sealed class WebServer : IAsyncDisposable
         builder.Logging.ClearProviders(); // the CLI owns the console; no Kestrel noise interleaving [diag] lines
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.Listen(o.Host, o.Port); // the configured address — loopback by default; only --web-host moves it
+            k.Listen(o.Host, o.Port); // the configured address — loopback by default; only the saved webHost setting moves it (#236)
             k.Limits.MaxRequestBodySize = 100L * 1024 * 1024; // reasonable default for admin uploads
         });
         _app = builder.Build();
@@ -327,22 +336,13 @@ public sealed class WebServer : IAsyncDisposable
     private void MapRoutes(WebApplication app)
     {
         var o = _options;
-        if (o.TrustProxy is { } trust) // --web-trust-proxy (plan admin-public-exposure-hardening task 04): forwarded-headers processing must precede EVERYTHING on this host — including the session gate below — so RemoteAddress() and scheme-sensitive join links see normalized values. Unset ⇒ nothing registered, today's behavior exactly.
+        if (o.TrustProxy is { } trust) // forwarded-headers trust (plan admin-public-exposure-hardening task 04; LIVE list since spec #236): the check must precede EVERYTHING on this host — including the session gate below — so RemoteAddress() and scheme-sensitive join links see normalized values. The snapshot is read per request (Kestrel's own middleware freezes KnownProxies at construction), which is what makes a settings change effective on the NEXT request without a restart. State absent ⇒ nothing registered, today's behavior exactly.
         {
-            var fwd = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };
-            fwd.KnownProxies.Clear();     // the stock defaults trust loopback + RFC1918 — here ONLY the operator's list may rewrite a peer
-            fwd.KnownIPNetworks.Clear();
-            foreach (var p in trust.KnownProxies)
+            app.Use(async (ctx, next) =>
             {
-                fwd.KnownProxies.Add(p);
-            }
-
-            foreach (var n in trust.KnownNetworks)
-            {
-                fwd.KnownIPNetworks.Add(n);
-            }
-
-            app.UseForwardedHeaders(fwd);
+                trust.ApplyForwardedHeaders(ctx);
+                await next();
+            });
         }
 
         AuthEndpoints.UseSessionGate(app, o); // CENTRAL session gate (plan server-web-2fa-totp task 03) — installed before every mapping so all routes on this host inherit it; inert while TOTP is off
@@ -351,6 +351,7 @@ public sealed class WebServer : IAsyncDisposable
         BackupsEndpoints.Map(app, o);
         ProxyEndpoints.Map(app, o); // GET/PUT /api/proxy — the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
         LogsEndpoints.Map(app, o); // GET /api/logs — day files + live ring for the admin UI (plan file-logging-incident-analysis task 04)
+        SettingsEndpoints.Map(app, o); // GET/PUT /api/settings/bind|trust-proxy|public-ip — the Web-UI settings cards (spec #236)
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);
         MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ServerNodeState holder + this host's live mesh bind

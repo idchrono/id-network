@@ -1,5 +1,9 @@
 import type { DownloadsSource, ProxySettings, ProxyUpdate } from "./types";
 
+// The three source tokens the /api/settings area reports (spec #236 task 02) — same vocabulary the server uses:
+// env (the boot-time hard override) > settings (persisted in <data>/settings.json, written from this ui) > default.
+export type SettingSource = "env" | "settings" | "default";
+
 // The api() fetch wrapper from app.js:34-47 — Bearer token, JSON body content-type only when there is a body,
 // 204 → no parse, non-ok throws with the server's {error} text ("HTTP <status>" fallback), and any 401 bounces
 // to the gate via onUnauthorized() + an Error("unauthorized"). Since plan #81 task 11 the wrapper carries no copy
@@ -135,3 +139,58 @@ export const getDownloadsSource = (api: ApiFn): Promise<DownloadsSource> => api<
 // and answers the GET body (errors throw with its {error} text: 400 invalid URL, 409 pinned by the server option).
 export const putDownloadsSource = (api: ApiFn, publicUrl: string | null): Promise<DownloadsSource> =>
     api<DownloadsSource>("/api/downloads/source", { method: "PUT", body: JSON.stringify({ publicUrl }) });
+
+// ---- server settings (spec #236 task 02) -------------------------------------------------------------------------
+// The three /api/settings cards plus the live downloads endpoint switch. Every bad write answers 400 with the server's
+// own `bad '<field>' — …` / validation text, which api() throws verbatim — the cards show it inline, unedited.
+
+export interface BindSettings {
+    host: string; // what the NEXT start binds (the saved value, or the running one while nothing is saved)
+    effectiveHost: string; // what the running Kestrel socket actually listens on — it cannot rebind live
+    restartRequired: boolean; // true while the saved value differs from the running one
+}
+
+// GET /api/settings/bind — the admin bind address view (loopback unless widened; a public bind goes behind TLS + 2FA).
+export const getBindSettings = (api: ApiFn): Promise<BindSettings> => api<BindSettings>("/api/settings/bind");
+
+// PUT /api/settings/bind {host} — persists an IP literal; null/blank clears (loopback again next start). A running
+// Kestrel cannot rebind, so the answer is 204: nothing is live to echo, the card re-GETs to show the new saved state.
+export const putBindSettings = (api: ApiFn, host: string | null): Promise<void> =>
+    api<void>("/api/settings/bind", { method: "PUT", body: JSON.stringify({ host }) });
+
+export interface TrustProxySettings {
+    entries: string[]; // what the RUNNING process trusts — the env list verbatim while source is "env"
+    source: SettingSource;
+}
+
+// GET /api/settings/trust-proxy — the forwarded-headers trust list (X-Forwarded-* trusted only from these peers).
+export const getTrustProxy = (api: ApiFn): Promise<TrustProxySettings> => api<TrustProxySettings>("/api/settings/trust-proxy");
+
+// PUT /api/settings/trust-proxy — the WHOLE list, a raw JSON array; validates before anything moves, then swaps live.
+// While IDNET_WEB_TRUST_PROXY pins the process the PUT still persists, but GET keeps answering the env entries.
+export const putTrustProxy = (api: ApiFn, entries: string[]): Promise<TrustProxySettings> =>
+    api<TrustProxySettings>("/api/settings/trust-proxy", { method: "PUT", body: JSON.stringify(entries) });
+
+export interface PublicIpSettings {
+    ip: string | null; // the stored WAN pin; null while auto-detection is in charge
+    source: SettingSource;
+}
+
+// GET /api/settings/public-ip — the WAN pin this ui edits (join links + new client configs carry it).
+export const getPublicIp = (api: ApiFn): Promise<PublicIpSettings> => api<PublicIpSettings>("/api/settings/public-ip");
+
+// PUT /api/settings/public-ip {ip} — an IPv4 literal pins immediately; null/blank clears and auto-detection resumes.
+// Answers the GET shape. The effective address + its source (pin|http|observed|none) ride GET /api/server/address.
+export const putPublicIp = (api: ApiFn, ip: string | null): Promise<PublicIpSettings> =>
+    api<PublicIpSettings>("/api/settings/public-ip", { method: "PUT", body: JSON.stringify({ ip }) });
+
+export interface DownloadsConfig {
+    enabled: boolean; // the LIVE switch (PUT applies without a restart); the IDNET_DL env stays a boot-time override
+    dir: string; // absolute artifacts dir; "" while the default sibling of the data dir is in use
+}
+
+// GET /api/downloads/config — the endpoint switch + dir. 503 ("downloads are not wired on this server") on hosts
+// without the runtime; PUT {enabled?, dir?} applies live and answers {enabled, dir}.
+export const getDownloadsConfig = (api: ApiFn): Promise<DownloadsConfig> => api<DownloadsConfig>("/api/downloads/config");
+export const putDownloadsConfig = (api: ApiFn, body: { enabled?: boolean; dir?: string }): Promise<DownloadsConfig> =>
+    api<DownloadsConfig>("/api/downloads/config", { method: "PUT", body: JSON.stringify(body) });

@@ -294,7 +294,7 @@ public class ReleasePublishCommandTests : IDisposable
     {
         const string unit = "[Service]\nUser=idnet\nEnvironment=IDNET_DATA_DIR=/var/lib/idnet\n" +
                             "Environment=\"IDNET_DL_DIR=/srv/my dl\" IDNET_WEB_TRUST_PROXY=10.0.0.0/8\n" +
-                            "ExecStart=/usr/local/bin/idnet-server --data /var/lib/idnet --web 8787 --dl-dir \"/srv/dl two\"\n";
+                            "ExecStart=/usr/local/bin/idnet-server --data /var/lib/idnet --web-port 8787 --dl-dir \"/srv/dl two\"\n";
 
         Assert.Equal("/srv/my dl", ReleasePublishCommand.UnitEnvironmentValue(unit, "IDNET_DL_DIR"));
         Assert.Equal("/srv/dl two", ReleasePublishCommand.UnitArgument(unit, "--dl-dir"));

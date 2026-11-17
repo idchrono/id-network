@@ -96,7 +96,7 @@ copies it over and lets the server binary update itself and publish the client a
 ```bash
 ./scripts/update-server.sh root@vps                 # build → copy → install-service → publish-release
 ./scripts/update-server.sh root@vps --rids "linux-x64 linux-arm64"   # publish both Linux client arches too
-./scripts/update-server.sh root@vps --force --web 8787 --trust-proxy 172.31.99.0/24
+./scripts/update-server.sh root@vps --force --web-port 8787 --trust-proxy 172.31.99.0/24
 ```
 
 The wrapper is a thin transport: it runs `scripts/build.sh --release`, rsyncs the release to `/opt/idnet`, then runs
@@ -121,7 +121,7 @@ same directory adds that client (the `.release-stamp` merges both). Re-running `
 directory, the unit and the token env file.
 
 Open **TCP and UDP 7443** (control and data) in your cloud provider's firewall. The admin UI listens on
-`127.0.0.1:8787` only — reach it over SSH:
+`127.0.0.1:8787` by default (the bind is a Web UI setting since [#236](https://github.com/idchrono/id-network/issues/236)) — reach it over SSH:
 
 ```bash
 ssh -L 8787:127.0.0.1:8787 root@vps    # then open http://127.0.0.1:8787/

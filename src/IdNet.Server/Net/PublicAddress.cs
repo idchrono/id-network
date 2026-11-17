@@ -7,8 +7,9 @@ namespace IdNet.Server.Net;
 /// <summary>The server's best-known WAN (public) IPv4 address, stamped into generated client configs and join links
 /// (plan auto-server-address) — the operator should not have to know or type the server's public address.
 /// Three sources, by priority:
-/// 1. <c>pin</c> — the --public-ip / IDNET_PUBLIC_IP value; always wins (the escape hatch for tunneled egress, multiple egress
-///    IPs and CGNAT, where auto-detection cannot work).
+/// 1. <c>pin</c> — the IDNET_PUBLIC_IP / settings.json <c>publicIpPin</c> value (spec #236: the flag is gone, the Web UI edits
+///    the pin live through <see cref="SetPin"/>); always wins while pinned (the escape hatch for tunneled egress, multiple
+///    egress IPs and CGNAT, where auto-detection cannot work).
 /// 2. <c>http</c> — an IP-echo probe (ifconfig.me, then api.ipify.org) at startup and on a refresh loop; works
 ///    anywhere with egress internet, including Docker (where the observed UDP source is the container IP).
 /// 3. <c>observed</c> — a client datagram source as seen by the server's UDP rx loop: by definition the endpoint
@@ -69,7 +70,7 @@ public sealed class PublicAddress : IServerAddress
         {
             if (!IPAddress.TryParse(pinned.Trim(), out var ip) || ip.AddressFamily != AddressFamily.InterNetwork)
             {
-                throw new ArgumentException($"--public-ip '{pinned}' is not an IPv4 address");
+                throw new ArgumentException($"IDNET_PUBLIC_IP '{pinned}' is not an IPv4 address");
             }
 
             det._host = ip.ToString();
@@ -88,6 +89,60 @@ public sealed class PublicAddress : IServerAddress
     /// <summary>Raised (from the observing thread) whenever <see cref="Current"/> actually changes — re-observation
     /// of the same value never fires (no event storm from the UDP loop).</summary>
     public event Action? Changed;
+
+    /// <summary>Sets or clears the pin at runtime (spec #236 task 02: <c>PUT /api/settings/public-ip</c>). Same contract as
+    /// the boot pin — an IPv4 literal, CGNAT/LAN allowed on purpose — and the same precedence: while pinned, auto-detection
+    /// never overwrites it. This is deliberately weaker than the env's BOOT precedence: an operator sitting in front of the
+    /// Web UI outranks a stale unit-file value for the rest of this process, so a runtime pin replaces an env pin (and
+    /// clearing one falls back to auto-detection even when IDNET_PUBLIC_IP is set — the env value only re-seeds at the next
+    /// boot; the boot-time order stays env &gt; settings &gt; auto). Raises <see cref="Changed"/> when the effective value
+    /// moves (re-asserting the same pin is silent), and a clear kicks an immediate http probe so auto-detection resumes at
+    /// once. Throws <see cref="ArgumentException"/> naming the value for a malformed pin — nothing changes then.</summary>
+    public void SetPin(string? ip)
+    {
+        string? host = null;
+        if (!string.IsNullOrWhiteSpace(ip))
+        {
+            if (!IPAddress.TryParse(ip.Trim(), out var parsed) || parsed.AddressFamily != AddressFamily.InterNetwork)
+            {
+                throw new ArgumentException($"public-ip '{ip}' is not an IPv4 address");
+            }
+
+            host = parsed.ToString();
+        }
+
+        var resumeProbe = false;
+        lock (_gate)
+        {
+            if (host is null)
+            {
+                if (_source != "pin")
+                {
+                    return; // clearing when not pinned changes nothing — the auto-detector keeps running
+                }
+
+                _host = null;
+                _source = "none";
+                resumeProbe = true;
+            }
+            else if (_source == "pin" && _host == host)
+            {
+                return; // same pin re-asserted — no event
+            }
+            else
+            {
+                _host = host;
+                _source = "pin";
+            }
+        }
+
+        Changed?.Invoke();
+        _diag?.Invoke(host is null ? "public address: pin cleared — auto-detection resumes" : $"public address: pinned {host} via the web ui");
+        if (resumeProbe)
+        {
+            _ = Task.Run(RefreshFromHttpAsync); // don't wait for the next loop pass — resume auto-detection now
+        }
+    }
 
     /// <summary>Feeds one client datagram source (the server's UDP rx loop calls this for every received datagram —
     /// it is cheap: the filter and the dedupe live here). Accepted only when it is a public IPv4 (Docker bridge /
@@ -155,14 +210,10 @@ public sealed class PublicAddress : IServerAddress
     }
 
     /// <summary>Probes once immediately, then every <see cref="Create(refreshEvery:)" /> period, so a dynamic WAN
-    /// IP follows along. A no-op while pinned. Never throws.</summary>
+    /// IP follows along. Each pass is a no-op while pinned (including a runtime pin, spec #236) and resumes detection once
+    /// the pin clears — that is why the loop itself starts regardless of the boot pin. Never throws.</summary>
     public void StartRefreshLoop(CancellationToken ct)
     {
-        if (_source == "pin")
-        {
-            return;
-        }
-
         _ = Task.Run(async () =>
         {
             while (!ct.IsCancellationRequested)

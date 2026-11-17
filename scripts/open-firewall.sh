@@ -42,7 +42,7 @@ Options:
   --trust-proxy IP|CIDR allow this reverse proxy to the web port (repeatable), e.g. a dockerized
                         Nginx Proxy Manager subnet whose traffic is DNATed to the loopback admin
   --web-allow IP|CIDR   allow this network to reach the admin web port directly (repeatable) — for a
-                        non-loopback --web-host bind; unlike --trust-proxy it grants no header trust
+                        web UI bound beyond loopback; unlike --trust-proxy it grants no header trust
   --ssh-port PORT       SSH port to keep open (default: the server port of the current ssh
                         connection from \$SSH_CONNECTION, else 22)
   -n, --dry-run         print the commands; run nothing

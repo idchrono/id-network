@@ -8,7 +8,9 @@ namespace IdNet.Tests;
 /// sqlite-storage-and-server-dashboard task 05): Info/Warn/Error mirror to stdout EXACTLY the
 /// message text a raw Console.WriteLine would have written — no prefix ever leaks, journald output unchanged — while entries land in the
 /// live ring AND the shared SQLite store log (`<data>/idnet.db`) whose rows round-trip with their levels and create NO day files anymore.
-/// Before Initialize and after Shutdown there is no writer: mirror + ring only, never a write to any directory.
+/// Before Initialize and after Shutdown there is no writer: mirror + ring only, never a write to any directory. Spec #236 moved the
+/// shipped default floor to warn, so fixtures that log at Info/Debug lower <c>ServerLog.MinimumLevel</c> themselves; one test pins the
+/// warn default itself.
 /// One class on purpose: it mutates the process-wide ServerLog state AND swaps Console.Out briefly (captured text filtered by GUID
 /// markers against foreign output), so its tests run serialized; every test resets before and after via ctor/Dispose.</summary>
 [Collection("server-log")] // ServerLog is a process-wide static — LogsWebApiTests drives the same ring/sink through HTTP, so both classes share this collection instead of racing it under xunit's class-parallel default.
@@ -21,6 +23,7 @@ public class ServerLogTests : IDisposable
     [Fact]
     public void Info_Warn_Error_Mirror_Identical_Text_To_Stdout_And_Round_Trip_Through_The_Store()
     {
+        ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture mirrors/round-trips Info too.
         var root = TempRoot("store");
         ServerLog.Initialize(root); // production layout: the store lives at <root>/idnet.db.
 
@@ -74,6 +77,7 @@ public class ServerLogTests : IDisposable
     [Fact]
     public void Recent_Keeps_A_Bounded_Ring_Oldest_First_For_Task04_Merging()
     {
+        ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture fills the ring at Info.
         const int fill = 610; // > the ring cap: proves eviction keeps only the newest MaxEntries.
         var originalOut = Console.Out;
         try
@@ -102,6 +106,7 @@ public class ServerLogTests : IDisposable
     [Fact]
     public void Before_Initialize_And_After_Shutdown_No_File_Is_Written_But_Mirror_And_Ring_Work()
     {
+        ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture buffers/persists Info lines.
         var mark = Guid.NewGuid().ToString("N")[..8];
         Assert.Null(ServerLog.Store); // uninitialized: /api/logs has nothing persisted to read yet.
 
@@ -138,9 +143,12 @@ public class ServerLogTests : IDisposable
     }
 
     [Fact]
-    public void Console_Minimum_Info_Keeps_Debug_Off_Stdout_But_In_Ring_And_File_At_The_Default_Level()
+    public void Debug_And_Info_Stay_Out_Of_Stdout_Ring_And_Store_At_The_Warn_Default_Level()
     {
-        Assert.Equal(LogLevel.Debug, ServerLog.MinimumLevel); // default while stabilizing: everything is kept.
+        // Spec #236 ships the server quiet: the default is warn, so the console minimum is max(info, warn) = warn AND debug/info
+        // lines leave the ring and the store too — they come back only via --log-level / IDNET_LOG_LEVEL / settings (task 06).
+        Assert.Equal(LogLevel.Warn, IdNetLogging.DefaultLevel);
+        Assert.Equal(LogLevel.Warn, ServerLog.MinimumLevel); // a fresh ServerLog starts at that default (ResetForTests restores it).
         var root = TempRoot("console-min");
         ServerLog.Initialize(root);
 
@@ -152,6 +160,8 @@ public class ServerLogTests : IDisposable
             Console.SetOut(capture);
             ServerLog.Debug($"dbg-{mark}");
             ServerLog.Info($"inf-{mark}");
+            ServerLog.Warn($"wn-{mark}");
+            ServerLog.Error($"err-{mark}");
         }
         finally
         {
@@ -163,11 +173,13 @@ public class ServerLogTests : IDisposable
         {
             var mirrored = capture.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
                 .Where(l => l.Contains(mark, StringComparison.Ordinal)).ToList();
-            Assert.Equal([$"inf-{mark}"], mirrored); // journald never sees debug (console minimum = max(info, debug) = info)…
+            Assert.Equal([$"wn-{mark}", $"err-{mark}"], mirrored); // console minimum = max(info, warn) = warn: journald sees neither debug nor info…
 
-            Assert.Contains(ServerLog.Recent(), e => e.Message == $"dbg-{mark}" && e.Level == LogLevel.Debug); // …the ring does…
-            var stored = ServerLog.Store!.Query(contains: mark);
-            Assert.Contains(stored, e => e.Message == $"dbg-{mark}" && e.Level == LogLevel.Debug);         // …and so does the store.
+            var ring = ServerLog.Recent().Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).Select(e => e.Message).ToList();
+            Assert.Equal([$"wn-{mark}", $"err-{mark}"], ring); // …at the default the ring keeps only warn and above…
+
+            var stored = ServerLog.Store!.Query(contains: mark).Select(e => e.Message).ToList();
+            Assert.Equal([$"wn-{mark}", $"err-{mark}"], stored); // …and so does the store: quiet by default, opt-in for detail.
         }
         finally
         {
@@ -221,6 +233,7 @@ public class ServerLogTests : IDisposable
     public void Info_Writes_Store_Rows_And_Creates_No_Day_File()
     {
         // Task 05 cutover AC: logging through ServerLog lands rows in <data>/idnet.db and NEVER produces a server-YYYYMMDD.log day file.
+        ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture writes an Info row.
         var root = TempRoot("dbonly");
         try
         {
@@ -253,6 +266,7 @@ public class ServerLogTests : IDisposable
     {
         // Replaces the day-file size-cap test (task 05): SQLite has no per-day byte cap — retention prunes by age instead — so a debug
         // burst that would have capped a day file must land COMPLETELY while the ring keeps filling too.
+        ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture bursts at Debug.
         var root = TempRoot("volume");
         ServerLog.Initialize(root);
 

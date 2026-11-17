@@ -23,6 +23,29 @@ public sealed class SettingsStore
     /// (`debug|info|warn|error`, see <see cref="IdNetLogging.LevelTokens"/>) so a hand-edit matches what `--log-level` takes.</summary>
     public const string LogLevelKey = "logLevel";
 
+    /// <summary>The admin UI bind address moved into the Web UI by spec #236 (the <c>--web-host</c>/<c>IDNET_WEB_HOST</c>
+    /// channel is gone): an IP literal string ("0.0.0.0", "192.168.1.5", "::"), read at STARTUP only — a Kestrel listener
+    /// cannot rebind, so the API reports <c>restartRequired</c>. Absent/garbage/default means loopback.</summary>
+    public const string WebHostKey = "webHost";
+
+    /// <summary>The runtime-settable public-IP pin (spec #236): the WAN address stamped into new client configs + join
+    /// links (the old <c>--public-ip</c> value lives here now). An IPv4 string; absent/null = auto-detection.
+    /// Env <c>IDNET_PUBLIC_IP</c> seeds it at boot (env beats settings, settings beat the auto-detector).</summary>
+    public const string PublicIpPinKey = "publicIpPin";
+
+    /// <summary>The trust-proxy IP/CIDR list moved into the Web UI by spec #236: a JSON array of entry strings
+    /// ("10.0.0.0/8", "127.0.0.1"). Live — forwarded-headers trust follows the next request without a restart;
+    /// env <c>IDNET_WEB_TRUST_PROXY</c> hard-overrides for the process while set.</summary>
+    public const string TrustProxyKey = "trustProxy";
+
+    /// <summary>The downloads on/off switch (spec #236, formerly env-only <c>IDNET_DL</c>): a bool, toggled live through
+    /// <c>PUT /api/downloads/config</c>; env <c>IDNET_DL</c> hard-overrides at boot when set.</summary>
+    public const string DownloadsEnabledKey = "downloadsEnabled";
+
+    /// <summary>The downloads artifacts dir (spec #236, formerly <c>--dl-dir</c>/<c>IDNET_DL_DIR</c>): a path string;
+    /// changing it reloads the catalog live. Env <c>IDNET_DL_DIR</c> wins at boot; absent = the sibling of the data dir.</summary>
+    public const string DownloadsDirKey = "downloadsDir";
+
     // Indented + trailing newline on disk — the same human-readable style as networks.json and the backup manifest. Keys inside
     // "settings" are written exactly as stored (no naming policy): they are data, not DTO properties.
     private static readonly JsonSerializerOptions DiskJson = new() { WriteIndented = true };

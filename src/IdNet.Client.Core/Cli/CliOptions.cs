@@ -20,8 +20,9 @@ public sealed record StartOptions(
     // Plan lan-direct #178: --direct off|lan overrides routing.json's machine-wide LAN direct policy for this run;
     // null = not given, so routing.json decides at each connect.
     bool? Direct = null,
-    // Plan log-levels-serilog: file/ring/UI minimum — explicit --log-level beats env IDNET_LOG_LEVEL, default debug (both resolved here).
-    LogLevel LogLevel = IdNetLogging.DefaultLevel,
+    // Plan log-levels-serilog: file/ring/UI minimum — explicit --log-level beats env IDNET_LOG_LEVEL (both resolved here); the built-in
+    // fallback is the client's own debug default (AppLog.ClientDefaultLevel — spec #236 moved only the SERVER's default to warn).
+    LogLevel LogLevel = AppLog.ClientDefaultLevel,
     // Plan sqlite-storage-and-server-dashboard task 13: the RAW --log-level value when the flag was given (null when absent) — ClientHost's
     // startup precedence (flag > env > settings.json > default, see App.StartupLogLevel) needs the raw presence signal that the resolved
     // LogLevel above cannot express. opts.LogLevel stays the effective flag > env > default answer for every other reader.

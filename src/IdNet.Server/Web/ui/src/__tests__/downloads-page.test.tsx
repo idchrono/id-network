@@ -73,7 +73,7 @@ describe("downloads page", () => {
         expect(document.querySelectorAll("a[download]")).toHaveLength(0); // no download anchor anywhere in the document
         expect(document.querySelectorAll(".card.page a.ghost")).toHaveLength(0); // and none inside the page card itself
         expect(document.body.textContent).toContain("The download endpoint is off"); // the existing explainer paragraph renders instead
-        expect(document.body.textContent).toContain("--dl together with --web"); // it is switched on with the web host, no port of its own
+        expect(document.body.textContent).toContain("Flip the switch above"); // spec #236: the endpoint switch is the way to start it — no CLI flags anymore
     });
 
     // plan #92 — the sha-256 cell is the kit ShaCell: the 16-char prefix stands in for the hash, one click
@@ -98,7 +98,7 @@ describe("downloads page", () => {
 
 // Plan #38 task 09 — the "update source for clients" section: the operator sees the BaseUrl clients are announced, can fill
 // this page's own /downloads/ address, save or clear it through PUT /api/downloads/source (fakeServer mirrors the route),
-// cannot touch it while --public-downloads-url pins it, and is warned whenever clients would fetch updates over plain http.
+// cannot touch it while --public-url pins it, and is warned whenever clients would fetch updates over plain http.
 describe("downloads page — update source for clients", () => {
     const urlInput = () => document.querySelector<HTMLInputElement>("#dl-source-url")!;
     const warning = () => document.querySelector("#dl-source-http-warning");

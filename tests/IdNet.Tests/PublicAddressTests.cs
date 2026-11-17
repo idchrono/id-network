@@ -52,6 +52,55 @@ public class PublicAddressTests
         Assert.Equal("pin", cgNat.Source);
     }
 
+    // ---- the RUNTIME pin (spec #236 task 02: PUT /api/settings/public-ip) ------------------------------
+
+    [Fact]
+    public async Task SetPin_Wins_Live_Replaces_An_Env_Pin_And_Clearing_Resumes_Auto_Detect() // xUnit1031: awaited probe
+    {
+        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.9"))));
+        int changes = 0;
+        pa.Changed += () => changes++;
+
+        pa.SetPin(null);                                              // clearing a never-set pin is a silent no-op
+        Assert.Equal(0, changes);
+        Assert.Throws<ArgumentException>(() => pa.SetPin("not-an-ip")); // same validation as the boot pin, nothing changed
+        Assert.Throws<ArgumentException>(() => pa.SetPin("::1"));
+        Assert.Equal("none", pa.Source);
+
+        pa.SetPin("203.0.113.5");                                     // the runtime equivalent of IDNET_PUBLIC_IP…
+        Assert.Equal("203.0.113.5", pa.Current);
+        Assert.Equal("pin", pa.Source);                               // join links + configs read it immediately
+        pa.Observe(new IPEndPoint(IPAddress.Parse("203.0.113.7"), 999));
+        await pa.RefreshFromHttpAsync();                              // …and auto-detection defers to it, as at boot
+        Assert.Equal("203.0.113.5", pa.Current);
+        pa.SetPin("203.0.113.5");                                     // re-asserting the same pin stays silent
+        Assert.Equal(1, changes);
+        pa.SetPin("198.51.100.42");                                   // replacing it fires exactly once
+        Assert.Equal(2, changes);
+
+        // The task-02 rule: a runtime pin replaces even a BOOT (env) pin — the env only re-seeds at the next boot.
+        var bootPinned = PublicAddress.Create("203.0.113.1", new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.9"))));
+        bootPinned.SetPin("198.51.100.42");
+        Assert.Equal("198.51.100.42", bootPinned.Current);
+        Assert.Equal("pin", bootPinned.Source);
+
+        pa.SetPin(null);                                              // unpinned: auto-detection owns the value again…
+        Assert.Equal("none", pa.Source);
+        await WaitUntilAsync(() => pa.Current == "198.51.100.9");     // …and the clear kicked an immediate http probe
+        Assert.Equal("http", pa.Source);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && !condition())
+        {
+            await Task.Delay(25);
+        }
+
+        Assert.True(condition());
+    }
+
     [Fact]
     public async Task Observed_Accepts_Only_Public_Ipv4_And_Http_Beats_Observed() // xUnit1031: awaited, not blocked on
     {

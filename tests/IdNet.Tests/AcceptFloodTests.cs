@@ -65,9 +65,11 @@ public class AcceptFloodTests
     }
 
     [Fact]
-    public async Task Flood_Guard_Off_Restores_Unbounded_Accept()
+    public async Task The_Accept_Gate_Is_Unconditional_And_Refuses_Above_The_Default_Burst()
     {
-        await using var fx = MeshServerFixture.Create(floodGuard: new FloodGuardOptions { Enabled = false });
+        // Spec #236: the --flood-guard flag is gone — production defaults are the only posture. The default per-source
+        // accept budget (burst 20, +5/s) must already bite a 30-connection hammer from ONE source…
+        await using var fx = MeshServerFixture.Create();
 
         var held = new List<TcpClient>();
         for (var i = 0; i < 30; i++)
@@ -75,8 +77,15 @@ public class AcceptFloodTests
             held.Add(await ConnectFromAsync(FloodSource, fx.Server.TcpPort));
         }
 
-        Assert.Equal(0, fx.Server.Flood.AcceptRefused);
-        // A held connection stays open (the handler waits for its first frame) — nothing was refused.
+        try
+        {
+            await ControlClient.WaitUntilAsync(() => fx.Server.Flood.AcceptRefused >= 5, default, 10_000);
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail($"the default accept gate must refuse over-burst connections from one source (refused: {fx.Server.Flood.AcceptRefused})");
+        }
+        // …while an admitted connection stays open (the handler waits for its first frame) — refusal is selective, not a drop-everything switch.
         var timeout = await Assert.ThrowsAsync<TimeoutException>(() => ControlClient.ReadUntilClosedAsync(held[0], 300));
         Assert.Contains("kept the connection open", timeout.Message);
 

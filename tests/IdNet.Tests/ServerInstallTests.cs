@@ -178,9 +178,30 @@ public class ServerInstallTests : IDisposable
 
         var forced = await updating.InstallAsync(options with { WebToken = null, Force = true, WebPort = 9000 }, new StringWriter(), new StringWriter());
         Assert.Equal(0, forced);
-        Assert.Contains("--web 9000", File.ReadAllText(UnitPath())); // --force is the supported way to change the flags
+        Assert.Contains("--web-port 9000", File.ReadAllText(UnitPath())); // --force is the supported way to change the flags
         Assert.Equal("IDNET_WEB_TOKEN=second\n", File.ReadAllText(envFile)); // no token given → the stored one is kept
         Assert.True(Directory.Exists(Path.Combine(_dir, "data"))); // state preserved
+    }
+
+    [Fact]
+    public async Task Unit_renders_web_port_and_the_trust_proxy_env_without_the_removed_execstart_flags()
+    {
+        // Spec #236 ExecStart shape: boot values only (--tcp/--udp/--data/--web-port); the trust list rides the
+        // IDNET_WEB_TRUST_PROXY env, downloads ride IDNET_DL/IDNET_DL_DIR — never per-entry --web-trust-proxy args.
+        var service = Service(new RecordingRunner());
+
+        var code = await service.InstallAsync(
+            Options() with { WebPort = 9000, TrustProxy = ["127.0.0.1", "10.0.0.0/8"] },
+            new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, code);
+        var unit = File.ReadAllText(UnitPath());
+        Assert.Contains("--web-port 9000", unit, StringComparison.Ordinal);
+        Assert.Contains("Environment=IDNET_WEB_TRUST_PROXY=127.0.0.1,10.0.0.0/8", unit, StringComparison.Ordinal);
+        Assert.Contains("Environment=IDNET_DL=1", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("--web-host", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("--web-trust-proxy", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("--dl", unit, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -258,7 +279,7 @@ public class ServerInstallTests : IDisposable
         var args = new[]
         {
             "install-service", "--prefix", "/opt/bin", "--unit", "custom", "--run-as", "root", "--tcp", "7000", "--udp", "7001",
-            "--data", "/srv/idnet", "--web", "9000", "--web-host", "0.0.0.0", "--trust-proxy", "127.0.0.1", "--trust-proxy", "10.0.0.0/8",
+            "--data", "/srv/idnet", "--web-port", "9000", "--trust-proxy", "127.0.0.1", "--trust-proxy", "10.0.0.0/8",
             "--dl-dir", "/srv/dl", "--web-token-stdin", "--force", "--dry-run",
         };
 
@@ -273,7 +294,6 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(7001, options.UdpPort);
         Assert.Equal("/srv/idnet", options.DataDir);
         Assert.Equal(9000, options.WebPort);
-        Assert.Equal("0.0.0.0", options.WebHost);
         Assert.Equal(["127.0.0.1", "10.0.0.0/8"], options.TrustProxy);
         Assert.Equal("/srv/dl", options.DownloadsDir);
         Assert.Equal("tok", options.WebToken);
@@ -284,9 +304,12 @@ public class ServerInstallTests : IDisposable
     [Fact]
     public void Parser_handles_web_off_no_dl_and_rejects_bad_input()
     {
-        var (off, error) = ServerInstallService.ParseInstall(["install-service", "--web", "off"], () => null);
+        var (off, error) = ServerInstallService.ParseInstall(["install-service", "--web-port", "off"], () => null);
         Assert.Null(error);
         Assert.Null(off!.WebPort);
+
+        var (_, webHostGone) = ServerInstallService.ParseInstall(["install-service", "--web-host", "0.0.0.0"], () => null);
+        Assert.Contains("unknown option '--web-host'", webHostGone!, StringComparison.Ordinal); // spec #236: no compatibility shim
 
         var (noDl, noDlError) = ServerInstallService.ParseInstall(["install-service", "--no-dl"], () => null);
         Assert.Null(noDlError);

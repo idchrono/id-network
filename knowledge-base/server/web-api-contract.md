@@ -5,8 +5,17 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T22:32:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — the /api/settings/bind|trust-proxy|public-ip + /api/downloads/config area (#236): bind/trust-proxy/public-ip/downloads moved from flags/env to Web UI settings in settings.json; GET /api/downloads gains undeleted[]; DELETE accepts staging-only versions; live enable/dir switch on DownloadsRuntime"
+  - id: settings-endpoints
+    resource: src/IdNet.Server/Web/SettingsEndpoints.cs
+    title: "GET/PUT /api/settings/bind|trust-proxy|public-ip — shape follows LogsLevelEndpoint (value + source token env|settings|default, 400 bad '<field>' — … wording, bind PUT answers 204); 503 without a wired SettingsStore"
+  - id: downloads-runtime
+    resource: src/IdNet.Server/Web/DownloadsState.cs
+    title: "DownloadsRuntime + DownloadsState.Migrate — the LIVE enable/dir holder behind GET/PUT /api/downloads/config and the per-request reads of GET /api/downloads, /api/downloads/source and the public /downloads routes (spec #236 task 02)"
   - id: spec-234
     resource: https://github.com/idchrono/id-network/issues/234
     title: 'Downloads page: downloadable server binary + one-command server install — the artifact whitelist gains idnet-server-linux-x64/-arm64 under the new server-linux-x64/-arm64 platform keys'
@@ -99,7 +108,7 @@ sources:
     title: GET /api/server/mesh (merged single-node shape)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
-    title: WebServer.MeshPortSnapshot — the mesh listener's bound port; UseForwardedHeaders atop MapRoutes for --web-trust-proxy (plan admin-public-exposure-hardening task 04); DashboardEndpoint mapped after MeshStatusEndpoint
+    title: WebServer.MeshPortSnapshot — the mesh listener's bound port; the forwarded-headers trust check atop MapRoutes (ProxyTrustState since #236 — live per-request snapshot, boot list from env IDNET_WEB_TRUST_PROXY / settings.json trustProxy); DashboardEndpoint mapped after MeshStatusEndpoint
   - id: logs-endpoint
     resource: src/IdNet.Server/Web/LogsEndpoints.cs
     title: GET /api/logs — SQLite store (<data>/idnet.db) + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap); GET/PUT /api/logs/level; POST /api/logs/clean; GET /api/logs/archive (.log.gz)
@@ -114,18 +123,18 @@ sources:
     title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), per-source login lockout
   - id: proxy-trust
     resource: src/IdNet.Server/Web/ProxyTrust.cs
-    title: --web-trust-proxy / IDNET_WEB_TRUST_PROXY IP-or-CIDR trust list (plan admin-public-exposure-hardening task 04)
+    title: ProxyTrust IP-or-CIDR trust list + ProxyTrustState live snapshot (plan admin-public-exposure-hardening task 04; the flag was removed in #236 — sources are env IDNET_WEB_TRUST_PROXY hard-override / settings.json trustProxy via PUT /api/settings/trust-proxy)
   - id: backup-service
     resource: src/IdNet.Server/Backup/BackupService.cs
     title: data-dir tar.gz minus root-level security.json (task 02); ClientsEndpoints/BackupsEndpoints/ProxyEndpoints body → defined 400s (task 03)
   - id: issue-192-server-web-host
     resource: https://github.com/idchrono/id-network/issues/192
-    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
+    title: 'Server web UI: opt-in bind address with deploy and firewall support (superseded by #236 — the bind is a Web UI setting persisted in settings.json webHost, applied on restart)'
 ---
 
 # Web management API — contract (T0)
 
-**Status: implemented** (`--web`) and **pinned**. This file is the wire shape of the web UI ↔
+**Status: implemented** (`--web-port`) and **pinned**. This file is the wire shape of the web UI ↔
 server interface; the C# side of the same contract lives in
 [`src/IdNet.Core/Coordination/Registry.cs`](../../src/IdNet.Core/Coordination/Registry.cs) (`INetworkRegistry`,
 `IClientAdmin`, `IDeviceDirectory`). **Change both together or not at all** — parallel tracks build against these
@@ -137,19 +146,23 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 ## Auth & transport
 
 
-- Plain HTTP (no TLS), bound to **127.0.0.1** by default — `--web-host HOST` / `IDNET_WEB_HOST` moves the primary
-  bind to an explicit IP or `0.0.0.0` (an operator opt-in; one startup Warn, since the traffic stays plain HTTP) —
-  and, once the embedded server node is registered, also to the **node's overlay IP** (reachable by mesh members
+- Plain HTTP (no TLS), bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (since
+  [#236](https://github.com/idchrono/id-network/issues/236) the old flag/env moved to the `webHost` key in
+  `<data>/settings.json`, edited via [GET/PUT /api/settings/bind](#get--put-apisettingsbind--admin-bind-address-236)):
+  it moves the primary bind to an explicit IP or `0.0.0.0`, is read at **startup only** (a Kestrel listener cannot
+  rebind — the card answers `restartRequired`), and costs one startup Warn since the traffic stays plain HTTP —
+  and, once the embedded server node is registered, also binds the **node's overlay IP** (reachable by mesh members
   over the overlay; a wildcard primary bind covers that endpoint instead of opening a second listener). The token — and
   2FA, when enabled — still guards every `/api/*` route.
-- **Behind a reverse proxy** (`--web-trust-proxy <IP|CIDR>`, repeatable; env `IDNET_WEB_TRUST_PROXY` comma-separated,
-  flags win; plan admin-public-exposure-hardening task 04): `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
-  from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their
-  forwarded headers dropped entirely. Then login lockout keys on the real client address and join links use the
-  forwarded scheme on the proxy's public host (`https://<domain>/join/…`). Unset ⇒ forwarded headers are never trusted (direct-connect behavior unchanged).
+- **Behind a reverse proxy** (trust list in [GET/PUT /api/settings/trust-proxy](#get--put-apisettingstrust-proxy--forwarded-headers-trust-list-236)
+  or the env `IDNET_WEB_TRUST_PROXY` hard-override; plan admin-public-exposure-hardening task 04, made live by #236):
+  `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
+  from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their forwarded headers dropped entirely. Then login lockout keys on the real client address and join links use the
+  forwarded scheme on the proxy's public host (`https://<domain>/join/…`). Unset ⇒ forwarded headers are never trusted (direct-connect behavior unchanged). The check reads a per-request snapshot, so a settings write is
+  effective on the very next request without a restart.
   Setup guide: [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
 - With two-factor authentication **off** (the default), every request must send `Authorization: Bearer <admin-token>`
-  when a token is configured (serve flag/env — T3). Missing/bad token → `401`. **SSE exception:** `EventSource` cannot
+  when a token is configured (the admin code resolves env `IDNET_WEB_TOKEN` > the 0600 `<data>/web-token` file > generated — argv is never a token source, #211/#236). Missing/bad token → `401`. **SSE exception:** `EventSource` cannot
   set headers, so `GET /api/events` also accepts `?token=<admin-token>` (checked in constant time); the Bearer header
   still works there too.
 - With two-factor authentication **on** (`totpRequired: true` from the public `GET /api/auth/status` — see
@@ -163,11 +176,12 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   **no** Bearer token — the token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on
   them. They stay public regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static
   UI catch-all.
-- **Public downloads are public** (issue #40): with downloads on (`--web --dl`), `GET /downloads/` (index page),
+- **Public downloads are public** (issue #40): `GET /downloads/` (index page),
   `GET /downloads/manifest.json` and `GET /downloads/{version}/{file}` are mapped on both hosts (loopback and mesh) and
   take **no** credential in either 2FA state — they never match the gated `/api/` prefix. Read-only, served from
-  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. With downloads off they are not mapped and
-  fall into the SPA catch-all (`404`). Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. While downloads are off the routes stay
+  mapped and answer `404` (the live toggle of #236 — enabling is a per-request gate flip, not a re-map).
+  Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
 
 ## Endpoints
@@ -297,7 +311,7 @@ UI or the clipboard anymore):
 
 The link is built server-side from the **request origin** — `{request-scheme}://{request-host}/join/{token}`, i.e. the
 origin the admin UI was opened on (`Host` as sent, port included only when the browser sent one), so it works wherever
-the admin's browser reached the server (plan #13). Behind `--web-trust-proxy` the scheme follows `X-Forwarded-Proto`,
+the admin's browser reached the server (plan #13). With the proxy trusted (trust-proxy setting), the scheme follows `X-Forwarded-Proto`,
 giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays the raw `http` while the host still
 follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
 still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update origin: the `downloadsUrl` stamp of plan #28 was removed by plan #38 (an older config that still has the key imports fine — the unknown key is ignored); clients learn the server's downloads root from its announcement instead, which is the [public update source](#get--put-apidownloadssource--public-update-source). Since [#210](https://github.com/idchrono/id-network/issues/210) the minted config DOES carry one update fact — the optional trailing field `updateSignPublicHex` (64 lowercase hex, the server's update-signing public key stamped at redemption; omitted while the server has no key — downloads off): the client's PIN, imported onto the profile and refreshed by every registration that carries the key again (rotation). The import echo of the client web UI (`Profile` objects, e.g. `POST /api/config`) gained the same additive field (golden `import-config-ok.json` regenerated).
@@ -328,7 +342,7 @@ surfaces the endpoint's 409 explanation as the error toast).
 The server's best-known public IPv4 — the address stamped into new client configs (their `server` field; join links
 follow the request origin instead) (plan
 auto-server-address), so the operator never types the server's public address. Resolution order:
-1. **pin** — `--public-ip` / `IDNET_PUBLIC_IP`; always wins (the escape hatch for tunneled egress / CGNAT / multiple-egress
+1. **pin** — `IDNET_PUBLIC_IP` (env) or the Web UI pin (`PUT /api/settings/public-ip`, persisted as the `publicIpPin` settings key — a runtime PUT even overrides an env pin for the running process; the env re-seeds at the next boot); always wins (the escape hatch for tunneled egress / CGNAT / multiple-egress
    setups, where auto-detection cannot work — a pin may be any IPv4, including a CGNAT one);
 2. **http** — an IP-echo probe (`https://ifconfig.me/ip`, fallback `https://api.ipify.org`) at startup, refreshed
    ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value);
@@ -724,12 +738,15 @@ half-sentence are gone, leaving `#proxy-overlay-note` and the line under the env
 
 ### Downloads — read the catalog + publish/roll back releases
 
-The published-client-artifact catalog (plan client-auto-update, write surface plan release-upload-web-ui). The
+The published-client-artifact catalog (plan client-auto-update, write surface plan release-upload-web-ui; the LIVE
+enable/dir switch added by [#236](https://github.com/idchrono/id-network/issues/236) — see
+[GET/PUT /api/downloads/config](#get--put-apidownloadsconfig--live-enable--dir-switch-236)). The
 read route answers from the **CURRENT** catalog snapshot (the shared `DownloadsState` holder), so a publish made
 through the write routes appears here — and on the public `/downloads` endpoint, the per-registration self-update
 announcement seed, and every live client's control channel (`update-notify` push) —
-**without a server restart**. All three write routes answer `503` `"publishing is not wired on this server"` until a
-`ReleasePublisher` is wired (it is whenever `--dl` is on). The public `/downloads/*` routes on the same web host are
+**without a server restart**. With the live `DownloadsRuntime` wired (production), the publisher exists **iff enabled**, so while downloads are off the write routes answer
+`503` `"downloads are disabled on this server"`; a host with no runtime wired answers `503` `"publishing is not wired on this server"` until a
+`ReleasePublisher` is wired. The public `/downloads/*` routes on the same web host are
 GET-only (no write route under `/downloads/`); every write goes through these gated `/api/downloads` routes.
 
 ### GET /api/downloads — catalog read
@@ -738,10 +755,13 @@ GET-only (no write route under `/downloads/`); every write goes through these ga
 { "enabled": true, "dir": "/var/lib/idnet-downloads",
   "versions": [ { "version": "2026.10.11.171500", "latest": true,
     "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64", "sha256": "…", "size": 123 } ] } ],
-  "staging": [ { "version": "2026.10.11.171500", "sizeBytes": 45678912 } ] }
+  "staging": [ { "version": "2026.10.11.171500", "sizeBytes": 45678912 } ],
+  "undeleted": [ "/var/lib/idnet-downloads/2026.10.11.171500" ] }
 ```
 
-`enabled`/`dir` mirror the `--dl` / `--dl-dir` resolution; `versions` is newest-first and cross-checked against disk
+`enabled`/`dir` read the **live** `DownloadsRuntime` per request (env `IDNET_DL`/`IDNET_DL_DIR` boot overrides seeding it; the card switch is
+[GET/PUT /api/downloads/config](#get--put-apidownloadsconfig--live-enable--dir-switch-236)) — a toggle or dir switch appears here without a restart; disabled ⇒ `versions` is empty regardless of what the dir holds.
+`versions` is newest-first and cross-checked against disk
 (a manifest entry whose dir or files are gone never appears), `latest` marks the offered release. Empty/null-omitted
 fields follow the repo camelCase convention. **`staging`** (plan #83, additive) inventories the interrupted-upload
 debris — every `<dl-dir>/.staging-<suffix>/` dir with the recursive sum of its bytes, invisible to the `versions`
@@ -749,10 +769,11 @@ scan: `version` is the dir name minus the `.staging-` prefix (a release stamp wh
 suffix otherwise — unknown provenance, still bytes), ordered release stamps newest-first then raw suffixes. Always
 present, `[]` when nothing is left; consumers that ignore the new field keep working. The scan is static — the GET
 answers it even with no publisher wired — and is a report, not an integrity claim: an unreadable dir contributes its
-partial sum and never fails the answer. A `ReleasePublisher` construction (server start, one per dl dir) **prunes
-`.staging-*` dirs whose last write is over 24 h old** — debris whose in-memory staged records died with the old
-process — logging `pruned stale staging dir …` (Info) or, on a dir that refuses to die, a Warn; a fresher dir may
-still be streaming and survives. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
+partial sum and never fails the answer. A `ReleasePublisher` **prunes `.staging-*` dirs whose last write is over 24 h old** — debris whose in-memory staged records died with the old
+process — at construction (server start) **and on an hourly sweep while the server runs** (#236): a sweep stands down while a publish is in flight and never touches a staging dir this process
+still holds a staged-integrity record for; a dir that refuses to die only logs. The retained copies a best-effort delete could not remove (e.g. a foreign-owner artifact tree the retention pass cannot erase)
+ride the additive **`undeleted`** array (#236) — absolute paths the operator must clean by hand instead of vanishing silently; the Downloads card renders them as a `#dl-undeleted` warn line
+("could not delete: … — clean these paths up by hand"), shown in every state. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
 leftovers: … — interrupted uploads; folders older than a day are pruned automatically on restart"), deliberately with
 no delete button. Since plan #84 the enabled tab's sections run in frequency-of-use order — intro + the shareable
 **upload release** first, the versions catalog, then the set-once **update source for clients** last (the separate public-link row was removed by request after #155)
@@ -811,7 +832,8 @@ Drops `<dl-dir>/<version>/` and its manifest entry; `latest` is left untouched s
 fallback re-announces the next-newest version to new registrations **and** live members (an `update-notify` push on
 the control channel — plan update-push-on-publish) (the UI confirm dialog names it). Response `204`
 empty. Bad stamp → `400`; version not published → `404`; the delete would remove the ONLY published release → `409`
-(≥1 must survive, or none when the catalog is already empty). A failing DISK operation on any of the three write
+(≥1 must survive, or none when the catalog is already empty). A version that exists ONLY as an interrupted-upload `.staging-<version>/` dir (#236) is deleted through this same route — `204`, no manifest rewrite (the catalog never saw it); while THIS server is receiving that version's upload or moving its publish, the delete is refused with `409` ("…in progress…" — `StagingInUseException`; the staging dir of the write in flight stays, the admin retries after it lands — an idle staged-for-retry dir remains deletable); an
+unknown version — no dir AND no staging — is the same `404` as before. A failing DISK operation on any of the three write
 routes (recursive delete over a tree owned by another user, unwritable dl dir, manifest rewrite failure) answers `500`
 with `{ "error": "<what failed>: <OS reason>" }` (`PublishStorageException`) — never a bare bodyless 500; the live shape
 was an externally rsync-published tree owned by the ssh user instead of the unit's service user (`publish-release`
@@ -820,8 +842,7 @@ now chowns `<dl-dir>` back to `User=` after publishing).
 ### GET / PUT /api/downloads/source — public update source
 
 The root announced to clients as `BaseUrl` (plan #38; [server → Public update source](server.md#public-update-source)). Both
-routes are Bearer-gated (`401` without a valid token) and answer `503` `"downloads are disabled on this server"` when
-downloads are off (no `--dl`, or `IDNET_DL=1` without the web ui: no source is wired; the admin card hides the section then).
+routes are Bearer-gated (`401` without a valid token) and answer `503` `"downloads are disabled on this server"` while downloads are off — the live enable flag of the runtime decides, so the toggle card flips these routes without a restart (the admin card hides the section then).
 
 `GET` →
 
@@ -832,8 +853,8 @@ downloads are off (no `--dl`, or `IDNET_DL=1` without the web ui: no source is w
 `publicUrl` is the value stored in `<data>/settings.json` (key `publicDownloadsUrl`), omitted when unset; it is still
 reported while pinned so the UI can show what the pin overrides. `effectiveBaseUrl` is what clients are announced —
 pin > stored > the mesh root `http://{overlayIp}:{web}/downloads/` while the mesh listener is bound — omitted while
-none resolves (the embedded server node is not up). `pinned` is true when `--public-downloads-url` /
-`IDNET_PUBLIC_DOWNLOADS_URL` is set.
+none resolves (the embedded server node is not up). `pinned` is true when `--public-url` /
+`IDNET_PUBLIC_URL` is set.
 
 `PUT { "publicUrl": "https://vpn.example.com/downloads/" }` stores the value normalized (lower-cased scheme + host,
 default port dropped, trailing `/`); `{ "publicUrl": null }` or a blank string clears it (back to the mesh root).
@@ -844,6 +865,57 @@ not an absolute http(s) URL without user info, query or fragment, or a **loopbac
 `::1` (e.g. `http://localhost:8787/downloads/`, `http://127.0.0.1:8787/downloads/`, `http://[::1]:8787/downloads/`,
 what "use this page's address" yields over an `ssh -L` tunnel): `{"error":"publicUrl '<url>' points at the loopback
 host <host> — every client would look for updates on its own machine; …"}`.
+
+### GET / PUT /api/downloads/config — live enable / dir switch (#236)
+
+The Downloads card's switch + dir field. `GET` → `{ "enabled": true, "dir": "/var/lib/idnet-downloads" }`; `503`
+`"downloads are not wired on this server"` when no `DownloadsRuntime` exists (a host without `--web-port` — there is
+no card to serve). `PUT { "enabled": <bool>, "dir": <string> }` — at least one field (`400` `"a JSON body with
+\"enabled\" (bool) and/or \"dir\" (string) is required"`; `bad 'enabled' — expected true|false`, `bad 'dir' —
+expected a non-empty path string`; a path-invalid string (a NUL riding in the JSON) is caught before anything moves — `400 "bad 'dir' — not a valid path"`, store and live dir untouched). **LIVE effects, no restart** — dir applies BEFORE the toggle, so a two-field body
+starts the NEW dir's catalog: enabling loads the catalog holder + publisher and mints `<data>/update-sign-key.json`
+**if absent — never overwriting** an existing key (a corrupt key file answers `500 "cannot enable downloads: …"` and
+downloads stay off); disabling flips the gate (public `/downloads/*` → `404`, write routes → `503`, the registration
+announcement drops from the next one, live members hear `update-notify` with the field gone); a dir switch re-reads
+the catalog in place (the `DownloadsState` instance migrates, so the SSE bridge survives). Success answers the GET
+shape; each accepted field persists to `settings.json` (`downloadsEnabled`, `downloadsDir`) for the next start — where
+env `IDNET_DL` / `IDNET_DL_DIR` stay the boot hard-overrides.
+
+### GET / PUT /api/settings/bind — admin bind address (#236)
+
+The primary Kestrel bind (settings key `webHost`); the flag/env channel is gone. `GET` →
+
+```json
+{ "host": "127.0.0.1", "effectiveHost": "127.0.0.1", "restartRequired": false }
+```
+
+`host` is what the NEXT start binds (the saved value, else the running one), `effectiveHost` the socket answering
+today, `restartRequired` true while the two disagree. `PUT { "host": "0.0.0.0" }` persists the canonical IP literal
+and answers `204` — there is nothing live to echo; `{ "host": null }`/blank clears it (loopback again next start);
+an unparsable host → `400 bad 'host' — expected an IP literal (e.g. "0.0.0.0", "192.168.1.5", "::")` with the store
+untouched. No restart-from-UI mechanism exists — the card states the value applies on `systemctl restart idnet-server`.
+
+### GET / PUT /api/settings/trust-proxy — forwarded-headers trust list (#236)
+
+The IP/CIDR list whose `X-Forwarded-For` / `X-Forwarded-Proto` this server believes (settings key `trustProxy`).
+`GET` → `{ "entries": ["10.0.0.0/24"], "source": "env" | "settings" | "default" }` — env `IDNET_WEB_TRUST_PROXY`
+read LIVE so the card keeps naming the boot override for the whole process. `PUT` takes a **raw JSON array** of
+IP/CIDR strings (empty array = trust nothing); the WHOLE list validates through `ProxyTrust.Parse` before a byte is
+persisted (`400` with the offending entry, store untouched), then — unless the env hard-overrides — swaps the
+per-request `ProxyTrustState` snapshot, so the very next request on either host keys login lockout and join-link
+origin on the real client address, no restart. While the env pins the list, `PUT` only persists and `GET` keeps
+answering `source: "env"`. Success answers the GET body.
+
+### GET / PUT /api/settings/public-ip — public-IP pin (#236)
+
+The WAN address stamped into new client configs + join links (settings key `publicIpPin`). `GET` →
+`{ "ip": "203.0.113.9", "source": "env" | "settings" }` — `ip` null-omitted while auto-detecting (`source: "default"`
+then). `PUT { "ip": "203.0.113.9" }` applies through `PublicAddress.SetPin` — the pin wins for join links/configs from
+this very response, the SSE `address` event rides the detector's `Changed` — and persists; `{ "ip": null }`/blank
+clears and auto-detection resumes at once (an immediate http probe kicks). IPv4 only, `400 bad 'ip' — expected an
+IPv4 address (e.g. "203.0.113.9")` otherwise. Env `IDNET_PUBLIC_IP` seeds the pin at boot (env > settings); a runtime
+PUT overrides even an env pin **for this process** — the running value then reads `source: "settings"`, and the env
+re-asserts at the next boot while the PUT's value stays persisted.
 
 ### GET /api/logs — server log query
 
@@ -886,7 +958,7 @@ Same auth, same filter params as `/download`. Answers the exact same rendered co
 
 `level` is the live minimum kept everywhere (ring, store, SSE), lowercase token; `source` names what decided it:
 `flag` (`--log-level`), `env` (`IDNET_LOG_LEVEL`), `settings` (`<data>/settings.json` — startup seed or a previous
-PUT) or `default` (nobody configured anything). Precedence is exactly flag > env > settings > default, and a present
+PUT) or `default` (nobody configured anything — the server's built-in default is **warn** since #236). Precedence is exactly flag > env > settings > default, and a present
 flag/env is a hard override **for this process**. Auth like every other route. Feature doc:
 [logging](../features/observability/file-logging.md).
 
@@ -1016,14 +1088,16 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict + proxy allow-list migration on the rotated node id) |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
-| GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
+| GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → observed UDP source; `SetPin` raises `Changed` → SSE `address`) |
 | GET /api/server/mesh | `ServerNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the server node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
-| GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) + static `ReleasePublisher.EnumerateStaging(DownloadsDir)` for the `staging` array (works with no publisher wired) |
+| GET /api/downloads | live `DownloadsRuntime` (`WebOptions.Downloads`) for `enabled`/`dir`/catalog `Current` per request (falls back to the boot snapshot fields without one) + static `ReleasePublisher.EnumerateStaging(dir)` for the `staging` array (works with no publisher wired) + `ReleasePublisher.Undeleted` for the `undeleted` array (#236) |
 | GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
-| GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.DownloadsSource`, null with `--dl` off → 503): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
+| GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.Downloads?.Source` — exists whenever the web host runs; 503 follows the runtime's LIVE enable flag): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
+| GET/PUT /api/downloads/config | `DownloadsRuntime` (`WebOptions.Downloads`, #236): `Enabled`/`Dir` + `Enable` (publisher + `UpdateSigningKeyStore.LoadOrMint`, never overwrite) / `Disable` / `SetDir` (`DownloadsState.Migrate`); persists `downloadsEnabled`/`downloadsDir` to `SettingsStore` |
+| GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
  `ReleasePublisher` (stage → atomic move + per-platform retention + manifest merge trimmed to surviving files → rollback; `409` nothing-changed / stale-stamp rejects since plan #132; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console; store per sqlite-storage-and-server-dashboard) |

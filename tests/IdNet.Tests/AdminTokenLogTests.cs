@@ -9,20 +9,20 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Admin-code log hygiene (plan admin-public-exposure-hardening task 01): every line that mentions the web-admin code carries only
-/// the masked shape, and an operator-supplied short code earns exactly one leveled Warn at startup. The masking edges pin
-/// <see cref="AdminToken.MaskToken"/> directly; the live half runs the REAL idnet-server binary as a child process (same harness style as
-/// LogLevelConfigTests / DownloadEndpointTests) with `--web 0` on ephemeral ports + a temp data dir, then asserts over BOTH captured console
-/// output AND the flushed `<data>/idnet.db` rows (plan sqlite-storage-and-server-dashboard task 05): no line — stdout or stored row — ever
-/// contains the full token, the masked form is present, the weak-token warn appears exactly once at level Warn for `--web-token short1`,
-/// and NOT AT ALL when the token is generated. Plan server-ux-silent-state-traps task 01 extends the live half: a generated code is
-/// persisted 0600 to <data>/web-token (never printed), one Warn names that path, the code authenticates the web API, and an
-/// operator-supplied code never touches disk.</summary>
+/// <summary>Admin-code log hygiene (plan admin-public-exposure-hardening task 01) after the spec #236 slim-down: every line that
+/// mentions the web-admin code carries only the masked shape, and an operator-supplied short code earns exactly one leveled Warn at
+/// startup. The masking edges pin <see cref="AdminToken.MaskToken"/> directly; the live half runs the REAL idnet-server binary as a
+/// child process (same harness style as LogLevelConfigTests / DownloadEndpointTests) with `--web-port 0` on ephemeral ports + a temp
+/// data dir, then asserts over BOTH captured console output AND the flushed `<data>/idnet.db` rows (plan sqlite-storage-and-server-dashboard
+/// task 05): no line — stdout or stored row — ever contains the full token, the masked form is present, the weak-token warn appears
+/// exactly once at level Warn for a short IDNET_WEB_TOKEN, and NOT AT ALL when the token is generated. Plan server-ux-silent-state-traps
+/// task 01 extends the live half: a generated code is persisted 0600 to <data>/web-token (never printed), one Warn names that path, the
+/// code authenticates the web API, and a supplied code never touches disk. Spec #236 added the precedence: env IDNET_WEB_TOKEN beats
+/// the file (argv is no longer a token source at all — the --web-token flag is gone), and a pre-existing file code is used as-is.</summary>
 public class AdminTokenLogTests
 {
     private const string WeakMarker = "operator-supplied admin code is only"; // ASCII head of the Program.cs weak-token Warn line.
     private const string TokenFileMarker = "generated admin code stored here"; // ASCII head of the Program.cs token-file Warn line.
-    private const string ArgvMarker = "admin code passed in the command line"; // ASCII head of the Program.cs argv-token Warn line (plan #211).
 
     [Theory]
     [InlineData("SuperSecretAdminCode", "Supe…")] // long token → first 4 chars + ellipsis.
@@ -43,11 +43,12 @@ public class AdminTokenLogTests
     }
 
     [Fact]
-    public async Task Server_Start_With_Short_Operator_Token_Warns_Once_And_Never_Logs_The_Full_Code()
+    public async Task Server_Start_With_Short_Env_Token_Warns_Once_And_Never_Logs_The_Full_Code()
     {
-        const string token = "short1"; // operator-supplied, < 16 chars: warns once; masked display is "shor…".
+        const string token = "short1"; // operator-supplied via env, < 16 chars: warns once; masked display is "shor…".
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0", "--web-token", token]);
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0", "--log-level", "info"],
+            new Dictionary<string, string> { ["IDNET_WEB_TOKEN"] = token });
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("admin code:"), 60_000), "server did not print the web-ui line:\n" + run.Dump());
@@ -77,7 +78,7 @@ public class AdminTokenLogTests
     public async Task Server_Start_With_Generated_Token_Emits_No_Weak_Code_Warn()
     {
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0"]); // no --web-token, IDNET_WEB_TOKEN scrubbed from the child env ⇒ generated 128-bit hex.
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0", "--log-level", "info"]); // no token anywhere: IDNET_WEB_TOKEN scrubbed from the child env, empty data dir ⇒ generated 128-bit hex. (info: the banner tests read the Info lines off the mirror — the default level is warn.)
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("admin code:"), 60_000), "server did not print the web-ui line:\n" + run.Dump());
@@ -96,7 +97,7 @@ public class AdminTokenLogTests
     public async Task Server_Start_With_Generated_Token_Persists_Authenticating_Token_File_And_Leaks_Nothing()
     {
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0"]); // no --web-token, IDNET_WEB_TOKEN scrubbed ⇒ generated 128-bit hex, persisted to <data>/web-token.
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0", "--log-level", "info"]); // no token anywhere ⇒ generated 128-bit hex, persisted to <data>/web-token. (info: these tests read the Info banner lines.)
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("admin code:"), 60_000), "server did not print the web-ui line:\n" + run.Dump());
@@ -148,15 +149,17 @@ public class AdminTokenLogTests
     }
 
     [Fact]
-    public async Task Server_Start_With_Operator_Token_Writes_No_Token_File()
+    public async Task Server_Start_With_Env_Token_Authenticates_And_Writes_No_Token_File()
     {
-        const string token = "operator-supplied-long-enough-token"; // ≥16 chars: neither the weak-code Warn nor any token file.
+        const string token = "env-supplied-long-enough-admin-code"; // IDNET_WEB_TOKEN is the operator channel of the slim-down; argv is not a source anymore.
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0", "--web-token", token]);
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0", "--log-level", "info"],
+            new Dictionary<string, string> { ["IDNET_WEB_TOKEN"] = token });
         try
         {
-            // The generated path writes BEFORE the banner ⇒ waiting for the banner's last line puts us fully past the persist point.
             Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop"), 60_000), "server did not finish startup:\n" + run.Dump());
+
+            Assert.DoesNotContain(run.All(), l => l.Contains(token, StringComparison.Ordinal)); // env supply authenticates silently (and leaks nothing either)
             Assert.False(File.Exists(Path.Combine(data, "web-token"))); // an operator-supplied code never touches disk…
             Assert.DoesNotContain(run.All(), l => l.Contains(TokenFileMarker)); // …and the token-file Warn fires only for a generated code.
         }
@@ -168,17 +171,28 @@ public class AdminTokenLogTests
     }
 
     [Fact]
-    public async Task Server_Start_With_Argv_Token_Warns_Once_And_Never_Logs_The_Value()
+    public async Task Server_Start_Reads_A_Preexisting_Token_File_And_Authenticates_With_It()
     {
-        const string token = "argv-supplied-long-enough-admin-code"; // ≥16 chars: the weak-code Warn stays silent — only the #211 argv Warn may fire.
+        const string token = "stored-file-admin-code-0123456789"; // a previous run's persisted code, pre-placed as a fresh install would have.
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0", "--web-token", token]);
+        Directory.CreateDirectory(data);
+        var tokenPath = Path.Combine(data, "web-token");
+        await File.WriteAllTextAsync(tokenPath, token + "\n");
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0", "--log-level", "info"]); // IDNET_WEB_TOKEN scrubbed ⇒ the file is the source. (info: the banner lines are under test.)
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop"), 60_000), "server did not finish startup:\n" + run.Dump());
 
-            Assert.Single(run.All(), l => l.Contains(ArgvMarker)); // exactly one Warn for the argv channel
-            Assert.DoesNotContain(run.All(), l => l.Contains(token, StringComparison.Ordinal)); // the value is never echoed
+            Assert.DoesNotContain(run.All(), l => l.Contains(TokenFileMarker)); // the file existed — nothing was generated, nothing to name
+            Assert.DoesNotContain(run.All(), l => l.Contains(token, StringComparison.Ordinal)); // the stored code is never printed either
+            Assert.Equal(token + "\n", await File.ReadAllTextAsync(tokenPath)); // read, not rotated
+
+            var baseUrl = Regex.Match(run.OutSnapshot().First(l => l.Contains("admin code:")), @"http://127\.0\.0\.1:\d+").Value;
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) };
+            using var req = new HttpRequestMessage(HttpMethod.Get, "/api/clients");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var auth = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, auth.StatusCode); // the file's code is the live credential
         }
         finally
         {
@@ -188,18 +202,34 @@ public class AdminTokenLogTests
     }
 
     [Fact]
-    public async Task Server_Start_With_Env_Token_Logs_No_Argv_Warn()
+    public async Task Env_Token_Beats_A_Preexisting_Token_File()
     {
-        const string token = "env-supplied-long-enough-admin-code"; // IDNET_WEB_TOKEN is not the argv channel — the Warn is flag-only.
+        const string stored = "file-supplied-admin-code-0123456789ab"; // present, but the env wins (spec #236 precedence: env > file > generated).
+        const string envToken = "env-supplied-admin-code-0123456789ab"; // the effective credential.
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0"],
-            new Dictionary<string, string> { ["IDNET_WEB_TOKEN"] = token });
+        Directory.CreateDirectory(data);
+        var tokenPath = Path.Combine(data, "web-token");
+        await File.WriteAllTextAsync(tokenPath, stored + "\n");
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0", "--log-level", "info"],
+            new Dictionary<string, string> { ["IDNET_WEB_TOKEN"] = envToken });
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop"), 60_000), "server did not finish startup:\n" + run.Dump());
 
-            Assert.DoesNotContain(run.All(), l => l.Contains(ArgvMarker));
-            Assert.DoesNotContain(run.All(), l => l.Contains(token, StringComparison.Ordinal)); // env supply authenticates silently (and leaks nothing either)
+            var baseUrl = Regex.Match(run.OutSnapshot().First(l => l.Contains("admin code:")), @"http://127\.0\.0\.1:\d+").Value;
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) };
+
+            using (var fromFile = await SendAsync(http, "/api/clients", stored))
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, fromFile.StatusCode); // the file's code lost the precedence
+            }
+
+            using (var fromEnv = await SendAsync(http, "/api/clients", envToken))
+            {
+                Assert.Equal(HttpStatusCode.OK, fromEnv.StatusCode); // the env token is the effective one
+            }
+
+            Assert.Equal(stored + "\n", await File.ReadAllTextAsync(tokenPath)); // the env never rewrites the file
         }
         finally
         {
@@ -209,6 +239,13 @@ public class AdminTokenLogTests
     }
 
     // ---- harness -------------------------------------------------------------------------------
+
+    private static async Task<HttpResponseMessage> SendAsync(HttpClient http, string path, string bearer)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, path);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        return await http.SendAsync(req);
+    }
 
     private static string TempDir() => Path.Combine(Path.GetTempPath(), $"idnet-admtoken-{Guid.NewGuid():N}");
 
@@ -277,7 +314,7 @@ public class AdminTokenLogTests
                 psi.ArgumentList.Add(a);
             }
 
-            foreach (var name in new[] { "IDNET_LOG_LEVEL", "IDNET_WEB_TOKEN" })
+            foreach (var name in new[] { "IDNET_LOG_LEVEL", "IDNET_WEB_TOKEN", "IDNET_WEB", "IDNET_WEB_PORT" })
             {
                 psi.Environment.Remove(name); // e.g. a developer's own token or level must not decide these outcomes.
             }
@@ -286,7 +323,7 @@ public class AdminTokenLogTests
             {
                 foreach (var (name, value) in env)
                 {
-                    psi.Environment[name] = value; // deliberate per-test env (#211: the argv-Warn tests contrast flag vs env supply)
+                    psi.Environment[name] = value; // deliberate per-test env (spec #236: the env var is the operator's only supply channel)
                 }
             }
 

@@ -35,10 +35,10 @@ public class ServiceInstallCoreTests : IDisposable
         Name = "idnet-server",
         Description = "idnet coordination + relay server",
         ExecPath = "/usr/local/bin/idnet-server",
-        ExecArgs = ["--tcp", "7443", "--udp", "7443", "--data", "/var/lib/idnet", "--web", "8787", "--dl", "--dl-dir", "/var/lib/idnet-downloads"],
+        ExecArgs = ["--tcp", "7443", "--udp", "7443", "--data", "/var/lib/idnet", "--web-port", "8787"], // spec #236: ExecStart carries boot values only
         User = "idnet",
         Group = "idnet",
-        Environment = ["DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/idnet/bundle-extract", "IDNET_DL=1", "IDNET_DL_DIR=/var/lib/idnet-downloads"],
+        Environment = ["DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/idnet/bundle-extract", "IDNET_DL=1", "IDNET_DL_DIR=/var/lib/idnet-downloads", "IDNET_WEB_TRUST_PROXY=127.0.0.1,10.0.0.0/8"],
         EnvironmentFile = "/etc/idnet/web.env",
         RestartSec = 2,
         AmbientCapabilities = "CAP_NET_ADMIN",
@@ -97,7 +97,9 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Contains("Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/lib/idnet/bundle-extract\n", unit, StringComparison.Ordinal);
         Assert.Contains("Environment=IDNET_DL=1\n", unit, StringComparison.Ordinal);
         Assert.Contains("EnvironmentFile=-/etc/idnet/web.env\n", unit, StringComparison.Ordinal);
-        Assert.Contains("ExecStart=/usr/local/bin/idnet-server --tcp 7443 --udp 7443 --data /var/lib/idnet --web 8787 --dl --dl-dir /var/lib/idnet-downloads\n", unit, StringComparison.Ordinal);
+        Assert.Contains("ExecStart=/usr/local/bin/idnet-server --tcp 7443 --udp 7443 --data /var/lib/idnet --web-port 8787\n", unit, StringComparison.Ordinal);
+        Assert.Contains("Environment=IDNET_WEB_TRUST_PROXY=127.0.0.1,10.0.0.0/8\n", unit, StringComparison.Ordinal); // the trust list rides the env, never per-entry args
+        Assert.DoesNotContain("--dl", unit, StringComparison.Ordinal); // the --dl/--dl-dir ExecStart flags are gone (spec #236)
         Assert.DoesNotContain("web-token", unit, StringComparison.OrdinalIgnoreCase);
     }
 

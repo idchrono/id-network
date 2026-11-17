@@ -5,7 +5,8 @@
 // Plan #81 task 11 adds the honesty cases: an expired 2FA session says "session expired — sign in again" instead of
 // "token rejected"; bare-token rejection keeps its old copy; a failed boot auth-status probe re-probes on the token
 // probe's 401 and re-renders the gate WITH the code field instead of rejecting a valid admin token; and the subtitle
-// names where the token actually lives — --web-token / IDNET_WEB_TOKEN or the data-directory web-token file.
+// names where the token actually lives — the IDNET_WEB_TOKEN env or the data-directory web-token file (spec #236: the
+// --web-token flag is gone).
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ADMIN_TOKEN, expireSession, FakeEventSource, renderAtGate, SESSION_TOKEN, settle, VALID_CODE } from "./fakeServer";
@@ -139,8 +140,7 @@ describe("login gate", () => {
     it("the gate subtitle names where the admin token actually lives and never claims it is printed", async () => {
         const { view } = await renderAtGate({ requireTotp: false });
         const sub = view.container.querySelector("#gate-form p")?.textContent ?? ""; // the subtitle line
-        expect(sub).toContain("--web-token");
-        expect(sub).toContain("IDNET_WEB_TOKEN");
+        expect(sub).toContain("IDNET_WEB_TOKEN"); // spec #236: --web-token is gone — env or the file
         expect(sub).toContain("web-token"); // the data-directory file a generated token is persisted to (task 01)
         expect(sub.toLowerCase()).not.toContain("printed"); // the generated token is NEVER printed
     });

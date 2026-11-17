@@ -121,7 +121,7 @@ export default function App() {
                 product="mesh control"
                 subtitle={
                     <>
-                        Enter the {ADMIN_TOKEN_TERM} from <code>--web-token</code> / <code>IDNET_WEB_TOKEN</code>, or from the{" "}
+                        Enter the {ADMIN_TOKEN_TERM} from env <code>IDNET_WEB_TOKEN</code>, or from the{" "}
                         <code>web-token</code> file in the server&apos;s data directory when it was generated.
                     </>
                 }

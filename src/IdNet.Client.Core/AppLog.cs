@@ -16,6 +16,11 @@ namespace IdNet.Client;
 /// tail and the store; the stderr mirror applies <see cref="IdNetLogging.ConsoleMinimumFor"/> = max(info, that level).</summary>
 public static class AppLog
 {
+    /// <summary>The built-in client minimum level (spec #236: only the SERVER's <c>--log-level</c> default moved to warn — client
+    /// binaries keep debug). The single source of the client-side fallback: <see cref="App.StartupLogLevel"/>'s last resort,
+    /// <see cref="Cli.StartOptions.LogLevel"/>'s parameter default and the Droid AppLog's ring gate.</summary>
+    public const LogLevel ClientDefaultLevel = LogLevel.Debug;
+
     private const int MaxLines = 500;
 
     // One ring slot keeps BOTH renderings of a line so they can never drift: `Legacy` is today's exact format for the
@@ -24,7 +29,7 @@ public static class AppLog
 
     private static readonly object Gate = new();
     private static readonly Queue<Line> Lines = new();
-    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(IdNetLogging.DefaultLevel)); // shared by the ring gate and the store writer.
+    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(ClientDefaultLevel)); // shared by the ring gate and the store writer.
     private static StoreLog? _writer;     // null until a desktop entry path attaches a store (Android stays buffer-only).
     private static ILogStore? _store;     // what /api/logs queries through; cleared again by DetachStore → ring-only answers.
 

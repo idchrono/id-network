@@ -33,6 +33,6 @@ internal static class StartupLogLevel
             return (fromSettings, SourceSettings);
         }
 
-        return (IdNetLogging.DefaultLevel, SourceDefault);
+        return (AppLog.ClientDefaultLevel, SourceDefault); // client default stays debug (spec #236 flipped only the server's shared constant).
     }
 }

@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-by-default server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:12:00+05:00 }
-ources:
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+sources:
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — exposure settings move to the Web UI (overview `server access` card): bind address (restart-applied), trusted proxies list (live), public address pin (live); env IDNET_WEB_TRUST_PROXY stays the boot override; public update source flag renamed --public-url"
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -26,7 +29,7 @@ ources:
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
   - id: public-downloads-source
     resource: src/IdNet.Server/Web/PublicDownloadsSource.cs
-    title: The server's public update source — the announced BaseUrl, set from the admin Downloads page or pinned by --public-downloads-url
+    title: The server's public update source — the announced BaseUrl, set from the admin Downloads page or pinned by --public-url (renamed in #236)
   - id: plan-off-mesh-updates
     resource: https://github.com/idchrono/id-network/issues/28
     title: "Client updates without a mesh session"
@@ -47,13 +50,13 @@ ources:
     title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening)
   - id: server-install
     resource: src/IdNet.Server/Install/ServerInstallService.cs
-    title: idnet-server install-service — repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart; --web-token-stdin/--web-token-file written atomically to /etc/idnet/web.env (0600 root:root); re-runs keep the stored token (spec #215)
+    title: idnet-server install-service — repeatable --trust-proxy → one Environment=IDNET_WEB_TRUST_PROXY=… line in the server unit (since #236, no per-entry ExecStart flags); --web-token-stdin/--web-token-file written atomically to /etc/idnet/web.env (0600 root:root); re-runs keep the stored token (spec #215)
   - id: server-program
     resource: src/IdNet.Server/Program.cs
-    title: --web/--web-token/--web-trust-proxy flags + envs; AdminToken.MaskToken; weak-code Warn; trust-list parse exit 2; WriteWebTokenFile — generated code persisted 0600 to <data>/web-token (atomic tmp+move) + the one startup Warn naming the path
+    title: --web-port/--public-url flags + envs (slimmed CLI since #236); AdminToken.MaskToken; weak-code Warn; trust-list parse errors; WriteWebTokenFile — generated code persisted 0600 to <data>/web-token (atomic tmp+move) + the one startup Warn naming the path
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
-    title: UseForwardedHeaders atop MapRoutes for both hosts, KnownProxies/KnownIPNetworks cleared then operator list
+    title: the forwarded-headers trust check atop MapRoutes for both hosts — ProxyTrustState per-request snapshot since #236, implicit known-proxy defaults always cleared
   - id: proxytrust
     resource: src/IdNet.Server/Web/ProxyTrust.cs
     title: IP-or-CIDR parsing of the trust entries
@@ -71,14 +74,14 @@ ources:
     title: root-level security.json excluded from every archive
   - id: issue-192-server-web-host
     resource: https://github.com/idchrono/id-network/issues/192
-    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
+    title: 'Server web UI: opt-in bind address with deploy and firewall support (replaced by the Web UI bind setting — settings.json webHost — in #236)'
 ---
 
 # Purpose
 
 The server's admin UI/API binds **`127.0.0.1:<web-port>` by default** (default `8787`, flag/env
-`--web [PORT]` / `IDNET_WEB_PORT`; `--web-host HOST` / `IDNET_WEB_HOST` is the only way to move it —
-`src/IdNet.Server/Program.cs`)
+`--web-port [PORT]` / `IDNET_WEB_PORT`; the only way to move the bind is the **bind address field of the overview "server access" card** — the
+`webHost` setting applied on restart, #236 — `src/IdNet.Server/Program.cs`)
 and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the other supported
 shape: publishing it to the internet over HTTPS with **Nginx Proxy Manager (NPM)** in front of the loopback
 endpoint, and what plan **admin-public-exposure-hardening** changed so this can be done without losing
@@ -87,9 +90,11 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 [security-and-limitations](../core/security-and-limitations.md) and the endpoint shapes in
 [web-api-contract](../server/web-api-contract.md).
 
-## Server side: flags to set before creating the proxy host
+## Server side: settings to apply before creating the proxy host
 
-- **Pin a strong admin code**: `--web-token CODE` / `IDNET_WEB_TOKEN`. An operator-supplied code is **never written to
+- **Pin a strong admin code**: env `IDNET_WEB_TOKEN` — argv is never a token source (`--web-token` was removed by
+  [#236](https://github.com/idchrono/id-network/issues/236); env `IDNET_WEB_TOKEN` > the 0600 `<data>/web-token` file > generated).
+  An operator-supplied code is **never written to
   disk** and never leaves the mask in logs: every admin-code line prints only `AdminToken.MaskToken` (first 4 chars +
   `…`; ≤4 chars → just `…`; empty → `(none)`), e.g. `web ui : http://127.0.0.1:8787/   admin code: S3cr…`
   (`src/IdNet.Server/Program.cs`). An **operator-supplied** code shorter than 16 chars earns one non-fatal
@@ -100,27 +105,29 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
   the installer keeps it there (`--remove --purge-data` deletes `/etc/idnet`, hence the file).
 
   - **No pin? The generated code is readable from a file, never from the log** (plan
-    [#81](https://github.com/idchrono/id-network/issues/81)). With `--web` on and no flag/env code, the server mints a
-    32-char hex code and persists it to **`<data>/web-token`** — written atomically (tmp + rename, mode `0600` set
-    before the move publishes it) — and prints **one** `Warn` naming the path right under the banner:
+    [#81](https://github.com/idchrono/id-network/issues/81)). With the web ui on and no env code and no stored file, the server mints a
+    32-char hex code and persists it to **`<data>/web-token`** — written atomically (born `0600`, atomic move) —
+    and prints **one** `Warn` naming the path right under the banner:
     `token file  : <path>   generated admin code stored here (0600) — the full code is never shown in the log; …`.
     The login gate says the same. Read it with e.g. `sudo cat /var/lib/idnet/web-token`.
-  - **The file is an output, not an input.** The server never reads it back: precedence is flag > env > freshly
-    generated, and a web start *without* an operator code re-mints the code and **replaces** the file (the old code
-    stops working the moment the process starts; a stale file beside a pinned code is simply ignored). Pinning via
-    `--web-token` / `IDNET_WEB_TOKEN` therefore stays the only way to keep one code across restarts — and remains
-    recommended, but it is no longer the only way to *know* your own credential.
+  - **The file is an input too (since #236).** Resolution is env `IDNET_WEB_TOKEN` > `<data>/web-token` > freshly
+    generated, so a generated code **survives restarts** — the old every-unpinned-boot re-mint is gone. A stored code
+    an operator no longer trusts is replaced by stopping the server, changing/deleting the file, and starting again
+    (a missing/empty/unreadable file mints fresh; an unreadable one warns). Pinning via `IDNET_WEB_TOKEN` stays the
+    recommended way to keep the credential out of the data dir, but it is no longer the only way to keep one code
+    across restarts.
   - **Backup/rotation consequences.** `<data>/web-token` lives in the data dir, so it **rides in every backup
     archive** (the exclusions are only `security.json`, `idnet.db*`, the backup dir and `*.tmp`): the archive is a
-    credential dump including the generated admin code of the boot it snapshot. Treat archives like secrets, and
-    remember a restored server re-mints on its next start unless a code is pinned — so a pinned code (`web.env`) is
-    also what makes an archive's admin credential durable. Rotating a generated code = restart (fresh code, file
-    rewritten) or deploy with `--web-token`; rotating a pinned one = change `web.env` + restart.
-- **Tell the server which proxy to believe**: `--web-trust-proxy <IP|CIDR>` (plan
-  admin-public-exposure-hardening task 04). Repeatable; entries may also be comma-separated; env
-  `IDNET_WEB_TRUST_PROXY` carries the same list and applies only when no flag occurrence exists (flags
-  always win). A malformed entry fails startup like any bad option (stderr message + usage, exit 2);
-  passing the flag without `--web` logs a Warn and does nothing. Semantics
+    credential dump including the admin code of the boot it snapshot — since #236 a **restored server keeps serving
+    that archived code** (the file is read back). Treat archives like secrets, and note a pinned code (`web.env`
+    beats the file) is what makes a restored host's credential differ from the archive's.
+- **Tell the server which proxy to believe**: the **trust-proxy list** (plan
+  admin-public-exposure-hardening task 04; edited on the Web UI `server access` card via `PUT /api/settings/trust-proxy`
+  since [#236](https://github.com/idchrono/id-network/issues/236) — takes effect on the next request, no restart).
+  Boot override: env
+  `IDNET_WEB_TRUST_PROXY` (comma-separated entries) hard-overrides the persisted list for the process — `GET` on the card then reports `source: "env"` and a `PUT` only persists.
+  A malformed env entry fails startup like any bad option (stderr message + usage, exit 2); a garbage persisted list only warns and starts with
+  nothing trusted. Enabling trust with the web ui off logs a Warn and does nothing. Semantics
   (`src/IdNet.Server/Web/WebServer.cs`, `src/IdNet.Server/Web/ProxyTrust.cs`):
 
   | aspect | behavior |
@@ -136,12 +143,12 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 ## NPM setup
 
 0. **Leave the bind loopback unless you have a reason.** This guide's shape is NPM on the same host hitting
-   `127.0.0.1:<web-port>`; `--web-host` does not add TLS, it only widens who can reach the plain-HTTP port. If a
+   `127.0.0.1:<web-port>`; moving the bind (the Web UI `server access` card) does not add TLS, it only widens who can reach the plain-HTTP port. If a
    default-deny firewall runs ([Host hardening](deploy-run.md#host-hardening-server-vps)), a widened bind needs the matching
    `--web-allow <cidr>` — it opens the web port for that network without granting forwarded-header trust.
 
 1. **Same host.** With the default bind the admin endpoint exists only on the server machine's loopback, so run NPM
-   on that same host (or terminate its own tunnel there). (A deliberate `--web-host` LAN bind lets NPM live elsewhere,
+   on that same host (or terminate its own tunnel there). (A deliberate non-loopback LAN bind (server access card, restart-applied) lets NPM live elsewhere,
    but it puts the admin UI on that network in plain HTTP — keep it to a trusted one.) The *Forward target* depends on
    how NPM runs:
    - **native nginx / NPM with `network_mode: host`** — NPM shares the host's network namespace, so
@@ -160,14 +167,16 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
    Settings: `proxy_buffering off;` plus long read timeouts (e.g. `proxy_read_timeout 3600s;`) so the
    stream survives quiet periods. Verify after go-live: the Devices list must update within seconds of a
    peer connecting — if it only refreshes on reload, buffering/timeouts are still eating the stream.
-4. **Match `--web-trust-proxy` to NPM's source address as the server sees it.** Host-network/native NPM →
-   `--web-trust-proxy 127.0.0.1`; NPM in Docker behind the hostloop DNAT → the compose network's subnet
-   (e.g. `--web-trust-proxy 172.31.99.0/24` — DNAT rewrites only the destination, so the server sees the container's
+4. **Match the trust-proxy list to NPM's source address as the server sees it.** Host-network/native NPM →
+   `127.0.0.1`; NPM in Docker behind the hostloop DNAT → the compose network's subnet
+   (e.g. `172.31.99.0/24` — DNAT rewrites only the destination, so the server sees the container's
    own address); NPM reached over another interface or tunnel → that IP or CIDR
-   (e.g. `--web-trust-proxy 10.0.0.9` or `IDNET_WEB_TRUST_PROXY=10.0.0.0/24`). List the proxy itself, not
+   (e.g. `10.0.0.9`, or the env `IDNET_WEB_TRUST_PROXY=10.0.0.0/24`). List the proxy itself, not
    client ranges — clients' real IPs arrive *inside* the forwarded headers and never need trust entries.
-   Scripted: run `sudo ./idnet-server install-service --trust-proxy <IP|CIDR>` on the host (repeatable; non-secret,
-   safe in argv) — each entry becomes one `--web-trust-proxy` in the server unit's `ExecStart`. `--web-allow` belongs
+   The list is edited live on the Web UI `server access` card (`PUT /api/settings/trust-proxy`, #236 — the next request already keys on it).
+   Scripted at deploy: run `sudo ./idnet-server install-service --trust-proxy <IP|CIDR>` on the host (repeatable; non-secret,
+   safe in argv) — the entries land in one `Environment=IDNET_WEB_TRUST_PROXY=` line in the unit (the env hard-overrides the
+   persisted list while set). `--web-allow` belongs
    to the firewall script instead (`ssh root@<host> 'sudo sh -s -- --web-allow <cidr>' < scripts/open-firewall.sh`).
 5. **Harden the proxy host** — the Advanced-tab snippet in [NPM hardening](#npm-hardening-advanced-tab) (no access
    log, security headers). Client downloads over HTTPS need nothing extra: `/downloads/` is served by the web port
@@ -270,7 +279,7 @@ browser ──443──▶ NPM container 172.31.99.x ──▶ 172.31.99.1:8787 
 
 4. **Firewall rule** — after DNAT the packet enters the host's INPUT chain **on the bridge interface** (not `lo`, so
    ufw's loopback accept does not cover it) with the container's source address; a default-deny INPUT drops it.
-   Deploy with the NPM subnet as trusted proxy — the same value serves both the server's `--web-trust-proxy` and the
+   Deploy with the NPM subnet as trusted proxy — the same value serves both the server's trust-proxy list and the
    firewall ([Host hardening](deploy-run.md#host-hardening-server-vps)):
 
    ```bash
@@ -339,7 +348,7 @@ from openresty instead of the files).
   and reachable only by connected clients, so clients cannot update off-mesh. **Make the HTTPS root the server's
   public update source** so clients use it automatically: admin UI opened at `https://<domain>/` → **Maintenance** (downloads) →
   *update source for clients* → **use this page's address** (fills `https://<domain>/downloads/`) → save — or pin it
-  at deploy time with `--public-downloads-url https://<domain>/downloads/` / `IDNET_PUBLIC_DOWNLOADS_URL` (the UI then
+  at deploy time with `--public-url https://<domain>/downloads/` / `IDNET_PUBLIC_URL` (the UI then
   shows it read-only). A loopback address is refused (400 / exit 2): "use this page's address" from an `ssh -L` tunnel
   would yield `http://localhost:8787/downloads/`. The server announces that root as `BaseUrl`, pushes it live to
   connected clients (`update-notify`), and every client that connects adds/updates it as its `server` source —
@@ -366,15 +375,15 @@ from openresty instead of the files).
 | weak operator codes | accepted silently | one startup Warn below 16 chars (length only; recommends ≥32 random), non-fatal |
 | backup archives | contained root-level `security.json` (base32 TOTP secret) | excluded from every tar.gz (`src/IdNet.Server/Backup/BackupService.cs`) ⇒ **restoring an archive brings the admin up with 2FA OFF** — re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` |
 | auth/config POSTs with missing or malformed JSON body / Content-Type | raw 500 on some routes; login failures could bypass lockout accounting | defined client errors: `POST /api/auth/login` counts it as a failed login (uniform 1 s delay, 401, toward lockout); `/api/security/totp/confirm·disable`, `POST /api/clients`, `PATCH /api/backups/config`, `PUT /api/proxy` answer their existing 400s (`AuthEndpoints.cs`, `ClientsEndpoints.cs`, `BackupsEndpoints.cs`, `ProxyEndpoints.cs`) |
-| behind a reverse proxy | forwarded headers never honored — every client shared the proxy's address (one lockout bucket, http join links) | opt-in trust list via `--web-trust-proxy`; unset keeps direct-connect behavior exactly |
+| behind a reverse proxy | forwarded headers never honored — every client shared the proxy's address (one lockout bucket, http join links) | opt-in trust list via the trust-proxy setting (a flag when this plan shipped; Web UI list + env override since #236); unset keeps direct-connect behavior exactly |
 
 ## Go-live checklist
 
-1. **Pin a strong token first**: `--web-token` / `IDNET_WEB_TOKEN`, ≥32 random characters (below 16 the
+1. **Pin a strong token first**: env `IDNET_WEB_TOKEN` (argv is never a token source — the removed `--web-token` flag of #236 was its last argv shape), ≥32 random characters (below 16 the
    server Warns at start). Remember the code lives only in your env file now — logs show just the mask; on
    script-installed hosts that file is `/etc/idnet/web.env`. Without a pin the generated code is not in the log
-   either: read it from `<data>/web-token` (0600, one Warn names the path) — but it is re-minted on every such
-   restart, so pin before exposing anything. A re-run of `idnet-server install-service` without a token keeps the
+   either: read it from `<data>/web-token` (0600, one Warn names the path) — since #236 that file is also read back, so the code
+   survives restarts; pin anyway, before exposing anything, to keep the credential out of the data dir and its backups. A re-run of `idnet-server install-service` without a token keeps the
    token already stored there (`--web-token-stdin` / `--web-token-file` replaces it), so upgrades never rotate or lose
    your code.
 2. **Rotate any code that ever appeared in pre-fix logs.** Masking protects fresh boots only: day files and
@@ -384,7 +393,7 @@ from openresty instead of the files).
 3. **Enroll TOTP BEFORE creating the public proxy host** — Access page (2FA) → setup → confirm
    (`/api/security/totp/setup·confirm`). Once the URL is on the internet, token-only auth means every bot
    on the net aims at your single static credential; sessions then guard everything under `/api/`.
-4. **Set `--web-trust-proxy` to NPM's source IP/CIDR** and restart. Without it all login traffic shares one
+4. **Put NPM's source IP/CIDR in the trust-proxy list** — live on the Web UI `server access` card (no restart), or scripted (`install-service --trust-proxy`, env override). Without it all login traffic shares one
    lockout bucket (NPM's address): five failures from any attacker 429 *every* admin for 60 s — and join
    links come out as `http://<your domain>/join/<token>`. With it, lockout is per real client and links are
    `https://<your domain>/join/<token>`.
@@ -411,7 +420,7 @@ from openresty instead of the files).
   `EventSource` cannot set headers). If NPM access logs are enabled for this host, those URLs land in them:
   set `access_log off;` for the admin proxy host and delete the old logs
   ([NPM hardening](#npm-hardening-advanced-tab)).
-- Without `--web-trust-proxy` the join link is `http://<your domain>/join/<token>`: the host follows the `Host` header
+- With an empty trust-proxy list the join link is `http://<your domain>/join/<token>`: the host follows the `Host` header
   NPM forwards, but the scheme is the raw `http` between NPM and the server. NPM's Force SSL redirects it to https,
   yet that first request — carrying the single-use token, i.e. the device's private key and the server public key
   (`serverPubHex`) it will trust — goes out in clear (an on-path attacker could read the key or swap the server key). Set the
@@ -419,5 +428,5 @@ from openresty instead of the files).
 - Sessions are RAM-only: every server restart drops them and the SPA re-shows the login gate — expected, not
   a proxy bug ([web-api-contract](../server/web-api-contract.md)).
 - The mesh listener (admin UI on the embedded server node's overlay IP) gets the same routes *and* the same
-  forwarded-header treatment when `--web-trust-proxy` is set; it stays mesh-internal either way
+  forwarded-header treatment when the trust list is set; it stays mesh-internal either way
   ([server.md](../server/server.md)).

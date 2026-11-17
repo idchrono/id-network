@@ -42,12 +42,28 @@ export const Logs: Story = { render: () => <AdminSurface><LogsPage /></AdminSurf
 export const Access: Story = { render: () => <AdminSurface><AccessPage /></AdminSurface> };
 export const Maintenance: Story = { render: () => <AdminSurface><MaintenancePage /></AdminSurface> };
 
+// Spec #236 task 04 — the server-access card's special states and the downloads endpoint switch's off state, each from
+// the same fixtures `dev:demo` uses (DemoApiOptions.demo == the IDNET_UI_DEMO_* matrix), so the review sees every state
+// the task ships without booting a server.
+export const OverviewBindRestart: Story = {
+    name: "Overview · bind restart required",
+    render: () => <AdminSurface demo={{ bind: "restart" }}><OverviewPage /></AdminSurface>,
+};
+export const OverviewTrustEnvPinned: Story = {
+    name: "Overview · trust list env-pinned",
+    render: () => <AdminSurface demo={{ trustProxy: "env" }}><OverviewPage /></AdminSurface>,
+};
+export const MaintenanceDownloadsOff: Story = {
+    name: "Maintenance · downloads off",
+    render: () => <AdminSurface demo={{ downloads: "off" }}><MaintenancePage /></AdminSurface>,
+};
+
 export const TokenGateStory: Story = {
     name: "Token gate",
     render: () => (
         <TokenGate
             product="mesh control"
-            subtitle={<>Enter the admin token from <code>--web-token</code> / <code>IDNET_WEB_TOKEN</code>.</>}
+            subtitle={<>Enter the admin token from env <code>IDNET_WEB_TOKEN</code>, or from the <code>web-token</code> file in the server&apos;s data directory.</>}
             tokenPlaceholder="admin token"
             error=""
             hidden={false}

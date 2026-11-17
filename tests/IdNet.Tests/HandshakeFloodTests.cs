@@ -82,20 +82,4 @@ public class HandshakeFloodTests
         Assert.Null(rej);
         Assert.Equal(3, fx.Server.Flood.HandshakeRefused); // the honest source did not touch the flood bucket either
     }
-
-    [Fact]
-    public async Task Flood_Guard_Off_Handshakes_All_Succeed()
-    {
-        await using var fx = MeshServerFixture.Create(floodGuard: new FloodGuardOptions { Enabled = false });
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-
-        for (var i = 0; i < 6; i++)
-        {
-            var (cfg, kp) = fx.Mint();
-            var (reg, _) = await RegisterFromAsync(FloodSource, fx, cfg, kp, cts.Token);
-            Assert.NotNull(reg); // every handshake completes — no budget consulted
-        }
-
-        Assert.Equal(0, fx.Server.Flood.HandshakeRefused);
-    }
 }

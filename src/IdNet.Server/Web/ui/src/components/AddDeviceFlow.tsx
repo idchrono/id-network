@@ -88,7 +88,7 @@ export function AddDeviceCard() {
                     ) : (
                         <div className="dim">
                             {/* app.js:358-359 — location.hostname fallback text, verbatim */}
-                            <Text tone="warn">{`not detected — ${location.hostname} will be used instead; pin it with --public-ip`}</Text>
+                            <Text tone="warn">{`not detected — ${location.hostname} will be used instead; pin the public address on the server access card`}</Text>
                         </div>
                     )}
                 </Field>

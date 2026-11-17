@@ -246,7 +246,8 @@ internal static class AuthEndpoints
             Encoding.UTF8.GetBytes(provided), Encoding.UTF8.GetBytes(expected));
 
     /// <summary>The real peer address for lockout keying: both listeners bind explicit endpoints, so RemoteIpAddress IS the
-    /// source unless --web-trust-proxy installed forwarded-headers processing (then it was already rewritten to the client
+    /// source unless the trusted-proxy list (env IDNET_WEB_TRUST_PROXY / the settings card, #236) installed forwarded-headers
+    /// processing (then it was already rewritten to the client
     /// behind a trusted proxy before this runs — see WebServer.MapRoutes). IPv4-mapped IPv6 forms collapse to their IPv4
     /// text so one client can't get two buckets.</summary>
     private static string RemoteAddress(HttpContext ctx)

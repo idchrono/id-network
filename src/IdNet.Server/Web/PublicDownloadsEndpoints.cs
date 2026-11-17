@@ -6,32 +6,52 @@ namespace IdNet.Server.Web;
 
 /// <summary>The public download surface (plan client-auto-update; moved onto the web host by issue #40): a browsable index at
 /// <c>/downloads/</c>, <c>manifest.json</c> and versioned artifacts under <c>/downloads/{version}/{file}</c>, served straight from
-/// <see cref="WebOptions.DownloadsDir"/> with path-traversal guards. Mapped by <see cref="WebServer"/> on the loopback host AND the
+/// the downloads dir with path-traversal guards. Mapped by <see cref="WebServer"/> on the loopback host AND the
 /// mesh listener, so a reverse proxy in front of the web port serves it too. No auth — the artifacts are public by design (integrity
 /// comes from the hashes on the authenticated control channel, not TLS), and the 2FA session gate never applies: it gates only
-/// <c>/api/*</c> (<see cref="AuthEndpoints.IsGatedPath"/>). Mapped only when downloads are on and a dir is set; otherwise these paths
-/// fall into the SPA catch-all (404). manifest.json and the artifacts are read from disk per request, so a publish is public without a restart.</summary>
+/// <c>/api/*</c> (<see cref="AuthEndpoints.IsGatedPath"/>). Spec #236 task 02: the routes are mapped unconditionally and every
+/// handler answers 404 while the runtime reports disabled — enabling is a per-request gate flip, never a re-map. manifest.json and
+/// the artifacts are read from disk per request, so a publish is public without a restart — and so is the dir switch.</summary>
 internal static class PublicDownloadsEndpoints
 {
     public static void Map(WebApplication app, WebOptions o, EmbeddedUi ui)
     {
-        if (!o.DownloadsEnabled || string.IsNullOrEmpty(o.DownloadsDir))
-        {
-            return; // off — /downloads/* stays unmapped and the catch-all answers 404
-        }
-
-        var dir = Path.GetFullPath(o.DownloadsDir); // every served byte must stay inside it
+        // Routes stay mapped even when downloads are off (spec #236 live toggle): the off state answers 404 exactly like
+        // the old unmapped fall-through to the SPA catch-all, but a runtime enable answers on the next request.
         var indexTemplate = ui.TryGet("downloads.html"); // embedded like the admin UI — the single-binary deploy stays intact
         var unixInstaller = ui.TryGetInstaller("install.sh"); // spec #215: the rendered one-command installers
         var windowsInstaller = ui.TryGetInstaller("install.ps1");
         var serverInstaller = ui.TryGetInstaller("install-server.sh"); // spec #234: the server bootstrap
 
-        app.MapGet("/downloads/", () => RenderIndex(indexTemplate));
-        app.MapGet("/downloads/manifest.json", () => ServeFromDisk(dir, "application/json; charset=utf-8", "manifest.json"));
-        app.MapGet("/downloads/install.sh", (HttpContext ctx) => ServeInstaller(ctx, unixInstaller, o, InstallerScripts.RenderUnix));
-        app.MapGet("/downloads/install.ps1", (HttpContext ctx) => ServeInstaller(ctx, windowsInstaller, o, InstallerScripts.RenderWindows));
-        app.MapGet("/downloads/install-server.sh", (HttpContext ctx) => ServeInstaller(ctx, serverInstaller, o, InstallerScripts.RenderServer));
-        app.MapGet("/downloads/{version}/{file}", (string version, string file) => ServeFromDisk(dir, "application/octet-stream", version, file));
+        app.MapGet("/downloads/", () => IsOn(o) ? RenderIndex(indexTemplate) : Results.NotFound());
+        app.MapGet("/downloads/manifest.json", () => IsOn(o)
+            ? ServeFromDisk(DirOf(o)!, "application/json; charset=utf-8", "manifest.json")
+            : Results.NotFound());
+        app.MapGet("/downloads/install.sh", (HttpContext ctx) => IsOn(o)
+            ? ServeInstaller(ctx, unixInstaller, o, InstallerScripts.RenderUnix)
+            : Results.NotFound());
+        app.MapGet("/downloads/install.ps1", (HttpContext ctx) => IsOn(o)
+            ? ServeInstaller(ctx, windowsInstaller, o, InstallerScripts.RenderWindows)
+            : Results.NotFound());
+        app.MapGet("/downloads/install-server.sh", (HttpContext ctx) => IsOn(o)
+            ? ServeInstaller(ctx, serverInstaller, o, InstallerScripts.RenderServer)
+            : Results.NotFound());
+        app.MapGet("/downloads/{version}/{file}", (string version, string file) => IsOn(o)
+            ? ServeFromDisk(DirOf(o)!, "application/octet-stream", version, file)
+            : Results.NotFound());
+    }
+
+    /// <summary>Live enable check (spec #236): the runtime answers per request; without one the boot snapshot keeps the
+    /// old contract (enabled AND a dir set, or the surface never existed).</summary>
+    private static bool IsOn(WebOptions o) =>
+        o.Downloads is { } dl ? dl.Enabled && !string.IsNullOrEmpty(dl.Dir) : o.DownloadsEnabled && !string.IsNullOrEmpty(o.DownloadsDir);
+
+    /// <summary>The dir served by THIS request — follows a live dir switch; the caller checks <see cref="IsOn"/> first,
+    /// which guarantees non-empty.</summary>
+    private static string? DirOf(WebOptions o)
+    {
+        var dir = o.Downloads?.Dir ?? o.DownloadsDir;
+        return string.IsNullOrEmpty(dir) ? null : Path.GetFullPath(dir); // every served byte must stay inside it
     }
 
     /// <summary>Serves a rendered install bootstrap (specs #215, #234): <c>?base=</c> must be an absolute https downloads root
@@ -51,7 +71,7 @@ internal static class PublicDownloadsEndpoints
             return Results.BadRequest(new { error = "base must be an absolute https downloads root (no userinfo, query or fragment)" });
         }
 
-        var catalog = o.DownloadsState?.Current ?? DownloadsCatalog.Load(o.DownloadsDir ?? "");
+        var catalog = o.Downloads?.State.Current ?? o.DownloadsState?.Current ?? DownloadsCatalog.Load(o.DownloadsDir ?? "");
         var rendered = render(System.Text.Encoding.UTF8.GetString(template), baseUrl, catalog);
         ctx.Response.Headers.CacheControl = "no-store";
         return Results.Text(rendered, "text/plain; charset=utf-8");
