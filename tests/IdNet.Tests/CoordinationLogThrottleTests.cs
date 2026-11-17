@@ -6,7 +6,8 @@ namespace IdNet.Tests;
 /// <summary>The per-source bound on the always-on unauthenticated-connection lines (plan server-admission-hardening #213 AC 6):
 /// a flood from one source emits at most one line per kind per window, and the next line after the window folds in the
 /// <c>(+N suppressed)</c> count. An authenticated session's lifecycle lines are NOT throttled (the incident-2026-10-20 forensic
-/// trail must survive), and <c>--flood-guard off</c> restores fully-unthrottled logging.</summary>
+/// trail must survive), and a zero <c>LogThrottleWindow</c> restores fully-unthrottled logging (the gate itself has been
+/// unconditional since spec #236 dropped <c>--flood-guard</c>).</summary>
 public class CoordinationLogThrottleTests
 {
     private static FloodGuardOptions Admit(FloodGuardOptions? settings = null)
@@ -14,7 +15,6 @@ public class CoordinationLogThrottleTests
         settings ??= new FloodGuardOptions();
         return new FloodGuardOptions
         {
-            Enabled = settings.Enabled,
             LogThrottleWindow = settings.LogThrottleWindow,
             NewConnectionsPerSecondPerSource = 10000,
             NewConnectionsBurstPerSource = 10000,
@@ -98,13 +98,13 @@ public class CoordinationLogThrottleTests
     }
 
     [Fact]
-    public async Task Flood_Guard_Off_Logs_Every_Line_Verbatim()
+    public async Task Zero_Log_Window_Logs_Every_Line_Verbatim()
     {
         var lines = new List<string>();
         var gate = new object();
         await using var fx = MeshServerFixture.Create(
             serverLog: (_, msg) => { lock (gate) { lines.Add(msg); } },
-            floodGuard: new FloodGuardOptions { Enabled = false }); // the --flood-guard off posture: no throttle at all
+            floodGuard: new FloodGuardOptions { LogThrottleWindow = TimeSpan.Zero }); // a zero window emits every line (gates stay on — spec #236)
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
 
         for (var i = 0; i < 12; i++)

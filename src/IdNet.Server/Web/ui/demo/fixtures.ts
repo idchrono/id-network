@@ -24,7 +24,7 @@ import type {
     TlsStatus,
     TrafficDeviceRow,
 } from "../src/types";
-import type { SecurityStatus } from "../src/api";
+import type { BindSettings, PublicIpSettings, SecurityStatus, TrustProxySettings } from "../src/api";
 import { isContactEmail, normalizeTlsDomain, TLS_DOMAIN_HINT, TLS_EMAIL_HINT } from "../src/tls";
 
 export interface DemoState {
@@ -35,6 +35,9 @@ export interface DemoState {
     proxy: ProxySettings;
     mesh: MeshStatus;
     address: ServerAddress;
+    bind: BindSettings; // GET/PUT /api/settings/bind — the restart-required variant under IDNET_UI_DEMO_BIND=restart
+    trustProxy: TrustProxySettings; // GET/PUT /api/settings/trust-proxy — env-pinned under IDNET_UI_DEMO_TRUST=env
+    publicIp: PublicIpSettings; // GET/PUT /api/settings/public-ip — PUT mutates it live and swaps s.address
     logs: LogEntryRow[];
     security: SecurityStatus; // the Security tab's whole state — the TOTP fixture routes below mutate it
     tls: TlsSeed; // spec #233 — the TLS card's state; the GET view embeds the downloads block live (tlsViewOf)
@@ -173,7 +176,7 @@ const SERVER_ARTIFACTS = [
 
 // Plan #114 — the two GET /api/downloads/source answers the demo can serve. The announced one is the mesh default the real
 // server falls back to (http://{overlayIp}:{web}/downloads/, publicUrl omitted while nothing is stored); the pinned one is
-// what --public-downloads-url produces, deliberately with a DIFFERENT stored value the pin overrides so the precedence and
+// what --public-url produces, deliberately with a DIFFERENT stored value the pin overrides so the precedence and
 // the pin hint are visible. Tests import both variants; the demo picks the pinned one via createDemoState(true).
 export const downloadsSourceDemo: DownloadsSource = { effectiveBaseUrl: "http://10.77.0.1:8787/downloads/", pinned: false };
 export const downloadsSourcePinnedDemo: DownloadsSource = {
@@ -360,8 +363,22 @@ export interface DemoOptions {
     logs?: "full" | "none";
     releases?: "full" | "none";
     backups?: "full" | "none";
+    bind?: "clean" | "restart"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket
+    trustProxy?: "settings" | "env"; // spec #236: "env" seeds IDNET_WEB_TRUST_PROXY pinning (the card disables its controls)
+    downloads?: "on" | "off"; // spec #236: "off" starts with the endpoint switch off — empty card, 503 source route
     tls?: TlsDemoState; // spec #233 — IDNET_UI_DEMO_TLS=off|issuing|issued|error|pinned
 }
+
+// What clearing the public-IP pin falls back to — the auto-detected address the demo starts with (source token from
+// PublicAddress.cs: pin | http | observed | none — "observed" is the UDP-source answer a running server reports).
+export const DEMO_AUTO_ADDRESS: ServerAddress = { host: "mesh-control.example-company-infrastructure.net", source: "observed" };
+
+// spec #236 task 02: the undeleted report — paths a best-effort delete could not remove, seeded deliberately long so
+// the DownloadsPage warn line is layout-proven at both widths.
+export const DEMO_UNDELETED = [
+    "/var/lib/idnet-server/downloads/published-client-releases/2026.08.14-5c4d3e/idnet-client-2026.08.14-5c4d3e-linux-arm64.tar.gz",
+    "/var/lib/idnet-server/downloads/published-client-releases/.staging-2026.09.01-0b9a88/partial-upload",
+];
 
 export function createDemoState(opts: DemoOptions = {}): DemoState {
     resetRand();
@@ -412,10 +429,10 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
                       })),
         },
         downloads: {
-            enabled: true,
+            enabled: opts.downloads !== "off",
             dir: "/var/lib/idnet-server/downloads/published-client-releases",
             versions:
-                opts.releases === "none"
+                opts.releases === "none" || opts.downloads === "off" // a disabled endpoint answers an empty card, like DownloadsEndpoints does
                     ? []
                     : versions.map((version, vi) => ({
                           version,
@@ -432,13 +449,26 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
                           ],
                       })),
             // the mock's "staging leftovers" notice: an interrupted upload that is not published
-            ...(opts.releases === "none" ? { staging: [] } : { staging: [{ version: versions[0], sizeBytes: 184 * 1024 * 1024 }] }),
+            ...(opts.releases === "none" || opts.downloads === "off" ? { staging: [] } : { staging: [{ version: versions[0], sizeBytes: 184 * 1024 * 1024 }] }),
+            undeleted: DEMO_UNDELETED, // spec #236: the manual-cleanup report renders in both states — cleanup debris is not served-only
         },
         downloadsSource: opts.pinnedSource ? downloadsSourcePinnedDemo : downloadsSourceDemo,
         tls: makeTls(opts.tls ?? "issued"),
         proxy,
         mesh: { state: "up", overlayIp: "10.77.0.1", port: 51821 },
-        address: { host: "mesh-control.example-company-infrastructure.net", source: "auto" },
+        address: { ...DEMO_AUTO_ADDRESS }, // the effective public address; PUT /api/settings/public-ip swaps it live
+        // spec #236 task 04: the server-access card's three sections. Defaults: loopback bind already in effect, a
+        // settings-saved trust list, no pin. IDNET_UI_DEMO_BIND=restart seeds the "0.0.0.0 saved, still on 127.0.0.1"
+        // state; IDNET_UI_DEMO_TRUST=env seeds the IDNET_WEB_TRUST_PROXY pin whose list the card cannot edit.
+        bind:
+            opts.bind === "restart"
+                ? { host: "0.0.0.0", effectiveHost: "127.0.0.1", restartRequired: true }
+                : { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
+        trustProxy:
+            opts.trustProxy === "env"
+                ? { entries: ["172.17.0.0/16", "172.18.0.1"], source: "env" }
+                : { entries: ["10.77.0.0/24", "127.0.0.1"], source: "settings" },
+        publicIp: { ip: null, source: "default" },
         logs: opts.logs === "none" ? [] : makeLogs(),
         // #106: the two audit surfaces the demo could not render. Security starts off (the tab's 2FA-off state);
         // setup/confirm flip it through the other states, and IDNET_UI_DEMO_SECURITY=pending|on seeds the other two.

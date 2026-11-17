@@ -34,7 +34,7 @@ internal static class ClientsEndpoints
     {
         // The 201 body of both link-minting endpoints (add + re-issue): client summary + one-time link + expiry.
         // The link follows the origin the admin used (scheme + Host as sent; HostString carries a port only when the
-        // client sent one) — behind a trusted proxy (--web-trust-proxy) that is the public https origin. Not
+        // client sent one) — behind a trusted proxy (the trusted-proxy setting, #236) that is the public https origin. Not
         // serverHost: the WAN address is for the tunnel, the web host may only be reachable via the proxy.
         static IResult CreatedLink(HttpContext ctx, string clientId, string name, (string Token, DateTime ExpiresAtUtc) link) =>
             ApiResults.Ok(ctx, new

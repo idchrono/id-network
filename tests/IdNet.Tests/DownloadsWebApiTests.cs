@@ -113,10 +113,11 @@ public class DownloadsWebApiTests : IAsyncLifetime
         Assert.True(d.TryGetProperty("enabled", out var enabled));
         Assert.True(enabled.GetBoolean());
         Assert.Equal(_dlDir, d.GetProperty("dir").GetString());
-        Assert.Equal(4, d.EnumerateObject().Count());
+        Assert.Equal(5, d.EnumerateObject().Count()); // + the additive `undeleted` field (spec #236 storage surfacing).
 
         // no leftovers in the fixture dir: the additive staging field is present and empty (never absent-breaking)
         Assert.Empty(d.GetProperty("staging").EnumerateArray());
+        Assert.Empty(d.GetProperty("undeleted").EnumerateArray());
 
         var versions = d.GetProperty("versions");
         Assert.Equal(2, versions.GetArrayLength());

@@ -21,76 +21,60 @@ const string Usage = """
     idnet-server — self-hosted Home Lab Network, server side (Linux)
 
       idnet-server [--tcp PORT] [--udp PORT]
-                    [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
-                    [--web [PORT]] [--web-host HOST] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
-                    [--dl] [--dl-dir DIR] [--public-downloads-url URL] [--flood-guard on|off]
+                    [--data DIR] [--log-level LEVEL] [--web-port [PORT]] [--public-url URL] [--web-totp-reset]
                     [--tls-domain DOMAIN] [--tls-email EMAIL] [--tls-ca-staging]
 
+        --tcp PORT             control TCP port (env IDNET_TCP_PORT, default 7443)
+        --udp PORT             data UDP port (env IDNET_UDP_PORT, default 7443)
         --data DIR             data directory holding networks.json, clients.json + server-key.json (env IDNET_DATA_DIR, default ./data)
-       --networks PATH        networks.json at an explicit path (default <data>/networks.json)
-         --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 by default — admin access from
-                                  outside normally goes through ssh -L; --web-host widens the bind. The admin code is shown MASKED in
-                                  every log line (first 4 chars + …) — a generated code is never printed: it is persisted 0600 to <data>/web-token
-                                  (an operator code via --web-token / env IDNET_WEB_TOKEN overrides that file and is never written to disk); rotate
-                                  it when going public (see the web-admin guide). Clients are added/revoked here.
-        --web-host HOST        admin UI bind address: an IP literal (default 127.0.0.1; env IDNET_WEB_HOST). A LAN
-                                 address or 0.0.0.0 makes the UI reachable from that network — it still speaks plain
-                                 HTTP, so put TLS in front (--web-trust-proxy) and keep 2FA + a strong admin code on.
-                                 The address must exist at startup (a wildcard covers later addresses), so 0.0.0.0 is
-                                 the choice for DHCP / VPN-assigned hosts. The server node's overlay listener keeps
-                                 serving mesh members either way.
-        --web-trust-proxy IP|CIDR  run behind a reverse proxy (e.g. Nginx Proxy Manager)? Trust its X-Forwarded-For / X-Forwarded-Proto ONLY when the
-                                  request's TCP peer matches this list (repeatable flag; env IDNET_WEB_TRUST_PROXY takes comma-separated entries).
-                                  Login lockout and join-link URLs then key on the REAL client address instead of collapsing into the proxy; headers
-                                  from peers outside the list are ignored entirely (spoofing mints nothing). Unset ⇒ forwarded headers are never
-                                  trusted (the default). Requires --web — without it the flag does nothing.
-        --web-totp-reset     recovery for a lost authenticator (plan server-web-2fa-totp): before anything starts, disables two-factor
-                                authentication and erases the TOTP secret stored in <data>/security.json, logs one line, then serves
-                                normally — web access falls back to the token alone until 2FA is enrolled again. No backup codes exist.
-           --dl                  public download endpoint for client artifacts (plan auto-update): /downloads/* (browsable index,
-                                manifest.json, versioned files) served UNAUTHENTICATED on the web port — the loopback host and the mesh
-                                listener, so a reverse proxy in front of the web port serves it too. Requires --web (without it: exit 2).
-                                Artifacts are public by design — integrity comes from the hashes on the authenticated control channel, not
-                                TLS. Off unless --dl or IDNET_DL=1. A port value (--dl PORT, IDNET_DL_PORT) is ignored with a warning.
-        --dl-dir DIR           downloads directory holding <version>/<artifact> + root manifest.json (env IDNET_DL_DIR). Default is the
-                               sibling of the data dir named idnet-downloads — artifacts stay OUTSIDE <data>, which backups tar whole.
-        --public-downloads-url URL  pin the public update source: the downloads root announced to clients (e.g.
-                               https://vpn.example.com/downloads/ behind a reverse proxy; env IDNET_PUBLIC_DOWNLOADS_URL). Must be an
+        --web-port [PORT]      embedded admin UI (default port 8787). Binds 127.0.0.1 — admin access from outside
+                               normally goes through ssh -L. The admin code is shown MASKED in every log line (first 4 chars + …) — a
+                               generated code is never printed: it is persisted 0600 to <data>/web-token, which an operator code
+                               from env IDNET_WEB_TOKEN overrides (that one is never written to disk); rotate it when going public
+                               (see the web-admin guide). Clients are added/revoked here.
+        --public-url URL       pin the public update source: the downloads root announced to clients (e.g.
+                               https://vpn.example.com/downloads/ behind a reverse proxy; env IDNET_PUBLIC_URL). Must be an
                                absolute http(s) URL; normalized to end in /. Wins over the value set in the web ui; unset everywhere ⇒
-                               the mesh address http://<overlay-ip>:<web port>/downloads/. Requires --dl — without it the flag does nothing.
-        --public-ip IP         pin the server's WAN address for new client configs + join links (env
-                               IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
-                               regardless, but a pin always wins — the escape hatch for tunneled egress / CGNAT / multiple egress.
+                               the mesh address http://<overlay-ip>:<web port>/downloads/. Requires downloads (IDNET_DL=1 + the web
+                               ui) — without them the flag does nothing.
+        --web-totp-reset       recovery for a lost authenticator (plan server-web-2fa-totp): before anything starts, disables two-factor
+                               authentication and erases the TOTP secret stored in <data>/security.json, logs one line, then serves
+                               normally — web access falls back to the token alone until 2FA is enrolled again. No backup codes exist.
         --tls-domain DOMAIN            serve the web ui over HTTPS with a built-in Let's Encrypt certificate (ACME HTTP-01) for this
                                domain: the server binds the public :443 (admin ui + /downloads/ + /join/) and :80 (the ACME
-                               challenge, then a redirect to https) — 127.0.0.1:<web port> and the mesh address stay plain HTTP.
-                               Needs --web and a contact email: enabling TLS without one exits 2. The value is also a deploy PIN —
-                               it wins over the domain set in the web ui, whose TLS card then renders read-only (PUT /api/tls
-                               answers 400). Certificate + ACME keys land in <data>/tls/ (0600, never in a backup archive);
-                               renewal is automatic and hot-swapped. Env IDNET_TLS_DOMAIN. Off unless a flag/env names a domain
-                               or the TLS card enabled one.
+                               challenge, then a redirect to https) — the loopback web port and the mesh address stay plain HTTP.
+                               Needs the web ui (--web-port) and a contact email: enabling TLS without one exits 2. The value is
+                               also a deploy PIN — it wins over the domain set in the web ui, whose TLS card then renders
+                               read-only (PUT /api/tls answers 400). Certificate + ACME keys land in <data>/tls/ (0600, never in a
+                               backup archive); renewal is automatic and hot-swapped. Env IDNET_TLS_DOMAIN. Off unless a flag/env
+                               names a domain or the TLS card enabled one.
         --tls-email EMAIL      the ACME account contact Let's Encrypt reaches about this certificate (env IDNET_TLS_EMAIL).
                                Required with --tls-domain (without it: exit 2); wins over the email set in the web ui.
         --tls-ca-staging       get the certificate from the Let's Encrypt STAGING CA instead of production (env
                                IDNET_TLS_CA_STAGING=1) — use it while setting the domain up: a staging leaf is not trusted by
                                browsers by default, but a setup mistake cannot burn the production rate limits.
         --log-level LEVEL      minimum level kept in <data>/logs + the web ui log: debug|info|warn|error (env IDNET_LOG_LEVEL;
-                               the flag wins; default debug). stdout (journald) always gets info and above only.
-        --flood-guard on|off   admission budget in front of the coordination ports (plan #213): token buckets for new connections,
-                               handshakes, rekeys and UDP trial decryptions from one source, plus a per-source bound on the
-                               unauthenticated-connection log lines. Default ON; off only for perf/soak rigs that legitimately
-                               hammer the ports from one address.
+                               the flag wins; default warn). stdout (journald) always gets info and above only.
 
-        Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
-        (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST (127.0.0.1),
-         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1; needs the web ui), IDNET_DL_DIR,
-         IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_TLS_DOMAIN, IDNET_TLS_EMAIL, IDNET_TLS_CA_STAGING (0/1),
-         IDNET_LOG_LEVEL. IDNET_DL_PORT is ignored (downloads use the web port).
+        Service installs and manual runs are env-driven too: IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR,
+        IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_TOKEN (the admin code override — env only, argv never),
+        IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list: run behind a reverse proxy (e.g. Nginx Proxy Manager)? Its
+        X-Forwarded-For / X-Forwarded-Proto headers are trusted ONLY when the request's TCP peer matches this list —
+        login lockout and join-link URLs then key on the REAL client address; headers from peers outside the list are
+        ignored entirely; unset ⇒ forwarded headers are never trusted), IDNET_PUBLIC_IP (pin the WAN address stamped
+        into new client configs + join links; auto-detection runs regardless, a pin always wins), IDNET_LOG_LEVEL,
+        IDNET_DL (0/1: the public /downloads/ endpoint for client artifacts (browsable index, manifest.json, versioned
+        files) served UNAUTHENTICATED on the web port — the loopback host and the mesh listener, so a reverse proxy in
+        front of the web port serves it too; artifacts are public by design, integrity comes from the hashes on the
+        authenticated control channel; needs the web ui), IDNET_DL_DIR (artifacts dir holding <version>/<artifact> +
+        root manifest.json, default the sibling of the data dir named idnet-downloads — artifacts stay OUTSIDE <data>,
+        which backups tar whole), IDNET_PUBLIC_URL, IDNET_TLS_DOMAIN, IDNET_TLS_EMAIL, IDNET_TLS_CA_STAGING (0/1).
+        IDNET_DL_PORT is ignored (downloads use the web port).
 
-         The server always joins its own mesh as its own node (device `server`) — a full mesh node with its own
-       TUN, the overlay host of the web ui and the proxies. It is NOT an internet exit: the gateway role and NAT are
-       never enabled here; the mesh's internet exits are external `idnet-client-linux --exit-node` hosts.
-       No flag changes this.
+        The server always joins its own mesh as its own node (device `server`) — a full mesh node with its own
+        TUN, the overlay host of the web ui and the proxies. It is NOT an internet exit: the gateway role and NAT are
+        never enabled here; the mesh's internet exits are external `idnet-client-linux --exit-node` hosts.
+        No flag changes this.
     """;
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
@@ -105,15 +89,9 @@ switch (args[0])
     case "--tcp":
     case "--udp":
     case "--data":
-    case "--networks":
-    case "--web":
-    case "--web-host":
-    case "--web-trust-proxy":
+    case "--web-port":
+    case "--public-url":
     case "--web-totp-reset":
-    case "--dl":
-    case "--dl-dir":
-    case "--public-downloads-url":
-    case "--public-ip":
     case "--tls-domain":
     case "--tls-email":
     case "--tls-ca-staging":
@@ -135,7 +113,7 @@ switch (args[0])
 // ---- serve -------------------------------------------------------------------------
 int Serve(string[] a)
 {
-    // Log level (plan log-levels-serilog): --log-level beats IDNET_LOG_LEVEL, default debug; gates <data>/logs + the ring (web ui), never
+    // Log level (plan log-levels-serilog): --log-level beats IDNET_LOG_LEVEL, default warn (spec #236); gates <data>/logs + the ring (web ui), never
     // the stdout mirror (constant info minimum). Resolved first so a typo fails before anything starts — exit 2 with usage, like other bad options.
     var logLevelFlag = GetVal(a, "--log-level");
     if (HasFlag(a, "--log-level") && logLevelFlag is null) { Console.Error.WriteLine($"error: --log-level needs {IdNetLogging.LevelTokens}\n" + Usage); return 2; }
@@ -143,43 +121,29 @@ int Serve(string[] a)
     if (logLevelError is not null) { Console.Error.WriteLine(logLevelError + "\n" + Usage); return 2; }
     ServerLog.MinimumLevel = logLevel;
 
-    // Admission budget (plan server-admission-hardening #213): --flood-guard off|on, default on. A typo fails before anything
-    // starts, like other bad options. off disables every coordination-port gate + the connection-log throttle for hosts that
-    // legitimately hammer the ports from one address (perf/soak rigs) — the spec's support matrix keeps it on everywhere else.
-    var floodFlag = GetVal(a, "--flood-guard");
-    if (HasFlag(a, "--flood-guard") && floodFlag is not ("on" or "off")) { Console.Error.WriteLine("error: --flood-guard takes on|off\n" + Usage); return 2; }
-    var floodGuardOn = floodFlag is not "off";
-
-    // Public update source pin (plan client-update-sources #38): --public-downloads-url beats IDNET_PUBLIC_DOWNLOADS_URL and the web-ui
+    // Public update source pin (plan client-update-sources #38, renamed --public-url by spec #236): the flag beats IDNET_PUBLIC_URL and the web-ui
     // value. Validated here, before anything starts, so a malformed URL fails like every other bad option (exit 2 + usage).
     var dlUrlFlag = GetVal(a, IdNet.Server.Web.PublicDownloadsSource.Flag);
     if (HasFlag(a, IdNet.Server.Web.PublicDownloadsSource.Flag) && dlUrlFlag is null) { Console.Error.WriteLine($"error: {IdNet.Server.Web.PublicDownloadsSource.Flag} needs a URL\n" + Usage); return 2; }
     var (publicDownloadsPin, publicDownloadsError) = IdNet.Server.Web.PublicDownloadsSource.ResolvePin(dlUrlFlag, Environment.GetEnvironmentVariable(IdNet.Server.Web.PublicDownloadsSource.EnvVar));
     if (publicDownloadsError is not null) { Console.Error.WriteLine(publicDownloadsError + "\n" + Usage); return 2; }
 
-    // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787). Resolved this early because
+    // --web-port [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787). Resolved this early because
     // the downloads switch below depends on it.
-    int? webPort = GetPortFlag(a, "--web");
+    int? webPort = GetPortFlag(a, "--web-port");
     if (webPort is null && IsTruthyEnv("IDNET_WEB"))
     {
         webPort = EnvInt("IDNET_WEB_PORT", 8787);
     }
 
-    // --web-host HOST / IDNET_WEB_HOST (default 127.0.0.1): the admin bind address, an IP literal only (a name would need DNS at
-    // startup). Flag > env > loopback; a missing flag value or an unparsable address is a usage error like every other bad option.
-    // 0.0.0.0 is accepted deliberately (reverse proxy / LAN shape) and earns one startup Warn — the UI speaks plain HTTP.
-    var webHost = WebHostArg.Resolve(a, Environment.GetEnvironmentVariable(WebHostArg.EnvVar));
-    if (webHost.Error is not null) { Console.Error.WriteLine(webHost.Error + "\n" + Usage); return 2; }
-
-    // Public download endpoint switch (issue #40): /downloads/* is served by the web host (loopback + mesh listener), so --dl / IDNET_DL is
-    // on/off only. A port value (--dl 8789, IDNET_DL_PORT) from existing units is accepted and ignored — warned about once the log is up.
-    // An explicit --dl without the web host is a config error (exit 2 before anything starts); env-only IDNET_DL=1 without it is NOT fatal
-    // (an existing unit would restart-loop) — it warns below and runs with downloads off.
-    bool dlFlag = HasFlag(a, "--dl");
-    if (dlFlag && webPort is null) { Console.Error.WriteLine("error: --dl needs --web — /downloads is served on the web port (loopback + mesh listener)\n" + Usage); return 2; }
-    bool dlRequested = dlFlag || IsTruthyEnv("IDNET_DL");
-    bool dlEnabled = dlRequested && webPort is not null;
-    bool dlPortGiven = int.TryParse(GetVal(a, "--dl"), out _) || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("IDNET_DL_PORT"));
+    // Downloads switch (spec #236, endpoint issue #40): /downloads/* is served by the web host (loopback + mesh listener),
+    // so the switch is on/off only — env-only IDNET_DL (the --dl / --dl-dir flags are gone) hard-overrides the persisted
+    // downloadsEnabled key when SET; the Web UI toggle card (PUT /api/downloads/config) writes that key live. A port
+    // value (IDNET_DL_PORT) from existing units is accepted and ignored — warned about once the log is up. Enabled
+    // without the web host is NOT fatal (an existing unit would restart-loop) — it warns below and runs off. The enabled
+    // resolution itself waits for settings.json below.
+    bool dlRequested = IsTruthyEnv("IDNET_DL");
+    bool dlPortGiven = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("IDNET_DL_PORT"));
 
     // Flags win; service installs and manual runs can set IDNET_* env vars instead.
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
@@ -200,12 +164,39 @@ int Serve(string[] a)
     ServerLog.MinimumLevel = seedLevel;
     ServerLog.LevelSource = seedSource;
 
+    // Downloads enable (spec #236 task 02): env IDNET_DL hard-overrides the persisted settings key, settings override the
+    // default (off); the /downloads surface still rides the web host — enabled without a web host warns below and runs
+    // off, exactly the pre-#236 posture (a set IDNET_DL=0 is read as off, the truthiness reading of the old switch).
+    bool dlEnabled = Environment.GetEnvironmentVariable("IDNET_DL") is { Length: > 0 } dlEnv
+        ? dlRequested
+        : settings.Get(SettingsStore.DownloadsEnabledKey, false);
+
+    // Admin bind address (spec #236 task 02): settings.json webHost decides — the --web-host flag / IDNET_WEB_HOST env are
+    // gone, the Web UI bind card (GET/PUT /api/settings/bind) writes the key; a Kestrel listener cannot rebind, so PUT
+    // reports restartRequired and only this read moves the socket. Default loopback — the safe posture (outside access
+    // goes through ssh -L); a garbage setting reads as UNSET (warned once the log sink is up), never a brick. The Warn
+    // shape below and the mesh listener speak "any configured address" already.
+    var webBind = IPAddress.Loopback;
+    var webBindSettingBad = false;
+    if (settings.Get<string?>(SettingsStore.WebHostKey, null) is { Length: > 0 } webBindRaw && webBindRaw.Trim().Length > 0)
+    {
+        if (IPAddress.TryParse(webBindRaw.Trim(), out var bindIp))
+        {
+            webBind = bindIp;
+        }
+        else
+        {
+            webBindSettingBad = true;
+        }
+    }
+
     // Built-in Let's Encrypt (spec #233 task 02): --tls-domain / --tls-email / --tls-ca-staging and their IDNET_TLS_* twins are
     // optional deploy pins; with neither, the TLS card's persisted tlsEnabled + tlsDomain + tlsEmail auto-enables HTTPS at boot.
     // Precedence flag > env > settings.json — resolved HERE because settings.json participates, and a bad option must fail before
-    // anything binds. A --tls-domain flag with no email anywhere, a malformed hostname/email, or one without --web is a bad option
-    // (exit 2 + usage, the shape every other option takes — spec AC); env- or settings-only requests that cannot run WARN and boot
-    // without TLS instead (an installed unit must not restart-loop over a half-configured card — the --dl precedent).
+    // anything binds. A --tls-domain flag with no email anywhere, a malformed hostname/email, or one without the web ui
+    // (--web-port) is a bad option (exit 2 + usage, the shape every other option takes — spec AC); env- or settings-only
+    // requests that cannot run WARN and boot without TLS instead (an installed unit must not restart-loop over a
+    // half-configured card — the IDNET_DL precedent).
     var (tlsConfig, tlsError) = TlsArg.Resolve(a,
         Environment.GetEnvironmentVariable(TlsArg.DomainEnvVar),
         Environment.GetEnvironmentVariable(TlsArg.EmailEnvVar),
@@ -224,6 +215,11 @@ int Serve(string[] a)
     if (settings.RecoveredFromCorruptFile) // surface once what Open did silently: the file was reset, forensics moved aside (plan task 03 contract).
     {
         ServerLog.Warn($"settings.json was unreadable — moved aside to settings.json.corrupt, defaults in effect");
+    }
+
+    if (webBindSettingBad) // a hand-edited webHost typo must not silently widen OR narrow the bind — say what actually got bound
+    {
+        ServerLog.Warn("settings.json: webHost is not an IP literal — ignored, the admin UI binds 127.0.0.1 until PUT /api/settings/bind fixes it");
     }
 
     var clientsPath = Path.Combine(dataDir, "clients.json");
@@ -249,12 +245,12 @@ int Serve(string[] a)
     var security = new IdNet.Server.SecurityService(Path.Combine(dataDir, "security.json"), log: ServerLog.Log);
 
     // Hosted network: the store is always present; without an existing file the default network's row (id / name /
-    // subnet) appears at first boot. --networks keeps an explicit path. The server hosts exactly one network.
+    // subnet) appears at first boot; the store always lives at <data>/networks.json (the --networks flag is gone, spec #236). The server hosts exactly one network.
     NetworkStore store;
     HostedNetwork network;
     try
     {
-        var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
+        var networksPath = Path.Combine(dataDir, "networks.json"); // spec #236: the --networks flag is gone — the store always lives in <data>
         store = new NetworkStore(networksPath);
         network = store.Snapshot();
     }
@@ -292,77 +288,103 @@ int Serve(string[] a)
 
     // Every diag channel below is wired to ServerLog.Debug unconditionally; --log-level / IDNET_LOG_LEVEL decides whether
     // those lines are kept.
-    // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
-    // observed client UDP source; null = the request's Host header (the pre-feature fallback, warned about in the ui).
-    var pinnedIp = GetVal(a, "--public-ip") ?? Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
+    // The server's own WAN address (plan auto-server-address): boot pin precedence env IDNET_PUBLIC_IP > settings.json
+    // publicIpPin (the Web UI card's saved value, spec #236 task 02 — a garbage setting reads as UNSET, never a brick) >
+    // nothing; then http echo > observed client UDP source; null = the request's Host header (the pre-feature fallback,
+    // warned about in the ui). A runtime PUT can even replace an ENV pin for this process (PublicAddress.SetPin) — the env
+    // only re-seeds at the next boot; a malformed env pin stays the pre-#236 hard error (exit 2, Create throws).
+    var publicIpPin = Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
+    if (publicIpPin is null && settings.Get<string?>(SettingsStore.PublicIpPinKey, null) is { Length: > 0 } publicIpSetting
+        && IPAddress.TryParse(publicIpSetting.Trim(), out var publicIpSettingIp)
+        && publicIpSettingIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+    {
+        publicIpPin = publicIpSettingIp.ToString();
+    }
+
     PublicAddress publicAddress;
-    try { publicAddress = PublicAddress.Create(pinnedIp, diag: ServerLog.Debug); }
+    try { publicAddress = PublicAddress.Create(publicIpPin, diag: ServerLog.Debug); }
     catch (ArgumentException ex) { ServerLog.Shutdown(); Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; } // flush anything queued, then keep the raw usage echo on stderr — argument-validation surface next to --help.
     publicAddress.Changed += () => ServerLog.Info($"[net] server ip: {publicAddress.Current} (source: {publicAddress.Source}) — stamped into new client configs and join links");
     publicAddress.StartRefreshLoop(cts.Token);
 
-    // Public download endpoint resolution (plan client-auto-update) — resolved BEFORE the server below because the
-    // registration announcement needs it too. The --dl / IDNET_DL switch was resolved at the top (it needs the web host);
-    // dir via --dl-dir / IDNET_DL_DIR; disabled by default for manual runs, installer-managed units set IDNET_DL=1.
+    // Public download endpoint resolution (plan client-auto-update, flags gone per spec #236) — resolved BEFORE the server below because the
+    // registration announcement needs it too. The IDNET_DL switch was resolved at the top (it needs the web host);
+    // dir via IDNET_DL_DIR; disabled by default for manual runs, installer-managed units set IDNET_DL=1.
     // Artifacts live OUTSIDE <data> (backups tar the whole data dir).
     if (dlRequested && dlPortGiven)
     {
-        ServerLog.Warn("--dl PORT is ignored: /downloads is served on the web port");
+        ServerLog.Warn("IDNET_DL_PORT is ignored: /downloads is served on the web port");
     }
 
-    if (dlRequested && !dlEnabled)
+    if (dlEnabled && webPort is null)
     {
-        ServerLog.Warn("IDNET_DL: downloads are off — /downloads is served on the web port and the web ui is off (set IDNET_WEB=1 or start with --web [PORT])");
+        // Same non-fatal posture the old env-only switch had (a unit with IDNET_DL=1 must not restart-loop), now also for
+        // the settings.json enable written by the Web UI: off is the answer, a warning says why.
+        ServerLog.Warn("downloads are on (IDNET_DL or settings.json) — but /downloads is served on the web port and the web ui is off (set IDNET_WEB=1 or start it with --web-port [PORT]); running with downloads off");
+        dlEnabled = false;
     }
 
-    // The dir + catalog are resolved ONCE here and shared by the public endpoint, the admin card AND the registration
-    // announcement, so they can never disagree about enabled/dir/versions. Since plan release-upload-web-ui task 03 the
-    // shared instance is a mutable HOLDER (DownloadsState): the only Load call site is its construction, a publish/
-    // delete reloads it, and all three surfaces read state.Current per request/registration. Load never throws
-    // (missing/corrupt → empty). Only created when enabled — a disabled server has no published view to show; its card
-    // says "off" with this dir as where artifacts would live.
-    var dlDir = GetVal(a, "--dl-dir") ?? Environment.GetEnvironmentVariable("IDNET_DL_DIR")
-        ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir))!, "idnet-downloads"); // sibling of the data dir — never inside it (backups tar <data>)
-    IdNet.Server.Web.DownloadsState? dlState = null;
+    // The dir + state are resolved ONCE here and shared by the public endpoint, the admin card AND the registration
+    // announcement, so they can never disagree about enabled/dir/versions. Spec #236 task 02 turned the resolved trio into
+    // a LIVE runtime: the holder exists from boot (Load never throws) so the SSE bridge has one stable instance, the
+    // enable flag / publisher / signing key follow PUT /api/downloads/config per request. Dir: env IDNET_DL_DIR >
+    // settings.json downloadsDir > sibling of the data dir (backups tar <data> — never inside it). Artifacts live
+    // OUTSIDE <data> likewise.
+    var dlDir = Environment.GetEnvironmentVariable("IDNET_DL_DIR") is { Length: > 0 } dlDirEnv
+        ? dlDirEnv
+        : settings.Get<string?>(SettingsStore.DownloadsDirKey, null) is { Length: > 0 } dlDirSetting
+            ? dlDirSetting
+            : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir))!, "idnet-downloads");
+    IdNet.Server.Web.DownloadsRuntime? dlRuntime = webPort is not null
+        ? new IdNet.Server.Web.DownloadsRuntime(dlDir, dataDir)
+        : null;
     IdNet.Server.Web.PublicDownloadsSource? dlSource = null; // the announced downloads root (plan #38): pin > settings.json > the mesh root
-    if (dlEnabled) // /downloads lives on the web port now (issue #40) — dlEnabled implies the web host
+    if (dlRuntime is { } rt0)
     {
-        dlState = new IdNet.Server.Web.DownloadsState(dlDir);
         // Mesh root (issue #40): http://{overlayIp}:{web}/downloads/ while the web host's mesh listener is bound (the embedded server node is
         // up), null otherwise → no announcement. Read per call through `web`, assigned further down; WebServer.MeshListenerChanged re-announces it.
+        // Built whenever the web host runs (not only when enabled) so the live toggle has an announcement source ready;
+        // Announcement() itself answers null while disabled.
         dlSource = new IdNet.Server.Web.PublicDownloadsSource(publicDownloadsPin, settings, () => web?.MeshUrl is { } meshUrl ? $"{meshUrl}/downloads/" : null);
+        rt0.Source = dlSource;
     }
-    else if (publicDownloadsPin is not null)
+
+    if (publicDownloadsPin is not null && !dlEnabled)
     {
-        ServerLog.Warn($"{IdNet.Server.Web.PublicDownloadsSource.Flag}: ignored — downloads are off (start them with --web --dl); there is nothing to announce");
+        ServerLog.Warn($"{IdNet.Server.Web.PublicDownloadsSource.EnvVar}: ignored — downloads are off (enable them in the web ui or set IDNET_DL=1); there is nothing to announce");
     }
 
     // Update announcements over the authenticated control channel (plan client-auto-update): stamped into every
-    // Registered reply so clients can self-update — only when downloads are enabled (the holder stands otherwise). The
-    // provider is evaluated per registration, not once at startup: the announced root (pin > stored web-ui value > the
-    // mesh root on the server node's overlay IP, plan #38 / issue #40) and the catalog (emptiness + latest from state.Current, task 03) are
-    // re-read every time, so a publish or a changed source hot-swaps what the next registration hears. With neither a pin,
-    // a stored value nor a bound mesh listener the field is omitted rather than emit an unreachable URL.
+    // Registered reply so clients can self-update. The provider is evaluated per registration, not once at startup: the
+    // runtime answers null while the switch is off (spec #236 task 02 — a disable drops the field from the very next
+    // registration), and the announced root (pin > stored web-ui value > the mesh root, plan #38 / issue #40) plus the
+    // catalog (state.Current) are re-read every time, so a publish, an enable, or a changed source hot-swaps what the
+    // next registration hears. With neither a pin, a stored value nor a bound mesh listener the field is omitted rather
+    // than emit an unreachable URL. No web host (no runtime) → provider null, the pre-#236 posture.
     Func<UpdateAnnouncement?>? updateAnnouncement = null;
-    if (dlState is { } st0 && dlSource is { } src0)
+    if (dlRuntime is { } rta)
     {
-        updateAnnouncement = () => src0.Announcement(st0);
+        updateAnnouncement = () => rta.Announcement();
     }
 
     // The update-signing key (spec #210): <data>/update-sign-key.json is minted once when downloads are enabled and loaded on
     // later boots — its public half travels to clients in join-config + Registered, its private half signs manifest.json at every
     // publish (the ReleasePublisher wires the same path). A corrupt file is fatal like the server key: a silent re-mint would
-    // un-pin every client's key, so restoring it (or rotating on purpose) is the only way forward. Downloads off → no key, both
-    // wire fields stay omitted — old shape, old behaviour.
+    // un-pin every client's key, so restoring it (or rotating on purpose) is the only way forward. Downloads off at boot → no
+    // key loaded HERE (the boot path is unchanged); a runtime enable loads/mints through DownloadsRuntime.Enable with the
+    // corrupt case answered as a clear 500 instead of a dead process. Both wire fields read the runtime per call, so they
+    // appear/disappear with the live switch.
     IdNet.Core.Updates.UpdateSigningKeyStore? updateSignKey = null;
     bool updateSignKeyMinted = false;
     if (dlEnabled)
     {
         try { updateSignKey = IdNet.Core.Updates.UpdateSigningKeyStore.LoadOrMint(Path.Combine(dataDir, IdNet.Core.Updates.UpdateSigningKeyStore.FileName), out updateSignKeyMinted); }
         catch (Exception ex) { ServerLog.Shutdown(); Console.Error.WriteLine($"update sign key: {ex.Message}"); return 2; }
+
+        dlRuntime!.ActivateAtBoot(updateSignKey); // dlEnabled survived the web-host gate above — a runtime exists whenever it is true
     }
 
-    var updateSignPublicKey = updateSignKey is null ? null : new Func<string?>(() => updateSignKey.PublicHex);
+    Func<string?>? updateSignPublicKey = dlRuntime is { } rtp ? new Func<string?>(() => rtp.SignPublicKey) : null; // null ⇒ wire field omitted, old shape
 
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches the static key the session handshake proved; each client gets its own session keys. Revoking one
@@ -398,7 +420,7 @@ int Serve(string[] a)
         updateAnnouncement: updateAnnouncement,
         updateSignPublicKey: updateSignPublicKey, // spec #210: hex public half stamped into every Registered (null when downloads are off)
         traffic: trafficLedger, // task 07 additive tap (null-safe in the loops when the store failed to open)
-        floodGuard: new FloodGuardOptions { Enabled = floodGuardOn }, // #213: the admission budget in front of the coordination ports (--flood-guard off ⇒ all gates + the log throttle off)
+                                // #213: the admission budget in front of the coordination ports — unconditional since spec #236 (production defaults).
         log: (level, message) => // always-on connection lifecycle + fault lines; ServerLog mirrors to journal AND the daily file like every other line
             {
                 switch (level)
@@ -427,9 +449,9 @@ int Serve(string[] a)
         server.SendToAll(new UpdateNotify { Announcement = updateAnnouncement() });
     }
 
-    if (dlState is not null)
+    if (dlRuntime is { } rtb)
     {
-        dlState.Changed += PushUpdate; // publish / delete-latest fallback / switch-off, per successful reload
+        rtb.Changed += PushUpdate; // publish / delete-latest fallback / enable / disable / dir switch, per change (spec #236: the runtime forwards the holder's reloads and raises its own toggle events — a disable pushes the null announcement)
     }
 
     if (dlSource is not null)
@@ -458,7 +480,7 @@ int Serve(string[] a)
         {
             ServerLog.Info($"update key : {usk.PublicHex}   ({(updateSignKeyMinted ? "minted now" : "loaded")} — {IdNet.Core.Updates.UpdateSigningKeyStore.FileName}; clients pin this to verify the signed manifest.json)");
         }
-        ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
+        ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with IDNET_PUBLIC_IP)")}   (source: {publicAddress.Source})");
         ServerLog.Info("server node : embedded, always on — this server joins as 'server' (mesh address of the web ui + proxies; not an internet exit)");
         ServerLog.Info("sessions   : every client, its own embedded node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys");
 
@@ -499,28 +521,36 @@ int Serve(string[] a)
             ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
             : $"backups  : off   (managed in the web ui)");
 
-        // --web [PORT] / IDNET_WEB were resolved at the top of Serve (the --dl switch depends on them).
+        // --web-port [PORT] / IDNET_WEB were resolved at the top of Serve (the IDNET_DL switch depends on them).
 
-        // Proxy trust list (--web-trust-proxy / IDNET_WEB_TRUST_PROXY, plan admin-public-exposure-hardening task 04): parsed HERE so a malformed entry fails startup like every other bad option (exit 2 + usage) and ONE parsed list serves both Kestrel hosts through WebOptions. Unset ⇒ null ⇒ no forwarded-headers middleware anywhere — byte-for-byte today's behavior.
-        var trustEntries = TrustProxyArg.Entries(a, Environment.GetEnvironmentVariable(TrustProxyArg.EnvVar));
-        IdNet.Server.Web.ProxyTrust? proxyTrust = null;
-        if (trustEntries is not null)
+        // Forwarded-headers trust (env-only IDNET_WEB_TRUST_PROXY, plan admin-public-exposure-hardening task 04; the LIVE
+        // list moved to settings.json + the Web UI card by spec #236 task 02): the env value is the HARD boot override and
+        // a malformed entry still fails startup loud (exit 2 + usage, the flag's old posture). Without it, the persisted
+        // trustProxy[] seeds the snapshot — a garbage setting only warns, startup never dies over a settings typo. The
+        // ProxyTrustState snapshot is read per request on BOTH Kestrel hosts, so PUT /api/settings/trust-proxy keys the
+        // NEXT request on the new list; while the env overrides it, the PUT only persists (GET says source:"env").
+        // No web host ⇒ no state ⇒ no middleware anywhere — byte-for-byte the pre-feature behavior.
+        var trustEntries = TrustProxyArg.Entries(Environment.GetEnvironmentVariable(TrustProxyArg.EnvVar));
+        var envPinned = trustEntries is not null;
+        IdNet.Server.Web.ProxyTrust? bootTrust = null;
+        if (envPinned)
         {
-            try { proxyTrust = IdNet.Server.Web.ProxyTrust.Parse(trustEntries); }
+            try { bootTrust = IdNet.Server.Web.ProxyTrust.Parse(trustEntries!); }
             catch (FormatException ex) { ServerLog.Shutdown(); Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; } // flush the file log, then keep the raw usage echo on stderr — argument-validation surface next to --help
             if (webPort is null)
             {
-                ServerLog.Warn("--web-trust-proxy: ignored — the web ui is off (start it with --web [PORT]); without a web host there is nothing to front, and forwarded headers stay untrusted");
+                ServerLog.Warn($"{TrustProxyArg.EnvVar}: ignored — the web ui is off (start it with --web-port [PORT]); without a web host there is nothing to front, and forwarded headers stay untrusted");
             }
         }
-
-        // --web-host / IDNET_WEB_HOST resolved at the top; with the web ui off there is nothing to bind, so say so once.
-        if (webHost.Configured && webPort is null)
+        else if (settings.Get<string[]?>(SettingsStore.TrustProxyKey, null) is { Length: > 0 } trustSetting)
         {
-            ServerLog.Warn($"{webHost.Source}: ignored — the web ui is off (start it with --web [PORT]); there is nothing to bind");
+            try { bootTrust = IdNet.Server.Web.ProxyTrust.Parse(trustSetting); }
+            catch (FormatException ex) { ServerLog.Warn($"settings.json: trustProxy ignored — {ex.Message}"); }
         }
 
-        // SOCKS5 proxy on the mesh IP (plan server-socks5-proxy): constructed whether or not --web is on — proxy.json alone
+        var trustState = webPort is not null ? new IdNet.Server.Web.ProxyTrustState(bootTrust) : null;
+
+        // SOCKS5 proxy on the mesh IP (plan server-socks5-proxy): constructed whether or not the web ui is on — proxy.json alone
         // decides whether it listens, so a configured proxy comes back at boot. It binds ONLY the embedded server node's
         // overlay IP: once Startup settles (Up + enabled), and again on every OverlayIpChanged. Never fatal — a failed
         // bind is logged and shown in its status; coordination is untouched.
@@ -561,50 +591,68 @@ int Serve(string[] a)
         // Public download endpoint (plan client-auto-update): /downloads/* is served by the web host below (issue #40 — loopback + mesh
         // listener, unauthenticated, outside the /api session gate). Disabled by default for manual runs; installer-managed units set
         // IDNET_DL=1 (+ dir). Artifacts live OUTSIDE <data> (backups tar the whole data dir — plan client-auto-update). The
-        // --dl/--dl-dir flags and catalog were resolved above with the server wiring, which also builds the announcement provider.
+        // The IDNET_DL switch, the dir and the catalog were resolved above with the server wiring, which also builds the announcement provider.
 
-        // Web control plane: static UI + REST + SSE over the registry contracts. The bind address defaults to
-        // 127.0.0.1 (safe: admin access from outside normally goes through ssh -L) and only --web-host / IDNET_WEB_HOST
-        // moves it — an explicit operator choice that earns a startup Warn. The server node's overlay listener is separate.
+        // Web control plane: static UI + REST + SSE over the registry contracts. The bind address comes from the
+        // webHost setting saved by the server-access card (#236), defaulting to 127.0.0.1 (safe: admin access from
+        // outside normally goes through ssh -L) — a non-loopback bind earns a startup Warn. The server node's overlay
+        // listener is separate.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir clients.json store — clients
         // are added and revoked ONLY here (plan SPLIT).
-        // --web [PORT] / IDNET_WEB were resolved at the top of Serve (the proxy wiring's port check refuses the web port).
+        // --web-port [PORT] / IDNET_WEB were resolved at the top of Serve (the proxy wiring's port check refuses the web port).
         if (webPort is int wp)
         {
             try
             {
-                // Admin access is loopback by default and only widened by an explicit --web-host / IDNET_WEB_HOST; the Warn
-                // below spells out that the UI still speaks plain HTTP when the bind leaves loopback.
+                // Admin access is loopback by default; the Warn below spells out that the UI still speaks plain HTTP
+                // when the saved webHost binds beyond loopback (the server-access card, #236).
+                // Token resolution (spec #236): env IDNET_WEB_TOKEN > the 0600 <data>/web-token file > generated.
+                // argv is never a token source (#211 stays closed — the --web-token flag is gone).
                 // Weak-code warning (plan admin-public-exposure-hardening task 01): only an OPERATOR-supplied code is judged — the
-                // generated 128-bit hex below can never trip it. One leveled Warn at startup, non-fatal (hard-failing would break
-                // existing units' restarts). The message carries the LENGTH only; the code itself never reaches a log line.
-                var argvToken = GetVal(a, "--web-token"); // #211: argv is a leak channel (ps/proc) — the env var is not, so the Warn below is flag-only
-                var suppliedToken = argvToken ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
-                if (argvToken is not null)
+                // generated 128-bit hex below can never trip it, and neither can the server's own persisted file. One leveled Warn
+                // at startup, non-fatal (hard-failing would break existing units' restarts). The message carries the LENGTH only;
+                // the code itself never reaches a log line.
+                var envToken = Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
+                var tokenFromEnv = !string.IsNullOrWhiteSpace(envToken);
+                var suppliedToken = tokenFromEnv ? envToken!.Trim() : null;
+                if (suppliedToken is null)
                 {
-                    ServerLog.Warn("--web-token: the admin code passed in the command line is visible to every local process (ps, /proc) — prefer IDNET_WEB_TOKEN, or unset both and let the server generate a persisted 0600 code; the value itself is never logged.");
+                    try
+                    {
+                        var tokenFile = Path.Combine(dataDir, "web-token");
+                        if (File.Exists(tokenFile))
+                        {
+                            var stored = File.ReadAllText(tokenFile).Trim();
+                            if (stored.Length > 0)
+                            {
+                                suppliedToken = stored;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        ServerLog.Warn($"web-token: the stored admin code file is unreadable ({ex.Message}) — generating a fresh one; the code itself is never logged");
+                    }
                 }
 
-                if (suppliedToken is { Length: < 16 })
+                if (tokenFromEnv && suppliedToken is { Length: < 16 })
                 {
-                    ServerLog.Warn($"--web-token: operator-supplied admin code is only {suppliedToken.Length} chars — use >=32 random" +
-                        " characters, or unset --web-token/IDNET_WEB_TOKEN to get a generated strong one; continuing with the short code.");
+                    ServerLog.Warn($"IDNET_WEB_TOKEN: operator-supplied admin code is only {suppliedToken.Length} chars — use >=32 random" +
+                        " characters, or unset IDNET_WEB_TOKEN to get a generated strong one; continuing with the short code.");
                 }
 
                 var token = suppliedToken
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
                 // A generated code is never printed (every banner line masks it), so it must land somewhere the operator can read —
-                // persisted now, the Warn under the banner names the path (plan server-ux-silent-state-traps task 01). An operator-supplied code never touches disk.
+                // persisted now, the Warn under the banner names the path (plan server-ux-silent-state-traps task 01). An env-supplied code never touches disk.
                 var tokenFilePath = suppliedToken is null ? WriteWebTokenFile(dataDir, token) : null;
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                // The download trio rides the ONE holder resolved with the server above — a single catalog lineage for
-                // all three surfaces (endpoint, card, announcements). The publisher reloads that holder after every
-                // successful publish/delete (plan release-upload-web-ui task 03), which is what makes an upload hot-swap
-                // the announcement and the public index without a restart. No --dl ⇒ no holder ⇒ no publisher ⇒ the
-                // write routes answer 503 and the card lists nothing.
-                var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload, signingKeyPath: Path.Combine(dataDir, IdNet.Core.Updates.UpdateSigningKeyStore.FileName)) : null;
+                // The downloads surfaces ride the ONE runtime resolved with the server above — a single catalog lineage for
+                // all of them (public endpoint, card, announcements) plus the LIVE enable/dir state (spec #236 task 02).
+                // The publisher belongs to the runtime (created on enable, dropped on disable); the legacy snapshot fields
+                // carry only the boot values (the SSE bridge subscribes the holder instance, which Migrate keeps stable).
                 // The built-in certificate service (spec #233) exists whenever the web ui is up: the TLS card must be able to
                 // enable HTTPS on a server booted with no flag at all. Started below — after the web host — only when this boot's
                 // resolved config asks for it. A service that cannot even be constructed degrades to the card answering 503;
@@ -619,24 +667,28 @@ int Serve(string[] a)
                     });
                 }
                 catch (Exception ex) { ServerLog.Warn($"[tls] certificate service unavailable — {ex.Message} (TLS stays off this run; the admin ui is unaffected)"); }
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState, UpdateSignPublicKey: updateSignPublicKey,
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: null, DownloadsState: dlRuntime?.State, UpdateSignPublicKey: updateSignPublicKey,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
-                    ServerNode: serverNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
+                    ServerNode: serverNode?.State, Proxy: proxy, Security: security, TrustProxy: trustState, Settings: settings,
                     // The embedded node's id (loaded asynchronously) — the clients area never rotates that identity (#197).
                     ServerNodeId: () => serverNode?.NodeIdHex,
                     // Dashboard feed sources (plan sqlite-storage-and-server-dashboard task 09): the SAME store instances the persister loops
                     // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
                     Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir),
-                    // The public update source (plan #38 task 08) behind GET/PUT /api/downloads/source — null with --dl off (→ 503).
-                    DownloadsSource: dlSource,
+                    // The public update source lives on the runtime now (spec #236): GET/PUT /api/downloads/source answers from
+                    // dlRuntime.Source and the route's 503 follows the live enable flag, not the boot snapshot.
+                    DownloadsSource: null,
+                    // The live downloads switch + dir (spec #236 task 02) and the runtime public-IP pin (PUT /api/settings/public-ip).
+                    Downloads: dlRuntime,
                     // The built-in Let's Encrypt card (spec #233): the service behind GET/PUT /api/tls + the SSE tls event, plus the
                     // deploy pin when --tls-domain / IDNET_TLS_DOMAIN set the domain — the card then renders read-only and PUT is 400.
                     Tls: tls,
                     TlsPinned: tlsConfig.Pinned && tlsConfig.Domain is { } pinnedDomain
                         ? new IdNet.Server.Web.TlsPinConfig(pinnedDomain, tlsConfig.Email)
-                        : null)
-                { Host = webHost.Address });
+                        : null,
+                    SetPublicIp: publicAddress.SetPin)
+                { Host = webBind }); // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
                 // Boot-time wiring, before the listener opens (spec #233): the public https host serves the admin route
                 // table — the very one the primary + mesh listeners map — so https://domain/, /join/ and /downloads/ are
                 // the same control plane, not a 404 shell. The host takes its route snapshot when it binds, which is
@@ -645,7 +697,6 @@ int Serve(string[] a)
                 {
                     tlsRoutes.ConfigureRoutes = web.MapAdminRoutes;
                 }
-
                 web.Start();
                 if (dlSource is { } meshRootSource)
                 {
@@ -661,20 +712,20 @@ int Serve(string[] a)
                 }
 
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
-                if (WebHostArg.IsLoopback(webHost.Address))
+                if (IsLoopbackBind(webBind))
                 {
                     ServerLog.Info($"            (remote access: ssh -L {wp}:127.0.0.1:{wp} <host>  then open http://127.0.0.1:{wp})"); // '<host>' is a literal the operator replaces — the loopback bind makes the tunnel the outside path
                 }
                 else
                 {
-                    var bindScope = WebHostArg.IsWildcard(webHost.Address) ? "all interfaces" : webHost.Address.ToString();
-                    ServerLog.Warn($"{webHost.Source}: the admin ui is reachable beyond loopback (bound to {bindScope}) over plain HTTP — the admin code and any TOTP code travel unencrypted; put TLS in front (--web-trust-proxy) and keep 2FA + a strong admin code on");
+                    var bindScope = IsWildcardBind(webBind) ? "all interfaces" : webBind.ToString();
+                    ServerLog.Warn($"web bind: the admin ui is reachable beyond loopback (bound to {bindScope}) over plain HTTP — the admin code and any TOTP code travel unencrypted; put TLS in front (IDNET_WEB_TRUST_PROXY) and keep 2FA + a strong admin code on");
                 }
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
                 if (tokenFilePath is not null)
                 {
                     ServerLog.Warn($"token file  : {tokenFilePath}   generated admin code stored here (0600) — the full code is never shown in the log;" +
-                        " --web-token / IDNET_WEB_TOKEN overrides the file and is never written to disk");
+                        " IDNET_WEB_TOKEN overrides the file and is never written to disk");
                 }
 
                 // Mesh listener (plan single-server-mesh-identity): once the embedded server node registers and holds its overlay IP, bind the SAME
@@ -693,7 +744,7 @@ int Serve(string[] a)
                     }
                     catch (Exception ex)
                     {
-                        ServerLog.Error($"--web: cannot rebind the mesh listener on {ip}:{wp}: {ex.Message} — primary ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
+                        ServerLog.Error($"--web-port: cannot rebind the mesh listener on {ip}:{wp}: {ex.Message} — primary ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
                     }
                 };
                 _ = Task.Run(async () =>
@@ -718,13 +769,13 @@ int Serve(string[] a)
                     }
                     catch (Exception ex)
                     {
-                        ServerLog.Error($"--web: cannot bind the mesh listener on {overlayIp}:{wp}: {ex.Message} — primary ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
+                        ServerLog.Error($"--web-port: cannot bind the mesh listener on {overlayIp}:{wp}: {ex.Message} — primary ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
                     }
                 }, cts.Token);
             }
             catch (Exception ex)
             {
-                ServerLog.Error($"--web: cannot start the web ui: {ex.Message}"); // fatal startup failure → Error (was stderr; journald merged text unchanged). The finally below flushes before exit.
+                ServerLog.Error($"--web-port: cannot start the web ui: {ex.Message}"); // fatal startup failure → Error (was stderr; journald merged text unchanged). The finally below flushes before exit.
                 return 1;
             }
         }
@@ -740,9 +791,9 @@ int Serve(string[] a)
 
         if (tlsConfig.Requested && tls is { } tlsService && tlsConfig.Domain is { } tlsDomain)
         {
-            if (proxyTrust is not null)
+            if (bootTrust is not null) // env list or settings list seeded a trust set at boot (#236 — the flag is gone)
             {
-                ServerLog.Warn($"{TlsArg.DomainFlag} + {TrustProxyArg.Flag}: both configured — the built-in TLS binds the public :443/:80 itself while --web-trust-proxy only trusts forwarded headers, so the two serve different clients. Nothing on :80 is reachable for the ACME HTTP-01 challenge while a proxy holds that port: front this server with the proxy OR with the built-in TLS, and drop whichever one is not serving the domain");
+                ServerLog.Warn($"{TlsArg.DomainFlag} + {TrustProxyArg.EnvVar}: both configured — the built-in TLS binds the public :443/:80 itself while the trust-proxy list only trusts forwarded headers, so the two serve different clients. Nothing on :80 is reachable for the ACME HTTP-01 challenge while a proxy holds that port: front this server with the proxy OR with the built-in TLS, and drop whichever one is not serving the domain");
             }
 
             try
@@ -766,11 +817,11 @@ int Serve(string[] a)
         if (dlEnabled) // dir + holder were resolved above with the server wiring — no second load here
         {
             // /downloads/* is mapped by the web host itself (issue #40) — loopback and mesh listener, outside the /api session gate; no separate listener.
-            // dlEnabled implies the web host is up: --dl without --web exits 2 at the top, env-only IDNET_DL=1 without it runs with downloads off.
+            // dlEnabled implies the web host is up: env-only IDNET_DL=1 without it runs with downloads off (warned above).
             ServerLog.Info($"downloads : {web!.BaseUrl}/downloads/   dir: {Path.GetFullPath(dlDir)}  (public — no auth; artifacts are public by design)");
 
             // What registration replies will announce (plan client-auto-update): one line so an operator sees whether clients get self-updates from this server, or why not. Snapshot of the holder's CURRENT at echo time — later publishes change what the next registration hears, not this line.
-            var dlNow = dlState!.Current;
+            var dlNow = dlRuntime!.State.Current;
             if (dlNow.IsEmpty)
             {
                 ServerLog.Info($"updates    : off   downloads enabled but no artifacts published in {Path.GetFullPath(dlDir)} — publishing from the web ui announces the next registration without a restart");
@@ -795,6 +846,7 @@ int Serve(string[] a)
         serverNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the node leaves the mesh first (server still up → clean PeerLeft), then the rest
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         tls?.Dispose(); // the public :443/:80 hosts close with the admin hosts; <data>/tls/ (account key + cert) stays for the next boot
+        dlRuntime?.Dispose(); // stops the downloads dir watcher (the holder lives on the runtime now, enabled or not)
         security.Dispose(); // stops the session sweeper timer (no HTTP can be in flight any more once the web hosts are down)
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
         trafficPersister?.Dispose(); // task 07 final flush: relaying stopped with the server, so this drains every delta taken up to the last frame (also covers a shutdown path where the CTS never fired); before ServerLog.Shutdown so persist warnings still land
@@ -815,7 +867,7 @@ static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, fl
 // Env fallbacks for service installs / manual runs (flags always win over env).
 static int EnvInt(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : def;
 static bool IsTruthyEnv(string name) => Environment.GetEnvironmentVariable(name) is string s && s is "1" or "true" or "yes" or "on";
-// Optional port flag: absent = null; bare `--web` (or a non-numeric value) = the 8787 default.
+// Optional port flag: absent = null; bare `--web-port` (or a non-numeric value) = the 8787 default.
 static int? GetPortFlag(string[] a, string flag, int def = 8787)
 {
     for (int i = 0; i < a.Length; i++)
@@ -840,6 +892,20 @@ static string WriteWebTokenFile(string dataDir, string token)
     ServiceFiles.WriteSecretFile(path, token + "\n");
     return path;
 }
+
+// Admin bind predicates (spec #236: the bind is hardcoded loopback until the Web UI setting, task 02; the Warn shape below
+// and the mesh listener stay for the day it moves). Both kept free-standing — the --web-host parser they lived in is gone.
+
+/// <summary>True for <c>127.0.0.0/8</c> and <c>::1</c> — the values the ssh -L banner hint still applies to. The
+/// explicit 127/8 clause states the whole rule rather than depending on the platform helper's current scope.</summary>
+static bool IsLoopbackBind(IPAddress address) =>
+    IPAddress.IsLoopback(address)
+    || (address.AddressFamily == AddressFamily.InterNetwork && address.GetAddressBytes()[0] == 127);
+
+/// <summary>True for the any-addresses (<c>0.0.0.0</c> / <c>::</c>): the main listener then covers every local address,
+/// so the mesh endpoint needs no second Kestrel host. Only ever a configured value — never the default.</summary>
+static bool IsWildcardBind(IPAddress address) =>
+    address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
 
 /// <summary>Startup precedence of the effective log level (plan sqlite-storage-and-server-dashboard task 06): an explicit
 /// <c>--log-level</c> beats <c>IDNET_LOG_LEVEL</c>, both beat settings.json, which beats the built-in default — while a present flag/env is
@@ -885,110 +951,33 @@ internal static class AdminToken
         string.IsNullOrEmpty(token) ? "(none)" : token.Length > 4 ? token[..4] + "…" : "…";
 }
 
-/// <summary>Raw entry collector for <c>--web-trust-proxy</c> / <code>IDNET_WEB_TRUST_PROXY</code> (plan
-/// admin-public-exposure-hardening task 04): the flag is repeatable AND its values may be comma-separated; the env var
-/// carries a comma-separated list and applies only when no flag occurrence exists (flags always win, repo convention).
-/// Entries are trimmed, empties dropped. Returns null (= feature unset, no middleware) when nothing was configured —
-/// including a bare <c>--web-trust-proxy ""</c> or an all-blank env value. IP/CIDR validation itself lives in
-/// <see cref="IdNet.Server.Web.ProxyTrust.Parse"/>; internal so tests pin the collection rules directly.</summary>
+/// <summary>Raw entry collector for the env-only <code>IDNET_WEB_TRUST_PROXY</code> (plan
+/// admin-public-exposure-hardening task 04; spec #236 deleted the repeatable <c>--web-trust-proxy</c> flag): the var
+/// carries a comma-separated list of IP/CIDR entries. Entries are trimmed, empties dropped. Returns null
+/// (= feature unset, no middleware) when nothing was configured — including an all-blank value. IP/CIDR validation
+/// itself lives in <see cref="IdNet.Server.Web.ProxyTrust.Parse"/>; internal so tests pin the collection rules directly.</summary>
 internal static class TrustProxyArg
 {
-    internal const string Flag = "--web-trust-proxy";
     internal const string EnvVar = "IDNET_WEB_TRUST_PROXY";
 
-    internal static List<string>? Entries(string[] a, string? envValue)
+    internal static List<string>? Entries(string? envValue)
     {
-        var raw = new List<string>();
-        for (int i = 0; i < a.Length - 1; i++) // every occurrence, not just the first (repeatable)
+        if (string.IsNullOrWhiteSpace(envValue))
         {
-            if (a[i] == Flag)
-            {
-                raw.AddRange(a[i + 1].Split(','));
-            }
+            return null;
         }
 
-        if (raw.Count == 0 && !string.IsNullOrWhiteSpace(envValue))
-        {
-            raw.AddRange(envValue.Split(','));
-        }
-
-        var entries = raw.Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+        var entries = envValue.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
         return entries.Count > 0 ? entries : null;
     }
 }
-
-/// <summary>Resolution of the admin UI bind address (<c>--web-host</c> / <c>IDNET_WEB_HOST</c>): flag &gt; env &gt;
-/// <c>127.0.0.1</c>. IP literals only — a hostname would need DNS before the web host can bind, and a typo must fail
-/// startup with usage instead of quietly falling back to loopback. The loopback default is the security posture; any
-/// other value (LAN address, <c>0.0.0.0</c>) is an explicit operator choice that earns one startup Warn because the
-/// UI still speaks plain HTTP. Internal so tests pin the resolution rules without a process.</summary>
-internal static class WebHostArg
-{
-    internal const string Flag = "--web-host";
-    internal const string EnvVar = "IDNET_WEB_HOST";
-
-    /// <summary>The resolved bind address plus why it was configured — <see cref="Source"/> is the flag/env token for
-    /// messages, null on the default; <see cref="Error"/> is the usage line for a bad value (startup exits 2).</summary>
-    internal sealed record Resolution(IPAddress Address, bool Configured, string? Source, string? Error);
-
-    internal static Resolution Resolve(string[] a, string? envValue)
-    {
-        string? flagValue = null;
-        var hasFlag = false;
-        for (var i = 0; i < a.Length; i++)
-        {
-            if (a[i] != Flag)
-            {
-                continue;
-            }
-
-            hasFlag = true;
-            flagValue = i + 1 < a.Length ? a[i + 1] : null; // the next token is the value — another flag is not consumed specially; parsing then reports it
-            break;
-        }
-
-        if (hasFlag)
-        {
-            if (flagValue is null)
-            {
-                return new(IPAddress.Loopback, true, Flag, $"error: {Flag} needs a HOST argument");
-            }
-
-            return IPAddress.TryParse(flagValue, out var fromFlag)
-                ? new(fromFlag, true, Flag, null)
-                : new(IPAddress.Loopback, true, Flag, $"error: {Flag} '{flagValue}' is not an IP address");
-        }
-
-        var env = envValue?.Trim();
-        if (!string.IsNullOrEmpty(env))
-        {
-            return IPAddress.TryParse(env, out var fromEnv)
-                ? new(fromEnv, true, EnvVar, null)
-                : new(IPAddress.Loopback, true, EnvVar, $"error: {EnvVar} '{env}' is not an IP address");
-        }
-
-        return new(IPAddress.Loopback, false, null, null);
-    }
-
-    /// <summary>True for <c>127.0.0.0/8</c> and <c>::1</c> — the values the ssh -L banner hint still applies to. The
-    /// explicit 127/8 clause states the whole rule rather than depending on the platform helper's current scope.</summary>
-    internal static bool IsLoopback(IPAddress address) =>
-        IPAddress.IsLoopback(address)
-        || (address.AddressFamily == AddressFamily.InterNetwork && address.GetAddressBytes()[0] == 127);
-
-    /// <summary>True for the any-addresses (<c>0.0.0.0</c> / <c>::</c>): the main listener then covers every local address,
-    /// so the mesh endpoint needs no second Kestrel host. Only ever a configured value — never the default.</summary>
-    internal static bool IsWildcard(IPAddress address) =>
-        address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
-}
-
 /// <summary>Resolution of the built-in Let's Encrypt config (spec #233 task 02). The deploy pins win: <c>--tls-domain</c> /
 /// <c>--tls-email</c> / <c>--tls-ca-staging</c> beat <c>IDNET_TLS_DOMAIN</c> / <c>IDNET_TLS_EMAIL</c> /
 /// <c>IDNET_TLS_CA_STAGING</c>, which beat what the TLS card persisted in <c>&lt;data&gt;/settings.json</c>
 /// (<c>tlsDomain</c> / <c>tlsEmail</c> / <c>tlsEnabled</c>) — with no flag and no env, a complete persisted triple
 /// auto-enables HTTPS at the next boot (that is what "enable it in the web ui" means for a restart).
 /// <para>Rules, same shape as every other option: TLS rides on the web ui (the https host serves its route table, and its api
-/// is what manages the feature), so a <c>--tls-domain</c> flag without <c>--web</c> is a bad option; enabling needs an ACME
+/// is what manages the feature), so a <c>--tls-domain</c> flag without the web ui (<c>--web-port</c>) is a bad option; enabling needs an ACME
 /// contact, so a <c>--tls-domain</c> flag with no email anywhere is a bad option too — both <b>exit 2 with the usage echo</b>
 /// (spec AC). A flag/env value that does not parse is likewise an error: a typo in a deploy pin must never silently mean
 /// "TLS off". The env pair and settings.json take the mild path — an installed unit must not restart-loop over a
@@ -1012,7 +1001,7 @@ internal static class TlsArg
     /// booting without it" line for a non-fatal gap (null when there is nothing to say).</summary>
     internal sealed record Config(bool Requested, string? Domain, string? Email, bool Staging, bool Pinned, string? Warning);
 
-    /// <param name="a">The raw arguments (the flags are scanned here, like <see cref="WebHostArg"/>).</param>
+    /// <param name="a">The raw arguments (the flags are scanned here, like every other option).</param>
     /// <param name="domainEnv">The raw <see cref="DomainEnvVar"/> value, if set.</param>
     /// <param name="emailEnv">The raw <see cref="EmailEnvVar"/> value, if set.</param>
     /// <param name="stagingEnv"><c>IDNET_TLS_CA_STAGING</c> read as truthy by the caller's <c>IsTruthyEnv</c>.</param>
@@ -1138,7 +1127,7 @@ internal static class TlsArg
 
     private static string? Trim(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    /// <summary>The flag's presence plus its value (the next token, as <see cref="WebHostArg"/> reads it). A missing value
+    /// <summary>The flag's presence plus its value (the next token, the classic flag convention). A missing value
     /// yields <c>Present: true, Value: null</c> and the caller turns that into the usage error — which includes a value
     /// that is really the NEXT flag (<c>--tls-domain --tls-email …</c>): no tls flag value starts with <c>--</c>, so a
     /// swallowed flag reads as "no argument given", the precise message, not as a bizarre domain.</summary>

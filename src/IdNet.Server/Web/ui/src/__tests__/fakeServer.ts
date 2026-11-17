@@ -147,7 +147,7 @@ function answerDownloadsSource(state: DownloadsSourceState, init?: RequestInit) 
         pinned: state.pinnedUrl !== null,
     });
     if (init?.method !== "PUT") return jsonOk(view());
-    if (state.pinnedUrl !== null) return jsonErr(409, "the public update source is pinned by --public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL");
+    if (state.pinnedUrl !== null) return jsonErr(409, "the public update source is pinned by --public-url / IDNET_PUBLIC_URL");
     let body: unknown;
     try {
         body = JSON.parse(String(init.body));
@@ -172,6 +172,137 @@ let totpRequiredMode = false; // live value served by GET /api/auth/status; rese
 export const setTotpRequired = (on: boolean): void => {
     totpRequiredMode = on;
 };
+
+// ---- /api/settings/* + /api/downloads/config (spec #236 task 02) -----------------------------------------------
+// Live mirrors of SettingsEndpoints/DownloadsEndpoints for the settings cards: each state is seeded from its override
+// row and mutated by PUT exactly like the routes — the validation wordings below are copied from the endpoint so tests
+// assert the UI surfaces them verbatim.
+
+const IP_V4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const isIpv4 = (s: string): boolean => {
+    const m = IP_V4.exec(s);
+    return m !== null && m.slice(1).every((p) => Number(p) <= 255);
+};
+// IPv6 stays a coarse stand-in ("has a colon") — the fake must separate literals from garbage, not parse RFC 4291.
+const isIpLiteral = (s: string): boolean => isIpv4(s) || s.includes(":");
+// ProxyTrust.Parse mirror: an IP or IP/CIDR with the family's prefix bounds, anything else names the entry.
+function parseTrustEntry(e: string): string | null {
+    const [ip, prefix, extra] = e.split("/");
+    if (extra !== undefined || !isIpLiteral(ip)) return `trust-proxy: '${e}' is neither an IP address nor an IP/CIDR network`;
+    if (prefix === undefined) return null;
+    const n = Number(prefix);
+    const ok = Number.isInteger(n) && n >= 0 && n <= (isIpv4(ip) ? 32 : 128);
+    return ok ? null : `trust-proxy: '${e}' has an invalid /prefix (IPv4 ≤ 32, IPv6 ≤ 128)`;
+}
+
+interface SettingsState {
+    bindSaved: string | null; // the saved value; null while the running socket answers for both
+    bindEffective: string; // GET host = saved ?? effective; restartRequired = the two disagree
+    trustEnv: string[] | null; // IDNET_WEB_TRUST_PROXY seed — wins in every view while set
+    trustStored: string[] | null; // the settings-persisted list; PUT moves it even while env pins
+    pin: string | null; // the live public-IP pin
+    pinEnv: string | null; // the IDNET_PUBLIC_IP seed (decides source: env vs settings)
+    address: { host?: string | null; source: string }; // GET /api/server/address — the effective host + how it was found
+    autoAddress: { host?: string | null; source: string }; // what clearing the pin falls back to
+}
+
+function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
+    const bindView = () => ({ host: s.bindSaved ?? s.bindEffective, effectiveHost: s.bindEffective, restartRequired: s.bindSaved !== null && s.bindSaved !== s.bindEffective });
+    const trustView = () =>
+        s.trustEnv !== null
+            ? { entries: s.trustEnv, source: "env" }
+            : s.trustStored !== null
+                ? { entries: s.trustStored, source: "settings" }
+                : { entries: [], source: "default" };
+    const pinView = () => {
+        const pinned = s.pin !== null;
+        const source = !pinned ? "default" : s.pinEnv !== null && s.pinEnv === s.pin ? "env" : "settings";
+        return { ...(pinned ? { ip: s.pin } : {}), source }; // wire contract (ApiResults WhenWritingNull): an unset pin omits the "ip" key entirely
+    };
+    if (p === "/api/server/address") return jsonOk({ ...s.address });
+    if (p === "/api/settings/bind") {
+        if (init?.method !== "PUT") return jsonOk(bindView());
+        let body: unknown;
+        try {
+            body = JSON.parse(String(init.body));
+        } catch {
+            return jsonErr(400, `invalid JSON body`);
+        }
+        const v = (body as { host?: unknown } | null)?.host;
+        if (typeof body !== "object" || body === null || !("host" in body) || (v !== null && typeof v !== "string"))
+            return jsonErr(400, 'bad \'host\' — expected an IP literal (e.g. "0.0.0.0") or null');
+        const raw = typeof v === "string" ? v.trim() : "";
+        if (raw === "") s.bindSaved = null;
+        else if (!isIpLiteral(raw))
+            return jsonErr(400, 'bad \'host\' — expected an IP literal (e.g. "0.0.0.0", "192.168.1.5", "::")');
+        else s.bindSaved = raw;
+        return { status: 204, ok: true, statusText: "No Content", json: async () => null }; // a running Kestrel cannot rebind — nothing live to echo
+    }
+    if (p === "/api/settings/trust-proxy") {
+        if (init?.method !== "PUT") return jsonOk(trustView());
+        let arr: unknown;
+        try {
+            arr = JSON.parse(String(init.body));
+        } catch {
+            return jsonErr(400, "a JSON array of IP/CIDR entries is required");
+        }
+        if (!Array.isArray(arr) || arr.some((e) => typeof e !== "string"))
+            return jsonErr(400, 'bad \'entries\' — expected a JSON array of IP/CIDR strings (e.g. ["10.0.0.0/24"])');
+        const entries = (arr as string[]).map((e) => e.trim()).filter((e) => e !== "");
+        for (const e of entries) {
+            const err = parseTrustEntry(e);
+            if (err) return jsonErr(400, err); // the WHOLE list validates before anything moves
+        }
+        s.trustStored = entries; // env-pinned ⇒ this only persists — the view keeps answering the env entries
+        return jsonOk(trustView());
+    }
+    if (p === "/api/settings/public-ip") {
+        if (init?.method !== "PUT") return jsonOk(pinView());
+        let body: unknown;
+        try {
+            body = JSON.parse(String(init.body));
+        } catch {
+            return jsonErr(400, `invalid JSON body`);
+        }
+        const v = (body as { ip?: unknown } | null)?.ip;
+        if (typeof body !== "object" || body === null || !("ip" in body) || (v !== null && typeof v !== "string"))
+            return jsonErr(400, "bad 'ip' — expected an IPv4 address string or null");
+        const raw = typeof v === "string" ? v.trim() : "";
+        if (raw === "") {
+            s.pin = null;
+            s.address = { ...s.autoAddress }; // clearing hands the effective host straight back to auto-detection
+        } else if (!isIpv4(raw)) return jsonErr(400, 'bad \'ip\' — expected an IPv4 address (e.g. "203.0.113.9")');
+        else {
+            s.pin = raw;
+            s.address = { host: raw, source: "pin" }; // the pin wins for join links from this very response on
+        }
+        return jsonOk(pinView());
+    }
+    return null;
+}
+
+interface DlConfigState {
+    enabled: boolean;
+    dir: string;
+}
+
+function answerDlConfig(state: DlConfigState, init?: RequestInit) {
+    if (init?.method !== "PUT") return jsonOk({ enabled: state.enabled, dir: state.dir });
+    let body: unknown;
+    try {
+        body = JSON.parse(String(init.body));
+    } catch {
+        return jsonErr(400, "invalid JSON body");
+    }
+    const b = body as { enabled?: unknown; dir?: unknown } | null;
+    if (typeof body !== "object" || body === null || (b!.enabled === undefined && b!.dir === undefined))
+        return jsonErr(400, 'a JSON body with "enabled" (bool) and/or "dir" (string) is required');
+    if (b!.enabled !== undefined && typeof b!.enabled !== "boolean") return jsonErr(400, "bad 'enabled' — expected true|false");
+    if (b!.dir !== undefined && (typeof b!.dir !== "string" || b!.dir.trim() === "")) return jsonErr(400, "bad 'dir' — expected a non-empty path string");
+    state.enabled = typeof b!.enabled === "boolean" ? b!.enabled : state.enabled;
+    state.dir = typeof b!.dir === "string" ? b!.dir.trim() : state.dir;
+    return jsonOk({ enabled: state.enabled, dir: state.dir });
+}
 
 // Spec #233 — live TLS state for /api/tls, mirroring TlsEndpoints: the seeded row (a TlsStatus-shaped object; its
 // embedded `downloads` block is what the card's follow/disable warnings read) is merged on PUT — shape validation on
@@ -361,6 +492,13 @@ export function stubServer(
         "/api/dashboard": DASHBOARD_EMPTY,
         "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] },
         "/api/proxy": { enabled: false, port: 1080, httpEnabled: false, httpPort: 3128, username: "", hasPassword: false, allowMode: "all", allowedDevices: [], status: { state: "disabled", listeners: [] } },
+        // spec #236 settings-card defaults: a loopback bind with no saved diff, nothing trusted, no pin, nothing
+        // detected, and a wired downloads runtime that is on. Tests override any row wholesale; the live mirrors below
+        // seed from the FINAL table, so an override feeds the PUT-mutated state like the real endpoints do.
+        "/api/settings/bind": { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
+        "/api/settings/trust-proxy": { entries: [], source: "default" },
+        "/api/settings/public-ip": { source: "default" }, // the GET body carries no "ip" key while the pin is unset (WhenWritingNull)
+        "/api/server/address": { host: null, source: "none" },
         ...overrides,
     };
     const seed = (table[LOG_SEED_KEY] ?? []) as SeedEntry[];
@@ -378,6 +516,45 @@ export function stubServer(
     const dlSource: DownloadsSourceState = {
         publicUrl: srcSeed.publicUrl ?? null,
         pinnedUrl: srcSeed.pinned ? (srcSeed.effectiveBaseUrl ?? null) : null,
+    };
+    // Live settings state (spec #236), seeded from the override rows above. The bind row's restartRequired says whether a
+    // saved value is in play; a plain {host} row seeds the SAVED value so the card renders that state.
+    const bindSeed = (table["/api/settings/bind"] ?? {}) as { host?: string; effectiveHost?: string; restartRequired?: boolean };
+    const bindEffective = bindSeed.effectiveHost ?? "127.0.0.1";
+    const settings: SettingsState = {
+        bindSaved: bindSeed.restartRequired === true ? (bindSeed.host ?? bindEffective) : null,
+        bindEffective,
+        trustEnv: null,
+        trustStored: null,
+        pin: null,
+        pinEnv: null,
+        address: { host: null, source: "none" },
+        autoAddress: { host: null, source: "none" },
+    };
+    const trustSeed = table["/api/settings/trust-proxy"] as { entries?: string[]; source?: string } | undefined;
+    if (trustSeed) {
+        if (trustSeed.source === "env") settings.trustEnv = trustSeed.entries ?? [];
+        else if (trustSeed.source === "settings") settings.trustStored = trustSeed.entries ?? [];
+    }
+    const pinSeed = table["/api/settings/public-ip"] as { ip?: string | null; source?: string } | undefined;
+    if (pinSeed?.ip) {
+        settings.pin = pinSeed.ip;
+        if (pinSeed.source === "env") settings.pinEnv = pinSeed.ip;
+    }
+    const addrSeed = table["/api/server/address"] as { host?: string | null; source?: string } | undefined;
+    if (addrSeed) {
+        const auto = { host: addrSeed.host ?? null, source: addrSeed.source ?? "none" };
+        settings.address = { ...auto };
+        settings.autoAddress = auto.source === "pin" ? { host: null, source: "observed" } : { ...auto };
+    }
+    // Live downloads endpoint switch, seeded from its row or from the seeded catalog row's enabled/dir; GET
+    // /api/downloads then answers from BOTH (a disabled runtime answers an empty card regardless of what the dir holds,
+    // and a PUT toggle shows up in the catalog without a reseed — exactly how the real runtime couples them).
+    const dlRow = table["/api/downloads"] as { enabled?: boolean; dir?: string; versions?: unknown[]; staging?: unknown[] } | undefined;
+    const dlCfgSeed = (table["/api/downloads/config"] ?? {}) as { enabled?: boolean; dir?: string };
+    const dlCfg: DlConfigState = {
+        enabled: dlCfgSeed.enabled ?? dlRow?.enabled ?? true,
+        dir: dlCfgSeed.dir ?? dlRow?.dir ?? "/var/lib/idnet/downloads",
     };
     // Live TLS state for /api/tls (spec #233): seeded from the override row (defaults = off), mutated by PUT like
     // TlsEndpoints; setTlsState() scripts the service's own transitions for the SSE-driven tests.
@@ -397,6 +574,31 @@ export function stubServer(
             return jsonErr(500, "auth status unavailable"); // a probe failure — the client must not read it as totpRequired:false
         }
         if (p.startsWith("/api/security/")) return answerSecurity(security, p, _init);
+        // The update-source route belongs to the download runtime: while the endpoint is off it is not mounted at all —
+        // the live config state owns that gate too, spec #236 (the card re-reads it after every endpoint PUT).
+        if (p === "/api/downloads/source")
+            return dlCfg.enabled
+                ? answerDownloadsSource(dlSource, _init)
+                : jsonErr(503, "downloads are disabled on this server"); // the server-verbatim 503 body (DownloadsEndpoints.cs)
+        if (p === "/api/settings/bind" || p === "/api/settings/trust-proxy" || p === "/api/settings/public-ip" || p === "/api/server/address")
+            return answerSettings(settings, p, _init)!;
+        if (p === "/api/downloads/config") {
+            // A numeric override row is the "runtime not wired" knob: the route then answers 503 like a bare test host.
+            if (typeof table["/api/downloads/config"] === "number")
+                return jsonErr(Number(table["/api/downloads/config"]), "downloads are not wired on this server");
+            return answerDlConfig(dlCfg, _init);
+        }
+        if (p === "/api/downloads" && dlRow && typeof dlRow === "object") {
+            // The catalog answers through the live switch: a disabled runtime answers an empty card regardless of what
+            // the dir holds, so a PUT toggle shows up here without a reseed — like DownloadsRuntime does.
+            return jsonOk({
+                ...dlRow,
+                enabled: dlCfg.enabled,
+                dir: dlCfg.dir,
+                versions: dlCfg.enabled ? dlRow.versions ?? [] : [],
+                staging: dlCfg.enabled ? dlRow.staging ?? [] : [],
+            });
+        }
         if (p === "/api/downloads/source") return answerDownloadsSource(dlSource, _init);
         if (p === "/api/tls" || p === "/api/tls/renew") {
             if (p === "/api/tls" && _init?.method === "PUT") return putTlsMirror(_init);

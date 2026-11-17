@@ -70,22 +70,4 @@ public class UdpFloodTests
 
         conn.Dispose();
     }
-
-    [Fact]
-    public async Task Flood_Guard_Off_Nothing_Is_Guarded()
-    {
-        await using var fx = MeshServerFixture.Create(floodGuard: new FloodGuardOptions { Enabled = false });
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        var ep = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
-
-        byte[] garbage = [.. Enumerable.Repeat<byte>(0xA5, 32)];
-        for (var i = 0; i < 40; i++)
-        {
-            using var flood = new UdpClient(new IPEndPoint(IPAddress.Parse(FloodSource), 0));
-            await flood.SendAsync(garbage, ep, cts.Token);
-        }
-
-        await Task.Delay(200, cts.Token); // give the loop time to have processed every datagram
-        Assert.Equal(0L, fx.Server.Flood.UdpTrialGuarded); // with the guard off the miss path runs unthrottled, as before #213
-    }
 }

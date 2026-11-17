@@ -23,15 +23,15 @@ public sealed record ServerInstallOptions
     /// <summary>Server state directory (server key, networks, clients, logs).</summary>
     public string DataDir { get; init; } = "/var/lib/idnet";
 
-    /// <summary>Embedded web UI port; null = the UI is off (no <c>--web</c> argument, like the old installer).</summary>
+    /// <summary>Embedded web UI port; null = the UI is off (no <c>--web-port</c> argument, like the old installer).</summary>
     public int? WebPort { get; init; } = 8787;
 
-    public string? WebHost { get; init; }
-
-    /// <summary>Trusted reverse-proxy addresses (<c>--web-trust-proxy</c>, repeatable).</summary>
+    /// <summary>Trusted reverse-proxy addresses (<c>--trust-proxy</c>, repeatable) — rendered as the
+    /// <c>IDNET_WEB_TRUST_PROXY</c> env, never as per-entry ExecStart arguments (spec #236).</summary>
     public IReadOnlyList<string> TrustProxy { get; init; } = [];
 
-    /// <summary>Client downloads (<c>--dl</c>, on by default; requires the web UI).</summary>
+    /// <summary>Client downloads (<c>--dl</c>, on by default; requires the web UI) — rendered as the
+    /// <c>IDNET_DL</c>/<c>IDNET_DL_DIR</c> env, not as ExecStart arguments (spec #236).</summary>
     public bool DownloadsEnabled { get; init; } = true;
 
     public string DownloadsDir { get; init; } = "/var/lib/idnet-downloads";
@@ -136,17 +136,16 @@ public sealed class ServerInstallService
                 case "--tcp": if (!Next(args, ref i, out var tcp) || !int.TryParse(tcp, out var tcpPort)) { return (null, "--tcp needs a PORT"); } o = o with { TcpPort = tcpPort }; break;
                 case "--udp": if (!Next(args, ref i, out var udp) || !int.TryParse(udp, out var udpPort)) { return (null, "--udp needs a PORT"); } o = o with { UdpPort = udpPort }; break;
                 case "--data": if (!Next(args, ref i, out var data)) { return (null, "--data needs a DIRECTORY"); } o = o with { DataDir = data! }; break;
-                case "--web":
+                case "--web-port":
                     if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
                     {
                         var value = args[++i];
                         if (value == "off") { o = o with { WebPort = null }; }
                         else if (int.TryParse(value, out var port) && port is > 0 and <= 65535) { o = o with { WebPort = port }; }
-                        else { return (null, $"bad --web value '{value}'"); }
+                        else { return (null, $"bad --web-port value '{value}'"); }
                     }
 
                     break;
-                case "--web-host": if (!Next(args, ref i, out var host)) { return (null, "--web-host needs a HOST"); } o = o with { WebHost = host! }; break;
                 case "--trust-proxy": if (!Next(args, ref i, out var proxy)) { return (null, "--trust-proxy needs an IP or CIDR"); } o = o with { TrustProxy = [.. o.TrustProxy, proxy!] }; break;
                 case "--dl": o = o with { DownloadsEnabled = true }; break;
                 case "--no-dl": o = o with { DownloadsEnabled = false }; break;
@@ -224,14 +223,14 @@ public sealed class ServerInstallService
     private static string Help() => """
         usage: idnet-server install-service [--prefix DIR] [--unit NAME] [--run-as USER]
                                             [--tcp PORT] [--udp PORT] [--data DIR]
-                                            [--web [PORT]|off] [--web-host HOST] [--trust-proxy IP|CIDR]...
+                                            [--web-port [PORT]|off] [--trust-proxy IP|CIDR]...
                                             [--dl|--no-dl] [--dl-dir DIR]
                                             [--web-token-stdin | --web-token-file PATH] [--force] [--dry-run]
         install this server as a systemd service, or update the installed one in place.
         The admin token is read from stdin or a file — never from argv. A re-run keeps the
         unit (a unit predating CAP_NET_BIND_SERVICE is rewritten to grant it); --force
-        rewrites it from the flags given (the supported way to change --web,
-        --dl, --web-host or --trust-proxy). A supplied token always replaces web.env.
+        rewrites it from the flags given (the supported way to change --web-port,
+        --dl or --trust-proxy). A supplied token always replaces web.env.
         """;
 
     private static string UninstallHelp() => """
@@ -293,7 +292,7 @@ public sealed class ServerInstallService
             if (File.Exists(unitPath))
             {
                 // UPDATE IN PLACE: state and the unit stay untouched (the unit is rewritten only on --force, which is
-                // the supported way to change --web/--dl/--web-host/--trust-proxy on an existing install) — with one
+                // the supported way to change --web-port/--dl/--trust-proxy on an existing install) — with one
                 // deliberate exception (#233): a unit written before CAP_NET_BIND_SERVICE existed is rewritten so the
                 // re-run grants it, which is exactly the repair the TLS card names for a refused :443 bind. A supplied
                 // token always replaces /etc/idnet/web.env, exactly like the retired installer did.
@@ -358,7 +357,7 @@ public sealed class ServerInstallService
             stdout.WriteLine($"logs   : sudo journalctl -u {unitFile} -f");
             stdout.WriteLine(o.WebPort is { } port
                 ? $"web ui : http://127.0.0.1:{port}/ — {(o.WebToken is null ? "the admin code is generated and logged MASKED; pin one with --web-token-stdin" : "the pinned admin code lives in /etc/idnet/web.env (0600)")}"
-                : "web ui : disabled (--web off)");
+                : "web ui : disabled (--web-port off)");
             stdout.WriteLine("publish: sudo idnet-server publish-release <release-dir>");
             return 0;
         }
@@ -431,33 +430,22 @@ public sealed class ServerInstallService
         var args = new List<string> { "--tcp", o.TcpPort.ToString(), "--udp", o.UdpPort.ToString(), "--data", o.DataDir };
         if (o.WebPort is { } webPort)
         {
-            args.Add("--web");
+            args.Add("--web-port");
             args.Add(webPort.ToString());
-            if (!string.IsNullOrWhiteSpace(o.WebHost))
-            {
-                args.Add("--web-host");
-                args.Add(o.WebHost!);
-            }
-
-            foreach (var proxy in o.TrustProxy)
-            {
-                args.Add("--web-trust-proxy");
-                args.Add(proxy);
-            }
         }
 
-        if (o.DownloadsEnabled && o.WebPort is not null)
-        {
-            args.Add("--dl");
-            args.Add("--dl-dir");
-            args.Add(o.DownloadsDir);
-        }
-
+        // Env only (spec #236): the server reads the downloads switch and the trust list from IDNET_DL / IDNET_DL_DIR /
+        // IDNET_WEB_TRUST_PROXY — the deleted per-entry --web-trust-proxy and --dl --dl-dir ExecStart arguments are gone.
         var env = new List<string> { $"DOTNET_BUNDLE_EXTRACT_BASE_DIR={Path.Combine(o.DataDir, "bundle-extract")}" };
         if (o.DownloadsEnabled && o.WebPort is not null)
         {
             env.Add("IDNET_DL=1");
             env.Add($"IDNET_DL_DIR={o.DownloadsDir}");
+        }
+
+        if (o.TrustProxy.Count > 0)
+        {
+            env.Add($"IDNET_WEB_TRUST_PROXY={string.Join(',', o.TrustProxy)}");
         }
 
         return new ServiceDescriptor

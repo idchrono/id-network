@@ -91,19 +91,22 @@ public class RekeyFloodTests
     }
 
     [Fact]
-    public async Task Flood_Guard_Off_Rekeys_All_Complete()
+    public async Task The_Default_Rekey_Budget_Absorbs_The_Burst_Then_Refuses()
     {
-        await using var fx = MeshServerFixture.Create(floodGuard: new FloodGuardOptions { Enabled = false });
+        // Spec #236: the --flood-guard flag is gone — production defaults are the only posture. The default per-session
+        // rekey budget (burst 4) absorbs a legitimate burst and refuses the spam beyond it, keeping the session live.
+        await using var fx = MeshServerFixture.Create();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        var (conn, reg, _, kp) = await ControlClient.RegisterAsync(fx, "rekeyer-off", cts.Token);
+        var (conn, reg, _, kp) = await ControlClient.RegisterAsync(fx, "rekeyer-default", cts.Token);
         Assert.NotNull(reg);
         var session = (ControlSession)conn.GetStream();
 
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 4; i++)
         {
-            Assert.True(await TryRekeyAsync(session, kp, fx.ServerKey.Public, cts.Token), $"rekey {i} must complete while the guard is off");
+            Assert.True(await TryRekeyAsync(session, kp, fx.ServerKey.Public, cts.Token), $"rekey {i} must complete inside the default burst");
         }
 
-        Assert.Equal(0, fx.Server.Flood.RekeyRefused);
+        Assert.False(await TryRekeyAsync(session, kp, fx.ServerKey.Public, cts.Token)); // burst exhausted → ignored, not closed
+        Assert.Equal(1, fx.Server.Flood.RekeyRefused);
     }
 }

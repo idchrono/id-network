@@ -2,20 +2,25 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using IdNet.Core.Coordination;
+using IdNet.Core.Settings;
 using IdNet.Server;
 using IdNet.Server.Web;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>--web-trust-proxy / forwarded headers (plan admin-public-exposure-hardening task 04). Two halves: unit pins on
-/// the Program.cs collector (<see cref="TrustProxyArg.Entries"/>) and <see cref="ProxyTrust.Parse"/>, plus live HTTP tests
+/// <summary>IDNET_WEB_TRUST_PROXY / forwarded headers (plan admin-public-exposure-hardening task 04; the repeatable
+/// --web-trust-proxy flag was slimmed away by spec #236; task 02 moved the live list to settings.json + the Web UI card —
+/// the env var is now the boot HARD override). Two halves: unit pins on the Program.cs collector
+/// (<see cref="TrustProxyArg.Entries"/>) and <see cref="ProxyTrust.Parse"/>, plus live HTTP tests
 /// in AuthWebApiTests style (real WebServer on port 0 + directly-held SecurityService) proving the lockout-keying effect
-/// through Kestrel's real ForwardedHeaders middleware. The loopback-bind wrinkle is designed around by choosing trust
+/// through the live trust snapshot. The loopback-bind wrinkle is designed around by choosing trust
 /// lists relative to the TEST peer (always 127.0.0.1): untrusted scenario trusts only 10.9.9.9 so the real peer falls
 /// outside the list, trusted scenario trusts the CIDR 127.0.0.0/8 so it matches via KnownIPNetworks. The observable for
 /// "which address keys the bucket" is SecurityService.IsLockedOut per key — forged XFF values either appear as locked
-/// sources or don't, deterministically, without any log introspection.</summary>
+/// sources or don't, deterministically, without any log introspection. Plus one end-to-end live-swap case: a saved list
+/// rekeys the bucket on the very NEXT request.</summary>
+[Collection("web-env")] // the snapshot is process-wide and the env override is read live — serialized against ServerSettingsWebApiTests' env window (spec #236).
 public sealed class TrustProxyTests : IAsyncLifetime
 {
     private const string Token = "trust-proxy-test-token";
@@ -43,26 +48,16 @@ public sealed class TrustProxyTests : IAsyncLifetime
     // ---- parsing unit pins ------------------------------------------------------------------------
 
     [Fact]
-    public void Entries_Collects_Repeatable_Flag_Comma_Values_And_Env_Fallback()
+    public void Entries_Reads_The_Comma_Separated_Env_List()
     {
-        Assert.Null(TrustProxyArg.Entries([], null));                                   // unset ⇒ feature off
-        Assert.Null(TrustProxyArg.Entries(["--web", "8787"], ""));                       // blank env is no configuration
-        Assert.Null(TrustProxyArg.Entries([TrustProxyArg.Flag, "  , ,"], null));         // all-empty entries drop ⇒ still unset
+        Assert.Null(TrustProxyArg.Entries(null));       // unset ⇒ feature off, no middleware
+        Assert.Null(TrustProxyArg.Entries(""));         // blank env is no configuration
+        Assert.Null(TrustProxyArg.Entries("  , , "));   // all-empty entries drop ⇒ still unset
+        Assert.Null(TrustProxyArg.Entries("   "));
 
-        var one = TrustProxyArg.Entries([TrustProxyArg.Flag, "10.9.9.9"], null);
-        Assert.Equal(["10.9.9.9"], one!);
-
-        var repeated = TrustProxyArg.Entries([TrustProxyArg.Flag, "10.9.9.9", "--x", "y", TrustProxyArg.Flag, "fd00::/8"], null);
-        Assert.Equal(["10.9.9.9", "fd00::/8"], repeated!);                               // EVERY occurrence, not just the first
-
-        var csv = TrustProxyArg.Entries([TrustProxyArg.Flag, " 203.0.113.7 , 203.0.113.8 "], null);
-        Assert.Equal(new[] { "203.0.113.7", "203.0.113.8" }, csv!);                      // env-style commas work on flag values too
-
-        Assert.Equal(new[] { "203.0.113.7" }, TrustProxyArg.Entries([], "203.0.113.7")); // env fallback when no flag at all
-        Assert.Equal(new[] { "203.0.113.7", "203.0.113.8" }, TrustProxyArg.Entries([], " 203.0.113.7 , 203.0.113.8 ")); // env splits on commas, trims
-
-        var wins = TrustProxyArg.Entries([TrustProxyArg.Flag, "10.9.9.9"], "203.0.113.7");
-        Assert.Equal(new[] { "10.9.9.9" }, wins!);                                       // flags always beat env (repo convention)
+        Assert.Equal(["10.9.9.9"], TrustProxyArg.Entries("10.9.9.9"));
+        Assert.Equal(["10.9.9.9", "fd00::/8"], TrustProxyArg.Entries("10.9.9.9,fd00::/8"));                                  // a unit install renders exactly this CSV
+        Assert.Equal(new[] { "203.0.113.7", "203.0.113.8" }, TrustProxyArg.Entries(" 203.0.113.7 , 203.0.113.8 "));          // splits on commas, trims
     }
 
     [Fact]
@@ -90,20 +85,23 @@ public sealed class TrustProxyTests : IAsyncLifetime
 
     /// <summary>A fresh loopback WebServer + SecurityService (disabled TOTP ⇒ bare-token logins still exercise the same
     /// per-source failure accounting). <paramref name="trust"/> entries are parsed exactly like Program.cs does; null =
-    /// flag unset = no forwarded-headers middleware at all.</summary>
-    private (SecurityService Svc, HttpClient Http) StartServer(string[]? trust, JoinLinkStore? joinLinks = null, IClientAdmin? clients = null)
+    /// flag unset = no forwarded-headers middleware at all. Spec #236 task 02: the boot-frozen ProxyTrust became the live
+    /// <see cref="ProxyTrustState"/> — the same snapshot the PUT /api/settings/trust-proxy endpoint swaps (a
+    /// <paramref name="settings"/> store enables that channel, mirroring the real server).</summary>
+    private (SecurityService Svc, HttpClient Http, ProxyTrustState? State) StartServer(string[]? trust, JoinLinkStore? joinLinks = null, IClientAdmin? clients = null, SettingsStore? settings = null)
     {
         var dir = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var svc = new SecurityService(Path.Combine(dir, "security.json"));
+        var state = trust is null ? null : new ProxyTrustState(ProxyTrust.Parse(trust));
         var web = new WebServer(new WebOptions(0, Token, new InMemoryNetworkRegistry(), clients ?? new ClientStore(null, new byte[32]),
-            joinLinks, Security: svc, TrustProxy: trust is null ? null : ProxyTrust.Parse(trust)));
+            joinLinks, Security: svc, TrustProxy: state, Settings: settings));
         web.Start();
         var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(60) };
         _cleanup.Add(() => { http.Dispose(); return Task.CompletedTask; });
         _cleanup.Add(async () => await web.DisposeAsync());
         _cleanup.Add(() => { svc.Dispose(); return Task.CompletedTask; });
-        return (svc, http);
+        return (svc, http, state);
     }
 
     /// <summary>POSTs a login with an optional X-Forwarded-For header and returns the status. Wrong token + TOTP off hits
@@ -127,7 +125,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
     public async Task Untrusted_Peer_Forged_Xff_Mints_No_Buckets_And_Cannot_Hide_The_Source()
     {
         // Trust list names ONLY 10.9.9.9 — our real peer (loopback) is outside it, so the middleware must drop XFF entirely.
-        var (svc, http) = StartServer(["10.9.9.9"]);
+        var (svc, http, _) = StartServer(["10.9.9.9"]);
 
         for (int i = 0; i < SecurityService.LockoutFailures; i++)
         {
@@ -150,7 +148,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
     public async Task Trusted_Proxy_Cidr_Distinct_Client_Ips_Get_Independent_Lockout_Budgets()
     {
         // Trust the CIDR covering our real peer — exercises KnownIPNetworks matching AND rewrites RemoteIpAddress per XFF.
-        var (svc, http) = StartServer(["127.0.0.0/8"]);
+        var (svc, http, _) = StartServer(["127.0.0.0/8"]);
 
         for (int i = 0; i < SecurityService.LockoutFailures; i++)
         {
@@ -168,7 +166,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
     {
         // X-Forwarded-Proto effect end-to-end: join-link URLs are built from ctx.Request.Scheme + Host (ClientsEndpoints),
         // so behind NPM they must flip to https:// ONLY when the peer is trusted.
-        var (_, httpTrusted) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
+        var (_, httpTrusted, _) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
         using var reqT = new HttpRequestMessage(HttpMethod.Post, "/api/clients")
         {
             Content = new StringContent("{\"name\":\"phone\"}", Encoding.UTF8, "application/json"),
@@ -180,7 +178,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         var linkT = JsonDocument.Parse(await resT.Content.ReadAsStringAsync()).RootElement.GetProperty("joinLink").GetString()!;
         Assert.StartsWith("https://", linkT); // trusted proxy's proto wins — join links stay https through NPM
 
-        var (_, httpPlain) = StartServer(null, joinLinks: new JoinLinkStore()); // flag unset ⇒ no middleware at all
+        var (_, httpPlain, _) = StartServer(null, joinLinks: new JoinLinkStore()); // flag unset ⇒ no middleware at all
         using var reqP = new HttpRequestMessage(HttpMethod.Post, "/api/clients")
         {
             Content = new StringContent("{\"name\":\"tablet\"}", Encoding.UTF8, "application/json"),
@@ -214,7 +212,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
     public async Task Trusted_Proxy_Join_Link_Is_Exactly_The_Public_Https_Origin()
     {
         // Behind NPM (issue #13): trusted peer ⇒ forwarded proto + the public Host, no listen port, no WAN IP.
-        var (_, http) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
+        var (_, http, _) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
         var link = await CreateClientBehindProxyAsync(http, "phone");
         var token = link[(link.Length - 22)..];
         Assert.Equal("https://admin.example.com/join/" + token, link);
@@ -225,7 +223,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
     {
         // Middleware present, peer (loopback) NOT in the trust list ⇒ X-Forwarded-Proto is ignored; the host always
         // follows the Host header as sent.
-        var (_, http) = StartServer(["10.0.0.1"], joinLinks: new JoinLinkStore());
+        var (_, http, _) = StartServer(["10.0.0.1"], joinLinks: new JoinLinkStore());
         var link = await CreateClientBehindProxyAsync(http, "tablet");
         var token = link[(link.Length - 22)..];
         Assert.Equal("http://admin.example.com/join/" + token, link);
@@ -238,12 +236,46 @@ public sealed class TrustProxyTests : IAsyncLifetime
     {
         // The redeemed /join/<token>/config of a device minted through POST /api/clients behind the public https origin:
         // the update origin no longer rides the config — the client learns its source from the server's announcement.
-        var (_, http) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
+        var (_, http, _) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
         var link = await CreateClientBehindProxyAsync(http, "phone", host: "id.example.com");
         using var res = await http.GetAsync($"/join/{link[(link.Length - 22)..]}/config");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var body = await res.Content.ReadAsStringAsync();
         Assert.DoesNotContain("downloadsUrl", body);
         Assert.Equal("phone", ClientConfig.Parse(body).Name); // still a complete, importable config
+    }
+
+    // ---- live list swap (spec #236 task 02): effective on the NEXT request --------------------------------
+
+    [Fact]
+    public async Task Saved_Trust_List_Rekeys_The_Lockout_Bucket_On_The_Next_Request()
+    {
+        // Boot trust names ONLY 10.9.9.9 — our loopback peer is outside it: X-Forwarded-For stays untrusted noise…
+        var settingsPath = Path.Combine(_root, "live-settings.json");
+        var settings = SettingsStore.Open(settingsPath);
+        var (svc, http, state) = StartServer(["10.9.9.9"], settings: settings);
+        Assert.NotNull(state);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, await LoginAsync(http, "wrong", xff: "203.0.113.66"));
+        Assert.False(svc.IsLockedOut("203.0.113.66")); // the forged value was stripped, nothing keyed on it
+
+        // …PUT /api/settings/trust-proxy saves ["127.0.0.0/8"] and swaps the shared snapshot (no restart, no rebind)…
+        using var put = new HttpRequestMessage(HttpMethod.Put, "/api/settings/trust-proxy")
+        {
+            Content = new StringContent("""["127.0.0.0/8"]""", Encoding.UTF8, "application/json"),
+        };
+        put.Headers.TryAddWithoutValidation("Authorization", "Bearer " + Token);
+        using var resPut = await http.SendAsync(put);
+        Assert.Equal(HttpStatusCode.OK, resPut.StatusCode);
+        Assert.Equal(["127.0.0.0/8"], settings.Get<string[]?>(SettingsStore.TrustProxyKey, null)!); // persisted for the next boot
+
+        // …and the VERY NEXT request behaves as if the server had booted with that list:
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, await LoginAsync(http, "wrong-token-" + i, xff: "203.0.113.77"));
+        }
+
+        Assert.True(svc.IsLockedOut("203.0.113.77"));                    // forwarded address now owns the bucket…
+        Assert.False(svc.IsLockedOut(IPAddress.Loopback.ToString()));    // …not the proxy's own socket
     }
 }

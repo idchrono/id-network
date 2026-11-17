@@ -4,11 +4,14 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T03:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — deploy surface sync: install-service renders --web-port and writes IDNET_WEB_TRUST_PROXY as Environment=; bind/trust-proxy/public-IP/downloads edited in the Web UI (settings.json); --log-level default warn; update-server.sh --keep-stage + post-publish artifact pruning; breaking for old units that pass the removed flags"
   - id: spec-233
     resource: https://github.com/idchrono/id-network/issues/233
-    title: 'Built-in Let''s Encrypt: the unit grants CAP_NET_BIND_SERVICE (an update re-run grants it to a pre-#233 unit), open-firewall.sh --tls adds the 80/tcp + 443/tcp pair, the TLS card on the Access page'
+    title: 'Built-in Let''s Encrypt: the unit grants CAP_NET_BIND_SERVICE (an update re-run grants it to a pre-233 unit), open-firewall.sh --tls adds the 80/tcp + 443/tcp pair, the TLS card on the Access page'
   - id: spec-234
     resource: https://github.com/idchrono/id-network/issues/234
     title: 'Downloads page: downloadable server binary + one-command server install — build.sh --release also emits idnet-server-linux-x64/-arm64, and the /downloads/install-server.sh bootstrap installs/updates the server over https'
@@ -56,7 +59,7 @@ sources:
     title: IDNET_LOG_LEVEL, default debug, console minimum max(info, level), flag-over-env resolution
   - id: server-program
     resource: src/IdNet.Server/Program.cs
-    title: server --log-level / IDNET_LOG_LEVEL; masked admin code log lines, weak-code Warn, --web-trust-proxy (plan admin-public-exposure-hardening)
+    title: server --log-level / IDNET_LOG_LEVEL; masked admin code log lines, weak-code Warn, forwarded-headers trust list (plan admin-public-exposure-hardening; the flag became the trust-proxy setting in #236)
   - id: client-cli
     resource: src/IdNet.Client.Core/Cli/CliOptions.cs
     title: desktop client --log-level / IDNET_LOG_LEVEL
@@ -72,7 +75,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: issue-192-server-web-host
     resource: https://github.com/idchrono/id-network/issues/192
-    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
+    title: 'Server web UI: opt-in bind address with deploy and firewall support (replaced by the Web UI bind setting in #236 — no deploy flag anymore)'
 ---
 
 # Deploy and run
@@ -127,7 +130,10 @@ install itself and publish the clients:
 
 `scripts/update-server.sh` is the thin transport around the product commands below (no unit/manifest logic of its own;
 the old shell deploy scripts stay retired): it keeps `/opt/idnet/idnet-server.prev` for rollback, accepts `--force`
-plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. The manual
+plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. After a
+successful `publish-release` it **prunes the release artifacts** it staged — from the remote target dir (keeping
+`idnet-server` + `idnet-server.prev`) and from the local `artifacts/release-<version>/` — because the published copies
+in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
 steps:
 
 ```bash
@@ -148,7 +154,7 @@ never reads.
   `bundle-extract` + the downloads dir, the optional `/etc/idnet/web.env` (0600; the token comes from
   `--web-token-stdin` — or `--web-token-file` — never argv, #211), the `idnet-server.service` unit (rendered by the
   shared `IdNet.Core.Install.SystemdUnit`), then `daemon-reload` + `enable --now` and a bounded `is-active` wait.
-  `--web [PORT]` / `--web off`, `--web-host`, `--trust-proxy` (repeatable), `--dl`/`--no-dl`, `--dl-dir`, `--tcp`,
+  `--web-port [PORT]` / `--web-port off`, `--trust-proxy` (repeatable), `--dl`/`--no-dl`, `--dl-dir`, `--tcp`,
   `--udp`, `--data`, `--run-as`, `--prefix`, `--unit`, `--dry-run`. Re-running it **updates the binary and restarts
   the service while keeping state, unit and env file**; `uninstall-service [--purge-data]` removes it.
 - **`publish-release <dir>`** (`src/IdNet.Server/Install/ReleasePublishCommand.cs`) feeds the release directory through
@@ -166,8 +172,8 @@ never reads.
   names alongside the client ones.
 - **Client artifacts ship with the server** when you publish as above. The admin web UI's Downloads card remains the
   browser path (upload a staged folder); both go through the same kernel. Downloads are configured by
-  `install-service` (`--web [PORT]` default 8787, `--dl-dir DIR` default `/var/lib/idnet-downloads`; the unit gets
-  `IDNET_DL=1 IDNET_DL_DIR=<dir>`, not with `--web off`: downloads live on the web host) and served unauthenticated
+  `install-service` (`--web-port [PORT]` default 8787, `--dl-dir DIR` default `/var/lib/idnet-downloads`; the unit gets
+  `IDNET_DL=1 IDNET_DL_DIR=<dir>` as `Environment=` lines — and `--web-port off` means no downloads either, they live on the web host) and served unauthenticated
   under the **web port's** `/downloads/` — on the mesh at `http://<overlay-ip>:8787/downloads/`, and publicly only
   through a reverse proxy in front of the web port (`https://<domain>/downloads/`,
   [web-admin-public-exposure](web-admin-public-exposure.md)). No port of its own and no firewall rule. Across the dl
@@ -195,20 +201,23 @@ host ([External exit gateway & full tunnel via services](#external-exit-gateway-
   show whether the node is up.
 
 - The **server address** stamped into new configs (their `server` field) is auto-detected (IP-echo, then the observed
-  client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
+  client UDP source); pin it on the Web UI `server access` card (`PUT /api/settings/public-ip`, live) or with env
+  `IDNET_PUBLIC_IP` when auto-detection cannot work
   (CGNAT, no egress).
 - The web UI **binds the host's loopback by default** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
-  (deliberately never public by default). A deploy can opt into another address with `--web-host HOST` (forwarded
-  to the installer; `0.0.0.0` or a LAN IP) — plain HTTP, so front it with TLS and keep 2FA on, and remember a
+  (deliberately never public by default). Moving the bind off loopback is a **Web UI setting** since
+  [#236](https://github.com/idchrono/id-network/issues/236) (the `server access` card bind section writes `webHost` into
+  `<data>/settings.json`; it applies on the NEXT `systemctl restart idnet-server` — there is no bind flag or env) —
+  plain HTTP, so front it with TLS and keep 2FA on, and remember a
   default-deny `--firewall` still keeps the port closed unless you allow it. Since plan
   [#83](https://github.com/idchrono/id-network/issues/83) the startup banner itself spells the recipe under the
   `web ui` line: `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)`, with
-  `<host>` a literal the operator replaces. The pinned admin token is the only guard; pass
-  `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs) — on the target it lands in
+  `<host>` a literal the operator replaces. The pinned admin token is the only guard; pin one at install with
+  `--web-token-stdin` / `--web-token-file` (sent over ssh stdin, never argv/logs) — on the target it lands in
   **`/etc/idnet/web.env`** (`0600 root:root`, written atomically); units read it via `EnvironmentFile=-/etc/idnet/web.env`,
   so it appears in no `ExecStart` / `ps` anymore. Without a pinned code the server generates one, logs it **masked**
   in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
-  startup `Warn` names the path; the file is re-minted on every unpinned start and never read back —
+  startup `Warn` names the path; the file is re-minted on every unpinned start —
   [#81](https://github.com/idchrono/id-network/issues/81)): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
   Exposing the UI publicly over HTTPS is documented in
   [web-admin-public-exposure](web-admin-public-exposure.md) — leading with the **built-in TLS** path
@@ -217,8 +226,8 @@ host ([External exit gateway & full tunnel via services](#external-exit-gateway-
   `scripts/open-firewall.sh --tls` opens the two ports, the unit already carries `CAP_NET_BIND_SERVICE` (see the
   install paragraph above). The Nginx-Proxy-Manager path stays for the hosts that already run NPM or need a
   non-standard shape; trusted proxies are set per deploy with repeatable
-  `idnet-server install-service --trust-proxy <IP|CIDR>` (repeatable → one `--web-trust-proxy` entry each in the
-  server unit's `ExecStart`).
+  `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
+  `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
   full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except two deliberate exclusions: root-level
   `security.json` (the TOTP secret) — restoring brings the web admin up with 2FA OFF, re-enroll via the Security tab or
@@ -228,8 +237,12 @@ host ([External exit gateway & full tunnel via services](#external-exit-gateway-
   `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
 - **Update** = re-run `idnet-server install-service`: the binary is replaced and the service restarted in place; the
   unit, `/var/lib/idnet` and the token already in `/etc/idnet/web.env` are kept (`--web-token-stdin` replaces it).
-  Add `--force` to rewrite the unit from changed `--web`/`--dl`/`--web-host`/`--trust-proxy` flags — without it the
-  existing service definition stays authoritative. Publishing a new client release is `idnet-server publish-release <release-dir>` (or the admin card). The version stamp lives inside the binary
+  Add `--force` to rewrite the unit from changed `--web-port`/`--dl`/`--trust-proxy` flags — without it the
+  existing service definition stays authoritative. **Breaking since [#236](https://github.com/idchrono/id-network/issues/236):**
+  an existing unit whose `ExecStart` passes a removed flag (`--web`, `--web-host`, the trust-proxy/public-IP/networks/downloads/token
+  flags) exits 2 after the binary update — the supported fix is one re-run of `install-service --force` (the self-update path of [#215](https://github.com/idchrono/id-network/issues/215));
+  everything those flags carried lives in `settings.json` / the `Environment=` lines of the rewritten unit.
+  Publishing a new client release is `idnet-server publish-release <release-dir>` (or the admin card). The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
   Clients can update themselves independently of server deploys: a release published through the admin UI is announced
@@ -238,7 +251,7 @@ host ([External exit gateway & full tunnel via services](#external-exit-gateway-
   stores as that ONE source — so they pick it up without reconnecting
   ([client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g.
   `https://<domain>/downloads/` behind a reverse proxy) is its public update source — set on the admin Downloads page or
-  pinned with `--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` (a loopback host is refused); with neither, it is
+  pinned with `--public-url` / `IDNET_PUBLIC_URL` (a loopback host is refused); with neither, it is
   the mesh root `http://<overlay-ip>:8787/downloads/`, so clients update only while connected — **off-mesh updates need
   the public source** ([downloads endpoint](../features/client-updates/downloads-endpoint.md#public-update-source)).
   Upgrading a host deployed before issue #40: the separate downloads port is removed — delete the stale `ufw` rule for
@@ -409,7 +422,9 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
 Every node keeps `debug | info | warn | error` lines; the effective level is the minimum written to its SQLite log
 store, ring and web UI Logs view ([file logging](../features/observability/file-logging.md#levels)). Resolution:
 `--log-level LEVEL` flag, else env **`IDNET_LOG_LEVEL`**, else the persisted setting (`settings.json` under the data
-dir on the server / config dir on a client), else the code default **`debug`**. An invalid flag/env value refuses to
+dir on the server / config dir on a client), else the built-in default — **`warn` on the server** (quiet out of the box
+since [#236](https://github.com/idchrono/id-network/issues/236)) and **`debug` on the client binaries**
+(`AppLog.ClientDefaultLevel`). An invalid flag/env value refuses to
 start (usage error, exit 2). The stdout/stderr mirror — what journald sees — never carries debug (minimum `info`, or
 the configured level if higher), so read debug lines from the Logs UIs or the database.
 
@@ -418,11 +433,11 @@ without a restart and persists to settings.json — surviving reboots as long as
 flag/env wins for the whole boot and the UI says so with a warning). Use the env/flag route below when you want a
 setting that survives even UI changes and re-deploys pinned in the unit.
 
-**Current stage: stabilization / trial operation.** The default `debug` is deliberate — every node writes the full
-diagnostic trail without any setting. **At the end of trial operation** (operator decision) switch deployed nodes to
-`info` — either flip it live from each web UI (persists; nothing to restart), or set `IDNET_LOG_LEVEL=info` and
-restart them — no rebuild, no redeploy. A later release will flip the code default to `info` (separate future task);
-nodes that already configured a level are unaffected by it.
+**The server ships quiet; debug is opt-in.** With no setting the server keeps only warn/error in its log store and Logs
+view (journald still sees info+) — the stabilization-period `debug` default is gone on the server (#236; the earlier
+plan to raise the code default to `info` was superseded by choosing `warn` outright). When diagnosing a node, flip its
+level live from its web UI (persists; nothing to restart) or pin it with the env/flag route below; the client
+binaries still default to `debug` while they stabilize.
 
 | node | how to set the level |
 |---|---|
@@ -437,8 +452,8 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
 ## Notes & troubleshooting
 
 - **`ssh user … is not root and has no passwordless sudo`** → the deploy script's pre-flight probe (section
-  "Remote host permissions"); fix the target's sudoers, or deploy as `root@<host>`. Typing the command with a stray
-  character glued to `--web-token '<code>'` (e.g. `…f1c0'Z`) silently changes the pinned token — drop it.
+  "Remote host permissions"); fix the target's sudoers, or deploy as `root@<host>`. Typing the pinned code with a stray
+  character glued to it (e.g. `…f1c0'Z` through `--web-token-stdin`) silently changes the token — drop it.
 - **Ports**: the VPS must accept inbound TCP *and* UDP on the control/data ports. Clients only make outbound
   connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join
   work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay
@@ -623,11 +638,11 @@ ufw (preferred when installed) — the rules in the order they are applied:
 | 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
 | 3 | `ufw allow 80/tcp` · `ufw allow 443/tcp` | **only with `--tls`** (#233): the built-in Let's Encrypt https host — :443 serves the web admin, `/downloads/` and `/join/`, :80 answers the ACME HTTP-01 challenge and redirects to https. Enable [built-in TLS](web-admin-public-exposure.md#built-in-tls-lets-encrypt) from the Access page and pass this flag on every redeploy |
 | 4 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
-| 5 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a LAN `--web-host` bind (it grants no forwarded-header trust) |
+| 5 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
 | 6 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
 | 7 | `ufw --force enable` | **last**, when every allow is in place |
 
-There is no downloads-port rule (client downloads ride the web port since issue #40); an old caller's `--dl [PORT]` is
+There is no downloads-port rule (client downloads ride the web port since issue #40); an old unit's `IDNET_DL_PORT` env is
 accepted and ignored with a note. A rule for the removed downloads port left on an older host is not deleted by the
 script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
 

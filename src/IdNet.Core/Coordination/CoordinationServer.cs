@@ -52,7 +52,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
     // Plan server-admission-hardening #213: the engineered budget in front of the coordination ports (accept / handshake /
     // rekey / UDP-trial gates) + the per-source throttle for the always-on connection lifecycle lines. Defaults generous for
-    // a home lab; --flood-guard off (or a test seam) disables every gate.
+    // a home lab; unconditional since spec #236 (only a test seam bends them).
     private readonly FloodGuard _flood;
     private CancellationTokenSource _cts = new();
 
@@ -360,7 +360,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible even when debug lines are filtered out, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
     /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound. Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
     /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
-    /// <param name="floodGuard">(plan server-admission-hardening #213) The admission budget for the coordination ports — new connections, handshakes, rekeys, UDP trial decryptions — plus the per-source throttle for the always-on connection log lines. null = production defaults (on, home-lab-generous); the server's <c>--flood-guard off</c> passes Enabled = false; tests shrink rates or disable it. Read once at construction.</param>
+    /// <param name="floodGuard">(plan server-admission-hardening #213) The admission budget for the coordination ports — new connections, handshakes, rekeys, UDP trial decryptions — plus the per-source throttle for the always-on connection log lines. The gates are unconditional (spec #236 deleted the off switch); null = production defaults (home-lab-generous rates). Read once at construction.</param>
     /// <param name="updateSignPublicKey">(spec #210) Hex Ed25519 public half of the deployment update-signing key, stamped into every <see cref="Registered"/> so clients pin it and verify signed manifests. Evaluated at EACH registration (a rotation between joins lands on the next one); null = this server has no key — the field is omitted and clients fall back to announcement binding only.</param>
     public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null, Func<string?>? updateSignPublicKey = null)
     {
@@ -438,7 +438,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // ---- Control plane (TCP) ---------------------------------------------------------
 
     /// <summary>Test seam (plan #213): the live flood-guard state — refusal counters for the gate tests; rates come from the
-    /// <c>floodGuard</c> ctor parameter. The server binary reaches the same options through <c>--flood-guard off</c>.</summary>
+    /// <c>floodGuard</c> ctor parameter. The gates are unconditional (spec #236); the server binary runs the default options.</summary>
     internal FloodGuard Flood => _flood;
 
     private async Task AcceptLoopAsync(CancellationToken ct)
@@ -679,16 +679,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     /// <summary>An always-on line whose per-source volume is bounded (plan server-admission-hardening #213 AC 6): at most one
     /// emission per key per window, suppressions folded into the next line of that key as <c>(+N suppressed)</c> — the
-    /// <see cref="DiagThrottle"/> shape with a size-bounded per-address key set. While the flood guard is off (soak/perf runs)
-    /// the line passes through unthrottled, exactly as before #213. Throttle state advances even with no sink wired.</summary>
+    /// <see cref="DiagThrottle"/> shape with a size-bounded per-address key set. The bound is unconditional (spec #236: the
+    /// flood guard has no off switch). Throttle state advances even with no sink wired.</summary>
     private void LogThrottled(LogLevel level, string key, string message)
     {
-        if (!_flood.LogThrottlesEnabled)
-        {
-            Log(level, message);
-            return;
-        }
-
         if (_flood.LogLines.ShouldEmit(key, out var suppressed))
         {
             Log(level, suppressed > 0 ? $"{message} (+{suppressed} suppressed)" : message);

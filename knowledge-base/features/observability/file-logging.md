@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T13:05:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — server ships quiet: IdNetLogging.DefaultLevel raised debug→warn, clients keep debug via the new AppLog.ClientDefaultLevel"
   - id: spec-230-wrap
     resource: https://github.com/idchrono/id-network/issues/230
     title: 'Web log console: wrap long lines to console width instead of horizontal scroll — .lr-msg pre-wrap + overflow-wrap, row min-height 24 px, windowing on measured per-row heights (prefix-sum offsets; follow anchor and match centering in measured px); demo fixtures and the Storybook story carry a >1 000-char sentence and a 4 000-char hex run'
@@ -53,7 +56,7 @@ sources:
     title: LogPageQuery options record (window, level floor/exact, levels set, Contains/Exclude, ci, Limit clamped to [1, 5000])
   - id: engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
-    title: Serilog engine factory CreateStoreLog(store, LoggingLevelSwitch?) → StoreLog (Async 8192, blockWhenFull:false, drop markers) + IDNET_LOG_LEVEL / DefaultLevel=Debug / ConsoleMinimumFor=max(info, level) / ResolveLevel(flag over env) / TryParseLevel / LevelTokens
+    title: Serilog engine factory CreateStoreLog(store, LoggingLevelSwitch?) → StoreLog (Async 8192, blockWhenFull:false, drop markers) + IDNET_LOG_LEVEL / DefaultLevel=Warn (spec #236; the server ships quiet) / ConsoleMinimumFor=max(info, level) / ResolveLevel(flag over env) / TryParseLevel / LevelTokens
   - id: storelog
     resource: src/IdNet.Core/Logging/StoreLog.cs
     title: 'StoreLog facade — Write(LogEntry) never blocks, TotalDroppedLines, `log writer: dropped N line(s)…` warn marker per queue drain, Dispose drains then closes'
@@ -89,7 +92,7 @@ sources:
     title: Desktop --log-level flag (raw presence kept as StartOptions.LogLevelFlag), IDNET_LOG_LEVEL fallback, default debug; invalid value = usage error
   - id: applog
     resource: src/IdNet.Client.Core/AppLog.cs
-    title: Client AppLog — Debug/Info/Warn/Error + MinimumLevel switch shared with the store writer, dual-format ring buffer, stderr mirror info+ (max(info, level)), AttachStore(ILogStore)/DetachStore() desktop-only attach, internal Store handle read by StatsLogApi
+    title: Client AppLog — ClientDefaultLevel=debug (spec #236: the client-side fallback constant, single source for StartupLogLevel's last resort, StartOptions.LogLevel default and the Droid ring gate) + MinimumLevel switch shared with the store writer, dual-format ring buffer, stderr mirror info+ (max(info, level)), AttachStore(ILogStore)/DetachStore() desktop-only attach, internal Store handle read by StatsLogApi
   - id: clienthost-attach
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: THE attach/detach point for the client store (desktop entry paths only) + settings open + startup level seeding
@@ -166,7 +169,10 @@ lowercase name. What lands where:
   `port-forward:`, `udp:`).
 * **Effective level precedence** (identical resolver on both sides, `StartupLogLevel.Resolve`): an explicit
   **`--log-level LEVEL` flag** beats env **`IDNET_LOG_LEVEL`**, both beat **settings.json** (`"logLevel"` key), which
-  beats the code default **`debug`**. A present flag/env is a **hard override for the whole process**: it wins over any
+  beats the built-in default — **`warn` on the server** (`IdNetLogging.DefaultLevel`, raised from debug by
+  [#236](https://github.com/idchrono/id-network/issues/236)) and **`debug` on the desktop and Android clients**
+  (`AppLog.ClientDefaultLevel`, untouched by the flip). A present flag/env is a **hard override for the whole process**:
+  it wins over any
   later UI change (which still persists, seeding only the next start without them) — the Web UIs show the deciding
   source (`flag | env | settings | default`) and warn when a startup override re-asserts at boot. Tokens are
   case-insensitive; a missing/invalid value in the deciding source falls through like an absent one during resolution,
@@ -186,24 +192,27 @@ lowercase name. What lands where:
   `stats: udp tx=… rx=…[, link tx=… rx=… up|down], peers=…, control=up|down, transport=udp|tcp, drops no-peer=N
   no-exit=N auth-failed=N spoofed=N data-link=N`; the server's minute diag keeps its `dropped=` counters.
 
-## Current stage — trial operation
+## Current stage — the server ships quiet (since [#236](https://github.com/idchrono/id-network/issues/236))
 
-The project is in **stabilization / trial operation**, so the code default is **`debug`** and debug lines are
-written always, on every side, with no flag needed: post-incident analysis gets the full diagnostic trail from the
-Logs UIs and the database. The 7-day retention window bounds what this costs on disk (and a one-click clean action plus
-the archive download cover the operational ends).
+The server's code default (`IdNetLogging.DefaultLevel`) is **`warn`**: a shipped server writes warn/error only, and
+debug or info lines appear solely after an explicit raise — `--log-level debug|info`, `IDNET_LOG_LEVEL`, or the Logs
+UI (`PUT /api/logs/level`, persisted to settings.json). The desktop and Android clients deliberately keep the
+**`debug`** default (`AppLog.ClientDefaultLevel`): post-incident analysis still gets the full diagnostic trail from
+the client Logs UIs and databases by default. The 7-day retention window bounds what this costs on disk (and a
+one-click clean action plus the archive download cover the operational ends).
 
-## Switching to `info` (end of trial operation)
+## Raising / lowering a level
 
 An operator decision, no code change involved:
 
-1. At the end of trial operation raise each node to **`info`** — either live from its Web UI Logs view
-   (`PUT /api/logs/level`, persists to settings.json, survives restart, no restart needed at all), or by setting
-   **`IDNET_LOG_LEVEL=info`** on the deployed unit and restarting it (exact commands in
-   [deploy-run](../../guides/deploy-run.md#log-level)). Debug lines stop being written; the console mirror is unchanged
-   (it never carried debug). Remember that an env/flag override set anywhere wins over the stored setting at next boot.
-2. A later release flips the code default (`IdNetLogging.DefaultLevel`) to `info` — a separate future task; nodes
-   that already configured a level keep working unchanged.
+1. Move any node live from its Web UI Logs view (`PUT /api/logs/level`, persists to settings.json, survives restart,
+   no restart needed at all), or by setting **`IDNET_LOG_LEVEL=debug|info|warn|error`** on the deployed unit and
+   restarting it (exact commands in [deploy-run](../../guides/deploy-run.md#log-level)). Debug lines stop being
+   written below debug; the console mirror is unchanged (it never carried debug). Remember that an env/flag override
+   set anywhere wins over the stored setting at next boot.
+2. The **server default was `debug` during trial operation — [#236](https://github.com/idchrono/id-network/issues/236)
+   raised the shared constant to `warn`** (the server ships quiet); the client binaries were left at debug on purpose
+   (`AppLog.ClientDefaultLevel`). Nodes that already configured a level keep working unchanged.
 3. **Android has no flag, env or persisted setting**: its level only changes with a release that ships a different
    default (its in-app UI can move the switch for the current run like every client — nothing persists).
 
@@ -295,7 +304,7 @@ on `version` (evolution is additive).
 
 Its own class, still **buffer-only** (no database): `Debug/Info/Warn/Error` feed a 500-line ring and a Serilog logger
 whose only sink is logcat — tag `idnet`, priorities `d`/`i`/`w`/`e` (`adb logcat -s idnet`). The level switch defaults
-to `IdNetLogging.DefaultLevel` (debug); there is no flag or env on Android. Since plan android-web-ui-parity the phone
+to `AppLog.ClientDefaultLevel` (debug — #236 moved only the server default); there is no flag or env on Android. Since plan android-web-ui-parity the phone
 shows the SPA's Logs page like every platform: those lines come from the **shared Client.Core AppLog**, streamed over
 the JS bridge as `log` frames — and all `/api/logs*` routes answer on Android too: query/download/archive from the ring
 alone (archive = valid gzip of the ring slice), clean reports zero without creating any file, PUT level moves the
@@ -324,8 +333,10 @@ reads back via logcat; the old native `LogActivity` panel is deleted.
 * Per-control-connection lifecycle lines — accept, close with WHY-suffix, no-first-frame timeout close — plus
   handler-fault warnings land at Info/Warn through an always-on leveled channel; per-connection `_diag` telemetry at
   Debug. Live ring ≤500 entries (`Recent()`, internal) backs the default Logs-tab view.
-* **Deploy note**: during trial operation the debug telemetry is in `<data>/idnet.db` and the admin Logs tab by
-  default — not in the journal. A node raised to `info` keeps none of it; raise it back (UI or env) to diagnose.
+* **Deploy note**: the clients' debug telemetry is in their store (`<data>/idnet.db` on the server side of the web
+  hosts) and the admin Logs tab by default — not in the journal. The server, default **warn** since #236, writes no
+  debug at rest at all until raised — flip it to `debug` (UI or env) before reproducing an issue; a node kept at
+  `warn`/`info` stores none of it.
 
 ## Query endpoints (both sides)
 

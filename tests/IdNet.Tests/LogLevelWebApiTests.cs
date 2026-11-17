@@ -11,7 +11,8 @@ namespace IdNet.Tests;
 
 /// <summary>GET/PUT /api/logs/level over real HTTP (plan sqlite-storage-and-server-dashboard task 06), following the LogsWebApiTests
 /// harness against a temp data dir with a wired <see cref="SettingsStore"/>. Covers: auth on both verbs; the fresh-state answer
-/// {debug, default}; PUT debug revealing sub-info lines live through the ring without any restart; source precedence — flag/env beat a
+/// {warn, default} (spec #236: the server ships at warn); PUT debug revealing sub-info lines live through the ring without any restart;
+/// source precedence — flag/env beat a
 /// configured setting (simulated exactly how Program seeds: StartupLogLevel.Resolve applied to ServerLog) and a successful PUT moves the
 /// effective source to "settings"; the established `bad 'level' — expected debug|info|warn|error` 400 wording for bad tokens AND malformed
 /// bodies with nothing changed; persistence of the PUT value across a SettingsStore reopen plus the next-boot resolve picking it up. Shares
@@ -81,16 +82,16 @@ public class LogLevelWebApiTests : IAsyncLifetime
 
         using var put = await _http.PutAsync("/api/logs/level", new StringContent("""{"level":"error"}""", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.Unauthorized, put.StatusCode);
-        Assert.Equal(LogLevel.Debug, ServerLog.MinimumLevel); // the refused PUT changed nothing.
+        Assert.Equal(LogLevel.Warn, ServerLog.MinimumLevel); // the refused PUT changed nothing (reset state = the default warn, spec #236).
     }
 
     // ---- default state -----------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Fresh_State_Answers_Default_Debug()
+    public async Task Fresh_State_Answers_Default_Warn()
     {
         using var doc = await SendAsync(HttpMethod.Get, "/api/logs/level");
-        Assert.Equal("debug", doc.RootElement.GetProperty("level").GetString()); // IdNetLogging.DefaultLevel after ResetForTests…
+        Assert.Equal("warn", doc.RootElement.GetProperty("level").GetString()); // IdNetLogging.DefaultLevel after ResetForTests…
         Assert.Equal("default", doc.RootElement.GetProperty("source").GetString()); // …nobody configured anything.
     }
 

@@ -3,15 +3,12 @@ using System.Net;
 
 namespace IdNet.Core.Coordination;
 
-/// <summary>Admission budget of one <see cref="CoordinationServer"/> (plan server-admission-hardening #213, spec Approach 1):
-/// the rates in front of the coordination ports, generous for a home lab by default (a family behind one NAT, a fleet
-/// re-provisioning). <see cref="Enabled"/> = false (the <c>--flood-guard off</c> server flag, or a soak/perf test) makes every
-/// gate a no-op. Hosts build it and pass it to the <see cref="CoordinationServer"/> ctor; tests shrink rates there too.</summary>
+/// <summary>Admission budget of one <see cref="CoordinationServer"/> (plan server-admission-hardening #213, spec Approach 1;
+/// spec #236 made the gate unconditional — there is no off switch): the rates in front of the coordination ports, generous
+/// for a home lab by default (a family behind one NAT, a fleet re-provisioning). Hosts build it and pass it to the
+/// <see cref="CoordinationServer"/> ctor; tests shrink rates there too.</summary>
 public sealed class FloodGuardOptions
 {
-    /// <summary>Master switch: false disables every flood gate (accept, handshake, rekey, UDP trials).</summary>
-    public bool Enabled { get; set; } = true;
-
     /// <summary>New control TCP connections admitted per second per source address (spec: e.g. 5).</summary>
     public double NewConnectionsPerSecondPerSource { get; set; } = 5;
 
@@ -83,11 +80,8 @@ internal sealed class FloodGuard
         LogLines = new SourceLogThrottle(opt.LogThrottleWindow);
     }
 
-    /// <summary>Per-source throttle for the always-on connection lifecycle lines (never consulted while <see cref="Enabled"/> is off).</summary>
+    /// <summary>Per-source throttle for the always-on connection lifecycle lines (spec #236: always consulted — no off switch).</summary>
     internal SourceLogThrottle LogLines { get; }
-
-    /// <summary>Whether the log lines pass the per-source throttle at all — false (<c>--flood-guard off</c>) restores the unthrottled pre-#213 behaviour.</summary>
-    internal bool LogThrottlesEnabled => _opt.Enabled;
 
     /// <summary>New-connection refusals since start — tests observe the accept gate through this counter.</summary>
     internal long AcceptRefused => Interlocked.Read(ref _acceptRefused);
@@ -96,11 +90,6 @@ internal sealed class FloodGuard
     /// global. False = over budget — the caller closes the socket silently, before ANY handshake work and without a log line.</summary>
     internal bool TryAdmitNewConnection(IPAddress? remoteAddress)
     {
-        if (!_opt.Enabled)
-        {
-            return true;
-        }
-
         var perSource = remoteAddress is null || _newConnPerSource.TryConsume(remoteAddress);
         if (perSource && _newConnGlobal.TryConsume())
         {
@@ -121,11 +110,6 @@ internal sealed class FloodGuard
     /// bucket, checked BEFORE any crypto runs. False = over budget — close without touching DH.</summary>
     internal bool TryAdmitHandshake(IPAddress? remoteAddress)
     {
-        if (!_opt.Enabled)
-        {
-            return true;
-        }
-
         if (remoteAddress is null || _handshakesPerSource.TryConsume(remoteAddress))
         {
             return true;
@@ -140,11 +124,6 @@ internal sealed class FloodGuard
     /// current keys (never closes: a legit member simply hears nothing and retries on its next cadence).</summary>
     internal bool TryAdmitRekey(string sessionKey)
     {
-        if (!_opt.Enabled)
-        {
-            return true;
-        }
-
         if (_rekeysPerSession.TryConsumeKey(sessionKey))
         {
             return true;
@@ -164,11 +143,6 @@ internal sealed class FloodGuard
     /// False = over budget — drop the datagram before the loop, never answer.</summary>
     internal bool TryAdmitUdpTrial(IPAddress remoteAddress)
     {
-        if (!_opt.Enabled)
-        {
-            return true;
-        }
-
         if (_udpTrialsPerSource.TryConsume(remoteAddress) && _udpTrialsGlobal.TryConsume())
         {
             return true;

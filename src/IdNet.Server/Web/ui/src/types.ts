@@ -41,6 +41,7 @@ export interface JoinLinkStatus {
 }
 
 // GET /api/server/address — `host` is absent (null-omission) while nothing is detected, source then "none".
+// Source tokens (PublicAddress): "pin" (a set pin wins) | "http" (IP echo) | "observed" (client UDP source).
 export interface ServerAddress {
     host?: string | null;
     source: string;
@@ -122,6 +123,7 @@ export interface DownloadsResponse {
     dir: string;
     versions: DownloadVersion[];
     staging?: StagingEntry[]; // additive field (plan #83 item 7): always present in answers since then, empty when nothing is left — optional here keeps older answers valid too
+    undeleted?: string[]; // spec #236 task 02: paths a best-effort delete (prune/rollback) could not remove — manual cleanup, reported whenever non-empty
 }
 
 // GET / PUT /api/downloads/source (plan #38) — the downloads root the server announces to clients as their update source.

@@ -10,7 +10,7 @@ namespace IdNet.Client.Droid;
 /// Levels follow the desktop client (plan log-levels-serilog): <see cref="Debug"/> (every diag channel), <see cref="Info"/>
 /// (lifecycle), <see cref="Warn"/> (degradation / retry / fallback), <see cref="Error"/> (did not happen, will not heal).
 /// Logcat output goes through a Serilog logger with a tiny logcat sink (priority = level, tag `idnet`); there is NO file sink —
-/// Android stays buffer-only. The minimum level is the shared release default (<see cref="IdNetLogging.DefaultLevel"/>).</summary>
+/// Android stays buffer-only. The minimum level is the client default (<see cref="IdNet.Client.AppLog.ClientDefaultLevel"/>).</summary>
 public static class AppLog
 {
     private const int MaxLines = 500;
@@ -23,7 +23,7 @@ public static class AppLog
 
     private static readonly object Gate = new();
     private static readonly Queue<Line> Lines = new();
-    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(IdNetLogging.DefaultLevel)); // gates the ring and logcat alike.
+    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(IdNet.Client.AppLog.ClientDefaultLevel)); // gates the ring and logcat alike.
     private static readonly Logger Logcat = new Serilog.LoggerConfiguration()
         .MinimumLevel.ControlledBy(LevelSwitch)
         .WriteTo.Sink(new LogcatSink())

@@ -49,7 +49,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
             updateSettingsPath: Path.Combine(_tmp, "update-settings.json"));
         // The machine settings document exactly where ClientHost opens it (ConfigPaths.File("settings.json")) — here under a temp dir.
         _app.Settings = SettingsStore.Open(ClientSettingsFilePathIn(_configDir));
-        AppLog.MinimumLevel = IdNetLogging.DefaultLevel;
+        AppLog.MinimumLevel = AppLog.ClientDefaultLevel;
         AppLog.LevelSource = "default";
     }
 
@@ -64,7 +64,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         AppLog.DetachStore(); // drain + release the SQLite file before deleting the temp tree.
-        AppLog.MinimumLevel = IdNetLogging.DefaultLevel;
+        AppLog.MinimumLevel = AppLog.ClientDefaultLevel;
         AppLog.LevelSource = "default";
         _http.Dispose();
         await _web.DisposeAsync();
@@ -167,14 +167,14 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
     [Fact]
     public async Task Level_Get_Put_Round_Trip_Persists_Settings_Under_The_Config_Dir()
     {
-        AppLog.MinimumLevel = IdNetLogging.DefaultLevel;
+        AppLog.MinimumLevel = AppLog.ClientDefaultLevel;
         AppLog.LevelSource = "default";
 
         using (var fresh = await _http.SendAsync(Req(HttpMethod.Get, "/api/logs/level")))
         {
             Assert.Equal(HttpStatusCode.OK, fresh.StatusCode);
             using var doc = JsonDocument.Parse(await fresh.Content.ReadAsStringAsync());
-            Assert.Equal("debug", doc.RootElement.GetProperty("level").GetString()); // DefaultLevel's canonical token…
+            Assert.Equal("debug", doc.RootElement.GetProperty("level").GetString()); // the client default's canonical token (spec #236: clients keep debug)…
             Assert.Equal("default", doc.RootElement.GetProperty("source").GetString()); // …from nobody-configured-anything.
         }
 
@@ -252,22 +252,24 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         }
     }
 
+    // Fully qualified on purpose: the server's global-namespace StartupLogLevel (InternalsVisibleTo) shadows the client's
+    // IdNet.Client.App one in name lookup, and its default is warn; the client default stays debug (AppLog.ClientDefaultLevel).
     [Theory]
-    [InlineData("error", "warn", "debug", LogLevel.Error, StartupLogLevel.SourceFlag)]   // flag beats env beats settings.
-    [InlineData(null, "error", "warn", LogLevel.Error, StartupLogLevel.SourceEnv)]
-    [InlineData(null, null, "warn", LogLevel.Warn, StartupLogLevel.SourceSettings)]      // a PUT-persisted token seeds the next plain boot…
-    [InlineData(null, null, null, IdNetLogging.DefaultLevel, StartupLogLevel.SourceDefault)]
-    [InlineData(null, "  ", "garbage", IdNetLogging.DefaultLevel, StartupLogLevel.SourceDefault)] // blank env + garbage setting read as unset.
+    [InlineData("error", "warn", "debug", LogLevel.Error, IdNet.Client.App.StartupLogLevel.SourceFlag)]   // flag beats env beats settings.
+    [InlineData(null, "error", "warn", LogLevel.Error, IdNet.Client.App.StartupLogLevel.SourceEnv)]
+    [InlineData(null, null, "warn", LogLevel.Warn, IdNet.Client.App.StartupLogLevel.SourceSettings)]      // a PUT-persisted token seeds the next plain boot…
+    [InlineData(null, null, null, AppLog.ClientDefaultLevel, IdNet.Client.App.StartupLogLevel.SourceDefault)]
+    [InlineData(null, "  ", "garbage", AppLog.ClientDefaultLevel, IdNet.Client.App.StartupLogLevel.SourceDefault)] // blank env + garbage setting read as unset.
     public void Startup_Precedence_Flag_Beats_Env_Beats_Settings_Beats_Default(
         string? flag, string? env, string? settingsToken, LogLevel expectedLevel, string expectedSource) =>
-        Assert.Equal((expectedLevel, expectedSource), StartupLogLevel.Resolve(flag, env, settingsToken));
+        Assert.Equal((expectedLevel, expectedSource), IdNet.Client.App.StartupLogLevel.Resolve(flag, env, settingsToken));
 
     [Fact]
     public async Task Persisting_Never_Undoes_An_In_Effect_Flag_For_The_Current_Process()
     {
         // Boot simulation exactly like ClientHost: settings carries warn, but --log-level error is present → HARD override for this process.
         _app.Settings!.LogLevel = LogLevel.Warn;
-        var (seedLevel, seedSource) = StartupLogLevel.Resolve("error", null,
+        var (seedLevel, seedSource) = IdNet.Client.App.StartupLogLevel.Resolve("error", null,
             _app.Settings.Get<string?>(SettingsStore.LogLevelKey, null));
         AppLog.MinimumLevel = seedLevel;
         AppLog.LevelSource = seedSource;
@@ -286,11 +288,11 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 
         // …but the NEXT boot's precedence still lets the standing flag win over what was persisted.
         Assert.Equal(LogLevel.Info, _app.Settings!.LogLevel);
-        Assert.Equal((LogLevel.Error, StartupLogLevel.SourceFlag),
-            StartupLogLevel.Resolve("error", null, _app.Settings.Get<string?>(SettingsStore.LogLevelKey, null)));
+        Assert.Equal((LogLevel.Error, IdNet.Client.App.StartupLogLevel.SourceFlag),
+            IdNet.Client.App.StartupLogLevel.Resolve("error", null, _app.Settings.Get<string?>(SettingsStore.LogLevelKey, null)));
         // And without the flag the very next start picks up exactly what the PUT wrote.
-        Assert.Equal((LogLevel.Info, StartupLogLevel.SourceSettings),
-            StartupLogLevel.Resolve(null, null, _app.Settings.Get<string?>(SettingsStore.LogLevelKey, null)));
+        Assert.Equal((LogLevel.Info, IdNet.Client.App.StartupLogLevel.SourceSettings),
+            IdNet.Client.App.StartupLogLevel.Resolve(null, null, _app.Settings.Get<string?>(SettingsStore.LogLevelKey, null)));
     }
 
     // ---- POST /api/logs/clean ------------------------------------------------------------------------------------------

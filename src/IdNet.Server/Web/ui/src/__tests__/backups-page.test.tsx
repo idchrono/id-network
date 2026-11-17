@@ -33,10 +33,18 @@ function fieldInput(label: string): HTMLInputElement {
     return input;
 }
 
+const backupsCard = (): HTMLElement => {
+    // spec #236: Maintenance gained the downloads endpoint row's own footer — a document-wide .btns query lands on the
+    // wrong card now, so the helpers below address the backups card by its title, the way the operator reads it.
+    const card = [...document.querySelectorAll<HTMLElement>(".ui-panel")].find((c) => c.querySelector("h3")?.textContent === "backups");
+    if (!card) throw new Error("the backups card is not rendered");
+    return card;
+};
+
 const pageButton = (text: string): HTMLButtonElement | undefined =>
-    [...document.querySelectorAll<HTMLButtonElement>(".btns button")].find((b) => b.textContent?.includes(text));
-const createBtn = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>(".btns button.primary")!; // plan #125 C5: the footer orders primary LAST — the create-now pick is class-based, not position
-const errorLine = (): string => document.querySelector(".btns .error")?.textContent ?? "";
+    [...backupsCard().querySelectorAll<HTMLButtonElement>(".btns button")].find((b) => b.textContent?.includes(text));
+const createBtn = (): HTMLButtonElement => backupsCard().querySelector<HTMLButtonElement>(".btns button.primary")!; // plan #125 C5: the footer orders primary LAST — the create-now pick is class-based, not position
+const errorLine = (): string => backupsCard().querySelector(".btns .error")?.textContent ?? "";
 
 /** Shadows GET/POST /api/backups with a live payload (POST = a snapshot landing, GET = the list after it), delegating
  *  every other route to fakeServer's fetch. Each GET answers a fresh JSON round-trip — like fetch()+JSON.parse, a new

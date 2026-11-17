@@ -5,8 +5,11 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/deepseek, at: 2026-11-16T03:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
 sources:
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — the server's --web-token argv flag is gone (env > <data>/web-token file > generated; #211 stays closed) and settings.json gains webHost/publicIpPin/trustProxy/downloadsEnabled/downloadsDir (addresses and toggles, no credentials)"
   - id: spec-220
     resource: https://github.com/idchrono/id-network/issues/220
     title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
@@ -64,11 +67,19 @@ file to 0600 after the read (content beats mode: a failing chmod never loses the
 
 # Secrets never ride logs or argv echoes
 
-- **Argv tokens warn once.** `--web-token` on the server or the client puts the credential in every local process's
-  `ps`/`/proc` view: both binaries log exactly one Warn naming the channel and the env-file alternative. The message
-  shape guarantees the value is never echoed — the client's is a pure `WebTokenArgvWarning(bool fromArgs)` that takes
-  no value at all. Env supply (`IDNET_WEB_TOKEN`) never warns; it is not the argv channel (`CliOptions` tracks the
-  origin via `StartOptions.WebTokenFromArgs`).
+- **Argv tokens warn once — on the client, where the flag still exists.** Client `--web-token` puts the credential in every local process's
+  `ps`/`/proc` view: the client logs exactly one Warn naming the channel and the env-file alternative. The message
+  shape guarantees the value is never echoed — it is a pure `WebTokenArgvWarning(bool fromArgs)` that takes
+  no value at all (`src/IdNet.Client.Core/App/ClientHost.cs`; `CliOptions` tracks the
+  origin via `StartOptions.WebTokenFromArgs`). **The server has no argv token at all since
+  [#236](https://github.com/idchrono/id-network/issues/236)** — its `--web-token` flag is removed and resolution is env
+  `IDNET_WEB_TOKEN` > the 0600 `<data>/web-token` file > freshly generated (only a generated value is ever written,
+  atomically through the same secret writer; env supply never warns — it is not the argv channel).
+- **Settings files carry addresses, not credentials.** The server's `<data>/settings.json` (bind address, public-IP
+  pin, trust-proxy list, downloads toggle/dir — all Web-UI-editable since #236) is written by the ordinary settings
+  store and holds no secret: the admin code lives in env, or in `<data>/web-token` (0600, secret writer) when the
+  server generated it, or in `/etc/idnet/web.env` (0600 root:root) on installer-managed hosts. A pinned address can
+  disclose where to knock, never what to knock with.
 - **Join URLs are redacted in errors.** `ClientConfig.RedactJoinToken(Uri)` turns `/join/<token>[/config]` into
   `/join/<redacted>[/config]` in both `FetchAsync` failure messages (timeout, non-404 HTTP). The stable message
   **prefixes** (`fetching the config timed out`, `join link is expired`, `fetching the config failed`, and the #220
