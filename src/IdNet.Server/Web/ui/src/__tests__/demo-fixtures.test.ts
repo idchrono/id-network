@@ -3,7 +3,7 @@
 // This suite fails when a fixture drifts from the contract, when the seed stops being deterministic, or when a switch
 // stops producing the state the mock captures rely on.
 import { describe, expect, it } from "vitest";
-import { createDemoState, dashboardFor, tlsEventOf, type DemoState } from "../../demo/fixtures";
+import { createDemoState, dashboardFor, type DemoState } from "../../demo/fixtures";
 import { route } from "../../demo/plugin";
 
 const query = (s: string): URLSearchParams => new URLSearchParams(s);
@@ -176,67 +176,5 @@ describe("the demo answers the join-link rotate route (#197)", () => {
     it("answers 404 for an unknown client", () => {
         const s = createDemoState();
         expect(call(s, "/api/clients/c-ghost/join-link", { replace: true })[0]).toBe(404);
-    });
-});
-
-describe("the TLS fixtures (spec #233)", () => {
-    const call = (s: DemoState, method: string, path: string, body: Record<string, unknown> = {}) =>
-        route(s, method, new URL(`http://demo${path}`), body);
-
-    it("tls=off|issuing|issued|error|pinned seed the card's five states with the wire shape intact", () => {
-        const off = createDemoState({ tls: "off" });
-        expect(off.tls).toEqual({ enabled: false, domain: "", email: null, pinnedByFlag: false, state: "disabled" });
-        expect(createDemoState({ tls: "issuing" }).tls.state).toBe("issuing");
-        const issued = createDemoState({ tls: "issued" });
-        expect(issued.tls).toMatchObject({ enabled: true, state: "issued", issuer: "R13 (Let's Encrypt)" });
-        expect(Date.parse(issued.tls.notAfter ?? "")).toBeGreaterThan(Date.now());
-        const error = createDemoState({ tls: "error" });
-        expect(error.tls.error).toContain("HTTP-01"); // the CA sentence + remediation render verbatim in the card
-        expect(error.tls.remediation).toContain("ufw");
-        const pinned = createDemoState({ tls: "pinned" });
-        expect(pinned.tls.pinnedByFlag).toBe(true);
-        expect(pinned.tls.domain).toContain("pinned");
-    });
-
-    it("GET /api/tls embeds the downloads block live — and it moves when the source does", () => {
-        const s = createDemoState({ tls: "issued" });
-        const [status, body] = call(s, "GET", "/api/tls");
-        expect(status).toBe(200);
-        expect(body).toMatchObject({ domain: "vpn.example.com", downloads: { enabled: true, pinned: false, effectiveBaseUrl: "http://10.77.0.1:8787/downloads/" } });
-        call(s, "PUT", "/api/downloads/source", { publicUrl: "https://vpn.example.com/downloads/" });
-        const [, after] = call(s, "GET", "/api/tls");
-        expect(after).toMatchObject({ downloads: { effectiveBaseUrl: "https://vpn.example.com/downloads/" } });
-    });
-
-    it("PUT /api/tls enables (merging + validating like the endpoint) and starts the order; disable stops it", () => {
-        const s = createDemoState({ tls: "off" });
-        expect(call(s, "PUT", "/api/tls", { enabled: true })[0]).toBe(400); // no domain yet — endpoint wording
-        expect(JSON.stringify(call(s, "PUT", "/api/tls", { enabled: true, domain: "https://vpn.example.com" }))).toContain("no scheme, port, path or IP address");
-        const [status, body] = call(s, "PUT", "/api/tls", { enabled: true, domain: "VPN.example.com", email: "ops@example.com" });
-        expect(status).toBe(200);
-        expect(body).toMatchObject({ domain: "vpn.example.com", state: "issuing" }); // normalized, order started
-        const [, back] = call(s, "PUT", "/api/tls", { enabled: false });
-        expect(back).toMatchObject({ state: "disabled" });
-        expect(s.tls.domain).toBe("vpn.example.com"); // a disable keeps the form filled
-    });
-
-    it("POST /api/tls/renew 409s while off and restarts the loop otherwise; pinned PUTs answer the pin 400", () => {
-        const off = createDemoState({ tls: "off" });
-        expect(call(off, "POST", "/api/tls/renew")[0]).toBe(409);
-        const issued = createDemoState({ tls: "issued" });
-        expect(call(issued, "POST", "/api/tls/renew")[1]).toMatchObject({ state: "issuing" });
-        const pinned = createDemoState({ tls: "pinned" });
-        const [status, body] = call(pinned, "PUT", "/api/tls", { domain: "other.example.com" });
-        expect(status).toBe(400);
-        expect(JSON.stringify(body)).toContain("--tls-domain / IDNET_TLS_DOMAIN");
-        expect(pinned.tls.domain).toBe("tls.pinned.example.com"); // pinned changes nothing
-    });
-
-    it("tlsEventOf answers the SSE `tls` payload shape (one state's half, nulls omitted)", () => {
-        const s = createDemoState({ tls: "issued" });
-        expect(tlsEventOf(s.tls)).toEqual({ state: "issued", domain: s.tls.domain, issuer: s.tls.issuer, notAfter: s.tls.notAfter });
-        const error = createDemoState({ tls: "error" });
-        expect(tlsEventOf(error.tls)).toEqual({ state: "error", error: error.tls.error, remediation: error.tls.remediation });
-        expect(tlsEventOf(createDemoState({ tls: "off" }).tls)).toEqual({ state: "disabled" });
     });
 });

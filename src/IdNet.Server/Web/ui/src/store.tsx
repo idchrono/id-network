@@ -47,7 +47,6 @@ export interface Store {
     modalTag: string | null; // which card is open — vanilla probed DOM identity + the .hidden class instead
     modalNode: ReactNode; // the open kit <Modal> element — App renders it verbatim where ModalHost sat (plan #66 P5)
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
-    tlsRev: number; // spec #233: bumped by every SSE `tls` state transition — the TLS card refetches GET /api/tls on it (events are cache invalidation)
     activeTab: TabId; // which tab is selected in the tab bar (default "overview"; not persisted — boot lands on Overview, or on Logs for a shared "#/logs?…" link)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
@@ -66,7 +65,6 @@ type Action =
     | { type: "modal-open"; tag: string; node: ReactNode }
     | { type: "modal-close" }
     | { type: "server-address-rev" } // SSE `address` while add-device is open — the card watches this and re-GETs
-    | { type: "tls-rev" } // SSE `tls` transition (spec #233) — the TLS card watches this and re-GETs /api/tls
     | { type: "set-tab"; tab: TabId } // tab bar click — switch active tab
     | { type: "backups-data"; data: BackupsResponse | null } // loadBackups() result stored for the backups tab
     | { type: "downloads-data"; data: DownloadsResponse | null } // loadDownloads() result stored for the downloads tab
@@ -97,8 +95,6 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, modalTag: null, modalNode: null };
         case "server-address-rev":
             return { ...s, serverAddressRev: s.serverAddressRev + 1 };
-        case "tls-rev":
-            return { ...s, tlsRev: s.tlsRev + 1 };
         case "set-tab":
             return { ...s, activeTab: a.tab };
         case "backups-data":
@@ -127,7 +123,6 @@ function initStore(): Store {
         modalTag: null,
         modalNode: null,
         serverAddressRev: 0,
-        tlsRev: 0,
         // The dashboard is the landing tab (plan sqlite-storage-and-server-dashboard task 10); a shared "#/logs?…"
         // link is the one boot-time override (plan #82 item 8) — LogsPage restores the shared filters from the same
         // hash at mount, so the link opens the console already filtered instead of the dashboard.
@@ -276,12 +271,6 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             void loadClients(); // contract: events are cache invalidation — refetch for truth
         });
         es.addEventListener("address", () => refreshServerAddress()); // the auto-detected server ip changed — update the read-only line
-        es.addEventListener("tls", () => {
-            // spec #233: the built-in certificate service changed state (issuing → issued / error / disabled). The event
-            // payload carries one state's half; the card refetches GET /api/tls for the whole truth (enabled, the pin,
-            // the downloads block) — the presence/backup "events are cache invalidation" contract, not a payload merge.
-            dispatch({ type: "tls-rev" });
-        });
         es.addEventListener("backup", (ev) => {
             let d: BackupEvent;
             try {

@@ -240,6 +240,23 @@ new_case
 run_sut "${std_args[@]}" --bogus
 check "i: unknown option -> non-zero"            test "$RC" -ne 0
 
+# ---- (k) the removed built-in TLS surface (#252): no --tls, no 80/443 ------------------
+new_case
+run_sut "${std_args[@]}" --tls
+check "k: --tls is rejected -> exit 2"            test "$RC" -eq 2
+check "k: --tls rejection names the option"       grep -q -- 'unknown option: --tls' "$ERR"
+check "k: --tls rejection prints the usage"       grep -q '^Usage: scripts/open-firewall.sh' "$ERR"
+check "k: --tls rejection runs nothing"           test -z "$(calls)"
+
+new_case
+run_sut "${std_args[@]}" --dry-run
+check "k: default dry-run opens no 80/443 rule"   test "$(grep -cE '(^|[^0-9])(80|443)/tcp' "$OUT")" -eq 0
+check "k: default dry-run mentions no --tls"      test "$(grep -c -- '--tls' "$OUT")" -eq 0
+
+new_case
+run_sut --help
+check "k: help lists no --tls"                    test "$(grep -c -- '--tls' "$OUT")" -eq 0
+
 # ---- extra: sudo prefix + fail-fast ---------------------------------------------------
 new_case; CASE_TOOLS="ufw id sudo"; CASE_UID=1000
 run_sut "${std_args[@]}"

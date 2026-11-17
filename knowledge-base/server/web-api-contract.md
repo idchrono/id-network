@@ -1,12 +1,15 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, the built-in TLS card state, log queries, the dashboard feed, embedded server-node status and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded server-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T08:55:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T02:30:00+05:00 }
 sources:
+  - id: spec-252
+    resource: https://github.com/idchrono/id-network/issues/252
+    title: "Remove the built-in Let's Encrypt subsystem — the tls card, its routes and the SSE tls event are gone; a backup archive still excludes the leftover <data>/tls/ keys"
   - id: spec-237
     resource: https://github.com/idchrono/id-network/issues/237
     title: 'Temporary-files contract — GET /api/temp + POST /api/temp/clean (shared IdNet.Core.Maintenance.TempFiles scanner; identical to the client area shipped by S3; the server side is the contract the #237 S4 slice wires — not mapped yet)'
@@ -22,12 +25,6 @@ sources:
   - id: downloads-runtime
     resource: src/IdNet.Server/Web/DownloadsState.cs
     title: "DownloadsRuntime + DownloadsState.Migrate — the LIVE enable/dir holder behind GET/PUT /api/downloads/config and the per-request reads of GET /api/downloads, /api/downloads/source and the public /downloads routes (spec #236 task 02)"
-  - id: spec-233
-    resource: https://github.com/idchrono/id-network/issues/233
-    title: "Built-in Let's Encrypt: GET/PUT /api/tls + POST /api/tls/renew + the SSE tls event (tlsDomain/tlsEmail/tlsEnabled in settings.json, --tls-domain pin read-only, bind-error remediation)"
-  - id: tls-endpoints
-    resource: src/IdNet.Server/Web/TlsEndpoints.cs
-    title: the /api/tls area — TlsView card shape, merged validation, pinned pin, StatePayload for the tls SSE event
   - id: spec-234
     resource: https://github.com/idchrono/id-network/issues/234
     title: 'Downloads page: downloadable server binary + one-command server install — the artifact whitelist gains idnet-server-linux-x64/-arm64 under the new server-linux-x64/-arm64 platform keys'
@@ -623,8 +620,9 @@ like the networks area; the `Dns` capability bit and every DNS field/push left t
 
 The server snapshots its own data directory (a `tar.gz` of the whole dir: the server static key `server-key.json`,
 `networks.json` (id / name / subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the #189 name; on a deployment upgraded from the pre-#189 build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
-directory itself, stray `*.tmp`, the `tls/` directory (the #233 built-in Let's Encrypt subtree — ACME account key +
-certificate never ride an archive; a restored host re-mints and re-issues) and the root-level `security.json`: the TOTP secret never rides a downloadable
+directory itself, stray `*.tmp`, the root-level `tls/` directory (leftover keys from the removed built-in TLS
+feature — the ACME account key and certificate never ride an archive, so a restore never re-imports stale private
+keys) and the root-level `security.json`: the TOTP secret never rides a downloadable
 archive, so **restoring one brings the admin up with 2FA off** — re-enroll via the Security tab or `--web-totp-reset`
 (plan admin-public-exposure-hardening task 02)) on a schedule. These endpoints are the whole management surface; a backup is a
 **full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
@@ -943,56 +941,6 @@ clears and auto-detection resumes at once (an immediate http probe kicks). IPv4 
 IPv4 address (e.g. "203.0.113.9")` otherwise. Env `IDNET_PUBLIC_IP` seeds the pin at boot (env > settings); a runtime
 PUT overrides even an env pin **for this process** — the running value then reads `source: "settings"`, and the env
 re-asserts at the next boot while the PUT's value stays persisted.
-### TLS — the built-in Let's Encrypt service (spec #233)
-
-The Access page's TLS card (spec [#233](https://github.com/idchrono/id-network/issues/233); guide
-[web-admin-public-exposure → Built-in TLS](../guides/web-admin-public-exposure.md#built-in-tls-lets-encrypt)).
-All three routes answer `503` "the built-in TLS is not wired on this server" when the service is not constructed
-(test-only — the shipped server wires it whenever the web ui is up). The config persists to `<data>/settings.json`
-keys `tlsEnabled` / `tlsDomain` / `tlsEmail`; a domain pinned by `--tls-domain` / `IDNET_TLS_DOMAIN`
-(`WebOptions.TlsPinned`) makes GET report `pinnedByFlag:true` with the pinned values and `PUT` a `400` — the flag
-wins, the card renders read-only.
-
-### GET /api/tls — card state
-
-```json
-{ "enabled": true, "domain": "vpn.example.com", "email": "ops@example.com",
-  "pinnedByFlag": false,
-  "state": "issued", "issuer": "CN=YR1,O=Let's Encrypt,C=US", "notAfter": "2027-02-15T03:22:41Z",
-  "error": null, "remediation": null,
-  "downloads": { "enabled": true, "pinned": false, "effectiveBaseUrl": "https://vpn.example.com/downloads/" } }
-```
-
-`state` is `disabled` | `issuing` | `issued` | `error`; `issuer`/`notAfter` answer only for `issued`,
-`error`/`remediation` only for `error` (the remediation is the mapped repair hint — the CA sentence + `ufw` fix, or
-the CAP_NET_BIND_SERVICE / re-run-`install-service` line for a refused bind). `enabled` answers "is the built-in
-https host on" — a pin is always on, and a service that failed its bind is **on with an error** so the card shows
-the repair hint instead of looking off. `domain`/`email` are the card's edit values (pinned first, else
-settings.json — a disable keeps the form filled; the email is the CA contact, not a secret). `downloads` is the
-read-only block the card needs for its update-source follow (owned by `PUT /api/downloads/source`, a
-`--public-downloads-url` pin is never moved from here).
-
-### PUT /api/tls — the card's save
-
-Partial body `{ "enabled"?, "domain"?, "email"? }` (nulls keep the current values, like the proxy's). A missing or
-malformed body → `400` "a JSON body with the TLS settings is required". Domain and email validate on the **merged**
-result (nothing is written when either rejects): the domain must be a bare DNS hostname (lower-cased, trailing dot
-dropped, unicode stored punycode; single labels, IPs, URLs, wildcards → `400` "domain must be …"), the email a
-plain `a@host` contact (mailbox proofing is the CA's). A saved email doubles as the contact of the next ACME account
-registration — a server booted without `--tls-email` still registers the account WITH contact, no restart needed.
-Enabling without a resolvable domain/email → `400` naming
-what is missing. While pinned → `400` naming `--tls-domain` / `IDNET_TLS_DOMAIN`. On success the values persist to
-settings.json **before** the response, then `TlsService.Start(domain)` / `Stop()` runs (start is idempotent for the
-same domain; a domain change re-orders; stop releases :443/:80 but leaves `<data>/tls/` on disk, so a re-enable
-with a still-valid certificate binds again without a new order). Response `200` with the GET body.
-
-### POST /api/tls/renew — renew now
-
-No body. `409` "the built-in TLS is off — enable it first" when disabled, `409` when no domain is stored.
-Otherwise it restarts the issuance/renewal loop **now** instead of on its plan — the backoff-after-error
-retry, a past-threshold (or absent) certificate orders immediately, and a still-fresh certificate just returns to
-`issued` without a needless order (CA rate limits stay intact; "renew" for a working certificate must not hammer
-the CA). Response `200` with the GET body — the transition itself arrives over SSE.
 
 ### GET /api/logs — server log query
 
@@ -1116,9 +1064,8 @@ a failure there stays silent, and the delta/poll machinery belongs to the Dashbo
 ### GET /api/events — presence stream (SSE)
 
 Bridges `INetworkRegistry.PresenceChanged`, the WAN-address detector's `Changed` (plan auto-server-address), the
-backup service's `Completed` (plan container-deploy), the catalog holder's `Changed` (plan
-release-upload-web-ui) and the built-in TLS service's `StateChanged` (spec #233). Five event types, extensible
-later:
+backup service's `Completed` (plan container-deploy) and the catalog holder's `Changed` (plan
+release-upload-web-ui). Four event types, extensible later:
 
 ```
 event: presence
@@ -1132,9 +1079,6 @@ data: {"status":"completed","fileName":"idnet-backup-2026.09.23-120000.tar.gz"}
 
 event: downloads
 data: {"versions":2,"latest":"2026.10.11.171500"}
-
-event: tls
-data: {"state":"issued","domain":"vpn.example.com","issuer":"CN=YR1,O=Let's Encrypt,C=US","notAfter":"2027-02-15T03:22:41Z"}
 ```
 
 The `address` event carries the detector's new value (see `GET /api/server/address`) and only fires while the
@@ -1142,9 +1086,7 @@ detector is wired (the shipped server always is). The `backup` event fires after
 with `status` `completed` | `failed` (`fileName` on success) and only fires while the backup service is wired. The
 `downloads` event fires once per successful publish/delete reload with the new catalog's `versions` count and
 `latest` version (`null` when the catalog is empty), and only fires while the `DownloadsState` holder is wired
-(downloads enabled). The `tls` event fires on every built-in-TLS state transition (spec #233) and carries that
-state directly — `{state, domain?, issuer?, notAfter?, error?, remediation?}` (`state` `disabled` | `issuing` |
-`issued` | `error`) — so the Access page paints `issuing → issued`/`error` without a refetch.
+(downloads enabled).
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
@@ -1181,8 +1123,6 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.Downloads?.Source` — exists whenever the web host runs; 503 follows the runtime's LIVE enable flag): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
 | GET/PUT /api/downloads/config | `DownloadsRuntime` (`WebOptions.Downloads`, #236): `Enabled`/`Dir` + `Enable` (publisher + `UpdateSigningKeyStore.LoadOrMint`, never overwrite) / `Disable` / `SetDir` (`DownloadsState.Migrate`); persists `downloadsEnabled`/`downloadsDir` to `SettingsStore` |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
-
-| GET/PUT /api/tls, POST /api/tls/renew | `TlsService` + `TlsEndpoints` (`WebOptions.Tls`; 503 unwired): PUT validates the merged domain/email, persists `tlsEnabled`/`tlsDomain`/`tlsEmail` to `SettingsStore`, then `Start`/`Stop`; pinned by `--tls-domain` (`WebOptions.TlsPinned`) → GET read-only view, PUT 400; renew restarts the loop now (spec #233) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
  `ReleasePublisher` (stage → atomic move + per-platform retention + manifest merge trimmed to surviving files → rollback; `409` nothing-changed / stale-stamp rejects since plan #132; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console; store per sqlite-storage-and-server-dashboard) |

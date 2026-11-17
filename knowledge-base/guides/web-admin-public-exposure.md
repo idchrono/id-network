@@ -1,25 +1,17 @@
 ---
 type: Guide
-title: Exposing the web admin publicly (built-in TLS, or Nginx Proxy Manager)
-description: The built-in Let's Encrypt path first (Access-page TLS card, ACME HTTP-01 on :443/:80, auto-renewal + hot-swap, firewall --tls, CAP_NET_BIND_SERVICE), then Nginx Proxy Manager as the special-case path (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
-tags: [deployment, security, reverse-proxy, nginx, tls, acme, docker, firewall, guide]
+title: Exposing the web admin publicly (Nginx Proxy Manager)
+description: The supported public-HTTPS path — Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed built-in TLS (#233).
+tags: [deployment, security, reverse-proxy, nginx, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T02:30:00+05:00 }
 sources:
+  - id: spec-252
+    resource: https://github.com/idchrono/id-network/issues/252
+    title: "Remove the built-in Let's Encrypt subsystem (#233): the Access-page TLS card, the tls endpoints, the public :443/:80 host, the --tls-* deploy pins and the unit's bind capability are gone — Nginx Proxy Manager is the only public-HTTPS path"
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down — exposure settings move to the Web UI (overview `server access` card): bind address (restart-applied), trusted proxies list (live), public address pin (live); env IDNET_WEB_TRUST_PROXY stays the boot override; public update source flag renamed --public-url"
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T03:20:00+05:00 }
-sources:
-  - id: spec-233
-    resource: https://github.com/idchrono/id-network/issues/233
-    title: "Server HTTPS: built-in Let's Encrypt (ACME HTTP-01) with Web UI setup and auto-renewal — the TLS card, the public :443/:80 host, renewal hot-swap, --tls-* deploy pins, CAP_NET_BIND_SERVICE, open-firewall.sh --tls"
-  - id: tls-service
-    resource: src/IdNet.Server/Tls/TlsService.cs
-    title: the ACME orchestrator — HTTP-01 order, renewal loop (⅓ lifetime + RFC 9773 ARI), retry backoff ladder, hot-swap via CertStore
-  - id: tls-endpoints
-    resource: src/IdNet.Server/Web/TlsEndpoints.cs
-    title: GET/PUT /api/tls + POST /api/tls/renew + the tls SSE payload + the bind-denied remediation mapping
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -58,10 +50,10 @@ sources:
     title: "Server web UI: Download button for published artifacts in the Downloads tab"
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
-    title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening); --tls adds the one 80/tcp + 443/tcp allow pair for the built-in TLS host (#233)
+    title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening); the 80/443 pair left with the removed built-in TLS host (#252)
   - id: server-install
     resource: src/IdNet.Server/Install/ServerInstallService.cs
-    title: idnet-server install-service — repeatable --trust-proxy → one Environment=IDNET_WEB_TRUST_PROXY=… line in the server unit (since #236, no per-entry ExecStart flags); --web-token-stdin/--web-token-file written atomically to /etc/idnet/web.env (0600 root:root); re-runs keep the stored token (spec #215); the unit grants CAP_NET_ADMIN CAP_NET_BIND_SERVICE and an update re-run grants CAP_NET_BIND_SERVICE to a unit written before #233
+    title: idnet-server install-service — repeatable --trust-proxy → one Environment=IDNET_WEB_TRUST_PROXY=… line in the server unit (since #236, no per-entry ExecStart flags); --web-token-stdin/--web-token-file written atomically to /etc/idnet/web.env (0600 root:root); re-runs keep the stored token (spec #215); a rewritten unit grants CAP_NET_ADMIN only (the bind-capability grant left with the removed built-in TLS, #252)
   - id: server-program
     resource: src/IdNet.Server/Program.cs
     title: --web-port/--public-url flags + envs (slimmed CLI since #236); AdminToken.MaskToken; weak-code Warn; trust-list parse errors; WriteWebTokenFile — generated code persisted 0600 to <data>/web-token (atomic tmp+move) + the one startup Warn naming the path
@@ -92,99 +84,36 @@ sources:
 
 The server's admin UI/API binds **`127.0.0.1:<web-port>` by default** (default `8787`, flag/env
 `--web-port [PORT]` / `IDNET_WEB_PORT`; the only way to move the bind is the **bind address field of the overview "server access" card** — the `webHost` setting applied on restart (#236, `src/IdNet.Server/Program.cs`)
-and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the two supported shapes of
-publishing it to the internet over **HTTPS**:
+and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the one supported shape of
+publishing it to the internet over **HTTPS**: **Nginx Proxy Manager (NPM)** in front of the loopback endpoint —
+whether NPM runs on the host's network namespace or in a Docker bridge container — and what plan
+**admin-public-exposure-hardening** changed so this can be done without losing per-client lockout or leaking
+credentials into logs and archives. Everything from
+[Server side: flags](#server-side-flags-to-set-before-creating-the-proxy-host) down is that path.
 
-- **[Built-in TLS (Let's Encrypt)](#built-in-tls-lets-encrypt)** — the simple path (#233): the TLS card on the
-  **Access** page, an embedded ACME client (HTTP-01), and the server itself answering `https://<domain>/` on
-  :443 with automatic renewal. One screen, no proxy.
-- **Nginx Proxy Manager (NPM)** in front of the loopback endpoint — the special-case path for hosts that already
-  run NPM or need what the built-in host does not (several services behind one 443, a non-standard port, your own
-  CA), and what plan **admin-public-exposure-hardening** changed so this can be done without losing per-client
-  lockout or leaking credentials into logs and archives. Everything from
-  [Server side: flags](#server-side-flags-to-set-before-creating-the-proxy-host) down is that path.
+Plain HTTP stays the protocol of the admin port itself — NPM (or any TLS terminator you run) terminates TLS in front
+of loopback; the token/TOTP story is in [security-and-limitations](../core/security-and-limitations.md) and the
+endpoint shapes in [web-api-contract](../server/web-api-contract.md).
 
-Plain HTTP stays the protocol of the admin port itself — the built-in TLS host is a second listener with its own
-:443/:80, NPM terminates TLS in front of loopback; the token/TOTP story is in
-[security-and-limitations](../core/security-and-limitations.md) and the endpoint shapes in
-[web-api-contract](../server/web-api-contract.md).
+## Removing the built-in TLS (spec #252)
 
-## Built-in TLS (Let's Encrypt)
+The server's **built-in Let's Encrypt** path ([#233](https://github.com/idchrono/id-network/issues/233)) is gone: the
+**TLS card on the Access page** and the `--tls-domain` / `--tls-email` / `--tls-ca-staging` deploy pins (env
+`IDNET_TLS_*`) no longer exist, and nothing binds the public :443/:80 any more. Upgrading a host that used it:
 
-The server embeds an ACME client (HTTP-01, Certes). The **TLS card on the Access page** takes a public domain and
-a contact email; enabling it orders a certificate from Let's Encrypt and starts a second Kestrel host pair bound to
-the **public** addresses: **`:443`** serves the full route table — admin UI, `/api/*`, `/downloads/`, `/join/` —
-over TLS, and **`:80`** answers only `/.well-known/acme-challenge/` (the challenge) and 301-redirects everything
-else to https. The loopback admin port is **not touched**: `127.0.0.1:<web-port>` keeps serving plain HTTP, so a
-misconfigured certificate can never lock you out of your own server. A bind failure is an error **state** on the
-card, never a crash.
+- **A unit still passing `--tls-*` exits 2** after the binary update (unknown option, usage echo) — the supported
+  fix is one re-run of `idnet-server install-service --force`, which rewrites the unit from the current flags.
+- **An installed unit keeps `CAP_NET_BIND_SERVICE`** until that `--force` rewrite (a re-run without it keeps the
+  existing unit as is). It is no longer needed: a freshly written unit carries `CAP_NET_ADMIN` only.
+- **`<data>/tls/` may be deleted** — nothing reads it any more, and backups never archived it. If you move to NPM you
+  may instead **reuse the PEM pair** (`cert.pem` + `key.pem`) behind the proxy; automatic renewal stopped with the
+  feature, so re-issue in NPM or keep renewing the certificate yourself.
+- **A stored `https://<domain>/downloads/` public update source must be repointed.** The https root only answers once
+  NPM fronts the domain; until then clients fail to fetch the manifest, and a failed check is silently treated as
+  **"up to date"** — the client shows no error and quietly stops updating. Set the source on the Maintenance page (or
+  pin `--public-url`) after the proxy host is live.
 
-**Enable it over `ssh -L` — say so out loud to yourself.** Until the first certificate serves, the admin surface is
-plain HTTP: open the Access page through `ssh -L 8787:127.0.0.1:8787 <host>` (or reach it on a LAN bind), fill the
-TLS card (domain + email), press **enable https**. That **first TLS configuration travels the plain-http admin
-inside the tunnel** — the same exposure class as signing in today — and the domain/email then go to Let's Encrypt
-as the certificate identifier and account contact (the email is not a secret).
-
-### What must be true
-
-- **DNS first**: the domain resolves (A/AAAA) to this host — HTTP-01 means :80 must reach *this machine* from the
-  public internet.
-- **Firewall**: :80 and :443 open — `scripts/open-firewall.sh --tls` adds exactly one `allow 80/tcp` +
-  `allow 443/tcp` pair to the default-deny set (ufw or firewalld; re-runs add no duplicates), and the provider's
-  **cloud firewall** must carry the same pair.
-- **Ports free**: a stock nginx or an existing NPM (Docker-published `80:80`/`443:443` bypasses ufw entirely) must
-  release :80/:443 first — the card names the bind error and its repair.
-- **The unit grants `CAP_NET_BIND_SERVICE`**: the service runs as the unprivileged `idnet` user, and units written
-  by `idnet-server install-service` since #233 carry `AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE`
-  unconditionally. On a host installed **before** #233 the TLS card's bind error tells you to re-run
-  `install-service` — a re-run on an existing unit grants the capability (state, token and everything else kept).
-- **the web ui is on** (`--web-port`): built-in TLS rides on it (the https host serves its route table, and its api manages
-  the feature).
-
-### Card states and remediations
-
-| state | what the card shows / does |
-|---|---|
-| `disabled` (off) | nothing serves https yet; the domain/email form stays filled — files under `<data>/tls/` survive a disable, so re-enabling with a still-valid certificate binds again **without a new order** |
-| `issuing` | an ACME order is in flight (or retrying after a failure); the card waits live (the SSE `tls` event paints each transition) |
-| `issued` | a certificate serves on `https://<domain>/` — issuer, expiry countdown, an **open** link, plus **disable** and **renew now** |
-| `error` | the last attempt failed and the background loop retries (1, 2, 4, 8 … minutes, capped at a day, so a broken setup never hammers the LE rate limits); the card shows the CA's sentence **plus a remediation**: domain/:80/:443 unreachable → the exact `ufw allow 80/tcp && ufw allow 443/tcp` fix; refused/occupied bind → re-run `idnet-server install-service` for the capability, or free the ports; **renew now** wakes the loop immediately once fixed |
-
-### Auto-renewal + hot-swap
-
-One background loop owns renewal: it re-orders when the remaining lifetime drops below ⅓ (LE's 60-day leaf ⇒
-around day 40), preferring the CA's RFC 9773 **ARI** suggested window when the directory offers `renewalInfo`. A
-renewed certificate is **hot-swapped**: the TLS context is built per handshake from what the `CertStore` holds, so
-the listener never restarts, in-flight connections — SSE included — survive, and new handshakes see the new leaf.
-A renewal failure lands in the error state with the backoff ladder, never in a crash or a silent expiry.
-
-### The update-source follow
-
-Saving the card (enable, or a domain change that keeps a public https endpoint) while downloads serve clients from
-an unpinned root that is **not** the domain's https root opens a confirm naming old → new; confirming also moves
-the clients' public update source to `https://<domain>/downloads/` (`PUT /api/downloads/source`), cancelling saves
-TLS only. **Disabling** TLS while the stored source is that https root warns that clients stop updating off-mesh.
-A `--public-url` pin is never moved. Nothing moves silently (spec AC).
-
-### Deploy pins (optional)
-
-`--tls-domain DOMAIN`, `--tls-email EMAIL`, `--tls-ca-staging` (env `IDNET_TLS_DOMAIN` / `IDNET_TLS_EMAIL` /
-`IDNET_TLS_CA_STAGING=1`) are optional deploy pins: flag > env > what the card persisted in
-`<data>/settings.json` (`tlsDomain`/`tlsEmail`/`tlsEnabled`). A flag/env **domain pins the card read-only**
-(`PUT /api/tls` answers 400); `--tls-domain` without the web ui, without any email, or unparseable exits **2** with
-the usage echo, while an incomplete env/settings posture boots with TLS off and one `Warn` (an installed unit must
-not restart-loop). Use `--tls-ca-staging` while setting the domain up — a staging leaf is **not trusted by
-browsers**, but setup runs never burn the production rate limits. The https host is what makes compliant
-`https://…/join/<token>` links the default posture (transport guard
-[#220](https://github.com/idchrono/id-network/issues/220)). Precedence detail: [server.md](../server/server.md);
-API shapes: [web-api-contract](../server/web-api-contract.md).
-
-### Files — and what restoring means
-
-`<data>/tls/` holds `account-key` (the ACME account key), `cert.pem` (leaf + issuer chain) and `key.pem` (the
-certificate key) — all `0600`, written atomically, and the whole subtree is **excluded from every backup archive**
-(like `security.json`). Restoring a backup to another host therefore re-mints the ACME account and re-issues — no
-action, but expect a fresh order on first enable.
+NPM is now the only supported public-HTTPS path — continue below.
 
 ## Server side: flags to set before creating the proxy host
 

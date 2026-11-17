@@ -21,11 +21,9 @@ import type {
     MeshStatus,
     ProxySettings,
     ServerAddress,
-    TlsStatus,
     TrafficDeviceRow,
 } from "../src/types";
 import type { BindSettings, PublicIpSettings, SecurityStatus, TrustProxySettings } from "../src/api";
-import { isContactEmail, normalizeTlsDomain, TLS_DOMAIN_HINT, TLS_EMAIL_HINT } from "../src/tls";
 
 export interface DemoState {
     clients: ClientRow[];
@@ -40,7 +38,6 @@ export interface DemoState {
     publicIp: PublicIpSettings; // GET/PUT /api/settings/public-ip — PUT mutates it live and swaps s.address
     logs: LogEntryRow[];
     security: SecurityStatus; // the Security tab's whole state — the TOTP fixture routes below mutate it
-    tls: TlsSeed; // spec #233 — the TLS card's state; the GET view embeds the downloads block live (tlsViewOf)
     host: DashboardHost; // GET /api/dashboard — latest vitals + the 12 h history history
     traffic: DashboardResponse["traffic"]; // the same endpoint's per-device month pair
     joinLinks: Map<string, string | null>; // token → dead reason (JoinLinks.cs words) or null = live; POST clients mints more
@@ -185,109 +182,6 @@ export const downloadsSourcePinnedDemo: DownloadsSource = {
     pinned: true,
 };
 
-// Spec #233 — the TLS card's fixture matrix. The seed is the TlsStatus minus the read-only `downloads` block, which
-// tlsViewOf embeds LIVE from s.downloads + s.downloadsSource (so after the follow flow moves the source, the card's
-// block moves with it, like the real endpoint). IDNET_UI_DEMO_TLS switches the seeded state; PUT /api/tls and
-// POST /api/tls/renew walk the LIVE state through the transitions the plugin scripts (issuing → issued after 4 s),
-// mirroring TlsEndpoints' merge + validation so a demo save behaves like the server.
-export type TlsDemoState = "off" | "issuing" | "issued" | "error" | "pinned";
-
-export interface TlsSeed {
-    enabled: boolean;
-    domain: string;
-    email: string | null;
-    pinnedByFlag: boolean;
-    state: TlsStatus["state"];
-    issuer?: string | null;
-    notAfter?: string | null;
-    error?: string | null;
-    remediation?: string | null;
-}
-
-export const TLS_DOMAIN = "vpn.example.com"; // deliberately the same host the downloads pin demo names, so the follow copy reads naturally
-export const TLS_ISSUER = "R13 (Let's Encrypt)";
-const TLS_ERROR = `order for ${TLS_DOMAIN} failed: the CA could not reach this server on :80 to answer the HTTP-01 challenge — the domain must resolve to the public address and :80 must be reachable through the firewall`;
-const TLS_REMEDIATION = "point the domain at this server's public address and open :80 and :443 (ufw: allow 80,443/tcp); the admin ui on loopback keeps serving either way — press retry once fixed";
-
-function makeTls(tls: TlsDemoState): TlsSeed {
-    switch (tls) {
-        case "off":
-            return { enabled: false, domain: "", email: null, pinnedByFlag: false, state: "disabled" };
-        case "issuing":
-            return { enabled: true, domain: TLS_DOMAIN, email: "ops@example.com", pinnedByFlag: false, state: "issuing" };
-        case "error":
-            return { enabled: true, domain: TLS_DOMAIN, email: "ops@example.com", pinnedByFlag: false, state: "error", error: TLS_ERROR, remediation: TLS_REMEDIATION };
-        case "pinned":
-            return { enabled: true, domain: "tls.pinned.example.com", email: "ops@example.com", pinnedByFlag: true, state: "issued", issuer: TLS_ISSUER, notAfter: new Date(T0 + 61 * 86_400_000).toISOString() };
-        default:
-            return { enabled: true, domain: TLS_DOMAIN, email: "ops@example.com", pinnedByFlag: false, state: "issued", issuer: TLS_ISSUER, notAfter: new Date(T0 + 61 * 86_400_000).toISOString() };
-    }
-}
-
-// The GET /api/tls body: the seed plus the live downloads block (enabled, pinned, effective root) the endpoint embeds
-// for the card's follow/disable warnings — derived, so PUT /api/downloads/source moves both together.
-export function tlsViewOf(s: DemoState): TlsStatus {
-    return {
-        ...s.tls,
-        downloads: {
-            enabled: s.downloads.enabled,
-            pinned: s.downloadsSource.pinned,
-            ...(s.downloadsSource.effectiveBaseUrl ? { effectiveBaseUrl: s.downloadsSource.effectiveBaseUrl } : {}),
-        },
-    };
-}
-
-// The SSE `tls` payload for the seed's current state — exactly TlsEndpoints.StatePayload (state's half, nulls omitted).
-export function tlsEventOf(tls: TlsSeed): Record<string, unknown> {
-    return {
-        state: tls.state,
-        ...(tls.state === "issuing" && { domain: tls.domain }),
-        ...(tls.state === "issued" && { domain: tls.domain, issuer: tls.issuer, notAfter: tls.notAfter }),
-        ...(tls.state === "error" && { error: tls.error, remediation: tls.remediation }),
-    };
-}
-
-// PUT /api/tls over the live seed, request-for-request like TlsEndpoints: pinned answers 400 and changes nothing;
-// the merged result is validated before anything is stored; enabling starts the order (issuing), disabling stops it.
-// Returns the error to answer with, or null once the seed moved (the caller answers tlsViewOf + emits the SSE frame).
-export function tlsApplyPut(s: DemoState, body: Record<string, unknown>): [status: number, error: string] | null {
-    if (s.tls.pinnedByFlag) {
-        return [400, `the built-in TLS is pinned by --tls-domain / IDNET_TLS_DOMAIN (domain ${s.tls.domain}) — it is read-only while pinned; drop the pin to manage TLS here`];
-    }
-    const rawDomain = body.domain != null ? String(body.domain).trim() : null;
-    const rawEmail = body.email != null ? String(body.email).trim() : null;
-    if (rawDomain !== null && rawDomain !== "" && normalizeTlsDomain(rawDomain) === null) return [400, `domain must be ${TLS_DOMAIN_HINT}, got "${rawDomain}"`];
-    if (rawEmail !== null && rawEmail !== "" && !isContactEmail(rawEmail)) return [400, `email must be ${TLS_EMAIL_HINT}, got "${rawEmail}"`];
-    const domain = rawDomain !== null ? normalizeTlsDomain(rawDomain) ?? "" : s.tls.domain;
-    const email = rawEmail !== null ? rawEmail : s.tls.email;
-    const enabled = body.enabled != null ? body.enabled === true : s.tls.enabled;
-    if (enabled && !domain) return [400, `domain is required to enable TLS — it must be ${TLS_DOMAIN_HINT}`];
-    if (enabled && !isContactEmail(email)) return [400, `email is required to enable TLS — Let's Encrypt uses it as the account contact (${TLS_EMAIL_HINT})`];
-    const restarts = enabled && (!s.tls.enabled || domain !== s.tls.domain);
-    s.tls = enabled
-        ? restarts
-            ? { enabled: true, domain, email, pinnedByFlag: false, state: "issuing" }
-            : { ...s.tls, enabled: true, domain, email }
-        : { enabled: false, domain, email, pinnedByFlag: false, state: "disabled" };
-    return null;
-}
-
-// POST /api/tls/renew — 409 while off (the endpoint's own wording), otherwise the loop restarts now: issuing, then
-// the plugin's scripted transition to issued.
-export function tlsApplyRenew(s: DemoState): [status: number, error: string] | null {
-    if (s.tls.state === "disabled") return [409, "the built-in TLS is off — enable it first (the TLS card, or --tls-domain DOMAIN --tls-email EMAIL)"];
-    if (!s.tls.domain) return [409, "the built-in TLS has no domain to renew — save one in the TLS card first"];
-    s.tls = { ...s.tls, enabled: true, state: "issuing", issuer: null, notAfter: null, error: null, remediation: null };
-    return null;
-}
-
-// The scripted issue completion (the plugin schedules this 4 s after an order started): a fresh 61-day certificate,
-// relative to the moment the order started, so every scripted demo reads the same.
-export function tlsFinishOrder(s: DemoState): void {
-    if (s.tls.state !== "issuing") return;
-    s.tls = { ...s.tls, state: "issued", issuer: TLS_ISSUER, notAfter: new Date(Date.now() + 61 * 86_400_000).toISOString(), error: null, remediation: null };
-}
-
 const GB = 1024 * 1024 * 1024;
 const round1 = (v: number): number => Math.round(v * 10) / 10;
 
@@ -366,7 +260,6 @@ export interface DemoOptions {
     bind?: "clean" | "restart"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket
     trustProxy?: "settings" | "env"; // spec #236: "env" seeds IDNET_WEB_TRUST_PROXY pinning (the card disables its controls)
     downloads?: "on" | "off"; // spec #236: "off" starts with the endpoint switch off — empty card, 503 source route
-    tls?: TlsDemoState; // spec #233 — IDNET_UI_DEMO_TLS=off|issuing|issued|error|pinned
 }
 
 // What clearing the public-IP pin falls back to — the auto-detected address the demo starts with (source token from
@@ -453,7 +346,6 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
             undeleted: DEMO_UNDELETED, // spec #236: the manual-cleanup report renders in both states — cleanup debris is not served-only
         },
         downloadsSource: opts.pinnedSource ? downloadsSourcePinnedDemo : downloadsSourceDemo,
-        tls: makeTls(opts.tls ?? "issued"),
         proxy,
         mesh: { state: "up", overlayIp: "10.77.0.1", port: 51821 },
         address: { ...DEMO_AUTO_ADDRESS }, // the effective public address; PUT /api/settings/public-ip swaps it live
