@@ -90,6 +90,10 @@ export interface UpdateResponse {
   autoUpdatePinned?: boolean; // plan #183: a deploy-time --auto-update / IDNET_AUTO_UPDATE pin overrides the file — rides only while it stands, so the panel disables the switch (desktop-only; Android's host omits it)
   source?: string | null; // the ONE downloads root this client checks (plan #53) — the address announced by the server it last connected to; absent until the first connect announces one
   sourceInsecure?: boolean; // true only while that root is http:// — the card's "not protected by TLS" badge; only rides with a source
+  staged?: boolean; // spec #237 S1: a verified artifact is already on disk — the desktop panel swaps Download for Install on this flip (the Android host omits it: its single Install keeps the pre-download + system prompt)
+  downloading?: boolean; // spec #237 S1: a download is in flight — the button reads "downloading…"
+  stagedBytes?: number; // spec #237 S1: the staged artifact's size — rides only while staged
+  downloadedBytes?: number; // spec #237 S1: bytes received by the in-flight fetch — rides only while downloading
 }
 
 export interface DropEntry {

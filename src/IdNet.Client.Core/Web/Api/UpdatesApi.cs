@@ -6,10 +6,12 @@ using IdNet.Client.Updates;
 namespace IdNet.Client.Web.Api;
 
 /// <summary>The OS-neutral self-update area (plan client-auto-update, task 03): GET /api/update mirrors the engine-fed
-/// <see cref="UpdateService"/> state for the Updates card, POST /api/update/run executes the full pipeline — download +
-/// SHA-256 verification against the authenticated announcement via UpdateService, then install + restart through
-/// <c>IClientPlatform.InstallSelfUpdateAsync</c>. One run at a time per <see cref="DesktopApp"/>: a repeat call while one is in flight
-/// gets an immediate 409 (the ApiResults conflict convention), never a queued second download. On success the process replaces
+/// <see cref="UpdateService"/> state for the Updates card. Since spec #237 S1 the manual flow is TWO steps:
+/// POST /api/update/download runs the fetch half — download + SHA-256 verification against the announcement hash via
+/// UpdateService, staging the artifact and answering the snapshot with <c>staged:true</c>; POST /api/update/run is install-only —
+/// it hands the staged artifact to <c>IClientPlatform.InstallSelfUpdateAsync</c> and refuses (409) until one stands. One pipeline
+/// at a time per <see cref="DesktopApp"/> (both routes share the run gate): a repeat press while one is in flight gets an
+/// immediate 409 (the ApiResults conflict convention), never a queued second download. On success the process replaces
 /// its own binary and restarts, so that HTTP response may or may not reach the caller — the SPA toasts accordingly.
 /// POST /api/update/settings persists the autoUpdate switch to update-settings.json ONLY (a CLI/env override still wins
 /// at runtime) and answers with the stored state. POST /api/update/check (plan #28) runs one immediate off-mesh check when
@@ -17,7 +19,8 @@ namespace IdNet.Client.Web.Api;
 /// plan #53 retires the source-editing routes; the source becomes the connected server's announcement.</summary>
 internal static class UpdatesApi
 {
-    // One pipeline per DesktopApp at a time. Pre-migration this was a closure inside UpdatesEndpoints.Map ("per-server" gate); with the
+    // One pipeline per DesktopApp at a time — shared by the download and the run press (spec #237 S1), so a Download during an
+    // in-flight Install (and vice versa) is the same immediate 409 a repeat press always was. Pre-migration this was a closure inside UpdatesEndpoints.Map ("per-server" gate); with the
     // route table now built once, the gate lives here keyed by app instance — strictly safer than before: two surfaces over ONE app used
     // to be able to start two pipelines against the same UpdateService, which is exactly what the gate exists to prevent. Distinct apps in
     // one process (test fixtures) stay independent.
@@ -64,9 +67,41 @@ internal static class UpdatesApi
         })
         { ConsumesJson = true },
 
-        // POST /api/update/run — download → verify against the ANNOUNCEMENT hash → install + restart. Errors ride
-        // { error } verbatim (they are already actionable); no request cancellation token: a closed browser tab must not
-        // abort a half-applied update mid-install (the download stage carries its own bounded budget inside UpdateService).
+        // POST /api/update/download — the fetch half of the two-step flow (spec #237 S1): downloads the offer + verifies it against
+        // the ANNOUNCEMENT hash and stages the artifact; installs nothing — that is the /run press. Answers the GET snapshot verbatim,
+        // now with staged:true / stagedBytes. Single-flight inside UpdateService (a repeat press reads the staged artifact back, no
+        // second fetch); the shared run gate above turns a press colliding with a running pipeline into the same immediate 409.
+        new("POST", "/api/update/download", async (_, app) =>
+        {
+            var runGate = RunGates.GetValue(app, _ => new SemaphoreSlim(1, 1));
+            if (!await runGate.WaitAsync(0)) // never queue a second pipeline — the caller gets the in-progress answer and polls GET /api/update
+            {
+                return ApiResponse.Err("an update is already being applied — wait for it to finish", ApiStatus.Conflict);
+            }
+
+            try
+            {
+                var staged = await app.Updates.DownloadAsync(); // no request cancellation token: a closed browser tab must not abort a half-received artifact mid-stream (the fetch carries its own bounded budget inside UpdateService)
+                return staged is null
+                    ? ApiResponse.Err(app.Updates.Error ?? "update download failed", ApiStatus.BadGateway) // upstream fetch/verification failure, actionable message verbatim
+                    : ApiResponse.Ok(Snapshot(app)); // staged:true — the card swaps the Download button for Install
+            }
+            catch (Exception e)
+            {
+                AppLog.Error($"update: the download press failed with {e}");
+                AppLog.Error($"update: the download press failed (summary) with {e.GetType().Name}: {e.Message}");
+                return ApiResponse.Err(e.Message, ApiStatus.InternalServerError);
+            }
+            finally
+            {
+                runGate.Release();
+            }
+        }),
+
+        // POST /api/update/run — install-only since spec #237 S1: applies the staged artifact the /download press left on disk and
+        // restarts. Nothing is fetched here; without a staged artifact the press is a 409 naming the missing step, so the state
+        // machine never turns an early press into an Error. Errors ride { error } verbatim (they are already actionable); no
+        // request cancellation token: a closed browser tab must not abort a half-applied update mid-install.
         new("POST", "/api/update/run", async (req, app) =>
         {
             var runGate = RunGates.GetValue(app, _ => new SemaphoreSlim(1, 1));
@@ -85,19 +120,24 @@ internal static class UpdatesApi
                     return await updateHost.RunAsync(app);
                 }
 
-                if (app.Updates.Update is null) // no offer stands on this machine: refuse before the state machine turns a press into an Error
+                if (app.Updates.StagedFile is not { } staged) // nothing downloaded (or the last artifact was consumed/invalidated): refuse — the fetch half is the Download press
                 {
-                    return ApiResponse.Err("no update available — nothing to apply", ApiStatus.Conflict);
+                    return ApiResponse.Err("no downloaded update — press Download first", ApiStatus.Conflict);
                 }
 
-                var staged = await app.Updates.DownloadAsync(); // hash mismatch / HTTP failure → null with the service in Error state and an actionable message
-                if (staged is null)
+                if (!File.Exists(staged)) // the artifact went missing under us (cleaner, manual rm): re-download, never install a ghost
                 {
-                    return ApiResponse.Err(app.Updates.Error ?? "update download failed", ApiStatus.BadGateway); // upstream fetch/verification failure
+                    return ApiResponse.Err("the downloaded update is gone — download it again", ApiStatus.Conflict);
                 }
 
                 var installErr = await app.ApplyStagedUpdateAsync(staged); // installs + restarts via the platform (service manager or re-exec) — null = ok; non-null is actionable text surfaced verbatim (restart restoration is desired state's job, plan client-desired-state-reconnect)
-                return installErr is null ? ApiResponse.Ok(new { ok = true }) : ApiResponse.Err(installErr, ApiStatus.InternalServerError);
+                if (installErr is not null)
+                {
+                    return ApiResponse.Err(installErr, ApiStatus.InternalServerError);
+                }
+
+                app.Updates.ClearStagedFile(); // consumed — the snapshot must stop reporting staged even though the offer stands (the new binary takes over from here)
+                return ApiResponse.Ok(new { ok = true });
             }
             catch (Exception e)
             {
@@ -116,11 +156,19 @@ internal static class UpdatesApi
         }),
     ];
 
-    /// <summary>The GET /api/update projection of the service state. States are kebab-case wire strings (the UI compares them verbatim); version/url describe the live offer — they survive an Error so the card still shows what was being applied. Internal: EventStreams serializes THE SAME snapshot into its SSE "update" frame (plan update-push-on-publish).</summary>
+    /// <summary>The GET /api/update projection of the service state. States are kebab-case wire strings (the UI compares them verbatim); version/url describe the live offer — they survive an Error so the card still shows what was being applied. Spec #237 S1 adds the two-step phases: <c>staged</c>/<c>stagedBytes</c> (a verified artifact stands on disk — Install applies it) and <c>downloading</c>/<c>downloadedBytes</c> (a fetch is in flight); the byte fields ride only while their phase does. Internal: EventStreams serializes THE SAME snapshot into its SSE "update" frame (plan update-push-on-publish).</summary>
     internal static object Snapshot(DesktopApp app)
     {
         var u = app.Updates;
         var source = app.UpdateSettings.Source; // the ONE update source — null (omitted) when no server has ever announced one
+        var stagedPath = u.StagedFile;
+        var downloading = u.IsDownloading;
+        long? stagedBytes = null; // the staged artifact's size while it stands — vanished under us: omitted, the run press answers that case exactly
+        if (stagedPath is not null)
+        {
+            try { stagedBytes = new FileInfo(stagedPath).Length; } catch { /* gone — read as no bytes line */ }
+        }
+
         return new
         {
             currentVersion = u.CurrentVersion,
@@ -141,6 +189,10 @@ internal static class UpdatesApi
             autoUpdatePinned = app.AutoUpdateOverride is null ? (bool?)null : true,
             source,                                // the single update source (omitted with none) — the card reads it read-only, plan #53
             sourceInsecure = source?.StartsWith("http://", StringComparison.Ordinal), // nullable on purpose: only rides with a source; normalized urls carry a lower-case scheme — the card's "not protected by TLS" badge
+            staged = stagedPath is not null,       // spec #237 S1: the card's swap signal — Download until this flips, then Install
+            downloading,                           // a fetch is in flight (the button reads "downloading…", Install stays off until staged)
+            stagedBytes,                           // the staged artifact's size — only while staged
+            downloadedBytes = downloading ? u.DownloadedBytes : (long?)null, // progress of the in-flight fetch — only while downloading
         };
     }
 }

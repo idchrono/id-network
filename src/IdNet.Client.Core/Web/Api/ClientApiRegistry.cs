@@ -32,7 +32,7 @@ public static class ClientApiRegistry
     /// <summary>Port-forward rules CRUD (task 03).</summary>
     public static IReadOnlyList<ApiClientRoute> PortForwards { get; } = PortForwardsApi.Routes;
 
-    /// <summary>Self-update mirror + apply pipeline (task 03).</summary>
+    /// <summary>Self-update mirror + the two-step apply pipeline — /api/update/download fetches + verifies, /api/update/run installs the staged artifact (task 03, spec #237 S1).</summary>
     public static IReadOnlyList<ApiClientRoute> Updates { get; } = UpdatesApi.Routes;
 
     /// <summary>Per-app tunnel allowlist candidates — android-only capability, 404 wherever none is registered (task 09).</summary>

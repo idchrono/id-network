@@ -167,4 +167,24 @@ describe("native app shell", () => {
     expect(card!.querySelector("#auto-update-switch")).toBeNull();
     expect(card!.querySelector("#check-update")).not.toBeNull();
   });
+
+  // Spec #237 S1 keeps the two-step flow DESKTOP-ONLY: the phone's single Install rides the host's pre-download + system
+  // prompt (its snapshot carries no staged flag at all), so the WebView shell must keep the old one-button card.
+  it("keeps the single Install button on a standing offer — Download never renders in the native shell", async () => {
+    setNative(true);
+    stubNativeHost();
+    const previous = RESPONSES["/api/update"];
+    RESPONSES["/api/update"] = { state: "update-available", version: "2099.01.01.000000", latestVersion: "2099.01.01.000000", autoUpdate: false }; // the host's own snapshot shape: no staged/downloading fields
+    try {
+      const view = render(createElement(App));
+      await waitFor(() => expect(view.container.querySelector("#app")).not.toBeNull());
+      await settle();
+      const card = view.container.querySelector("#updates-card")!;
+      expect(card.textContent).toContain("Update available");
+      expect(card.querySelector("#run-update")?.textContent).toBe("Install"); // the single Install stands exactly as before…
+      expect(card.querySelector("#download-update")).toBeNull(); // …and the desktop-only fetch half never appears
+    } finally {
+      RESPONSES["/api/update"] = previous;
+    }
+  });
 });

@@ -393,11 +393,11 @@ public class UpdateServiceTests
             await SeedOfferAsync(svc, server.BaseUrl, Sha(payload)); // offer lands → 1…
             Assert.Equal(1, fired);
 
-            Assert.Null(await svc.DownloadAsync());                       // the fetch 404s — Error state is a real transition → 2…
+            Assert.Null(await svc.DownloadAsync());                       // the fetch starts (downloading flip → 2) and 404s — Error state is a real transition → 3…
             Assert.Equal(UpdateService.Status.Error, svc.State);          // (sanity: the run really failed)
-            Assert.Equal(2, fired);
+            Assert.Equal(3, fired);
 
-            serve = true;                                                 // …the retry verifies and lands, clearing the error line → 3…
+            serve = true;                                                 // …the retry starts (→ 4), verifies and lands, staging the artifact + clearing the error line → 5…
             var staged = await svc.DownloadAsync();
             try { Assert.NotNull(staged); }
             finally
@@ -409,11 +409,112 @@ public class UpdateServiceTests
             }
 
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // …the offer stands again with the artifact staged…
-            Assert.Equal(3, fired);
+            Assert.Equal(5, fired);
 
-            svc.Reset();                                                  // …and a source switch resets → 4; a repeat stays silent
+            svc.Reset();                                                  // …and a source switch resets → 6; a repeat stays silent
             svc.Reset();
-            Assert.Equal(4, fired);
+            Assert.Equal(6, fired);
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+
+    // ---- the spec #237 S1 two-step flow: single-flight download + the staged/downloading flips -------------------
+
+    [Fact]
+    public async Task Download_Twice_Serves_The_Staged_Artifact_Without_A_Second_Fetch()
+    {
+        var payload = Payload();
+        var hits = 0;
+        using var server = new DownloadServer(_ =>
+        {
+            Interlocked.Increment(ref hits);
+            return (200, payload);
+        });
+
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload));
+
+            var first = await svc.DownloadAsync(); // the Download press…
+            Assert.NotNull(first);
+            var second = await svc.DownloadAsync(); // …and a repeat press…
+            Assert.Equal(first, second);            // …answers the SAME staged artifact…
+            Assert.Equal(1, Volatile.Read(ref hits)); // …from disk — the origin was contacted exactly once (spec #237 S1)…
+            Assert.Single(Directory.GetFiles(tempDir)); // …and exactly one artifact stands
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+
+    [Fact]
+    public async Task Concurrent_Downloads_Share_One_Fetch()
+    {
+        var payload = Payload();
+        var hits = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new DownloadServer(_ =>
+        {
+            Interlocked.Increment(ref hits);
+            release.Task.Wait(TimeSpan.FromSeconds(15)); // hold the one honest fetch open while any other caller queues on the single-flight gate
+            return (200, payload);
+        });
+
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload));
+
+            var first = svc.DownloadAsync(); // the caller that got there first…
+            using (var settle = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            {
+                while (!svc.IsDownloading)
+                {
+                    await Task.Delay(25, settle.Token); // …is mid-flight…
+                }
+            }
+
+            var second = svc.DownloadAsync(); // …so this one (an auto-run racing a press) must NOT re-fetch
+            await Task.Delay(100);
+            Assert.Equal(1, Volatile.Read(ref hits)); // proven: the queue never reached the origin
+
+            release.SetResult();
+            Assert.Equal(await first, await second); // both callers read back the ONE staged artifact
+            Assert.Equal(1, Volatile.Read(ref hits));
+            Assert.Single(Directory.GetFiles(tempDir));
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+
+    [Fact]
+    public async Task Download_Flips_Downloading_Then_Staged_In_StateChanged()
+    {
+        var payload = Payload();
+        using var server = new DownloadServer(_ => (200, payload));
+
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            var seen = new List<(bool Downloading, bool Staged)>(); // the observable phases as each StateChanged fired — what the SSE frame carries
+            svc.StateChanged += () => seen.Add((svc.IsDownloading, svc.StagedFile is not null));
+
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload));
+            Assert.Equal(new[] { (false, false) }, seen); // the offer alone is neither phase (repeat-offer silence: test above)
+
+            var staged = await svc.DownloadAsync();
+            Assert.NotNull(staged);
+            Assert.Equal(
+                new[] { (false, false), (true, false), (false, true) }, // offer → downloading flip → staged flip (spec #237 S1)
+                seen);
+
+            Assert.NotNull(await svc.DownloadAsync()); // the repeat press answers from disk — no flip, no event
+            Assert.Equal(3, seen.Count);
+
+            svc.Reset(); // staged invalidated with the source → the flip fires again, back to no phases
+            Assert.Equal(4, seen.Count);
+            Assert.Equal((false, false), seen[^1]);
         }
         finally { Directory.Delete(tempDir, true); }
     }

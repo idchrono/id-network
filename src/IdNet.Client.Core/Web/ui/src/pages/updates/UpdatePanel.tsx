@@ -9,8 +9,13 @@
 // POST /api/update/settings and re-pulls the snapshot afterwards (so a deploy pin shows its EFFECTIVE value), disables
 // itself while autoUpdatePinned overrides the file, and is hidden inside the Android shell (isNativeMode) — the phone's
 // "auto" is a pre-download + system-install prompt, a different surface.
+// Spec #237 S1 splits the manual apply into TWO steps on desktop: an offer shows Download alone (POST /api/update/download
+// fetches + verifies only); once the snapshot answers staged:true the panel swaps to Install (POST /api/update/run, now
+// install-only) with a "vX downloaded (N) — install to apply and restart" line. Nothing downloads without a press and
+// nothing installs before a download. Android's host keeps its pre-download + system prompt, so isNativeMode() keeps the
+// single Install button unchanged.
 import { useCallback, useEffect, useState } from "react";
-import { Button, Panel, Switch } from "@idnet/ui";
+import { Button, Panel, Switch, fmtBytes } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useStore } from "../../store";
 import { isNativeMode } from "../../transport";
@@ -44,6 +49,8 @@ export default function UpdatePanel() {
   }, [api, updateRev, applyOffer]);
 
   const available = u?.state === "update-available";
+  const staged = u?.staged === true; // spec #237 S1: a verified artifact on disk — the Install step may run
+  const downloading = u?.downloading === true; // someone's press (this surface or the SSE-pushed one) is mid-fetch
 
   const checkNow = async () => {
     setChecking(true);
@@ -56,9 +63,23 @@ export default function UpdatePanel() {
     }
   };
 
+  // The fetch half (spec #237 S1): the reply IS the snapshot with staged:true, so the panel re-renders through applyOffer
+  // and the button flips to Install — a failed fetch toasts the service's actionable wording verbatim.
+  const download = async () => {
+    setBusy(true);
+    try {
+      applyOffer(await api<UpdateResponse>("/api/update/download", { method: "POST" }));
+    } catch (e) {
+      toast((e as Error).message, true);
+      void api<UpdateResponse>("/api/update").then(applyOffer).catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const install = async () => {
     setBusy(true);
-    toast(`applying update v${u?.version || "?"} — downloading and verifying…`);
+    toast(`applying update v${u?.version || "?"} — installing…`); // nothing downloads here any more — /run applies the staged artifact (#237 S1)
     try {
       await api("/api/update/run", { method: "POST" });
       setU(null);
@@ -92,9 +113,18 @@ export default function UpdatePanel() {
       <>
         {/* the check button is present in every state (plan #183); id kept from the retired UpdatesCard */}
         <Button id="check-update" disabled={!u || checking || busy} onClick={() => void checkNow()}>{checking ? "checking…" : "check"}</Button>
-        {available && (
-          <Button id="run-update" className="btn-primary" disabled={busy} onClick={() => void install()}>{busy ? "installing…" : "Install"}</Button>
-        )}
+        {available &&
+          (isNativeMode() || staged ? (
+            // Android keeps the single Install (its host pre-downloads behind a system prompt); desktop reaches this only
+            // once the Download press staged a verified artifact (#237 S1) — Install never appears before a download.
+            <Button id="run-update" className="btn-primary" disabled={busy || downloading} onClick={() => void install()}>
+              {busy ? "installing…" : "Install"}
+            </Button>
+          ) : (
+            <Button id="download-update" className="btn-primary" disabled={busy || downloading} onClick={() => void download()}>
+              {busy || downloading ? "downloading…" : "Download"}
+            </Button>
+          ))}
       </>
     }>
       <div className="update-copy">
@@ -104,7 +134,11 @@ export default function UpdatePanel() {
         {available && (
           <>
             <div><b>Update available</b> <span className="dim">— v{u?.version || "?"}</span></div>
-            <div className="dim small">Announced by the server; verified before restarting.</div>
+            {staged ? (
+              <div className="dim small">v{u?.version || "?"} downloaded ({fmtBytes(u?.stagedBytes ?? 0)}) — install to apply and restart</div>
+            ) : (
+              <div className="dim small">Announced by the server; verified before restarting.</div>
+            )}
           </>
         )}
       </div>
@@ -121,7 +155,7 @@ export default function UpdatePanel() {
             onChange={(on) => void setAuto(on)}
           />{" "}
           <span>
-            auto-update — install new versions without asking; the client restarts into them{" "}
+            auto-update — download and install new versions without asking; the client restarts into them{" "}
             <span className="dim">
               {u?.autoUpdatePinned
                 ? "(pinned by the deploy-time --auto-update / IDNET_AUTO_UPDATE setting — change it there)"

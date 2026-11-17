@@ -303,4 +303,39 @@ public class AutoUpdatePathTests
 
         Directory.Delete(svc.TempDirectory!, true);
     }
+
+    // ---- spec #237 S1: the unattended run installs what a Download press already staged — no second fetch --------
+
+    [Fact]
+    public async Task Auto_On_With_A_Staged_Artifact_Installs_It_Without_A_Second_Fetch()
+    {
+        var payload = Payload();
+        var hits = 0;
+        using var server = new DownloadStub(p =>
+        {
+            Interlocked.Increment(ref hits);
+            return p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null);
+        });
+        using var fx = new Fixture();
+        var baseline = LogBaseline();
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // auto OFF: the offer just stands — the guarantee of the preceding test…
+
+        var staged = await fx.App.Updates.DownloadAsync();     // …until the operator presses Download (the fetch half of spec #237 S1)…
+        Assert.NotNull(staged);
+        Assert.Equal(1, Volatile.Read(ref hits));
+        Assert.Empty(fx.Restarts);                             // a download alone installs nothing
+
+        fx.App.UpdateSettings.SetAutoUpdate(true);             // …then auto-update flips ON over the standing offer…
+        fx.App.Updates.TryStartAutoApply();                    // …(the POST /settings route's exact follow-up)
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await ControlClient.WaitUntilAsync(() => fx.Restarts.Count > 0, cts.Token);
+
+        Assert.Single(fx.Restarts);                            // …one unattended run…
+        Assert.Equal(payload, File.ReadAllBytes(fx.ExePath));  // …installed the ALREADY-STAGED artifact through the platform seam…
+        Assert.Equal(1, Volatile.Read(ref hits));              // …without touching the origin again (spec #237 S1)…
+        Assert.Equal(UpdateService.Status.UpdateAvailable, fx.App.Updates.State); // …and no error anywhere on the way
+
+        var lines = NewLogLines(baseline);
+        Assert.Contains(lines, l => l.Contains("already-downloaded")); // the log names which half ran: install, not download
+    }
 }
