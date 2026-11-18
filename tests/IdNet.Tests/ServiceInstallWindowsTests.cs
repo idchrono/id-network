@@ -15,6 +15,8 @@ public class ServiceInstallWindowsTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-install-win-").FullName;
 
+    private static readonly Action<string> NoDrain = _ => { }; // the RoutingDrain default: a silent no-op keeps the host firewall untouched from tests
+
     public void Dispose()
     {
         try { Directory.Delete(_dir, true); } catch { /* best effort */ }
@@ -55,12 +57,13 @@ public class ServiceInstallWindowsTests : IDisposable
         return p;
     }
 
-    private WinPlatform Platform(RecordingRunner runner, string version = "2026.11.15.160000") => new()
+    private WinPlatform Platform(RecordingRunner runner, string version = "2026.11.15.160000", Action<string>? routingDrain = null) => new()
     {
         InstallDirectoryOverride = InstallDir(),
         LocalSystemStateDirectoryOverride = Path.Combine(_dir, "local-system-state"),
         IsAdminProbe = () => true,
         ServiceRunner = runner,
+        RoutingDrain = routingDrain ?? NoDrain, // #247: the uninstall's host-state drain stays a recorded no-op here too — no firewall tool is ever spawned from tests
         CurrentVersionProvider = () => version,
         ExecutablePathProvider = () => Source(),
         NativeSearchDirectoriesProvider = () => [], // isolate from the test host's own single-file layout
@@ -320,6 +323,7 @@ public class ServiceInstallWindowsTests : IDisposable
 
         var kept = await platform.UninstallServiceAsync(new ServiceUninstallOptions(), CancellationToken.None);
         Assert.True(kept.Ok, kept.Error);
+        Assert.Contains(kept.Lines, l => l.Contains("drained the leak-guard block", StringComparison.Ordinal)); // #247: the runtime output reports the drain it just ran
         Assert.False(File.Exists(Target(dir)));
         Assert.False(File.Exists(Path.Combine(dir, "service-args.json")));
         Assert.True(Directory.Exists(Path.Combine(_dir, "local-system-state")));
@@ -329,5 +333,59 @@ public class ServiceInstallWindowsTests : IDisposable
         var purged = await platform.UninstallServiceAsync(new ServiceUninstallOptions { PurgeData = true }, CancellationToken.None);
         Assert.True(purged.Ok, purged.Error);
         Assert.False(Directory.Exists(Path.Combine(_dir, "local-system-state")));
+    }
+
+    [Fact]
+    public async Task Uninstall_drains_guard_state_after_the_stop_and_before_the_deletes()
+    {
+        // AC3: uninstall after a crash with the guard armed clears the profile block BEFORE deleting the binary —
+        // the recorded seam proves the order: after sc stop (+ the STOPPED wait), before sc delete and the file
+        // deletes — and records what the seam saw: the guard snapshot path inside the SERVICE (LocalSystem) state
+        // dir, where the crashed guarded service left it — not the elevated user's own dir, which would leave the
+        // service's block standing after the drain deleted the guard's allow rules.
+        var dir = InstallDir();
+        File.WriteAllText(Target(dir), "win-binary");
+        var serviceState = Path.Combine(_dir, "local-system-state");
+        Directory.CreateDirectory(serviceState);
+        File.WriteAllText(Path.Combine(serviceState, "leak-guard.json"), """{"FirewallPolicy":"BlockInbound,AllowOutbound"}""");
+        var runner = new RecordingRunner();
+        var steps = new List<string>();
+        var seenServiceSnapshots = new List<string>();
+        var binaryThereAtDrain = false;
+        var platform = Platform(runner, routingDrain: serviceGuardStatePath =>
+        {
+            steps.Add("drain");
+            steps.AddRange(runner.Sc().Select(c => c[0]));
+            binaryThereAtDrain = File.Exists(Target(dir));
+            seenServiceSnapshots.Add(serviceGuardStatePath);
+        });
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions(), CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.True(binaryThereAtDrain); // the drain runs while the only tool that could clear the block still exists
+        Assert.Equal(["drain", "stop", "query"], steps); // after the stop + STOPPED query, before sc delete
+        Assert.Equal(["stop", "query", "delete"], runner.Sc().Select(c => c[0]));
+        Assert.Equal([Path.Combine(serviceState, "leak-guard.json")], seenServiceSnapshots); // one drain, pointed at the service's snapshot
+        Assert.False(File.Exists(Target(dir)));
+    }
+
+    [Fact]
+    public async Task Uninstall_dry_run_plans_the_guard_drain_and_writes_nothing()
+    {
+        var dir = InstallDir();
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { DryRun = true }, CancellationToken.None);
+
+        Assert.True(result.Ok);
+        Assert.Contains(result.Lines, l => l.Contains("cleanup-routing", StringComparison.Ordinal) && l.Contains("guard", StringComparison.Ordinal));
+        var lines = result.Lines.ToList();
+        var drainAt = lines.FindIndex(l => l.Contains("cleanup-routing", StringComparison.Ordinal));
+        var deleteAt = lines.FindIndex(l => l.Contains("sc.exe delete", StringComparison.Ordinal));
+        Assert.True(drainAt >= 0 && drainAt < deleteAt); // the plan lists the drain where it runs: after the stop, before sc delete
+        Assert.Empty(runner.Calls);
+        Assert.False(File.Exists(Target(dir)));
     }
 }

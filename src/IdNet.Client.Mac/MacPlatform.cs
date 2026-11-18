@@ -121,6 +121,9 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// <summary>The pf form of the exit-node role (see <see cref="PfNat"/>): NATs the overlay space out the WAN interface, passes its flows and turns ip forwarding on. Throws with the failing command's stderr — the engine logs it and keeps the session up.</summary>
     public void SetupExitNodeNat() => PfNat.Install();
 
+    /// <summary>Undo <see cref="SetupExitNodeNat"/> (#247): the anchor flush + this client's marker-block strip — <see cref="PfNat.Remove"/> never throws (best effort by the interface contract; a crashed session's leftover is drained again by <see cref="CleanupRouting"/>).</summary>
+    public void TeardownExitNodeNat() => PfNat.Remove();
+
     /// <summary>The pf form of the redirection: a marker block in /etc/pf.conf (see <see cref="PfDnsRedirect"/>).
     /// <paramref name="serverAddress"/> (the Windows marker-alias pick) is ignored: the pf rules match on PORT, whatever
     /// loopback address the resolver bound.</summary>

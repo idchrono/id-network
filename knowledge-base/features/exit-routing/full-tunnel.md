@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order (app assignments, then the internet filter, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T14:06:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:25:00+05:00 }
   - id: issue-165
     resource: https://github.com/idchrono/id-network/issues/165
     title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
@@ -373,6 +373,11 @@ exists** (UI or API) to flip it mid-run; leaving the role means restarting the c
 - On Linux the role install is `ip_forward=1` + the `IDNET` nat MASQUERADE chain + the `IDFWD` filter chain; the doctor's
   [`exit-nat` check](../observability/diagnostics-doctor.md) observes exactly those three, and
   `install-service --exit-node` puts the flag into the service arguments and persists IP forwarding.
+- Toggling the role off is a teardown, not a hope (#247): every exit-role session end runs `platform.TeardownExitNodeNat()`
+  (Linux `ExitNode.TeardownNat` — jump deletes first, then flush + chain delete, all quiet and idempotent; macOS
+  `PfNat.Remove`), and toggling on re-converges through the existing idempotent setup. The Linux uninstaller runs the
+  same teardown plus the sysctl drop-in removal with its `ip_forward` revert
+  ([install and update](../client-updates/install-service.md)).
 - The SPA keys its honesty off the process flag (role, not OS): Traffic and DNS pages render disabled under a one-line
   banner, the exit-target picker disappears, the hero chip reads `EXIT NODE`, and the DNS summary reports the forced
   `system` mode — see [control-center shell](../client-web-ui/control-center-shell.md).

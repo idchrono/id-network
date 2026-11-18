@@ -582,6 +582,11 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// <summary>The runner behind every <c>sc.exe</c> call — tests record instead of executing.</summary>
     internal IProcessRunner? ServiceRunner { get; set; }
 
+    /// <summary>The uninstall's best-effort host-state drain (#247) — production: <see cref="DrainUninstallRouting"/> (never
+    /// throws); the string argument is the guard-state path inside <see cref="LocalSystemStateDirectory"/>, restored when
+    /// present. Tests record the call instead of touching the machine's firewall / adapter DNS (cf. <see cref="StopPause"/>).</summary>
+    internal Action<string>? RoutingDrain { get; set; }
+
     /// <summary>How many STOPPED polls a stop waits for (30 × 500 ms ≈ 15 s in production; tests pin it low).</summary>
     internal Func<int>? StopWaitAttempts { get; set; }
 
@@ -778,6 +783,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             var plan = new List<string>
             {
                 $"+ sc.exe stop {ServiceName} (best effort)",
+                $"+ cleanup-routing (best effort: leak-guard block + routing/DNS state)",
                 $"+ sc.exe delete {ServiceName}",
                 $"+ delete '{target}' + '{ServiceArgsPath(installDir)}'",
                 o.PurgeData ? $"+ delete '{LocalSystemStateDirectory}'" : $"+ keep '{LocalSystemStateDirectory}' (pass --purge-data to delete it)",
@@ -795,6 +801,15 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         {
             RunSc(["stop", ServiceName], bestEffort: true);
             WaitServiceStopped(); // deletion of a running image fails; sc stop itself is only a request
+
+            // #247: a crashed guarded run leaves the BLOCKED firewall profile standing, and uninstall is about to delete
+            // the only tool that could clear it — drain the guard + routing/DNS state first, while the service is down
+            // and the binary still exists. The drain also takes the SERVICE's guard-state path: the guarded session that
+            // crashed ran as the LocalSystem service, so its restore snapshot lives under LocalSystemStateDirectory,
+            // and the invoking user's dir alone would leave exactly that block standing. Best-effort by the drain's
+            // contract (never throws), so a dead helper cannot abort the uninstall.
+            (RoutingDrain ?? DrainUninstallRouting)(Path.Combine(LocalSystemStateDirectory, "leak-guard.json"));
+            lines.Add("drained the leak-guard block + routing/DNS state (best effort).");
             RunSc(["delete", ServiceName], bestEffort: true);
             if (File.Exists(target))
             {
@@ -827,6 +842,19 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         catch (Exception ex)
         {
             return Task.FromResult(ServiceInstallResult.Fail($"uninstall failed: {ex.Message}"));
+        }
+    }
+
+    /// <summary>The uninstall's production drain (#247): <see cref="CleanupRouting"/> for the invoking user's state, plus
+    /// the guard restore against the LocalSystem <em>service</em>'s snapshot — the guarded session that crashed ran as
+    /// the service, and <see cref="WinLeakGuard.Remove"/> restores the profile policy only from the snapshot in that
+    /// directory. Best-effort: a missing snapshot is nothing to restore and <see cref="WinLeakGuard.Remove"/> never throws.</summary>
+    private void DrainUninstallRouting(string serviceGuardStatePath)
+    {
+        CleanupRouting();
+        if (File.Exists(serviceGuardStatePath))
+        {
+            WinLeakGuard.Remove(serviceGuardStatePath);
         }
     }
 

@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T12:00:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:46:00+05:00 }
 sources:
   - id: issue-241
     resource: https://github.com/idchrono/id-network/issues/241
@@ -170,7 +170,7 @@ installer also copies a `wintun.dll` it finds (a local `build.ps1` output ships 
 has the extracted copy) into the install dir, so the driver loader always finds it next to the exe — the probe checks
 the app directory **and** the single-file extraction directories. The service's arguments are written into an
 ACL-restricted `service-args.json` beside the exe, so a join URL never touches the SCM ImagePath. A re-run updates the exe and restarts the service without rewriting `service-args.json`;
-`uninstall-service [--purge-data]` removes it. See [install and update](../features/client-updates/install-service.md).
+`uninstall-service [--purge-data]` removes it — after the stop it first runs the best-effort drain (`CleanupRouting` for the invoking user's state, plus the guard restore from the LocalSystem service's own state dir, where the guarded session that crashed as the service left its snapshot), clearing routing/DNS state including a crashed guarded run's persistent leak-guard block, before the binary goes (#247). See [install and update](../features/client-updates/install-service.md).
 The exe
 itself is the service process: binPath is just `"<exe>" --service`, and `--service` enters the Win32 SCM dispatcher
 (`ServiceRuntime` — `StartServiceCtrlDispatcher`, an own-process service), which reports START_PENDING → RUNNING and runs

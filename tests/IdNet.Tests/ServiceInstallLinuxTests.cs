@@ -54,6 +54,7 @@ public class ServiceInstallLinuxTests : IDisposable
         StateDirectoryProvider = () => Path.Combine(_dir, "state"),
         IsRootProbe = () => true,
         ServiceRunner = runner,
+        NatRunner = runner, // #247: the exit-NAT teardown records onto the same runner — no iptables is ever spawned from tests
         CurrentVersionProvider = () => version,
         ExecutablePathProvider = () => SourceBinary(),
     };
@@ -323,6 +324,56 @@ public class ServiceInstallLinuxTests : IDisposable
 
         Assert.True(result.Ok);
         Assert.Contains(result.Lines, l => l.Contains("systemctl disable --now", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains("90-idnet.conf", StringComparison.Ordinal) && l.Contains("ip_forward=0", StringComparison.Ordinal)); // #247: the host-state half is planned too
+        Assert.Contains(result.Lines, l => l.Contains("IDNET/IDFWD", StringComparison.Ordinal));
+        var lines = result.Lines.ToList();
+        var dropAt = lines.FindIndex(l => l.Contains("90-idnet.conf", StringComparison.Ordinal));
+        var natAt = lines.FindIndex(l => l.Contains("IDNET/IDFWD", StringComparison.Ordinal));
+        var targetAt = lines.FindIndex(l => l == $"+ rm -f {Target(prefix)}");
+        Assert.True(dropAt >= 0 && dropAt < natAt && natAt < targetAt); // the plan mirrors the run: host-state revert before the binary delete
         Assert.Empty(((RecordingRunner)platform.ServiceRunner!).Calls);
+    }
+
+    [Fact]
+    public async Task Uninstall_removes_the_exit_role_host_state_with_the_product()
+    {
+        // AC1 (fake-process seam): install with the exit role, then uninstall — the sysctl.d file gone, ip_forward
+        // reverted, the IDNET/IDFWD chains + jump rules deleted — all asserted on the recording runner.
+        var prefix = Prefix();
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        Directory.CreateDirectory(Path.GetDirectoryName(platform.SysctlDropInPath)!);
+        File.WriteAllText(platform.SysctlDropInPath, "net.ipv4.ip_forward=1\n"); // what the exit-role install wrote
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        File.WriteAllText(UnitFile(prefix), "[Service]\n");
+        File.WriteAllText(Target(prefix), "binary");
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.False(File.Exists(platform.SysctlDropInPath));
+        Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.Contains("net.ipv4.ip_forward=0"));
+        Assert.Equal(
+            [
+                "-t nat -D POSTROUTING -g IDNET", "-t nat -F IDNET", "-t nat -X IDNET",
+                "-D FORWARD -g IDFWD", "-F IDFWD", "-X IDFWD",
+            ],
+            runner.Calls.Where(c => c.File == "iptables").Select(c => string.Join(' ', c.Args)).ToList());
+        Assert.False(File.Exists(Target(prefix)));
+    }
+
+    [Fact]
+    public async Task Uninstall_without_the_sysctl_drop_in_leaves_ip_forward_to_the_host()
+    {
+        // Ownership gate (#247): no drop-in = idnet never persisted forwarding on this host — the revert must not fire.
+        var prefix = Prefix();
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        Assert.False(File.Exists(platform.SysctlDropInPath));
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.DoesNotContain(runner.Calls, c => c.File == "sysctl" && c.Args.Contains("net.ipv4.ip_forward=0"));
     }
 }
