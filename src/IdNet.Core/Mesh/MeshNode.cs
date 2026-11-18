@@ -345,7 +345,25 @@ public sealed class MeshNode : IAsyncDisposable
         Volatile.Write(ref _exitProbeSentTicks, 0); // …same for an outstanding exit probe: its replies died with the link (plan #190)
         var now = DateTime.UtcNow;
         _linkLostAtUtc = now;
-        LinkLost?.Invoke(new ControlLinkLost(now, reason, detail, now - _linkUpAtUtc, _reconnects + 1));
+        SafeInvoke(() => LinkLost?.Invoke(new ControlLinkLost(now, reason, detail, now - _linkUpAtUtc, _reconnects + 1)), "LinkLost"); // #244: raised from the supervisor's link-loss paths — a throwing host handler must never take the loop with it
+    }
+
+    /// <summary>#244: the control supervisor is fire-and-forget and its host callbacks are arbitrary code — a throw escaping
+    /// one of them silently kills ALL of control-plane liveness (no pings, so the server reaps us as "silent", and nothing
+    /// ever reconnects) while the UI sticks at "Connected" — the FM3 class. A throwing handler costs one narrated line, never
+    /// the loop; the narration goes through <see cref="SafeDiag"/> so a throwing diagnostic sink cannot become the new killer.</summary>
+    private void SafeInvoke(Action hostCall, string what)
+    {
+        try { hostCall(); }
+        catch (Exception e) { SafeDiag($"control: {what} handler threw ({e.GetType().Name}: {e.Message}) — ignored, the supervisor lives on"); }
+    }
+
+    /// <summary>Best-effort supervisor narration for <see cref="SafeInvoke"/>: the host sink itself is host code (#244),
+    /// so even the line about a throwing handler is written inside a guard — this never rethrows.</summary>
+    private void SafeDiag(string line)
+    {
+        try { Diag?.Invoke(line); }
+        catch { /* the diagnostic sink itself threw — nothing left that could safely report it */ }
     }
 
     /// <summary>Heartbeat cadence: ping this often to refresh NAT state; if nothing arrives (not even a Pong) for
@@ -2160,7 +2178,7 @@ public sealed class MeshNode : IAsyncDisposable
                     {
                         var why = rekeyFailed.Task.Result;
                         NoteLinkLost("rekey-timeout", why);
-                        Diag?.Invoke($"control: {why} — reconnecting with a full handshake");
+                        SafeDiag($"control: {why} — reconnecting with a full handshake");
                         break;
                     }
 
@@ -2172,18 +2190,18 @@ public sealed class MeshNode : IAsyncDisposable
                         pingCts.CancelAfter(PingWriteTimeout); // a stalled write must not starve the liveness check below — see PingWriteTimeout
                         try { await ControlWriteAsync(new ControlPing(), pingCts.Token).ConfigureAwait(false); Volatile.Write(ref _pingSentTicks, DateTime.UtcNow.Ticks); } // stamp only after the write succeeded — a failed heartbeat must not start the clock
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
-                        catch (Exception e) { pingFailed = true; Diag?.Invoke($"control: ping write failed ({e.GetType().Name}: {e.Message})"); }
+                        catch (Exception e) { pingFailed = true; SafeDiag($"control: ping write failed ({e.GetType().Name}: {e.Message})"); }
 
-                        if (pingFailed) { NoteLinkLost("link-dead", "ping write failed — the socket is gone or stalled"); Diag?.Invoke("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
-                        if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { NoteLinkLost("no-reply", $"no control reply for {(int)DeadLinkTimeout.TotalSeconds}s (half-open link)"); Diag?.Invoke($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
+                        if (pingFailed) { NoteLinkLost("link-dead", "ping write failed — the socket is gone or stalled"); SafeDiag("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
+                        if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { NoteLinkLost("no-reply", $"no control reply for {(int)DeadLinkTimeout.TotalSeconds}s (half-open link)"); SafeDiag($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
                         continue; // pendingRead stays in flight across the ping
                     }
 
                     ControlMessage? msg;
                     try { msg = await pendingRead.ConfigureAwait(false); }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
-                    catch (Exception e) { NoteLinkLost("read-error", $"{e.GetType().Name}: {e.Message}"); Diag?.Invoke($"control: read error — {e.GetType().Name}: {e.Message}"); break; } // link dropped -> reconnect below
-                    if (msg is null) { NoteLinkLost("server-closed", "server closed the control connection (clean EOF)"); Diag?.Invoke("control: server closed the connection (clean EOF), reconnecting"); break; }
+                    catch (Exception e) { NoteLinkLost("read-error", $"{e.GetType().Name}: {e.Message}"); SafeDiag($"control: read error — {e.GetType().Name}: {e.Message}"); break; } // link dropped -> reconnect below
+                    if (msg is null) { NoteLinkLost("server-closed", "server closed the control connection (clean EOF)"); SafeDiag("control: server closed the connection (clean EOF), reconnecting"); break; }
 
                     Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
                     try // this task is fire-and-forget: an unhandled fault here would kill ALL of control-plane liveness silently — no more pings, so the server reaps us as "silent" and nothing ever reconnects. A bad frame or a throwing handler must cost one clean reconnect, never the loop itself.
@@ -2257,7 +2275,7 @@ public sealed class MeshNode : IAsyncDisposable
                         }
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down mid-handling — not a link problem
-                    catch (Exception e) { NoteLinkLost("bad-frame", $"{e.GetType().Name}: {e.Message}"); Diag?.Invoke($"control: frame handling failed ({e.GetType().Name}: {e.Message}) — reconnecting for a clean directory snapshot"); break; }
+                    catch (Exception e) { NoteLinkLost("bad-frame", $"{e.GetType().Name}: {e.Message}"); SafeDiag($"control: frame handling failed ({e.GetType().Name}: {e.Message}) — reconnecting for a clean directory snapshot"); break; }
 
                     pendingRead = StartPendingRead(liveStream, ct); // next frame only after consuming this one
                 }
@@ -2288,10 +2306,10 @@ public sealed class MeshNode : IAsyncDisposable
                 // session lives. Best effort by contract: a throw only narrates, the attempt dials anyway.
                 try { await repair(ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down mid-repair
-                catch (Exception e) { Diag?.Invoke($"tcp: control-path repair before reconnect failed ({e.GetType().Name}: {e.Message}) — dialling anyway"); }
+                catch (Exception e) { SafeDiag($"tcp: control-path repair before reconnect failed ({e.GetType().Name}: {e.Message}) — dialling anyway"); }
             }
 
-            Diag?.Invoke($"tcp: reconnect attempt #{++_reconnects} to {_opt.ServerControlTcp}…");
+            SafeDiag($"tcp: reconnect attempt #{++_reconnects} to {_opt.ServerControlTcp}…");
             try
             {
                 var (client, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // ...only after the new session is live
@@ -2304,12 +2322,12 @@ public sealed class MeshNode : IAsyncDisposable
                 if (_linkLostAtUtc is { } lostAt) // the first loop pass is a fresh start, not a restore
                 {
                     var now = DateTime.UtcNow;
-                    LinkRestored?.Invoke(new ControlLinkRestored(now, now - lostAt));
+                    SafeInvoke(() => LinkRestored?.Invoke(new ControlLinkRestored(now, now - lostAt)), "LinkRestored"); // #244: same contract as LinkLost — the loop is already past the reconnect, it must not die on the victory lap
                     _linkLostAtUtc = null;
                 }
             }
             catch (OperationCanceledException) { return; } // shutting down mid-reconnect
-            catch (Exception e) when (!ct.IsCancellationRequested) { Diag?.Invoke($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / dropped handshake */ }
+            catch (Exception e) when (!ct.IsCancellationRequested) { SafeDiag($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / dropped handshake */ }
         }
     }
 
