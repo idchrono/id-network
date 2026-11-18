@@ -117,6 +117,11 @@ int Serve(string[] a)
     if (logLevelError is not null) { Console.Error.WriteLine(logLevelError + "\n" + Usage); return 2; }
     ServerLog.MinimumLevel = logLevel;
 
+    // Spec #243: the global fire-and-forget fault observer, wired like the CoordinationServer's `log:` channel below — Warn
+    // lands in journald, the ring and the store. Without it an unobserved task fault vanishes silently; idempotent, so an
+    // in-process listener restart never double-subscribes.
+    UnobservedTaskLogging.Install(ServerLog.Log);
+
     // Public update source pin (plan client-update-sources #38, renamed --public-url by spec #236): the flag beats IDNET_PUBLIC_URL and the web-ui
     // value. Validated here, before anything starts, so a malformed URL fails like every other bad option (exit 2 + usage).
     var dlUrlFlag = GetVal(a, IdNet.Server.Web.PublicDownloadsSource.Flag);
