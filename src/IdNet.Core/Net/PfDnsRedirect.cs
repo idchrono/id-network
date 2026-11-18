@@ -1,18 +1,20 @@
-using System.Diagnostics;
-
 namespace IdNet.Core.Net;
 
 /// <summary>The macOS form of system-DNS redirection (the pf twin of the Linux <see cref="DnsRedirect"/> IDNETDNS chain):
-/// a marker-delimited block in <c>/etc/pf.conf</c> with ONE rdr rule that sends every loopback-bound DNS query — apps
-/// asking the OS stub resolver (<c>127.0.0.53</c>, what macOS always fronts) — to the local resolver instead, without any
-/// resolv.conf surgery (mDNSResponder regenerates that file on network churn; a pf rule survives it).
+/// ONE rdr rule that sends every loopback-bound DNS query — apps asking the OS stub resolver (<c>127.0.0.53</c>, what
+/// macOS always fronts) — to the local resolver instead, without any resolv.conf surgery (mDNSResponder regenerates that
+/// file on network churn; a pf rule survives it). The rule lives in the dedicated <see cref="PfAnchor.DnsName"/> anchor
+/// (issue #254), loaded at runtime and verified present in the kernel ruleset, so a host <c>/etc/pf.conf</c> that does
+/// not parse (and macOS 26's refusal of a whole-file <c>pfctl -f</c>) can never block the redirect.
 /// <para/>
 /// Installed while dns-forwarding is active; removed on disconnect and by crash recovery (<c>cleanup-routing</c>).
 /// The rule/block builders are pure data (testable off-macOS); execution needs root and shells out to <c>pfctl</c>, reusing
-/// <see cref="MacNetConfig"/>'s run helpers.</summary>
+/// <see cref="MacNetConfig"/>'s run helpers. The old marker block in <c>/etc/pf.conf</c> is legacy cleanup only:
+/// <see cref="Remove"/> strips it once, byte-for-byte safely, and reloads the file only when it actually changed.</summary>
 public static class PfDnsRedirect
 {
-    /// <summary>The pf configuration file the block is managed in (a literal Darwin path, not <c>Path.Combine</c> — tests read it on other hosts).</summary>
+    /// <summary>The host pf configuration file — read only by the one-time legacy marker-block cleanup (<see cref="Remove"/>);
+    /// the rules themselves live in the anchor. A literal Darwin path, not <c>Path.Combine</c> — tests read it on other hosts.</summary>
     public const string PfConfPath = "/etc/pf.conf";
 
     /// <summary>Bottom of the fixed 16-port source range (<see cref="Dns.PlainDnsClient.SourceRangeWidth"/>) plain DNS
@@ -37,7 +39,7 @@ public static class PfDnsRedirect
             ? $"rdr pass on lo0 inet proto {{ udp, tcp }} from any port ! {PlainDnsSourcePortBase}:{PlainDnsSourcePortBase + Dns.PlainDnsClient.SourceRangeWidth - 1} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}"
             : $"rdr pass on lo0 inet proto {{ udp, tcp }} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
 
-    /// <summary>The marker-delimited block as written into the pf config (exposed for tests).</summary>
+    /// <summary>The marker-delimited rule block loaded into the anchor (exposed for tests).</summary>
     internal static string Block(int localPort, bool excludePlainSourcePorts = false) =>
         $"{MarkerBegin}\n{RuleLine(localPort, excludePlainSourcePorts)}\n{MarkerEnd}\n";
 
@@ -58,72 +60,33 @@ public static class PfDnsRedirect
                     inBlock = false;
                 }
 
-                continue; // drop the whole block incl. markers — re-install converges on one fresh copy
+                continue; // drop the whole block incl. markers — a stale pair is never rewritten, only removed
             }
             kept.Add(line);
         }
         return string.Join('\n', kept);
     }
 
-    /// <summary>The full pf-config body after install: the user's rules (any stale idnet block stripped first) plus our block in the
-    /// translation section — so re-installing over a crashed run converges, and removal restores exactly what was there before us.</summary>
-    internal static string BuildFileContent(string existing, int localPort, bool excludePlainSourcePorts = false)
+    /// <summary>The anchor name, rule block and required kernel signatures of <paramref name="localPort"/> — the seam
+    /// <see cref="Install"/> runs through, pinned off-host by tests. The signatures survive <c>pfctl -sn</c>: the redirect
+    /// target and the loopback destination, plus the plain-forwarder source-port escape when one is configured. Computing a
+    /// plan writes nothing — the anchor load path (<see cref="PfAnchor.Apply"/>) is the only place a file is born.</summary>
+    internal static (string Anchor, string Rules, IReadOnlyList<string> Signatures) Plan(int localPort, bool excludePlainSourcePorts = false)
     {
-        var pristine = StripBlock(existing);
-        if (pristine.Length > 0 && !pristine.EndsWith('\n'))
+        var signatures = new List<string> { $"-> 127.0.0.1 port {localPort}", "127.0.0.0/8" };
+        if (excludePlainSourcePorts)
         {
-            pristine += "\n";
+            signatures.Add($"port ! {PlainDnsSourcePortBase}:"); // pfctl -sn keeps the escape; the marker pair and comments never reach the kernel
         }
 
-        return InsertInTranslationSection(pristine, Block(localPort, excludePlainSourcePorts));
+        return (PfAnchor.DnsName, Block(localPort, excludePlainSourcePorts), signatures);
     }
 
-    /// <summary>pf enforces rule order — options, normalization, queueing, translation (nat/rdr), filtering: an rdr appended at EOF lands AFTER the filter anchors of macOS' default /etc/pf.conf and pfctl refuses the whole file ("Rules must be in order"). Insert before the first top-level filter statement instead; a config without one keeps the append-at-EOF behavior. Once shared with <see cref="PfAppDirect"/>' translation half — since issue #19 terminated the local relay in userspace and nothing installs that block, this placement is the DNS block's own (the marker-pair walk below still never splits a stale pair).</summary>
-    private const string IdnetMarkerPrefix = "# idnet "; // every client-managed pf marker (dns redirect, exit node, app direct) starts with it
-
-    internal static string InsertInTranslationSection(string content, string block)
-    {
-        var lines = content.Split('\n');
-        var openBlock = -1; // first line of the idnet-managed marker block we are inside, -1 outside — PfNat's pass line, and the pass half of a stale PfAppDirect pair a killed older run may still leave in the file (issue #19 installs none), are filter statements INSIDE marker pairs (plan macos-app-groups)
-        for (var i = 0; i < lines.Length; i++)
-        {
-            var t = lines[i].TrimStart();
-            if (t.StartsWith(IdnetMarkerPrefix, StringComparison.Ordinal))
-            {
-                if (t.Contains(" begin", StringComparison.Ordinal))
-                {
-                    openBlock = i;
-                }
-                else if (t.TrimEnd().EndsWith(" end", StringComparison.Ordinal))
-                {
-                    openBlock = -1;
-                }
-
-                continue;
-            }
-
-            if (t.StartsWith("anchor ", StringComparison.Ordinal) || t.StartsWith("match ", StringComparison.Ordinal) || t.StartsWith("block", StringComparison.Ordinal) || t.StartsWith("pass ", StringComparison.Ordinal))
-            {
-                if (openBlock >= 0)
-                {
-                    i = openBlock; // a filter rule inside one of our blocks: insert before that whole block, never between its markers
-                }
-
-                var prefix = string.Join('\n', lines[..i]); // split consumed the separators — re-close the line before our block starts
-                if (prefix.Length > 0 && !prefix.EndsWith('\n'))
-                {
-                    prefix += "\n";
-                }
-
-                return prefix + block + string.Join('\n', lines[i..]); // before the first filter rule — translation section ends where filtering begins
-            }
-        }
-
-        return content + block;
-    }
-
-    /// <summary>Install the redirection (macOS, needs root). Throws with the failing command's stderr or message — the caller
-    /// degrades the session to system DNS, exactly like <see cref="DnsRedirect.Install"/>.</summary>
+    /// <summary>Install the redirection (macOS, needs root): enable pf, then load the block into
+    /// <see cref="PfAnchor.DnsName"/> and verify the kernel ruleset contains it. Throws with the failing command's stderr or
+    /// message — the caller degrades the session to system DNS, exactly like <see cref="DnsRedirect.Install"/>. The host's
+    /// <c>/etc/pf.conf</c> is never written or reloaded: the anchor load is atomic and replaces the previous anchor content,
+    /// so a reconnect converges on one rdr rule.</summary>
     public static void Install(int localPort, bool excludePlainSourcePorts = false)
     {
         if (!OperatingSystem.IsMacOS())
@@ -131,15 +94,16 @@ public static class PfDnsRedirect
             throw new PlatformNotSupportedException("system DNS redirection on macOS needs pf — run it on a Mac");
         }
 
-        var existing = File.Exists(PfConfPath) ? File.ReadAllText(PfConfPath) : "";
-        File.WriteAllText(PfConfPath, BuildFileContent(existing, localPort, excludePlainSourcePorts)); // strip-first: converges over a stale/crashed run
-        EnsurePfEnabled();
-        MacNetConfig.RunIpc("pfctl", $"-f {PfConfPath}"); // validates the WHOLE config — a user's own syntax error fails us here (logged upstream)
+        EnsurePfEnabled(); // pf OFF must not let the redirect load into an inert anchor
+        var (anchor, rules, signatures) = Plan(localPort, excludePlainSourcePorts);
+        PfAnchor.Apply(anchor, rules, signatures, tempDir: null, run: MacNetConfig.RunIpc, capture: MacNetConfig.CaptureIpc);
     }
 
-    /// <summary>Best-effort removal — session teardown and crash recovery (<see cref="MacNetConfig"/> cleanup). Never throws; strips only
-    /// this client's marker block, leaves every other rule byte-for-byte. An emptied file is left in place: an inert pf.conf with no rules
-    /// passes all traffic, so there is nothing to roll back (and deleting a file we may not have created would be worse).</summary>
+    /// <summary>Best-effort removal — session teardown and crash recovery (<see cref="MacNetConfig"/> cleanup). Never throws;
+    /// flushes the anchor, then strips only this client's legacy marker block out of the pf config, leaving every other rule
+    /// and the sibling marker pairs byte-for-byte, and reloads the file only when the strip actually changed it. An emptied
+    /// file is left in place: an inert pf.conf with no rules passes all traffic, so there is nothing to roll back (and
+    /// deleting a file we may not have created would be worse).</summary>
     public static void Remove()
     {
         if (!OperatingSystem.IsMacOS())
@@ -149,33 +113,52 @@ public static class PfDnsRedirect
 
         try
         {
-            var existing = File.Exists(PfConfPath) ? File.ReadAllText(PfConfPath) : "";
-            var stripped = StripBlock(existing);
-            if (stripped != existing)
-            {
-                File.WriteAllText(PfConfPath, stripped.Length == 0 ? "" : stripped); // only touch the file when we actually own something in it
-                MacNetConfig.RunIpcQuiet("pfctl", $"-f {PfConfPath}"); // the RUNNING ruleset keeps our rule until reloaded — without this a disconnect would black-hole all DNS to the dead port
-            }
+            RemoveWith(PfConfPath, MacNetConfig.RunIpcQuiet, MacNetConfig.RunIpcQuiet);
         }
         catch { /* best effort by contract */ }
     }
 
+    /// <summary>The seam behind <see cref="Remove"/>: flush the DNS anchor so a crashed session's redirect does not outlive
+    /// the cleanup, then remove the pre-#254 marker block from <paramref name="path"/> and reload that file only when the
+    /// strip changed it. The reload is the legacy path only; the anchor load is proven by <see cref="Install"/>.</summary>
+    internal static void RemoveWith(string path, Action<string, string> flush, Action<string, string> reload)
+    {
+        flush("pfctl", PfAnchor.FlushArgs(PfAnchor.DnsName)); // RunIpcQuiet in production: a missing anchor must not block the legacy strip
+        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        var stripped = StripBlock(existing);
+        if (stripped != existing)
+        {
+            File.WriteAllText(path, stripped.Length == 0 ? "" : stripped); // only touch the file when we actually own something in it
+            reload("pfctl", $"-f {path}"); // the RUNNING ruleset keeps our rule until reloaded — without this a disconnect would black-hole all DNS to the dead port
+        }
+    }
+
     /// <summary>pf must be RUNNING for our rule to mean anything; enable it (install path — throws on failure). Leaving it enabled after
-    /// removal is harmless: with no rules loaded, pf passes everything. Shared with <see cref="PfNat"/> — one daemon serves both blocks.</summary>
+    /// removal is harmless: with no rules loaded, pf passes everything. Shared with <see cref="PfNat"/> — one daemon serves both blocks.
+    /// The probe is <c>pfctl -s info</c> (the same read the doctor does): modern macOS has no ipfw, so the old
+    /// <c>sysctl net.inet.ip.fw.enable</c> probe answered "unknown oid" and issued a wrong pf-enable decision.</summary>
     internal static void EnsurePfEnabled()
     {
         try
         {
-            var psi = new ProcessStartInfo("sysctl", "-n net.inet.ip.fw.enable")
-            { RedirectStandardOutput = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            var state = p.StandardOutput.ReadToEnd().Trim();
-            p.WaitForExit();
-            if (state != "1")
-            {
-                MacNetConfig.RunIpc("pfctl", "-E"); // off → on; already-on is a no-op above
-            }
+            EnsurePfEnabled(() => MacNetConfig.CaptureIpc("pfctl", "-s info"), () => MacNetConfig.RunIpc("pfctl", "-E"));
         }
         catch (Exception ex) { throw new Exception($"could not enable pf: {ex.Message}"); }
     }
+
+    /// <summary>Enable pf exactly once when <paramref name="readStatus"/> does not report it enabled — the delegate seam the
+    /// tests drive (production passes <c>pfctl -s info</c> and <c>pfctl -E</c>). An already-enabled pf issues no redundant
+    /// <c>-E</c>; nothing else is ever probed (in particular no <c>sysctl</c>).</summary>
+    internal static void EnsurePfEnabled(Func<string> readStatus, Action enable)
+    {
+        if (!PfStatusEnabled(readStatus()))
+        {
+            enable();
+        }
+    }
+
+    /// <summary>True when <c>pfctl -s info</c> output reports <c>Status: Enabled</c> — leading/trailing whitespace ignored,
+    /// ordinal ignore case (pure; testable off-macOS).</summary>
+    internal static bool PfStatusEnabled(string pfInfo) =>
+        pfInfo.Trim().StartsWith("Status: Enabled", StringComparison.OrdinalIgnoreCase);
 }

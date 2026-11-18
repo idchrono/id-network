@@ -559,17 +559,15 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     }
 
     /// <inheritdoc />
-    /// <remarks>macOS reads the marker block out of <c>/etc/pf.conf</c> (never writing) plus the live pf status, and lets
-    /// the pure <see cref="MacProbe.ParseGuard"/> judge it (plan leak-guard-desktop). A pfctl failure is reported, not
-    /// guessed: the probe says what it could not read.</remarks>
+    /// <remarks>Issue #254: the guard lives in the <see cref="PfAnchor.GuardName"/> anchor, so the probe reads the live
+    /// kernel state instead of the host's file — <c>pfctl -s info</c> for the pf status, <c>pfctl -sr</c> for the main
+    /// ruleset's stock <c>anchor "com.apple/*"</c> attachment (an unattached anchor is inert) and
+    /// <c>pfctl -a com.apple/000.idnet -s rules</c> for the anchor's own rules. The pure <see cref="MacProbe.ParseGuard"/>
+    /// judges those facts. A host <c>/etc/pf.conf</c> that does not parse is observed best-effort and appended to the detail
+    /// as HOST state — never as a guard failure, and it never flips the verdict (the anchor is what enforces). A pfctl
+    /// failure is reported, not guessed: the probe says what it could not read.</remarks>
     public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
     {
-        var conf = PfLeakGuard.ReadConf();
-        if (conf is null)
-        {
-            return new LeakGuardObserved(false, true, "/etc/pf.conf unreadable");
-        }
-
         bool pfEnabled;
         try
         {
@@ -580,7 +578,44 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
             return new LeakGuardObserved(false, true, $"pfctl -s info failed: {ex.Message}");
         }
 
-        var (installed, allowListMatches, detail) = MacProbe.ParseGuard(conf, pfEnabled, expected);
+        bool anchorAttached;
+        try
+        {
+            anchorAttached = MacProbe.AttachesAppleWildcard(Capture("pfctl", "-sr"));
+        }
+        catch (Exception ex)
+        {
+            return new LeakGuardObserved(false, true, $"pfctl -sr failed: cannot verify the guard anchor's attachment ({ex.Message})");
+        }
+
+        string anchorRules;
+        try
+        {
+            anchorRules = Capture("pfctl", PfAnchor.ShowRulesArgs(PfAnchor.GuardName));
+        }
+        catch (Exception ex)
+        {
+            return new LeakGuardObserved(false, true, $"pfctl {PfAnchor.ShowRulesArgs(PfAnchor.GuardName)} failed: {ex.Message}");
+        }
+
+        var (installed, allowListMatches, detail) = MacProbe.ParseGuard(anchorRules, pfEnabled, expected, anchorAttached);
+
+        // Host state, not our failure (issue #254): a best-effort `pfctl -n -f /etc/pf.conf` names the operator's own
+        // parse error so the doctor can quote it with the remediation. `-n` never loads the main ruleset, but a `load
+        // anchor` inside the host file can still be processed — the probe is read-only observation and never fixes.
+        // Only a syntax error counts; the `Use of -f option` warning, an EBUSY and unrelated failures stay silent here.
+        try
+        {
+            Capture("pfctl", $"-n -f {PfDnsRedirect.PfConfPath}");
+        }
+        catch (Exception ex)
+        {
+            if (MacProbe.HostConfParseError(ex.Message) is { } parseError)
+            {
+                detail += $"; host /etc/pf.conf does not parse ({parseError}) — host state, not the guard; validate with `sudo pfctl -n -f {PfDnsRedirect.PfConfPath}`";
+            }
+        }
+
         return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 
