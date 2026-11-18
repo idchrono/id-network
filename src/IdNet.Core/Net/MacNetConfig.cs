@@ -110,7 +110,7 @@ public static class MacNetConfig
         string defaultRoute;
         try
         {
-            defaultRoute = Capture("route", "-n get default"); // failing (non-zero) = no default route YET mid-handover — leave the old line, the next re-dial retries
+            defaultRoute = CaptureIpc("route", "-n get default"); // failing (non-zero) = no default route YET mid-handover — leave the old line, the next re-dial retries
         }
         catch
         {
@@ -138,15 +138,18 @@ public static class MacNetConfig
         return [("route", $"delete -host {serverIp}"), ("route", DirectHostRouteCommand(serverIp, gw))];
     }
 
-    private static string Capture(string fileName, string arguments) // stdout, throws with stderr on a non-zero exit (the MacPlatform capture, same behavior)
+    /// <summary>Run <paramref name="command"/> and return its stdout, throwing with the command's stderr on a non-zero exit
+    /// (the same behavior as before, now shared): the leak-guard anchor verify, the <c>pfctl -s info</c> probe and the
+    /// Apple/exit-node reads all need the output, not just the exit code. <see cref="RunIpc"/> stays the exit-code-only path.</summary>
+    internal static string CaptureIpc(string command, string arguments)
     {
-        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        var psi = new ProcessStartInfo(command, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         using var p = Process.Start(psi)!;
         var output = p.StandardOutput.ReadToEnd();
         p.WaitForExit();
         if (p.ExitCode != 0)
         {
-            throw new Exception($"`{fileName} {arguments}` failed: {p.StandardError.ReadToEnd().Trim()}"); // .NET 10: read stderr before the id is gone (cf. RunTool)
+            throw new Exception($"`{command} {arguments}` failed: {p.StandardError.ReadToEnd().Trim()}"); // .NET 10: read stderr before the id is gone (cf. RunTool)
         }
 
         return output;

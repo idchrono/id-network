@@ -13,7 +13,8 @@ namespace IdNet.Tests;
 /// Plan leak-guard-desktop task 07: the doctor's leak-guard layer. Pinned end-to-end at the levels this feature lives on —
 /// the check's verdict table (the canonical five), its LEAD position (the layer walks before Server and a failed Server
 /// gate must never Skip it: the guard is what turns "unreachable" into "LAN only", the doctor must always be allowed to
-/// say so), the per-platform pure parsers on fixture text (chain/jump/deny on Linux, marker block + pf state on macOS,
+/// say so), the per-platform pure parsers on fixture text (chain/jump/deny on Linux, the guard anchor's rules plus the
+/// main ruleset's attachment and the host-conf parse-error distinction on macOS (#254),
 /// profile policy + rule group + snapshot on Windows), and the exemptness wiring: the suite's probes are originated BY the
 /// guarded process, which is exactly the traffic the guard exempts — so a standing guard never blinds the doctor.
 /// </summary>
@@ -322,22 +323,92 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("192.168.0.0/24", verdict.Detail);
     }
 
-    [Fact]
-    public void MacParser_Reads_Block_State_And_Drift()
-    {
-        var block = PfLeakGuard.Block(Policy("utun4"));
-        Assert.True(MacProbe.ParseGuard(block, pfEnabled: true, Policy("utun4")).Installed);
-        Assert.False(MacProbe.ParseGuard(block, pfEnabled: false, Policy("utun4")).Installed); // conf ≠ loaded
-        Assert.False(MacProbe.ParseGuard("anchor \"com.apple/*\"\n", true, null).Installed);  // foreign pf.conf only
+    // The verbatim shape of `pfctl -a com.apple/000.idnet -s rules` (issue #254): pfctl's normalized kernel rule text. A
+    // single port prints as `port = N`, an unset address family as `all`, and a `proto { udp, tcp }` list is expanded at
+    // load time; the const tables print as <idnetguard>/<idnetguard_doh> — their CONTENTS never do.
+    private const string MacAnchorRules = """
+        pass in quick all flags S/SA keep state
+        pass out quick on lo0 all flags S/SA keep state
+        pass out quick on utun4 all flags S/SA keep state
+        pass out quick inet from any to 192.168.0.0/24 flags S/SA keep state
+        pass out quick inet from any to 255.255.255.255/32 flags S/SA keep state
+        pass out quick inet from any to 224.0.0.0/4 flags S/SA keep state
+        pass out quick proto tcp from any to <idnetguard> port = 7098 flags S/SA keep state
+        pass out quick proto udp from any to <idnetguard> port = 7099 flags S/SA keep state
+        block drop out quick all
+        """;
 
-        var drifted = block.Replace("192.168.0.0/24", "10.9.9.0/24");
+    [Fact] // issue #254: the verdict reads the ANCHOR's kernel rules, so pfctl's dialect (port = N) must not read as drift
+    public void MacParser_Judges_The_Anchor_Rules_And_Reports_Drift()
+    {
+        var ok = MacProbe.ParseGuard(MacAnchorRules, pfEnabled: true, Policy("utun4"));
+        Assert.True(ok.Installed);
+        Assert.True(ok.AllowListMatches, ok.Detail);
+        Assert.DoesNotContain("missing", ok.Detail);
+
+        Assert.False(MacProbe.ParseGuard(MacAnchorRules, pfEnabled: false, Policy("utun4")).Installed); // loaded ≠ enforced
+        Assert.False(MacProbe.ParseGuard("", true, null).Installed);                                   // nothing in the anchor
+        Assert.False(MacProbe.ParseGuard(MacAnchorRules.Replace("block drop out quick all", ""), true, null).Installed); // deny edited away
+
+        var drifted = MacAnchorRules.Replace("to 192.168.0.0/24", "to 10.9.9.0/24");
         var verdict = MacProbe.ParseGuard(drifted, true, Policy("utun4"));
         Assert.True(verdict.Installed);
         Assert.False(verdict.AllowListMatches);
         Assert.Contains("192.168.0.0/24", verdict.Detail);
 
-        var noDeny = block.Replace("block drop out quick all", "# deny removed");
-        Assert.False(MacProbe.ParseGuard(noDeny, true, Policy("utun4")).Installed);
+        // Plain-forwarder pair (plan dns-forwarding #135): pf expands the proto list into one rule per transport, so the
+        // anchor must carry the pass — its absence is drift on the same read-back as every other allow.
+        var plainPolicy = Policy("utun4") with { PlainDnsAddresses = [("192.168.1.1", 5300)] };
+        var withPlain = MacAnchorRules.Replace("block drop out quick all",
+            "pass out quick proto udp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n" +
+            "pass out quick proto tcp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n" +
+            "block drop out quick all");
+        Assert.True(MacProbe.ParseGuard(withPlain, true, plainPolicy).AllowListMatches);
+        var noPlain = withPlain.Replace("pass out quick proto udp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n", "")
+            .Replace("pass out quick proto tcp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n", "");
+        var plainVerdict = MacProbe.ParseGuard(noPlain, true, plainPolicy);
+        Assert.True(plainVerdict.Installed);
+        Assert.False(plainVerdict.AllowListMatches);
+        Assert.Contains("plain 192.168.1.1/5300", plainVerdict.Detail);
+    }
+
+    [Fact] // issue #254: an anchor the live main ruleset does not attach is inert — never "installed", and it names the fix
+    public void MacParser_Unattached_Anchor_Is_Not_Installed()
+    {
+        var inert = MacProbe.ParseGuard(MacAnchorRules, true, Policy("utun4"), anchorAttached: false);
+        Assert.False(inert.Installed);
+        Assert.Contains("com.apple/*", inert.Detail);
+        Assert.Contains("sudo pfctl -n -f /etc/pf.conf", inert.Detail); // the host-file remediation, not a guard action
+    }
+
+    [Fact] // issue #254: the main ruleset must carry the stock wildcard attachment — indentation and a trailing `all` are not facts
+    public void MacParser_Reads_The_Apple_Wildcard_Attachment()
+    {
+        Assert.True(MacProbe.AttachesAppleWildcard("scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n"));
+        Assert.True(MacProbe.AttachesAppleWildcard("  anchor \"com.apple/*\" all\n")); // indentation tolerated
+        Assert.True(MacProbe.AttachesAppleWildcard("anchor \"com.apple/*\"\n"));       // no trailing `all` needed
+        Assert.False(MacProbe.AttachesAppleWildcard("anchor \"com.apple/250.application_firewall\" all\n")); // Apple's child alone is not the wildcard
+        Assert.False(MacProbe.AttachesAppleWildcard("pass out quick all flags S/SA keep state\n"));           // no anchors at all
+        Assert.False(MacProbe.AttachesAppleWildcard(""));
+    }
+
+    [Fact] // issue #254: only the host file's syntax error is a host-parse fact; the -f warning, an EBUSY and anything else are not
+    public void MacParser_Reads_A_Host_Conf_Parse_Error_Only()
+    {
+        // The Super User report's stderr, verbatim: the -f warning first, then the host file's error, then the summary.
+        const string reported = """
+            pfctl: Use of -f option, could result in flushing of rules present in the main ruleset added by the system at startup.
+            See /etc/pf.conf for further details.
+            pfctl: /etc/pf.conf:27: syntax error
+            pfctl: pf rules not loaded
+            """;
+        Assert.Equal("/etc/pf.conf:27: syntax error", MacProbe.HostConfParseError(reported));
+
+        Assert.Null(MacProbe.HostConfParseError("")); // a clean success carries no host-parse fact
+        Assert.Null(MacProbe.HostConfParseError("pfctl: Use of -f option, could result in flushing of rules present in the main ruleset added by the system at startup.\nSee /etc/pf.conf for further details."));
+        Assert.Null(MacProbe.HostConfParseError("pfctl: cannot define table idnetguard: Resource busy")); // EBUSY is not a parse error
+        Assert.Null(MacProbe.HostConfParseError("pfctl: /dev/pf: Device busy"));
+        Assert.Equal("Syntax error in config file: pf rules not loaded", MacProbe.HostConfParseError("pfctl: Syntax error in config file: pf rules not loaded")); // pfctl's summary form
     }
 
     [Fact]
@@ -396,9 +467,14 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("plain 192.168.1.1/tcp/5300", stale.Detail);
 
         var macPolicy = Policy("utun4") with { DoHAddresses = ["185.12.64.1"], PlainDnsAddresses = [("192.168.1.1", 5300)] };
-        var block = PfLeakGuard.Block(macPolicy);
-        Assert.True(MacProbe.ParseGuard(block, pfEnabled: true, macPolicy).AllowListMatches);
-        var pfDrift = block.Replace("pass out quick proto { udp, tcp } from any to 192.168.1.1 port 5300 keep state\n", "");
+        var anchor = MacAnchorRules.Replace("block drop out quick all",
+            "pass out quick proto tcp from any to <idnetguard_doh> port = 443 flags S/SA keep state\n" +
+            "pass out quick proto udp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n" +
+            "pass out quick proto tcp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n" +
+            "block drop out quick all");
+        Assert.True(MacProbe.ParseGuard(anchor, pfEnabled: true, macPolicy).AllowListMatches);
+        var pfDrift = anchor.Replace("pass out quick proto udp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n", "")
+            .Replace("pass out quick proto tcp from any to 192.168.1.1 port = 5300 flags S/SA keep state\n", "");
         var mv = MacProbe.ParseGuard(pfDrift, pfEnabled: true, macPolicy);
         Assert.True(mv.Installed);
         Assert.False(mv.AllowListMatches);

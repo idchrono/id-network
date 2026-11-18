@@ -4,8 +4,10 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The pure data of the macOS pf redirection (rule line, marker block, strip/build convergence) — asserted exactly like
-/// DnsRedirectCommandsTests asserts iptables. Execution needs root + a Mac and is not exercised here.</summary>
+/// <summary>The pure data of the macOS pf redirection (rule line, marker block, anchor plan) — asserted exactly like
+/// DnsRedirectCommandsTests asserts iptables, plus the anchor the install path loads (issue #254) and the one-time legacy
+/// strip removal performs. Execution needs root + a Mac and is not exercised here; the anchor load/verify path itself is
+/// driven off-host in <see cref="PfAnchorTests"/>.</summary>
 public class PfDnsRedirectTests
 {
     [Fact]
@@ -27,9 +29,10 @@ public class PfDnsRedirectTests
         Assert.Equal(53515, PfDnsRedirect.PlainDnsSourcePortBase + PlainDnsClient.SourceRangeWidth - 1); // the pinned text above moves with the client's width — this pins them together
         var block = PfDnsRedirect.Block(15353, excludePlainSourcePorts: true);
         Assert.Contains("port ! 53500:53515", block);
-        var built = PfDnsRedirect.BuildFileContent("set skip on lo0\nscrub in all\npass out all\n", 15353, excludePlainSourcePorts: true);
-        Assert.Contains("port ! 53500:53515", built);
-        Assert.True(built.IndexOf("port ! 53500:53515", StringComparison.Ordinal) < built.IndexOf("pass out all", StringComparison.Ordinal)); // translation section, before filtering
+
+        var (_, rules, signatures) = PfDnsRedirect.Plan(15353, excludePlainSourcePorts: true);
+        Assert.Equal(block, rules); // the anchor loads the escaped rdr verbatim
+        Assert.Contains("port ! 53500:", signatures); // …and the escape is a fragment pfctl -sn preserves
     }
 
     [Fact] // regression pin (spec AC): without plain entries the block is byte-identical to the pre-#135 shape
@@ -37,8 +40,6 @@ public class PfDnsRedirectTests
     {
         Assert.Equal(PfDnsRedirect.RuleLine(15353), PfDnsRedirect.RuleLine(15353, excludePlainSourcePorts: false));
         Assert.Equal(PfDnsRedirect.Block(15353), PfDnsRedirect.Block(15353, excludePlainSourcePorts: false));
-        var apple = "set skip on lo0\nscrub in all\npass out all\n";
-        Assert.Equal(PfDnsRedirect.BuildFileContent(apple, 15353), PfDnsRedirect.BuildFileContent(apple, 15353, excludePlainSourcePorts: false));
     }
 
     [Fact]
@@ -50,17 +51,41 @@ public class PfDnsRedirectTests
         Assert.EndsWith(PfDnsRedirect.MarkerEnd + "\n", block);
     }
 
-    [Fact]
-    public void Block_Goes_Before_Filter_Rules_Not_At_The_End_Of_An_Apple_Config()
+    [Fact] // issue #254: the install path plans an anchor load — the host's /etc/pf.conf is never written or reloaded
+    public void Plan_ReturnsTheDnsAnchor_AndTheVerbatimRdrBlock()
     {
-        // pf enforces options → normalization → queueing → translation (rdr) → filtering: appended at EOF the whole file is refused ("Rules must be in order") on macOS' default /etc/pf.conf.
-        const string apple = "scrub-anchor \"com.apple/*\"\nnat-anchor \"com.apple/*\"\nrdr-anchor \"com.apple/*\"\ndummynet-anchor \"com.apple/*\"\nanchor \"com.apple/*\"\nload anchor \"com.apple\" from \"/etc/pf.anchors/com.apple\"\n";
-        var built = PfDnsRedirect.BuildFileContent(apple, 15353);
-        Assert.Contains(PfDnsRedirect.MarkerEnd + "\n" + "anchor \"com.apple/*\"", built); // our block ends exactly where the filter anchors begin
-        Assert.EndsWith("load anchor \"com.apple\" from \"/etc/pf.anchors/com.apple\"\n", built); // Apple's tail untouched
+        var (anchor, rules, signatures) = PfDnsRedirect.Plan(15353);
+        Assert.Equal(PfAnchor.DnsName, anchor); // the dedicated translation child of Apple's wildcard, never /etc/pf.conf
+        Assert.Equal(PfDnsRedirect.Block(15353), rules); // a rule block for the anchor, not a whole-file body
+        Assert.DoesNotContain(PfDnsRedirect.PfConfPath, rules, StringComparison.Ordinal);
+        Assert.Equal(new[] { "-> 127.0.0.1 port 15353", "127.0.0.0/8" }, signatures); // the fragments that survive pfctl -sn
+    }
 
-        var again = PfDnsRedirect.BuildFileContent(built, 15354); // converge over our own previous install: one block, same slot
-        Assert.Equal(1, again.Split(PfDnsRedirect.MarkerBegin).Length - 1);
+    [Fact] // issue #254: Remove flushes only the DNS anchor, then strips only its own legacy marker block, once
+    public void RemoveWith_FlushesTheDnsAnchor_AndStripsOnlyTheLegacyDnsBlock()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "pf-legacy-dns-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var nat = PfNat.Block("en0");
+            File.WriteAllText(path, "set skip on lo0\n" + PfDnsRedirect.Block(15353) + nat + "pass out all\n");
+            var calls = new List<string>();
+            void Run(string command, string args) => calls.Add($"{command} {args}");
+
+            PfDnsRedirect.RemoveWith(path, Run, Run);
+
+            // Flush first (the running ruleset must drop our rdr), then reload only because the strip changed the file.
+            Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.DnsName)}", $"pfctl -f {path}"], calls);
+            Assert.Equal("set skip on lo0\n" + nat + "pass out all\n", File.ReadAllText(path)); // the sibling pair stays byte-for-byte
+
+            calls.Clear();
+            PfDnsRedirect.RemoveWith(path, Run, Run); // a second crash drain has nothing of ours left
+            Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.DnsName)}"], calls); // flush again, but never reload an untouched file
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]
@@ -77,22 +102,24 @@ public class PfDnsRedirectTests
         Assert.Equal(user, PfDnsRedirect.StripBlock(user));
     }
 
-    [Fact]
-    public void Install_Content_Preserves_User_Rules_And_Converges_On_Reinstall()
+    [Fact] // issue #254: pf reports its own state — never the removed ipfw sysctl OID
+    public void PfStatusEnabled_ReadsPfsOwnStatus()
     {
-        const string user = "set skip on lo0\nscrub in all\n";
-        var once = PfDnsRedirect.BuildFileContent(user, 15353);
-        Assert.StartsWith(user, once); // the user's rules survive, byte-for-byte...
-        Assert.Contains("port 15353", once);
-
-        // Re-install over our own previous install (crash recovery / port change): one block, fresh content — no duplicates.
-        var twice = PfDnsRedirect.BuildFileContent(once, 15354);
-        Assert.Equal(user + PfDnsRedirect.Block(15354), twice);
+        Assert.True(PfDnsRedirect.PfStatusEnabled("Status: Enabled for 0 days 00:00:05 (0x0)"));
+        Assert.True(PfDnsRedirect.PfStatusEnabled("  status: ENABLED\nDebug: Urgent\n")); // indented and case-folded
+        Assert.False(PfDnsRedirect.PfStatusEnabled("Status: Disabled for 0 days"));
+        Assert.False(PfDnsRedirect.PfStatusEnabled("pfctl: /dev/pf: No such file or directory")); // unknown text is not "enabled"
+        Assert.False(PfDnsRedirect.PfStatusEnabled(""));
     }
 
-    [Fact]
-    public void Install_Content_Into_An_Empty_File_Is_Just_The_Block()
+    [Fact] // issue #254: exactly one pfctl -E, only when pf says it is off
+    public void EnsurePfEnabled_EnablesPfExactlyOnce_OnlyWhenTheProbeSaysDisabled()
     {
-        Assert.Equal(PfDnsRedirect.Block(15353), PfDnsRedirect.BuildFileContent("", 15353));
+        var enableCalls = 0;
+        PfDnsRedirect.EnsurePfEnabled(() => "Status: Enabled for 0 days", () => enableCalls++);
+        Assert.Equal(0, enableCalls); // already on: no redundant -E
+
+        PfDnsRedirect.EnsurePfEnabled(() => "Status: Disabled for 0 days", () => enableCalls++);
+        Assert.Equal(1, enableCalls); // off: enabled exactly once
     }
 }

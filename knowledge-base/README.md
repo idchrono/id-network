@@ -30,7 +30,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Dns/           DnsServer.cs DnsForwarder.cs DnsForwarderGrammar.cs DohClient.cs PlainDnsClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs   # zone resolver + mixed DoH/plain forwarder stack + the Android in-tunnel responder
   Mesh/          MeshNode.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # FlowKey/FragmentAffinity: the per-flow app-gateway hook; InboundSourcePolicy: inbound source-IP anti-spoofing
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
-                 DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs PfAppDirect.cs   # system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT + the cleanup-only macOS app-direct pf marker pair
+                 PfAnchor.cs PfLeakGuard.cs DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs PfAppDirect.cs   # macOS runtime pf anchors (leak guard / DNS rdr / exit NAT share PfAnchor: com.apple/000.idnet*) + system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT + the cleanup-only macOS app-direct pf marker pair
                  Socks5Server.cs Socks5DestinationFilter.cs HttpProxyServer.cs   # mesh-IP proxies hosted by the server (server/socks-proxy.md)
                  PortForward.cs PortForwarder.cs   # mesh → LAN port-forward relay (features/port-forwarding/)
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)

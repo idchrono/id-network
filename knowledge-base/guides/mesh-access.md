@@ -4,8 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:14:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-18T03:40:00+05:00 }
 sources:
+  - id: spec-254
+    resource: https://github.com/idchrono/id-network/issues/254
+    title: "macOS DNS redirection moved from an /etc/pf.conf marker block to the runtime rdr anchor com.apple/000.idnet-dns (check it with pfctl -a)"
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -191,8 +194,8 @@ it). You see the relation as the **LAN** badge in the Devices list; `idnet-clien
    (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.64.x.y`
    works but the name doesn't, check that your client's DNS mode is `dns-forwarding` (system-wide `*.idnet` resolution
-   installed (`iptables -t nat -nL IDNETDNS` on Linux, the marker block in `/etc/pf.conf` on macOS, the adapter DNS
-   lists on Windows; on Android the "Resolve names over DoH" checkbox).
+   installed (`iptables -t nat -nL IDNETDNS` on Linux, the runtime rdr anchor on macOS — `sudo pfctl -a com.apple/000.idnet-dns -sn`,
+   the adapter DNS lists on Windows; on Android the "Resolve names over DoH" checkbox).
 5. **Android per-app tunnel**: with Full tunnel's target set to "this device" and app groups using the tunnel, the SSH/RDP
    *app itself* must be in such a group (a node or "follow the Connection page target") — otherwise its traffic never
    enters the tunnel and "can't connect" means "never tunneled". Add the app (Routing → Traffic rules → "+ add app") or pick
