@@ -156,10 +156,14 @@ public sealed record MeshPresence(string NodeIdHex, string Name, string? Overlay
 /// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>).</summary>
 public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, bool SameSubnet = false, bool DirectActive = false, bool DirectEligible = false); // SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay; DirectEligible (plan tcp-badge #186): a direct path is possible at all — this node's active transport and the peer's declared one are both UDP
 
-/// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
+/// <summary>A control frame this build skips instead of throwing for: a message type it does not know (a NEWER
+/// peer), or a known type whose body fails to decode (#249). Produced by
 /// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution
 /// (new message types) never breaks a mixed-version mesh. Never serialized: it has no wire discriminator.</summary>
-public sealed record ControlUnknown(string Type) : ControlMessage;
+/// <param name="Undecodable">The #249 class: a KNOWN type whose body this build could not decode. Both readers key
+/// their per-frame "newer peer?" skip line on it, so that line stays reserved for a genuinely unknown discriminator —
+/// the decode-failure class is reported once by <see cref="ControlFraming"/>'s throttled notice instead.</param>
+public sealed record ControlUnknown(string Type, bool Undecodable = false) : ControlMessage;
 
 /// <summary>In-process view of a refused registration (an authenticated handshake whose key has no usable record, a replayed
 /// m1, a foreign network), delivered by the server's event. The client itself gets no answer — the server closes silently. NOT a wire message.</summary>
@@ -169,6 +173,14 @@ public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex,
 public static class ControlFraming
 {
     public static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+    /// <summary>Throttle modulus of the #249 skip diagnostic: the first undecodable known-type frame logs, then every
+    /// <see cref="UndecodableSkipDiagThrottle"/>th one — a buggy sender stays visible without flooding the diag.</summary>
+    private const int UndecodableSkipDiagThrottle = 64;
+
+    /// <summary>Throttle counter for the #249 skip diagnostic: every <see cref="UndecodableSkipDiagThrottle"/>th
+    /// undecodable known-type frame logs, plus the first.</summary>
+    private static int _undecodableSkips;
 
     /// <summary>One message as bare JSON (no length prefix) — the session handshake's m1 / m2 payload (Register / Registered).</summary>
     public static byte[] Serialize(ControlMessage msg) => JsonSerializer.SerializeToUtf8Bytes(msg, Json);
@@ -199,7 +211,7 @@ public static class ControlFraming
     public static async Task WriteAsync(Stream s, ControlMessage msg, CancellationToken ct) =>
         await s.WriteAsync(Frame(msg), ct).ConfigureAwait(false); // one single write: a sealing stream treats each call as exactly one frame to seal
 
-    public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct)
+    public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct, Action<string>? diag = null)
     {
         var header = new byte[4];
         if (!await ReadFull(s, header, 0, 4, ct).ConfigureAwait(false))
@@ -226,7 +238,26 @@ public static class ControlFraming
             return new ControlUnknown(type);
         }
 
-        return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
+        try
+        {
+            return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        {
+            // #249: the same never-fatal discipline covers a KNOWN type whose body this build cannot decode (a missing
+            // required member, a wrong field type — mixed-version senders evolve message fields). Throwing here would
+            // let one malformed frame from an authenticated member tear the session down into a reconnect loop; a
+            // skip cannot desync the stream because the sealed session already consumed the frame before this decode.
+            // Throttled one-in-N so a buggy sender stays visible in diag without flooding it; the frame's sender is
+            // tagged on by the reader's diag sink (ControlFraming knows no identity).
+            var n = Interlocked.Increment(ref _undecodableSkips);
+            if (n == 1 || n % UndecodableSkipDiagThrottle == 0)
+            {
+                diag?.Invoke($"control: frame of known type '{type}' failed to decode ({e.Message}) — skipped, #{n} total");
+            }
+
+            return new ControlUnknown(type, Undecodable: true);
+        }
     }
 
     private static readonly HashSet<string> KnownTypes = new()
