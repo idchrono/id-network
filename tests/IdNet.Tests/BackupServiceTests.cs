@@ -176,6 +176,53 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public async Task Create_Excludes_Root_Bundle_Extract_Dir_But_Archives_Nested_Decoy()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        Directory.CreateDirectory(Path.Combine(td.Path, "bundle-extract", "nested"));
+        File.WriteAllText(Path.Combine(td.Path, "bundle-extract", "p000-IdNet.Server"), "extracted-single-file-payload-bytes");
+        File.WriteAllText(Path.Combine(td.Path, "bundle-extract", "nested", "p001-assembly"), "deeper-payload-bytes");
+        Directory.CreateDirectory(Path.Combine(td.Path, "sub", "bundle-extract"));
+        File.WriteAllText(Path.Combine(td.Path, "sub", "bundle-extract", "note.txt"), "unrelated nested dir of that name");
+        var svc = new BackupService(td.Path);
+
+        // #248: the unit points DOTNET_BUNDLE_EXTRACT_BASE_DIR at <data>/bundle-extract, where the single-file host
+        // extracts its whole ~100-150 MB payload. The tree is a regenerable cache — never a credential — and archiving
+        // it on every run turned keep archives into multi-GB files and disk self-DoS on small hosts, so it never rides one.
+        var info = await svc.CreateAsync();
+        var raw = ReadArchive(svc, info);
+        var files = ExtractTar(raw);
+        Assert.False(files.Keys.Any(k => k.StartsWith("bundle-extract/", StringComparison.Ordinal)),
+            $"the bundle-extract/ subtree leaked into the archive: {string.Join(", ", files.Keys)}");
+        Assert.DoesNotContain("p000-IdNet.Server", Encoding.UTF8.GetString(raw)); // no entry name survives under any other spelling either
+
+        // the payload cache is gone, the rest of the data dir is archived exactly as before
+        Assert.True(files.ContainsKey("networks.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("clients.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("updates/u-1a2b3c_idnet-desktop"), "update artifacts are data and stay archived");
+
+        // only the data-dir-root bundle-extract/ dir is skipped; a nested dir of that name is not ours and stays in
+        Assert.Equal("unrelated nested dir of that name", Encoding.UTF8.GetString(files["sub/bundle-extract/note.txt"]));
+
+        // staged backup → restore round-trip (#248 AC2): unpacking into an empty data dir brings back every state file
+        // and simply lacks the cache dir — the next single-file start re-extracts it, so nothing else needs restoring.
+        using var restored = new TempDataDir();
+        foreach (var (name, data) in files)
+        {
+            var target = Path.Combine(restored.Path, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, data);
+        }
+        foreach (var name in new[] { "networks.json", "clients.json", "updates/u-1a2b3c_idnet-desktop", "sub/bundle-extract/note.txt" })
+        {
+            Assert.True(File.Exists(Path.Combine(restored.Path, name)), $"restored data dir lost {name}");
+        }
+
+        Assert.False(Directory.Exists(Path.Combine(restored.Path, "bundle-extract")), "the runtime re-creates the extract cache on start");
+    }
+
+    [Fact]
     public async Task Create_Excludes_Root_IdNet_Db_Files_But_Archives_Nested_Decoy()
     {
         using var td = new TempDataDir();

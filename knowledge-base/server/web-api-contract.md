@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T02:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
 sources:
+  - id: spec-248
+    resource: https://github.com/idchrono/id-network/issues/248
+    title: 'Backups archive the whole bundle-extract tree — the data-dir archive now also excludes the root-level <data>/bundle-extract/ payload cache; the documented exclusion list names it'
   - id: spec-252
     resource: https://github.com/idchrono/id-network/issues/252
     title: "Remove the built-in Let's Encrypt subsystem — the tls card, its routes and the SSE tls event are gone; a backup archive still excludes the leftover <data>/tls/ keys"
@@ -622,7 +625,9 @@ The server snapshots its own data directory (a `tar.gz` of the whole dir: the se
 `networks.json` (id / name / subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the #189 name; on a deployment upgraded from the pre-#189 build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
 directory itself, stray `*.tmp`, the root-level `tls/` directory (leftover keys from the removed built-in TLS
 feature — the ACME account key and certificate never ride an archive, so a restore never re-imports stale private
-keys) and the root-level `security.json`: the TOTP secret never rides a downloadable
+keys), the root-level `bundle-extract/` directory (the single-file host's payload cache under
+`DOTNET_BUNDLE_EXTRACT_BASE_DIR` — regenerable and never a credential, and ~100-150 MB per kept archive is a disk
+self-DoS on small hosts, [#248](https://github.com/idchrono/id-network/issues/248)) and the root-level `security.json`: the TOTP secret never rides a downloadable
 archive, so **restoring one brings the admin up with 2FA off** — re-enroll via the Security tab or `--web-totp-reset`
 (plan admin-public-exposure-hardening task 02)) on a schedule. These endpoints are the whole management surface; a backup is a
 **full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not

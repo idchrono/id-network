@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node (not an internet exit since #189), SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T02:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
 sources:
   - id: spec-252
     resource: https://github.com/idchrono/id-network/issues/252
@@ -739,7 +739,9 @@ root-level `security.json`**: the base32 TOTP secret must not ride in downloadab
 admin-public-exposure-hardening task 02), so restoring any archive brings the web admin up with **2FA OFF** —
 re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` — **minus the root-level `tls/` directory**
 (leftover keys from the removed built-in TLS feature — the ACME account key and issued certificate never ride a
-downloadable archive, so a restored archive never re-imports stale private keys) — and **minus the live SQLite store
+downloadable archive, so a restored archive never re-imports stale private keys) — **minus the root-level
+`bundle-extract/` directory** (the single-file host's payload extract cache under `DOTNET_BUNDLE_EXTRACT_BASE_DIR` —
+regenerable, never a credential, [#248](https://github.com/idchrono/id-network/issues/248)) — and **minus the live SQLite store
 `idnet.db`, `idnet.db-wal`, `idnet.db-shm`** (plan sqlite-storage-and-server-dashboard): a hot WAL database cannot be
 archived consistently, and logs/traffic-metrics are not credential material, so restoring comes up with **empty logs
 and empty traffic/host history** (the current month's counters restart accumulating from zero). It is a **full credential
