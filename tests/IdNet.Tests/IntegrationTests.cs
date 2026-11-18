@@ -337,6 +337,152 @@ public class IntegrationTests
         await WaitUntilAsync(() => { lock (presences) { return presences.Count(p => p.Joined && p.NodeIdHex == node.NodeIdHex) >= 2; } }, 10_000);
     }
 
+    /// <summary>Regression for the remove-by-id TOCTOU (#242): the reaper snapshots silent members, then evicts them
+    /// by id — when a member re-registers between the snapshot and its eviction, the bare remove-by-id drops the NEW
+    /// registration (a re-registration reuses the same Member object and rebinds its control connection, so even a
+    /// reference check on the member alone cannot tell the two sessions apart) while the sweep disposes only the OLD
+    /// socket: the client sits "connected" but invisible (FM6) until a server restart.
+    /// The race is staged deterministically on the reaper's own thread: PresenceChanged dispatches synchronously
+    /// inside the sweep, so when the first member (A, registered first → evicted first) leaves while the second (B)
+    /// is still present, the handler parks the sweep in that dispatch, lets B re-register over a SECOND raw socket
+    /// (the old one stays open — no read-loop finally can remove B first) and releases the sweep only once the
+    /// registration has landed. The sweep must then skip B: presence stays joined, B's superseded socket is closed
+    /// (by the re-registration itself), a late joiner still resolves B in its directory — while the same sweep still
+    /// fully reaps genuinely silent A (removed, EOF on its socket). When a sweep catches only A (B went stale one
+    /// tick later) the attempt retries on a fresh fixture; the "sweep skipped" diag line is what makes an accepted
+    /// attempt proof the guard fired — a passing run can never be vacuous.</summary>
+    [Fact]
+    public async Task Presence_Reaper_Keeps_Member_That_Re_Registered_During_Sweep()
+    {
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            if (await ReaperKeepsMidSweepReRegistrationOnce())
+            {
+                return;
+            }
+        }
+
+        Assert.Fail("the reaper never reported the parked member as kept — it either evicted the just-re-registered member (the #242 symptom) or never captured it in A's sweep");
+    }
+
+    private static async Task<bool> ReaperKeepsMidSweepReRegistrationOnce()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var diags = new List<string>();
+        await using var fx = MeshServerFixture.Create(
+            presenceTimeout: TimeSpan.FromMilliseconds(500), // both raw members go silent long before the 15 s heartbeat cadence, so the sweep is the only liveness judge
+            serverDiag: line => { lock (diags) { diags.Add(line); } });
+        var server = fx.Server;
+
+        var (cfgA, kpA) = fx.Mint();
+        var (cfgB, kpB) = fx.Mint();
+        string aId = kpA.Id.ToHex(), bId = kpB.Id.ToHex();
+
+        var presences = new List<MeshPresence>();
+        var parked = 0;
+        var bReregistered = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RawControlConn? bSecond = null;
+        server.PresenceChanged += p =>
+        {
+            lock (presences) { presences.Add(p); }
+
+            // This handler runs ON THE REAPER THREAD mid-sweep. Park the sweep at A's eviction while B is still
+            // present, re-register B, and release only once the registration has landed — by the time the sweep
+            // reaches B, its snapshot entry is provably stale. Every other event merely records: a registration
+            // thread must never block here.
+            if (p.Joined || p.NodeIdHex != aId || Interlocked.Exchange(ref parked, 1) != 0)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, kpB, fx.ServerKey.Public, cfgB.Network, "race-b2", CancellationToken.None);
+                    if (rej is not null || reg is null)
+                    {
+                        throw new InvalidOperationException($"B re-registration refused: {rej?.Reason ?? "no Registered reply"}");
+                    }
+
+                    bSecond = conn;
+                    bReregistered.TrySetResult(null);
+                }
+                catch (Exception e)
+                {
+                    bReregistered.TrySetResult(e);
+                }
+            });
+
+            if (!bReregistered.Task.Wait(TimeSpan.FromSeconds(10))) // parks the reaper thread deliberately — see summary
+            {
+                bReregistered.TrySetResult(new TimeoutException("B re-registration never landed while the sweep was parked"));
+            }
+        };
+
+        // A registers first (that puts it first in the sweep), then B; both fall silent.
+        var (aConn, aReg, aRej) = await ControlClient.RawRegisterAsync(server, kpA, fx.ServerKey.Public, cfgA.Network, "race-a", cts.Token);
+        Assert.Null(aRej);
+        Assert.NotNull(aReg);
+        var (bConn, bReg, bRej) = await ControlClient.RawRegisterAsync(server, kpB, fx.ServerKey.Public, cfgB.Network, "race-b", cts.Token);
+        Assert.Null(bRej);
+        Assert.NotNull(bReg);
+        await WaitUntilAsync(() => { lock (presences) { return presences.Any(p => p.Joined && p.NodeIdHex == aId) && presences.Any(p => p.Joined && p.NodeIdHex == bId); } });
+
+        // Park → re-register → the sweep's verdict on B: a skip line (guard fired), or a B leave (the #242 symptom,
+        // or B simply was not in the captured sweep — a vacuous attempt either way).
+        var sawSkip = false;
+        var bLeft = false;
+        try
+        {
+            await WaitUntilAsync(() =>
+            {
+                lock (diags) { sawSkip = diags.Any(l => l.Contains("sweep skipped", StringComparison.Ordinal)); }
+                lock (presences) { bLeft = presences.Any(p => !p.Joined && p.NodeIdHex == bId); }
+                return sawSkip || bLeft;
+            }, 10_000);
+        }
+        catch (TimeoutException) { /* no verdict on B — the race never engaged */ }
+
+        if (!sawSkip)
+        {
+            aConn.Dispose();
+            bConn.Dispose();
+            bSecond?.Dispose();
+            return false; // fresh fixture, try again
+        }
+
+        Assert.Null(bReregistered.Task.Result); // the parked re-registration must have landed
+        Assert.False(bLeft, "the sweep evicted the member that had just re-registered — its fresh entry is gone from the registry (#242)");
+
+        // The fresh registration survives: no departure for B within a window shorter than the presence timeout,
+        // so a legitimate reap can never race the assertion.
+        await Task.Delay(400, cts.Token);
+        lock (presences)
+        {
+            Assert.False(presences.Any(p => !p.Joined && p.NodeIdHex == bId), "B left the registry after the sweep — the fresh session was evicted by the stale snapshot");
+        }
+
+        // B's superseded control socket is closed (by its own re-registration, not the sweep), and the same sweep
+        // reaped genuinely-silent A the normal way: removed from presence, EOF on its control socket.
+        await ControlClient.ReadUntilClosedAsync(bConn.Tcp, 3_000);
+        lock (presences) { Assert.Contains(presences, p => !p.Joined && p.NodeIdHex == aId); }
+        await ControlClient.ReadUntilClosedAsync(aConn.Tcp, 3_000);
+
+        // Peers resolve B: a member registering after the sweep receives B in its directory — the FM6 symptom was
+        // exactly this entry missing while B still believed it was connected.
+        var (cConn, cReg, cRej, _) = await ControlClient.RegisterAsync(fx, "race-c", cts.Token);
+        Assert.Null(cRej);
+        Assert.NotNull(cReg);
+        Assert.Contains(cReg!.Peers, pe => pe.NodeIdHex == bId);
+
+        aConn.Dispose();
+        bConn.Dispose();
+        bSecond?.Dispose();
+        cConn.Dispose();
+        return true;
+    }
+
     /// <summary>Regression for a silently dead control loop: ControlSupervisorAsync runs fire-and-forget, so an unhandled
     /// exception while handling a directory frame used to kill it without trace — no more pings (the server then reaps us
     /// as "silent") and nothing ever reconnects. A malformed PeerJoined must cost one clean reconnect instead of the loop.</summary>
