@@ -561,9 +561,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
             (self, session) = admitted.Value;
             nodeIdHex = self.NodeIdHex;
+            // #249's throttled skip notice for undecodable known-type frames names its sender: this connection's remote.
+            Action<string>? skipDiag = _diag is null ? null : text => _diag?.Invoke($"{remote}: {text}");
             while (!ct.IsCancellationRequested)
             {
-                var msg = await ControlFraming.ReadAsync(session, ct).ConfigureAwait(false);
+                var msg = await ControlFraming.ReadAsync(session, ct, skipDiag).ConfigureAwait(false);
                 if (msg is null)
                 {
                     break; // peer closed
@@ -595,7 +597,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
 
                     case ControlUnknown uk: // a newer client build sending a message type this server predates: skip, never fatal
-                        _diag?.Invoke($"{remote}: skipping unknown control message type '{uk.Type}' (newer client?)");
+                        if (!uk.Undecodable)
+                        {
+                            _diag?.Invoke($"{remote}: skipping unknown control message type '{uk.Type}' (newer client?)"); // #249: a known type that failed to decode stays OFF this line — it is reported by the throttled skipDiag notice instead
+                        }
+
                         break;
                 }
             }
