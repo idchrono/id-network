@@ -161,7 +161,7 @@ public class LeakGuardLinuxTests
             }
 
             var dump = program == "ip6tables" ? V6Output : V4Output;
-            if (arguments is "-S OUTPUT" or "-w -S OUTPUT")
+            if (arguments is "-S OUTPUT" or "-w 5 -S OUTPUT")
             {
                 return program == "ip6tables" && !Ip6Tables
                     ? new LeakGuard.ExecOutcome(1, "", "ip6tables: command not found")
@@ -300,5 +300,35 @@ public class LeakGuardLinuxTests
         Assert.True(LeakGuard.IsInstalled(new FakeExec { V4Output = V4JumpPrimary }.Exec));
         Assert.True(LeakGuard.IsInstalled(new FakeExec { V4Output = V4JumpAlt }.Exec));
         Assert.False(LeakGuard.IsInstalled(new FakeExec().Exec));
+    }
+
+    [Fact] // issue #245: the availability fallback's `-w` must be BOUNDED — bare -w waits forever for the xtables lock
+    // (a stuck firewalld / iptables-restore loop used to hang Connect on this exact probe). Pinned on the observable
+    // probe list; the real lock-held scenario needs root + a lock holder → manual check (see the task's PROGRESS note).
+    public void AvailabilityProbes_LockWaitIsBounded()
+    {
+        var probes = LeakGuard.AvailabilityProbes();
+        Assert.Equal("-S OUTPUT", probes[0]); // fast path first: a bare dump, no lock wait at all
+        var fallback = Assert.Single(probes, p => p != "-S OUTPUT");
+        var match = System.Text.RegularExpressions.Regex.Match(fallback, @"^-w (\d+) -S OUTPUT$");
+        Assert.True(match.Success, $"fallback probe must be `-w <bounded seconds> -S OUTPUT`, was: {fallback}");
+        Assert.InRange(int.Parse(match.Groups[1].Value), 1, 10); // spec: bounded, ~5 — never the unbounded bare -w
+    }
+
+    [Fact] // issue #245 review: when BOTH availability probes fail, the thrown message must carry the LAST probe's
+    // failure detail (its stderr, or the timeout note) — the xtables-lock scenario must not read as "is iptables
+    // installed and are we root?" alone. The message builder is pure, so it is pinned root-free; driving the probe
+    // loop itself needs root + a lock holder → manual (as above).
+    public void AvailabilityUnavailableMessage_CarriesLastProbeFailure()
+    {
+        var generic = LeakGuard.AvailabilityUnavailableMessage(null);
+        Assert.Contains("is iptables installed and are we root?", generic, StringComparison.Ordinal);
+        Assert.DoesNotContain("last probe", generic, StringComparison.Ordinal); // nothing known → exactly the old hint
+
+        var locked = LeakGuard.AvailabilityUnavailableMessage("Another app is currently holding the xtables lock.");
+        Assert.Contains("last probe: Another app is currently holding the xtables lock.", locked, StringComparison.Ordinal);
+
+        var timedOut = LeakGuard.AvailabilityUnavailableMessage("iptables -w 5 -S OUTPUT: timed out after 00:00:10 and the process tree was killed");
+        Assert.Contains("timed out after 00:00:10", timedOut, StringComparison.Ordinal);
     }
 }

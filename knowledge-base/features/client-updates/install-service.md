@@ -4,8 +4,14 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T14:35:00+05:00 }
 sources:
+  - id: spec-245
+    resource: https://github.com/idchrono/id-network/issues/245
+    title: 'Every external host command needs a timeout; iptables -w waits unbounded and hangs Connect — ProcessRunner gains the bounded wait + tree kill contract and becomes the shared runner for every host command in the product'
+  - id: process-runner
+    resource: src/IdNet.Core/Install/ProcessRunner.cs
+    title: The one host-command seam — ProcessResult/ProcessTimeoutException, IProcessRunner (+ bounded default-interface overload), ProcessRunner with DefaultTimeout + concurrent drains + tree kill
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down — install-service renders --web-port in ExecStart and writes --trust-proxy as Environment=IDNET_WEB_TRUST_PROXY (no --web-host); update-server.sh --web-port forwarding, --keep-stage and post-publish remote+local artifact pruning"
@@ -138,6 +144,38 @@ would escape the data dir (the extraction runs as root) and reports a failed pos
 sudo ./idnet-server install-service --web-port 8787 --dl --dl-dir /var/lib/idnet-downloads
 printf '%s\n' "$TOKEN" | sudo ./idnet-server install-service --web-token-stdin   # pin the admin code without argv
 ```
+
+# The host-command seam (`ProcessRunner`)
+
+Everything the installers run outside the process — `systemctl`, `launchctl`, `sc.exe`, `useradd`, `chown`, `tar`,
+the installed binary's `--version` — goes through one seam, `IProcessRunner` / `ProcessRunner`
+(`src/IdNet.Core/Install/ProcessRunner.cs`); tests inject a recording fake, so the whole install/update/uninstall
+matrix is provable in CI without a systemd, launchd or SCM. Production is `UseShellExecute=false`, no shell parsing,
+stdout/stderr drained concurrently so a chatty helper can never stall the installer on a full pipe.
+
+**#245 — every wait is bounded, and a timeout is not a result.** A nonzero exit is a *result* the installers turn
+into an actionable message; a hung command never produces an exit code, so it never arrives as one.
+`ProcessRunner.DefaultTimeout` (30 s) bounds the default wait, per-site call sites pass their own (probes at
+seconds scale — e.g. 10 s doctor probes and iptables/ip commands, 15 s macOS `route`/`ifconfig` commands;
+`Timeout.InfiniteTimeSpan` opts out), and the bounded `Run(fileName, args, timeout, stdin)` overload is a default
+interface member so every existing test fake compiles unchanged. On expiry the **whole process tree is killed** and
+`ProcessTimeoutException` (a `TimeoutException`) is thrown — never folded into a `ProcessResult` — so an installer
+that reports a nonzero exit as a refusal can never mistake a hang (an `iptables -w` parked on the xtables lock) for
+one. The message names the command, its arguments and the bound, and carries whatever the streams produced
+beforehand (400-char cap, `<empty>`/`<not closed>` markers). A child that exits while a daemonized descendant keeps
+the write ends open gets the same treatment: bounded 10 s drains, tree kill, a 2 s grace after the timeout kill,
+and a final "exited with code N but kept stdout/stderr open" exception if the pipes still refuse — bounded beats
+hung.
+
+Since #245 the runner is the shared spawn path for the whole external-command surface, not just the installers: the
+Connect-path net helpers (`LeakGuard`, `DnsRedirect`, `ExitNode`, `NetConfig`'s `ip`, `MacNetConfig`, the Windows
+adapter-DNS tool) and the platform doctor / system-DNS / self-update probes (`LinuxPlatform`, `MacPlatform`,
+`WinPlatform`, `LinuxSystemDns`, `MacSystemDns`, `BpfFraming`) all route through it, so no host command — and no
+wedged xtables-lock holder behind a bare `iptables -w` — can park Connect, a doctor refresh or a service install
+(the leak guard's availability fallback is the bounded `-w 5`, see [leak guard](../exit-routing/leak-guard.md)).
+Pinned by `ProcessRunnerTimeoutTests` (real child processes: timeout throws with command + args + bound, the killed
+tree provably releases an `flock` lock) — the exit-0/open-pipe drain fallback above is runner behaviour but is not
+pinned by a test.
 
 # Page bootstraps and the https rule
 

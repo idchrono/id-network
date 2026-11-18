@@ -41,6 +41,12 @@ public sealed class RestoreCommand
 
     private IProcessRunner Process => Runner ??= new ProcessRunner();
 
+    /// <summary>#245 bound for the restore's data-moving commands (<c>tar -tzf</c> probe, <c>cp -a</c> safety copy,
+    /// <c>tar -xzf</c> extract): a large backup on slow storage would be killed mid-extract by the 30 s default, and
+    /// restore is unattended with the data-safety copy taken first. The systemctl/chown/id probes keep the default
+    /// (the unit's stop/start carry their own <see cref="ProcessRunner.ServiceLifecycleTimeout"/>).</summary>
+    private static readonly TimeSpan DataMoveTimeout = TimeSpan.FromMinutes(10);
+
     /// <summary><c>restore</c> entry point: parse, restore, return the process exit code.</summary>
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
@@ -127,7 +133,7 @@ public sealed class RestoreCommand
         ProcessResult listing;
         try
         {
-            listing = Process.Run("tar", ["-tzf", o.Archive]);
+            listing = Process.Run("tar", ["-tzf", o.Archive], DataMoveTimeout);
         }
         catch (Exception ex)
         {
@@ -168,12 +174,12 @@ public sealed class RestoreCommand
         {
             if (unitInstalled)
             {
-                Run("systemctl", ["stop", unitFile], bestEffort: true);
+                Run("systemctl", ["stop", unitFile], bestEffort: true, timeout: ProcessRunner.ServiceLifecycleTimeout);
             }
 
             if (Directory.Exists(o.DataDir))
             {
-                var copyError = Run("cp", ["-a", o.DataDir, safetyCopy]);
+                var copyError = Run("cp", ["-a", o.DataDir, safetyCopy], timeout: DataMoveTimeout);
                 if (copyError is not null)
                 {
                     stderr.WriteLine($"could not keep a safety copy: {copyError}");
@@ -183,7 +189,7 @@ public sealed class RestoreCommand
             }
 
             Directory.CreateDirectory(o.DataDir);
-            var extractError = Run("tar", ["-xzf", o.Archive, "-C", o.DataDir]);
+            var extractError = Run("tar", ["-xzf", o.Archive, "-C", o.DataDir], timeout: DataMoveTimeout);
             if (extractError is not null)
             {
                 stderr.WriteLine($"restore failed: {extractError} — the previous state is in '{safetyCopy}'");
@@ -222,7 +228,7 @@ public sealed class RestoreCommand
     {
         if (installed)
         {
-            Run("systemctl", ["start", unitFile], bestEffort: true);
+            Run("systemctl", ["start", unitFile], bestEffort: true, timeout: ProcessRunner.ServiceLifecycleTimeout);
         }
     }
 
@@ -351,11 +357,11 @@ public sealed class RestoreCommand
         }
     }
 
-    private string? Run(string fileName, IReadOnlyList<string> args, bool bestEffort = false)
+    private string? Run(string fileName, IReadOnlyList<string> args, bool bestEffort = false, TimeSpan? timeout = null)
     {
         try
         {
-            var result = Process.Run(fileName, args);
+            var result = timeout is { } bound ? Process.Run(fileName, args, bound) : Process.Run(fileName, args);
             if (result.ExitCode == 0)
             {
                 return null;

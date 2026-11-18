@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Install;
 using IdNet.Core.Mesh;
 
 namespace IdNet.Core.Net;
@@ -38,6 +38,25 @@ public static class LeakGuard
     /// <summary>The v6 rotation slot (#246), twin of <see cref="ChainAlt"/> for ip6tables.</summary>
     public const string ChainV6Alt = "IDNETGUARD62";
 
+    /// <summary>The BOUNDED xtables lock wait of the availability fallback (#245): a bare <c>-w</c> waits forever for
+    /// the lock, so a stuck holder (firewalld, an iptables-restore loop) used to hang Connect indefinitely. 5 s is the
+    /// spec's floor (5–10): a healthy concurrent holder releases long before, a stuck one must not park the caller.</summary>
+    internal const int LockWaitSeconds = 5;
+
+    /// <summary>The availability probes (exposed for tests; no execution): a bare rule dump first, then the same with
+    /// the bounded <c>-w</c> lock wait — never the bare <c>-w</c> (#245).</summary>
+    internal static IReadOnlyList<string> AvailabilityProbes() =>
+    [
+        "-S OUTPUT",
+        $"-w {LockWaitSeconds} -S OUTPUT",
+    ];
+
+    /// <summary>Shared bounded runner for every iptables/ip6tables spawn (#245). 10 s comfortably covers the worst
+    /// probe (the fallback's own <c>-w</c> caps its lock wait) and the millisecond-scale rule commands.</summary>
+    private static readonly ProcessRunner Runner = new();
+
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>Install (or re-converge) the guard from <paramref name="policy"/>. Throws with the failing command's
     /// stderr when the v4 half fails; the v6 half is skipped (never fatal) when ip6tables is absent — the host simply
     /// has no v6 stack to guard. A refresh is an atomic rotation (#246): until the jump moves, the OLD chain keeps
@@ -59,9 +78,21 @@ public static class LeakGuard
     /// ordering is the tested contract.</summary>
     internal static void Install(GuardPolicy policy, Func<string, string, ExecOutcome> exec)
     {
-        if (Quiet(exec, "iptables", "-S OUTPUT") != 0 && Quiet(exec, "iptables", "-w -S OUTPUT") != 0)
+        var available = false;
+        string? lastProbeFailure = null;
+        foreach (var probe in AvailabilityProbes())
         {
-            throw new Exception("`iptables` is unavailable — cannot install the leak guard (is iptables installed and are we root?)");
+            (var probeExit, lastProbeFailure) = RunProbe(exec, "iptables", probe);
+            if (probeExit == 0)
+            {
+                available = true;
+                break;
+            }
+        }
+
+        if (!available)
+        {
+            throw new Exception(AvailabilityUnavailableMessage(lastProbeFailure));
         }
 
         RotateInstall(exec, "iptables", Chain, ChainAlt, InstallCommands(policy), InstallCommands(policy, ChainAlt));
@@ -240,25 +271,23 @@ public static class LeakGuard
     private static bool IsV6(string cidr) => (IPAddress.TryParse(cidr, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6)
         || (cidr.IndexOf('/') > 0 && IPAddress.TryParse(cidr[..cidr.IndexOf('/')], out var net) && net.AddressFamily == AddressFamily.InterNetworkV6);
 
-    /// <summary>The outcome of one command through the exec seam: exit code (negative = the process never started,
-    /// reason on <paramref name="StandardError"/>) plus captured streams.</summary>
+    /// <summary>The outcome of one command through the exec seam: exit code (negative = the process never started
+    /// or hit the #245 bound, reason on <paramref name="StandardError"/>) plus captured streams.</summary>
     internal readonly record struct ExecOutcome(int ExitCode, string StandardOutput, string StandardError);
 
-    /// <summary>The production exec seam: run <c>program</c> with <paramref name="arguments"/> (no shell), never
-    /// throwing — a command that cannot start becomes a negative exit with the reason on stderr, exactly what the
-    /// quiet probes read as failure and <see cref="OrThrow"/> phrases like the old RunOrThrow did.</summary>
+    /// <summary>The production exec seam: run <c>program</c> with <paramref name="arguments"/> (no shell) through the
+    /// shared bounded <see cref="ProcessRunner"/> (#245 — on expiry the process tree is killed), never throwing: a
+    /// command that cannot start or times out becomes a negative exit with the reason on stderr — the timeout
+    /// message names the hung command, its arguments and the bound — exactly what the quiet probes read as failure
+    /// and <see cref="OrThrow"/> phrases like a failing command's stderr.</summary>
     private static ExecOutcome RunProcess(string program, string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            var err = p.StandardError.ReadToEndAsync();
-            var stdout = p.StandardOutput.ReadToEnd();
-            p.WaitForExit();
-            return new ExecOutcome(p.ExitCode, stdout, err.GetAwaiter().GetResult());
+            var result = Runner.Run(program, ProcessRunner.SplitArguments(arguments), CommandTimeout);
+            return new ExecOutcome(result.ExitCode, result.StandardOutput, result.StandardError);
         }
-        catch (Exception ex) { return new ExecOutcome(-1, "", ex.Message); } // e.g. iptables not installed
+        catch (Exception ex) { return new ExecOutcome(-1, "", ex.Message); } // e.g. iptables not installed, or a #245 timeout
     }
 
     /// <summary>The atomic rotation install of one family (#246) — the invariant is that the OUTPUT jump NEVER points
@@ -269,11 +298,12 @@ public static class LeakGuard
     /// block keeps standing); the half-filled candidate is inert — the next rotation flushes it, <c>cleanup-routing</c>
     /// drains it. With no live jump this is the first install and keeps the pre-#246 shape: fill, then add the jump
     /// last. A jump the rule dump cannot locate fails loudly instead of falling back to -D/-A, which would re-open
-    /// the fail-open window this rotation removes.</summary>
+    /// the fail-open window this rotation removes. The rule dump falls back to the bounded <c>-w</c> probe (#245) —
+    /// never the bare <c>-w</c> that waits forever for the xtables lock.</summary>
     private static void RotateInstall(Func<string, string, ExecOutcome> exec, string program, string primary, string alt,
         IReadOnlyList<string> fillPrimary, IReadOnlyList<string> fillAlt)
     {
-        var output = CaptureQuiet(exec, program, "-S OUTPUT") ?? CaptureQuiet(exec, program, "-w -S OUTPUT");
+        var output = CaptureQuiet(exec, program, "-S OUTPUT") ?? CaptureQuiet(exec, program, $"-w {LockWaitSeconds} -S OUTPUT");
         var (live, jumpRule) = LiveJump(output, primary, alt);
         var candidate = live == primary ? alt : primary;
         var fill = live == primary ? fillAlt : fillPrimary;
@@ -361,7 +391,32 @@ public static class LeakGuard
         }
     }
 
-    private static bool HasIp6Tables(Func<string, string, ExecOutcome> exec) => Quiet(exec, "ip6tables", "-S OUTPUT") == 0 || Quiet(exec, "ip6tables", "-w -S OUTPUT") == 0;
+    /// <summary>ip6tables present? A probe of each family's availability pair (#245-bounded, never bare <c>-w</c>).</summary>
+    private static bool HasIp6Tables(Func<string, string, ExecOutcome> exec) =>
+        AvailabilityProbes().Any(probe => Quiet(exec, "ip6tables", probe) == 0);
+
+    /// <summary>One availability probe through the exec seam with the failure kept (#245 review): the exit code plus
+    /// why it failed — the probe's stderr, an exit note when it printed nothing, or the seam's negative-exit reason
+    /// when the run itself failed (a missing tool, a #245 timeout naming the command and its bound). That detail is
+    /// what turns the generic "is iptables installed and are we root?" into the xtables-lock scenario's real reason.</summary>
+    private static (int ExitCode, string? Failure) RunProbe(Func<string, string, ExecOutcome> exec, string program, string arguments)
+    {
+        var result = exec(program, arguments);
+        if (result.ExitCode == 0)
+        {
+            return (0, null);
+        }
+
+        var detail = result.StandardError.Trim();
+        return (result.ExitCode, detail.Length > 0 ? detail : $"exit {result.ExitCode}");
+    }
+
+    /// <summary>The thrown message when every availability probe failed (#245 review): the generic hint plus the LAST
+    /// probe's failure detail, so the bounded <c>-w</c> lock-wait expiry reads as itself, not as a missing tool.
+    /// Internal and pure — pinned by <c>LeakGuardLinuxTests</c> without root.</summary>
+    internal static string AvailabilityUnavailableMessage(string? lastProbeFailure)
+        => "`iptables` is unavailable — cannot install the leak guard (is iptables installed and are we root?)"
+           + (string.IsNullOrWhiteSpace(lastProbeFailure) ? "" : $" — last probe: {lastProbeFailure}");
 }
 
 /// <summary>The shape of one guard installation (plan leak-guard-desktop) — immutable data the platform builders turn

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using IdNet.Core.Install;
 using IdNet.Core.Mesh;
 
 namespace IdNet.Core.Net;
@@ -565,16 +566,16 @@ public static class NetConfig
             ? new IPEndPoint(ip, port)
             : throw new Exception($"cannot resolve '{host}' to an IPv4 address");
 
-    /// <summary>Run an <c>ip</c> command, throwing with its stderr when it fails.</summary>
+    private static readonly ProcessRunner Runner = new();
+
+    /// <summary>Run an <c>ip</c> command, throwing with its stderr when it fails. Bounded (#245): a hang arrives as a
+    /// <see cref="ProcessTimeoutException"/> naming the command and its timeout after the tree kill.</summary>
     public static void RunIpc(string arguments)
     {
-        var psi = new ProcessStartInfo("ip", arguments) { RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        if (p.ExitCode != 0)
+        var result = Runner.Run("ip", ProcessRunner.SplitArguments(arguments), ProcessRunner.DefaultTimeout);
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`ip {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`ip {arguments}` failed: {result.StandardError.Trim()}");
         }
     }
 
@@ -606,42 +607,26 @@ public static class NetConfig
     /// tool that keeps exiting 0 from looping forever.</summary>
     private const int MaxDrain = 4096;
 
-    /// <summary>Run one external command, feeding <paramref name="stdin"/> when given; never throws (-1 when it could not run at all).</summary>
+    /// <summary>Run one external command, feeding <paramref name="stdin"/> when given; never throws (-1 when it could
+    /// not run at all — a #245 timeout counts as that: the helper killed the tree and <c>Err</c> carries its message).</summary>
     private static (int Code, string Err) Exec(string tool, string arguments, string? stdin)
     {
         try
         {
-            var psi = new ProcessStartInfo(tool, arguments) { RedirectStandardError = true, UseShellExecute = false };
-            if (stdin is not null)
-            {
-                psi.RedirectStandardInput = true;
-                psi.StandardInputEncoding = new UTF8Encoding(false); // no BOM — the restore parser reads the first line as a table header
-            }
-
-            using var p = Process.Start(psi)!;
-            if (stdin is not null)
-            {
-                p.StandardInput.Write(stdin);
-                p.StandardInput.Close();
-            }
-
-            string err = p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            return (p.ExitCode, err.Trim());
+            // The helper feeds stdin as BOM-free UTF-8 — the restore parser reads the first line as a table header.
+            var result = Runner.Run(tool, ProcessRunner.SplitArguments(arguments), ProcessRunner.DefaultTimeout, stdin);
+            return (result.ExitCode, result.StandardError.Trim());
         }
         catch (Exception ex) { return (-1, ex.Message); } // e.g. the tool is not installed
     }
 
-    /// <summary>Best-effort <c>ip</c> command that never throws (teardown / cleanup paths).</summary>
+    /// <summary>Best-effort <c>ip</c> command that never throws (teardown / cleanup paths); bounded wait (#245).</summary>
     public static void RunIpcQuiet(string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo("ip", arguments) { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            p.StandardError.ReadToEnd();
-            p.WaitForExit();
+            Runner.Run("ip", ProcessRunner.SplitArguments(arguments), ProcessRunner.DefaultTimeout);
         }
-        catch { /* ignore */ }
+        catch { /* ignore — a #245 timeout is swallowed like every other teardown failure */ }
     }
 }
