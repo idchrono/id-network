@@ -795,6 +795,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             member.DataToken = RandomNumberGenerator.GetBytes(32); // plan tcp-data-transport: fresh per registration — a previous registration's token no longer opens links
             replaced = member.ControlConn is { } old && old != client ? old : null; // an older live connection of this node: its session is superseded
             member.ControlConn = client;   // (re)bind the live control connection
+            member.LastSeenUtc = DateTime.UtcNow; // the registration IS liveness evidence: a reused member (the #242 race winner) must not carry its pre-rebind stale stamp into the next sweep, or the just-won session would be reaped again one tick later
             member.ControlStream = null;   // bound to the new session below, while we hold the send gate
             member.Session = null;
             CloseUdpSessionLocked(member); // the superseded session's datagram keys stop opening anything right now
@@ -1420,27 +1421,44 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             try { await Task.Delay(period, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
 
-            List<(string Id, TcpClient? Conn)> stale = [];
+            List<(string Id, Member Snap, TcpClient? Conn)> stale = [];
             lock (_gate)
             {
-                stale.AddRange(_net.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (m.NodeIdHex, m.ControlConn)));
+                stale.AddRange(_net.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (m.NodeIdHex, m, m.ControlConn)));
             }
 
-            foreach (var (id, conn) in stale)
+            foreach (var (id, snap, conn) in stale)
             {
-                RemoveMember(id); // directory update + events
+                // Evict ONLY the very registration captured in the snapshot: one that re-registered after the snapshot
+                // owns a fresh entry and socket the sweep must not touch (#242 — remove-by-id TOCTOU).
+                if (!RemoveMember(id, snap, conn)) // directory update + events — only when this snapshot still owns the entry
+                {
+                    _diag?.Invoke($"presence: node={id[..Math.Min(8, id.Length)]} sweep skipped — id no longer holds the snapshotted registration (re-registered or already gone)"); // the fresh session's own re-registration closed the superseded socket
+                    continue;
+                }
+
                 try { conn?.Dispose(); } catch { /* already gone */ } // force the evicted client to observe EOF and re-register — see summary above
                 _diag?.Invoke($"presence: node={id[..Math.Min(8, id.Length)]} silent for over {_presenceTimeout.TotalSeconds:0}s — evicted, control connection closed");
             }
         }
     }
 
-    private void RemoveMember(string nodeIdHex)
+    private void RemoveMember(string nodeIdHex) => RemoveMember(nodeIdHex, expected: null, snapshottedConn: null);
+
+    /// <summary>Removes a member and runs its departure path (directory update, PeerLeft broadcast, events) — but only
+    /// when the registry still holds THIS registration. A presence-reaper snapshot races a re-registration (#242):
+    /// re-registration REUSES the same Member object and rebinds its control connection, so the stale sweep may only
+    /// evict when the member under this id is still the snapshotted object AND still carries the snapshotted
+    /// connection (mirror of the read-loop finally guard). A sweep that lost the race removes nothing: no directory
+    /// update, no events, no socket close — the fresh session keeps its registry entry and its socket.</summary>
+    private bool RemoveMember(string nodeIdHex, Member? expected, TcpClient? snapshottedConn)
     {
         string? overlayIp = null; string hostname = ""; bool removedAny = false; Member? gone = null;
         lock (_gate)
         {
-            if ((removedAny = _net.Members.Remove(nodeIdHex, out var m)))
+            if ((removedAny = _net.Members.TryGetValue(nodeIdHex, out var m)
+                    && (expected is null || (ReferenceEquals(m, expected) && m!.ControlConn == snapshottedConn)) // no expectation: unconditional (leave / revoke paths); with one: this registration only, conn rebound included (#242)
+                    && _net.Members.Remove(nodeIdHex, out m)))
             {
                 gone = m;
                 overlayIp = m!.OverlayIp; hostname = m.Hostname ?? "";
@@ -1452,7 +1470,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
         if (!removedAny || gone is null)
         {
-            return; // already gone (e.g. a re-registering peer's stale connection closing)
+            return false; // already gone (e.g. a re-registering peer's stale connection closing) or the id now holds a fresher registration (#242)
         }
 
         CloseDataLink(gone);
@@ -1464,6 +1482,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             GatewayPresenceChanged?.Invoke(); // gateway lifecycle extension point (no in-repo subscriber since dns-two-mode-unification)
         }
+
+        return true;
     }
 
     /// <summary>Unbinds and closes a member's data-link, if any (removal, eviction, shutdown).</summary>
