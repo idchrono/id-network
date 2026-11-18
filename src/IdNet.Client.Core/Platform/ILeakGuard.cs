@@ -19,9 +19,10 @@ namespace IdNet.Client.Platform;
 /// never throwing (a half-removed guard is retried by <c>cleanup-routing</c>, and the doctor reports what it sees).</para></remarks>
 public interface ILeakGuard
 {
-    /// <summary>Install the egress block + allow-list from <paramref name="policy"/> (idempotent: flush-and-refill /
-    /// strip-and-rewrite converges over stale or crashed state). Throws with an actionable message when the guard could
-    /// NOT be installed — the caller logs and decides; a failed install must never fake the armed state.</summary>
+    /// <summary>Install the egress block + allow-list from <paramref name="policy"/> (idempotent: Linux rotates the two
+    /// guard chains atomically — the candidate is filled off-jump, then the OUTPUT jump swaps over to it (#246); the other
+    /// platforms' strip-and-rewrite converges over stale or crashed state). Throws with an actionable message when the
+    /// guard could NOT be installed — the caller logs and decides; a failed install must never fake the armed state.</summary>
     void Install(GuardPolicy policy);
 
     /// <summary>Re-converge the installed guard onto a changed policy — the live session's tunnel interface materialized

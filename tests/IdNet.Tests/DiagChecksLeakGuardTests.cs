@@ -323,6 +323,32 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("192.168.0.0/24", verdict.Detail);
     }
 
+    [Fact] // #246: the atomic rotation lives on two chain names — the doctor judges the chain the OUTPUT jump
+    // actually targets (LiveChain resolves it; this parser takes it as `chain`), and every detail text names the LIVE
+    // name, so a guard sitting on the rotation slot never reads as "primary not loaded"
+    public void LinuxParser_Reads_The_Live_Rotation_Chain()
+    {
+        var altChain = LinuxChainOk.Replace("IDNETGUARD", "IDNETGUARD2");
+        var altJump = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD2\n";
+
+        var ok = LinuxProbe.AssessGuard(altChain, altJump, Policy("idnet0"), LeakGuard.ChainAlt);
+        Assert.True(ok.Installed);
+        Assert.True(ok.AllowListMatches, ok.Detail); // the saved dialect matches identically on the slot name
+
+        var noJump = LinuxProbe.AssessGuard(altChain, "-P OUTPUT ACCEPT\n", Policy("idnet0"), LeakGuard.ChainAlt);
+        Assert.False(noJump.Installed);
+        Assert.Contains("'IDNETGUARD2' loaded, OUTPUT does not jump", noJump.Detail);
+
+        var noDeny = LinuxProbe.AssessGuard(altChain.Replace("-A IDNETGUARD2 -j DROP", ""), altJump, Policy("idnet0"), LeakGuard.ChainAlt);
+        Assert.False(noDeny.Installed);
+        Assert.Contains("'IDNETGUARD2' loaded but its catch-all DROP is gone", noDeny.Detail);
+
+        Assert.Contains("'IDNETGUARD2' not loaded", LinuxProbe.AssessGuard(null, altJump, Policy(), LeakGuard.ChainAlt).Detail);
+
+        // The default parameter keeps the primary-name reading byte-identical (the verdict-table texts above):
+        Assert.Contains("'IDNETGUARD' not loaded", LinuxProbe.AssessGuard(null, "", Policy()).Detail);
+    }
+
     // The verbatim shape of `pfctl -a com.apple/000.idnet -s rules` (issue #254): pfctl's normalized kernel rule text. A
     // single port prints as `port = N`, an unset address family as `all`, and a `proto { udp, tcp }` list is expanded at
     // load time; the const tables print as <idnetguard>/<idnetguard_doh> — their CONTENTS never do.
