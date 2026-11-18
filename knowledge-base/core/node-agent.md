@@ -230,7 +230,11 @@ sudo idnet-client-linux --config gw-eu.json --exit-node        # on VPS "gw-eu"
 
 `--exit-node` sets `Options.AdvertiseGateway=true` (the node announces `Register.Gateway=true`) and runs
 `ExitNode.SetupNat()` once the overlay IP is up: idempotent `IDNET`/`IDFWD` iptables chains + `ip_forward`,
-MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too).
+MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too). The teardown
+counterpart `ExitNode.TeardownNat()` deletes the two jump rules and flushes + deletes both chains — best effort and
+idempotent, run at every exit-role session's end (`Engine.TeardownAsync` → `platform.TeardownExitNodeNat`, #247) and
+by the Linux uninstaller; it deliberately does not revert `ip_forward` (the runtime value has no owner — the sysctl
+drop-in and its uninstaller own persistence).
 
 An exit-node does **not** install full-tunnel policy routing for its own host: the Engine skips `SetupFullTunnel`
 for `ExitNode` sessions and passes `FullTunnel=false` to MeshNode (basic TUN addressing — overlay /16 in the main

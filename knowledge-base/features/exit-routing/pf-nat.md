@@ -4,7 +4,7 @@ title: macOS exit-node NAT (pf anchor)
 description: 'macOS exit-node role: one NAT rule plus one stateful pass loaded into the runtime pf anchor com.apple/000.idnet-nat, plus ip forwarding (the pf twin of Linux MASQUERADE).'
 tags: [core, net, nat, macos]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-18T03:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:25:00+05:00 }
 sources:
   - id: issue-254
     resource: https://github.com/idchrono/id-network/issues/254
@@ -36,7 +36,7 @@ A mesh member running `--exit-node` forwards other members' packets out its phys
 
 # Teardown & crash recovery
 
-`Remove()` never throws: it flushes `com.apple/000.idnet-nat` (`pfctl -a com.apple/000.idnet-nat -F all`) so a crashed session's translation does not outlive the cleanup, then strips only this client's **pre-#254** exit-node marker block out of `/etc/pf.conf` and reloads that file only when the strip actually changed it. If macOS 26 refuses that whole-file reload, the strip is still on disk while the old kernel block survives until reboot; the anchor flush is unaffected (it needs no file reload). `MacPlatform.CleanupRouting()` runs the pf removals (DNS redirect, exit NAT, the leak guard, plus the cleanup-only `PfAppDirect` strip of a stale pair — see [macOS client](../../clients/macos-client.md#the-pf-blocks)) unconditionally, so `idnet-client-mac cleanup-routing` recovers a killed run.
+`Remove()` never throws: it flushes `com.apple/000.idnet-nat` (`pfctl -a com.apple/000.idnet-nat -F all`) so a crashed session's translation does not outlive the cleanup, then strips only this client's **pre-#254** exit-node marker block out of `/etc/pf.conf` and reloads that file only when the strip actually changed it. If macOS 26 refuses that whole-file reload, the strip is still on disk while the old kernel block survives until reboot; the anchor flush is unaffected (it needs no file reload). Since [#247](https://github.com/idchrono/id-network/issues/247) `Remove()` is also the role-off teardown: `MacPlatform.TeardownExitNodeNat()` runs it at the exit-role session's end, so the NAT anchor does not outlive the session. `MacPlatform.CleanupRouting()` runs the pf removals (DNS redirect, exit NAT, the leak guard, plus the cleanup-only `PfAppDirect` strip of a stale pair — see [macOS client](../../clients/macos-client.md#the-pf-blocks)) unconditionally, so `idnet-client-mac cleanup-routing` recovers a killed run.
 
 # Dependencies & scope
 

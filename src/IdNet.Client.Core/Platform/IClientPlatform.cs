@@ -94,6 +94,12 @@ public interface IClientPlatform
     /// <summary>Enable forwarding + NAT for the overlay space (only called when <see cref="ExitNodeUnsupported"/> is null).</summary>
     void SetupExitNodeNat();
 
+    /// <summary>Undo <see cref="SetupExitNodeNat"/> (#247): the exit role's NAT host state must not outlive the role —
+    /// an exit-role session's teardown runs it (every end path), and the Linux uninstaller reuses it. Best effort by
+    /// contract: never throws; absent chains read as success (idempotent). Default no-op — Windows/Droid refuse the
+    /// exit role by name, so they never own this state; Linux deletes the IDNET/IDFWD chains, macOS removes the pf nat.</summary>
+    void TeardownExitNodeNat() { }
+
     /// <summary>Redirect this host's own DNS traffic (udp/tcp 53) to the local DoH resolver port, so per-domain exit routing can
     /// observe what the machine resolves (plan exit-node-domain-rules). Called only while dns-forwarding is active and a live
     /// resolver exists. Throws on failure — the engine degrades the session to system DNS.</summary>
