@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using IdNet.Core.Install;
 
 namespace IdNet.Core.Net;
 
@@ -40,15 +40,17 @@ public static class ExitNode
         }
     }
 
+    private static readonly ProcessRunner Runner = new();
+
+    /// <summary>#245: every NAT/sysctl spawn is bounded — iptables answers in milliseconds, the bound is for a wedged
+    /// xtables-lock holder, same seconds-scale as the <see cref="LeakGuard"/> commands.</summary>
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
+
     private static int RunQuiet(string file, string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo(file, arguments) { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            return p.ExitCode;
+            return Runner.Run(file, ProcessRunner.SplitArguments(arguments), CommandTimeout).ExitCode;
         }
         catch { return -1; }
     }
