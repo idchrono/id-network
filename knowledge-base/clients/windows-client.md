@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/kimi-k3, at: 2026-11-15T02:55:00+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T12:00:00+05:00 }
 sources:
+  - id: issue-241
+    resource: https://github.com/idchrono/id-network/issues/241
+    title: 'Shutdown completes the route/DNS/leak-guard teardown before exit — the SCM stop waits up to ClientHost.TeardownGrace (20 s, under SCM ~30 s) for teardown completion; a wedge is logged and the stop proceeds'
   - id: issue-177
     resource: https://github.com/idchrono/id-network/issues/177
     title: '#177 control-path healing on this platform (network-change monitor → debounce → re-dial → escape refresh)'
@@ -172,7 +175,10 @@ The exe
 itself is the service process: binPath is just `"<exe>" --service`, and `--service` enters the Win32 SCM dispatcher
 (`ServiceRuntime` — `StartServiceCtrlDispatcher`, an own-process service), which reports START_PENDING → RUNNING and runs
 the shared client host as the payload. SCM STOP/PRESHUTDOWN/SHUTDOWN cancel the host's stop token, so a service stop runs
-the exact existing graceful teardown (engine shutdown, stats flush, routes). `Start-Service` therefore genuinely works and
+the exact existing graceful teardown (engine shutdown, stats flush, routes) — since [#241](https://github.com/idchrono/id-network/issues/241)
+synchronously: the stop blocks up to `ClientHost.TeardownGrace` (20 s, kept under the SCM ~30 s kill window) for the teardown to
+COMPLETE before the process exits, and a teardown wedged past the grace is `Error`-logged with the stop proceeding anyway (see
+[Graceful shutdown](desktop-client.md#graceful-shutdown-spec-241)). `Start-Service` therefore genuinely works and
 auto-start survives the boot. (A powershell wrapper as binPath would never call the SCM status API, so the service would
 sit in START_PENDING until SCM error **1053** / the 30 s timeout (7009) — which is why the exe itself is the service.)
 

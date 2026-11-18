@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T08:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T12:00:00+05:00 }
 sources:
+  - id: spec-241
+    resource: https://github.com/idchrono/id-network/issues/241
+    title: 'Shutdown completes the route/DNS/leak-guard teardown before exit — bounded synchronous wait (ClientHost.TeardownGrace 20 s < SCM ~30 s), Engine.ShutdownCompleted / WaitForShutdownCompletion seam, single-flight TeardownAsync, no-session Shutdown rides the in-flight owner; tests ShutdownTeardownCompletionTests'
   - id: spec-237
     resource: https://github.com/idchrono/id-network/issues/237
     title: 'Download → Install two-step, no accumulating update artifacts, temporary-files size + Clean — Diagnostics gains the Storage sub-tab (#/diagnostics/storage, kit TempFilesPanel) over GET /api/temp + POST /api/temp/clean; SSE update frame also carries the staged/downloading flips; demo switch IDNET_UI_DEMO_TEMP=none'
@@ -1179,6 +1182,32 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
 
 Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), and overlay-IP
 reassignment (a server restart resets its allocator) still uses the interface-reconfigure path inside `PumpAsync`.
+
+## Graceful shutdown (spec #241)
+
+Every stop entry point — SIGINT (the unit's `KillSignal=SIGINT`) / SIGTERM, Ctrl+C, the Windows SCM stop token — lands on the same
+idempotent `ClientHost` `Shutdown()` closure, and its sequence is **bounded-synchronous**: the old fire-and-forget raced the process
+exit, the teardown's child `ip`/`iptables`/`netsh` died mid-list and the host stayed half-configured (stale DNS redirect, half-deleted
+rules, a surviving Windows block).
+
+- **Completion seam** — `Engine.Shutdown()` claims the shutdown once (a second call is a no-op) and captures its teardown as
+  `ShutdownCompleted` / `WaitForShutdownCompletion(cap)`; a shutdown that finds neither a live session nor an in-flight teardown has the
+  signal completed at once.
+- **Single-flight teardown** — the first `TeardownAsync` caller owns the kernel work and publishes `Session.TeardownCompleted`; later
+  callers *await the owner* instead of returning at once, so the shutdown signal never rides a race loser (the classic one:
+  `Shutdown()`'s `Cts.Cancel()` wakes the pump's `finally`, which reaches `TornDown` first). The owner always completes its signal from
+  a `finally` — nobody hangs on it.
+- **Bounded wait** — `ClientHost` blocks on the seam for `ClientHost.TeardownGrace` (**20 s**, under the Windows SCM ~30 s stop timeout,
+  with room left for the SCM round-trip) **before** the stats `FinalFlush`, the app/single-instance dispose and `AppLog.DetachStore()` —
+  so every final teardown line reaches the log store. A teardown wedged past the grace is logged `Error` and the exit proceeds; never a
+  hang (on the service paths `ExecStopPost` / the start drain retry what the wedge left behind — an interactive run needs
+  `cleanup-routing`).
+- **Ride-over the in-flight teardown** — the teardown owner clears `_session` *before* the kernel removals, so a stop racing a
+  `DisconnectAsync` can find the session gone while the route/DNS removal is mid-list; the engine tracks the owner's signal as
+  `_teardownInFlight` and a no-session `Shutdown()` rides it — the exit never walks out mid-teardown.
+
+Covered by `ShutdownTeardownCompletionTests` (gated recording platform proves the signal against the real teardown order, plus the
+parked-wedge cap behavior and the ride-over, no root); the live Ctrl+C / SCM host checks are deployment-time verification per the issue.
 
 ## Data-plane transport (UDP / TCP)
 
