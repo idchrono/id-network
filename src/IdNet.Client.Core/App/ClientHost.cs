@@ -30,6 +30,14 @@ public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatf
 /// <c>Program.cs</c> that calls this — so the binaries cannot drift in anything but the OS layer.</summary>
 public static class ClientHost
 {
+    // Issue #241: grace window for the route/DNS/leak-guard teardown Engine.Shutdown() runs. It must stay under
+    // the Windows SCM's ~30 s stop timeout — the SCM KILLs a service whose stop runs long, and a killed process
+    // is exactly the half-configured host this wait exists to prevent — while leaving room inside it for the
+    // dispose + final flush + log detach and the SCM round-trip; 20 s is that balance. On expiry the shutdown
+    // proceeds anyway (loudly logged): never hang, and on the service path ExecStopPost/cleanup-routing
+    // (Linux) or the start-time drain retry what a wedge left behind.
+    internal static readonly TimeSpan TeardownGrace = TimeSpan.FromSeconds(20);
+
     /// <summary>Runs the client until signalled. <paramref name="stopRequest"/> is the external stop seam
     /// (plan windows-client-real-service): the Windows service runtime cancels it on SCM STOP/PRESHUTDOWN so a
     /// session-0 process — which has no console signals — still runs the exact existing teardown.</summary>
@@ -359,6 +367,14 @@ public static class ClientHost
 
             AppLog.Info("shutting down…");
             app.Engine.Shutdown();
+            // Issue #241: wait for the teardown to COMPLETE before the stats writer, the app and the log store go
+            // away — the route/DNS/leak-guard removal runs inside it and its child ip/iptables/netsh processes die
+            // with the exit, mid-list, leaving the host half-configured. Bounded by TeardownGrace: a teardown that
+            // cannot finish is announced and the exit proceeds rather than hanging shutdown forever.
+            if (!app.Engine.WaitForShutdownCompletion(TeardownGrace))
+            {
+                AppLog.Error($"teardown did not complete within {TeardownGrace.TotalSeconds:0}s — exiting with the route/DNS/leak-guard teardown still running (its unfinished kernel changes outlive this process; a service start routing drain or manual cleanup-routing will retry them)");
+            }
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
             app.Dispose();          // stop the access-rules file watcher (plan mesh-inter-device-access)
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)

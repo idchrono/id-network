@@ -82,7 +82,8 @@ public sealed class Engine
         public Action<UpdateAnnouncement?>? UpdateHandler; // plan client-auto-update: the exact UpdateChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
-        public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
+        public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts — later callers wait on TeardownCompleted (issue #241)
+        public Task? TeardownCompleted; // set together with TornDown under lock (s): the owner's completion signal, awaited by every later caller
         public bool RuleHooks; // plan route-mode-selector: whether the node got the per-domain rule hooks (full-tunnel sessions only, plan full-tunnel-app-domain-rules) — read by tests via RuleHooksWired
         public bool AppMode; // plan macos-app-groups: this session runs app mode (Engine.AppModeFor at connect) — TUN base, no carve-outs, direct verdicts reflected
         public bool AppDirectInstalled; // plan macos-app-groups: InstallAppDirect succeeded — LocalEgress is wired, an overlay-IP change re-installs
@@ -1077,19 +1078,73 @@ public sealed class Engine
         await TeardownAsync(session, "disconnected");
     }
 
-    /// <summary>Hard shutdown used at process exit: tears down whatever session exists, best effort, no await storms.</summary>
+    // Issue #241: the exit teardown's observable completion. ClientHost waits on it (bounded by a grace window)
+    // BEFORE it final-flushes stats, disposes the app and detaches the log store — the route/DNS/leak-guard removal
+    // happens inside TeardownAsync, and the old fire-and-forget raced the process exit, leaving the host
+    // half-configured (stale DNS redirect, half-deleted rules, surviving Windows block).
+    private readonly TaskCompletionSource _shutdownCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _shutdownStarted; // under _gate — Shutdown() starts the exit teardown at most once
+    private TaskCompletionSource? _teardownInFlight; // under _gate — the single-flight owner's teardown signal while it runs, so a shutdown that finds no session still rides the teardown already in flight (issue #241)
+
+    /// <summary>Completes when the teardown started by <see cref="Shutdown"/> finishes — already completed when the
+    /// shutdown found neither a live session nor a teardown already in flight. Never faults: a best-effort teardown
+    /// that failed is still finished. Stays incomplete until <see cref="Shutdown"/> is called.</summary>
+    public Task ShutdownCompleted => _shutdownCompleted.Task;
+
+    /// <summary>Blocks up to <paramref name="cap"/> for <see cref="ShutdownCompleted"/> and returns
+    /// <see langword="false"/> when the cap elapses — the caller proceeds either way: a wedged teardown must
+    /// never hang shutdown (issue #241). The signal is only ever completed successfully, so the wait never throws.</summary>
+    public bool WaitForShutdownCompletion(TimeSpan cap) => _shutdownCompleted.Task.Wait(cap);
+
+    /// <summary>Hard shutdown used at process exit: tears down whatever session exists, best effort, no await storms.
+    /// The completion of that teardown is observable through <see cref="ShutdownCompleted"/>.</summary>
     public void Shutdown()
     {
         DisarmReconnectLoop("shutdown"); // no reconnect loop may outlive the process
         Session? session;
-        lock (_gate) { session = _session; }
-        if (session is null)
+        lock (_gate)
         {
-            return;
+            if (_shutdownStarted)
+            {
+                return; // idempotent: the first call owns the teardown AND the completion signal — never a second teardown task
+            }
+
+            _shutdownStarted = true;
+            session = _session;
+            if (session is null)
+            {
+                if (_teardownInFlight is { } owner)
+                {
+                    // No session, but its teardown may still run: the owner clears _session BEFORE the kernel
+                    // removals, so a stop racing a Disconnect finds the session gone while the route/DNS removal is
+                    // mid-list — completing here would exit out from under it (issue #241). Ride the owner instead.
+                    owner.Task.ContinueWith(static (_, s) => ((TaskCompletionSource)s!).TrySetResult(), _shutdownCompleted, TaskScheduler.Default);
+                }
+                else
+                {
+                    _shutdownCompleted.SetResult(); // nothing to tear down and nothing in flight — the signal is completed right here
+                }
+
+                return;
+            }
         }
 
         session.Cts.Cancel();
-        _ = Task.Run(async () => await TeardownAsync(session, "stopped", logFinal: false));
+        _ = Task.Run(() => TeardownOnExitAsync(session));
+    }
+
+    /// <summary>Runs the captured exit teardown and completes the completion signal whatever happens to the
+    /// best-effort work (issue #241) — the waiters above must never hang on it.</summary>
+    private async Task TeardownOnExitAsync(Session s)
+    {
+        try
+        {
+            await TeardownAsync(s, "stopped", logFinal: false);
+        }
+        finally
+        {
+            _shutdownCompleted.TrySetResult();
+        }
     }
 
     private void ForwardPresence(MeshPresence p)
@@ -2047,84 +2102,127 @@ public sealed class Engine
 
     private async Task TeardownAsync(Session s, string finalStatus, bool logFinal = true)
     {
-        if (s.TornDown)
+        // Issue #241: single-flight teardown. The first caller OWNS the kernel work (TornDown keeps its meaning
+        // for the many "is this session still live" checks); every later caller waits for the owner to FINISH
+        // instead of returning at once — Shutdown()'s captured teardown can lose that race to the pump's finally
+        // (Cts.Cancel wakes it), and the shutdown completion signal is only honest if it rides the owner.
+        Task? inFlight = null;
+        TaskCompletionSource? ownerSignal = null;
+        lock (s)
         {
+            if (s.TornDown)
+            {
+                inFlight = s.TeardownCompleted!; // set with TornDown under this lock — an owner always exists
+            }
+            else
+            {
+                s.TornDown = true;
+                ownerSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                s.TeardownCompleted = ownerSignal.Task;
+            }
+        }
+
+        if (ownerSignal is not null)
+        {
+            lock (_gate)
+            {
+                _teardownInFlight = ownerSignal; // published under _gate BEFORE _session is cleared below: a Shutdown() that finds no session always finds the running teardown instead (issue #241)
+            }
+        }
+
+        if (inFlight is not null)
+        {
+            await inFlight.ConfigureAwait(false);
             return;
         }
 
-        s.TornDown = true;
         var routing = s.Routing; // captured before the session fields are cleared — the platform needs the server/overlay IPs
-        lock (_gate)
-        {
-            if (ReferenceEquals(_session, s))
-            {
-                _session = null;
-            }
-        }
-        // Session stats BEFORE the node dies: the counters are final and the node object is still ours.
-        SessionEnded?.Invoke(new SessionEndInfo(finalStatus, s.Node.GetTrafficStats()));
         try
         {
-            s.Cts.Cancel();
-            // Synchronously, under _dnsGate: an in-flight re-apply (OnExitRoutingChanged ->
-            // EnsureLocalDns) must not rebuild the resolver or reinstall the redirection after teardown — and both removals
-            // happen here so they cannot race a re-apply. The cancellation above is what makes a racing EnsureLocalDns bail out.
-            lock (_dnsGate)
+            lock (_gate)
             {
-                if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
-                s.Forwarder = null; // disposed with its DnsServer above
-                if (s.DnsRedirectInstalled)
+                if (ReferenceEquals(_session, s))
                 {
-                    try { _platform.TeardownDnsRedirect(); AppLog.Info("dns: system DNS redirection removed"); }
-                    catch { /* best effort — cleanup-routing retries on the next start */ }
-                    s.DnsRedirectInstalled = false;
-                    s.DnsBindAddress = null;
-                    s.DnsBindReuse = false;
+                    _session = null;
                 }
-                if (s.DirectRoutes is { } dr2) { s.DirectRoutes = null; try { dr2.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan lan-direct #178: direct escape routes go with the session
-                if (s.ProviderRoutes is { } pr) { s.ProviderRoutes = null; try { pr.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan client-dns-modes: provider routes go with the resolver, before the global routing flush
             }
-            if (s.AppMode && _platform is IAppLocalEgress appEgress)
-            {
-                s.Node.LocalEgress = null; // plan macos-app-groups: stop reflecting before the block goes
-                s.AppDirectInstalled = false;
-                try { appEgress.RemoveAppDirect(); } catch { /* best effort by contract — cleanup-routing covers a leftover */ }
-            }
-
-            try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
-            try { if (Forwards is { } f && s.ForwardsChangedHandler is { } fh) { f.Changed -= fh; } } catch { /* never subscribed */ } // plan port-forwarding: exact-delegate rule, BEFORE the dispose — a racing Changed event must not apply onto a disposed relay
-            try { s.Forwards?.Dispose(); s.Forwards = null; } catch { /* already gone */ } // plan port-forwarding: the listeners close with the session — FailAsync, Disconnect, Stop, the reconnect unwind and the pump's finally all reach THIS single point
-
-            try { s.Capture?.FlushNow(); } catch { /* best effort */ } // plan exit-node-domain-capture: final snapshot of this round for CLI readers BEFORE the registry goes away…
-            try { s.Capture?.Dispose(); s.Capture = null; } catch { /* already gone */ }  // …then stop mirroring (unsubscribes from the map)
-            try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
-            _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side — removes whatever global rule this session's mode installed
+            // Session stats BEFORE the node dies: the counters are final and the node object is still ours.
+            SessionEnded?.Invoke(new SessionEndInfo(finalStatus, s.Node.GetTrafficStats()));
             try
             {
-                s.Node.LinkLost -= ForwardLinkLost;
-                s.Node.LinkRestored -= ForwardLinkRestored;
-                if (s.UpdateHandler is { } uh)
+                s.Cts.Cancel();
+                // Synchronously, under _dnsGate: an in-flight re-apply (OnExitRoutingChanged ->
+                // EnsureLocalDns) must not rebuild the resolver or reinstall the redirection after teardown — and both removals
+                // happen here so they cannot race a re-apply. The cancellation above is what makes a racing EnsureLocalDns bail out.
+                lock (_dnsGate)
                 {
-                    s.Node.UpdateChanged -= uh; // plan client-auto-update: same exact-delegate rule as the DNS policy handler
+                    if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
+                    s.Forwarder = null; // disposed with its DnsServer above
+                    if (s.DnsRedirectInstalled)
+                    {
+                        try { _platform.TeardownDnsRedirect(); AppLog.Info("dns: system DNS redirection removed"); }
+                        catch { /* best effort — cleanup-routing retries on the next start */ }
+                        s.DnsRedirectInstalled = false;
+                        s.DnsBindAddress = null;
+                        s.DnsBindReuse = false;
+                    }
+                    if (s.DirectRoutes is { } dr2) { s.DirectRoutes = null; try { dr2.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan lan-direct #178: direct escape routes go with the session
+                    if (s.ProviderRoutes is { } pr) { s.ProviderRoutes = null; try { pr.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan client-dns-modes: provider routes go with the resolver, before the global routing flush
+                }
+                if (s.AppMode && _platform is IAppLocalEgress appEgress)
+                {
+                    s.Node.LocalEgress = null; // plan macos-app-groups: stop reflecting before the block goes
+                    s.AppDirectInstalled = false;
+                    try { appEgress.RemoveAppDirect(); } catch { /* best effort by contract — cleanup-routing covers a leftover */ }
                 }
 
-                s.Node.UpdateKeyLearned -= OnNodeUpdateKey; // spec #210: method group — equal delegates, unsubscribes cleanly
+                try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
+                try { if (Forwards is { } f && s.ForwardsChangedHandler is { } fh) { f.Changed -= fh; } } catch { /* never subscribed */ } // plan port-forwarding: exact-delegate rule, BEFORE the dispose — a racing Changed event must not apply onto a disposed relay
+                try { s.Forwards?.Dispose(); s.Forwards = null; } catch { /* already gone */ } // plan port-forwarding: the listeners close with the session — FailAsync, Disconnect, Stop, the reconnect unwind and the pump's finally all reach THIS single point
+
+                try { s.Capture?.FlushNow(); } catch { /* best effort */ } // plan exit-node-domain-capture: final snapshot of this round for CLI readers BEFORE the registry goes away…
+                try { s.Capture?.Dispose(); s.Capture = null; } catch { /* already gone */ }  // …then stop mirroring (unsubscribes from the map)
+                try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
+                _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side — removes whatever global rule this session's mode installed
+                try
+                {
+                    s.Node.LinkLost -= ForwardLinkLost;
+                    s.Node.LinkRestored -= ForwardLinkRestored;
+                    if (s.UpdateHandler is { } uh)
+                    {
+                        s.Node.UpdateChanged -= uh; // plan client-auto-update: same exact-delegate rule as the DNS policy handler
+                    }
+
+                    s.Node.UpdateKeyLearned -= OnNodeUpdateKey; // spec #210: method group — equal delegates, unsubscribes cleanly
+                }
+                catch { /* never subscribed */ }
+                await s.Node.DisposeAsync();
             }
-            catch { /* never subscribed */ }
-            await s.Node.DisposeAsync();
-        }
-        catch (Exception e) { AppLog.Warn($"teardown: {e.Message}"); }
-        try { s.Tun.Dispose(); } catch { /* best effort */ }
+            catch (Exception e) { AppLog.Warn($"teardown: {e.Message}"); }
+            try { s.Tun.Dispose(); } catch { /* best effort */ }
 
-        State = TunnelState.Idle;
-        Status = finalStatus;
-        if (logFinal)
+            State = TunnelState.Idle;
+            Status = finalStatus;
+            if (logFinal)
+            {
+                AppLog.Info(finalStatus);
+            }
+
+            FireStateChanged();
+            await Task.CompletedTask;
+        }
+        finally
         {
-            AppLog.Info(finalStatus);
-        }
+            lock (_gate)
+            {
+                if (ReferenceEquals(_teardownInFlight, ownerSignal))
+                {
+                    _teardownInFlight = null; // the owner is done (or completing) — nothing left for a later shutdown to ride
+                }
+            }
 
-        FireStateChanged();
-        await Task.CompletedTask;
+            ownerSignal!.TrySetResult(); // the owner ALWAYS completes — late callers (and the shutdown signal) must never hang on it
+        }
     }
 
     private void FireStateChanged() => StateChanged?.Invoke();
