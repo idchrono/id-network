@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T12:00:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:25:00+05:00 }
 sources:
   - id: spec-241
     resource: https://github.com/idchrono/id-network/issues/241
@@ -896,7 +896,7 @@ at process start — **there is no toggle**, in the SPA or over the API; leaving
 `/api/state` reports it in every state (`exitNode` + the `exitNat {ok, reason?}` NAT outcome, see the state row above); the
 SPA keys its whole exit-role honesty off that one field (gated Traffic/DNS pages, hidden picker, `EXIT NODE` hero chip —
 see [control-center shell](../features/client-web-ui/control-center-shell.md)). On Linux the connect installs
-`ip_forward=1` + the `IDNET` nat + `IDFWD` filter chains (`LinuxPlatform.SetupExitNodeNat`), observed by the doctor's
+`ip_forward=1` + the `IDNET` nat + `IDFWD` filter chains (`LinuxPlatform.SetupExitNodeNat`) and the session's end tears them down again (`platform.TeardownExitNodeNat` → `ExitNode.TeardownNat`, #247), observed by the doctor's
 [`exit-nat` check](../features/observability/diagnostics-doctor.md) and deployed headlessly by
 `install-service --exit-node` ([install and update](../features/client-updates/install-service.md)). Desire-restore reconnects a stored desire **as** an exit
 node while the role stands.
@@ -1368,7 +1368,7 @@ binary is the unprivileged alternative for interactive use), `Restart=always`, `
 teardown), `ExecStopPost` cleanup-routing, and the `tun` module load at boot (`/etc/modules-load.d/idnet.conf`). A
 re-run updates the binary and restarts the service **without rewriting the unit**, so a pinned `--web`/`--exit-node`/
 `--config` survives; `--exit-node` also persists `net.ipv4.ip_forward=1` in `/etc/sysctl.d/90-idnet.conf`;
-`uninstall-service [--purge-data]` removes it. See [install and update](../features/client-updates/install-service.md). The generated UI token lives in the service user's **`~/.config/idnet/web-token`**
+`uninstall-service [--purge-data]` removes it — and the exit role's host state with it (the drop-in, whose removal also reverts `ip_forward`, plus the `IDNET`/`IDFWD` chains, #247). See [install and update](../features/client-updates/install-service.md). The generated UI token lives in the service user's **`~/.config/idnet/web-token`**
 (0600) and never reaches the journal — `journalctl -u idnet-client-linux | grep 'token file'` only names the path;
 read the token with e.g. `sudo cat ~root/.config/idnet/web-token` (the installer prints the same hint). A token
 pinned via `--web-token` / `IDNET_WEB_TOKEN` in the service environment stays operator-only and the file is removed.

@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T14:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:20:00+05:00 }
 sources:
+  - id: spec-247
+    resource: https://github.com/idchrono/id-network/issues/247
+    title: 'Uninstall and exit-role changes must remove host state — uninstall removes the exit role’s sysctl drop-in (+ ip_forward revert, ownership-gated) and the IDNET/IDFWD chains; the Windows uninstall drains guard/routing state before deleting the binary'
   - id: spec-245
     resource: https://github.com/idchrono/id-network/issues/245
     title: 'Every external host command needs a timeout; iptables -w waits unbounded and hangs Connect — ProcessRunner gains the bounded wait + tree kill contract and becomes the shared runner for every host command in the product'
@@ -107,7 +110,15 @@ installing works on a machine where nothing is running and no config exists.
   like the retired installer: `/etc/sysctl.d/90-idnet.conf` on Linux, an idempotent `net.inet.ip.forwarding=1` append
   to `/etc/sysctl.conf` on macOS, plus the runtime `sysctl -w`.
 - **Uninstall** stops/disables and removes the unit and binary but keeps the client's state; `--purge-data` also
-  removes it (`/etc/idnet` + the config dir; the LocalSystem profile dir on Windows).
+  removes it (`/etc/idnet` + the config dir; the LocalSystem profile dir on Windows). Host state the product wrote
+  beyond those files goes WITH the product (#247): Linux uninstall deletes `/etc/sysctl.d/90-idnet.conf` when it
+  exists and only then runs `sysctl -w net.ipv4.ip_forward=0` — the drop-in's presence is the ownership proof, and the
+  revert fires even when another app also enabled forwarding (accepted; the host falls back to its distro default on
+  the next boot) — then best-effort deletes the exit-NAT `IDNET`/`IDFWD` jump rules and chains
+  (`ExitNode.TeardownNat`, idempotent — a plain-role host holds nothing). Windows uninstall runs the existing
+  `CleanupRouting` drain after the stop and BEFORE deleting the binary, so a crashed guarded run's persistent profile
+  block never outlives the only tool that can clear it (the drain is best-effort by its own contract and cannot abort
+  the uninstall).
 
 `--dry-run` prints the plan and the generated unit text and touches nothing; a non-root (non-admin) run refuses with
 the sudo/administrator hint.

@@ -2184,6 +2184,10 @@ public sealed class Engine
                 try { s.Capture?.Dispose(); s.Capture = null; } catch { /* already gone */ }  // …then stop mirroring (unsubscribes from the map)
                 try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
                 _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side — removes whatever global rule this session's mode installed
+                if (s.Params.ExitNode)
+                {
+                    _platform.TeardownExitNodeNat(); // #247: the exit role's NAT leaves with the session — best-effort + idempotent by contract, and a role-on re-converges through SetupExitNodeNat
+                }
                 try
                 {
                     s.Node.LinkLost -= ForwardLinkLost;

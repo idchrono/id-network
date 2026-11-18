@@ -78,6 +78,14 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     public void SetupExitNodeNat() => ExitNode.SetupNat();
 
+    /// <summary>The runner behind the exit-NAT teardown — tests record the iptables commands instead of spawning
+    /// (house seam style, cf. <see cref="ServiceRunner"/>); null = production runner.</summary>
+    internal IProcessRunner? NatRunner { get; set; }
+
+    /// <summary>Undo <see cref="SetupExitNodeNat"/> (#247): deletes the IDNET/IDFWD jumps + chains when present —
+    /// idempotent and best-effort (session teardown and uninstall both call it blind).</summary>
+    public void TeardownExitNodeNat() => ExitNode.TeardownNat(NatRunner);
+
     /// <summary>The IDNETDNS nat chain (plan exit-node-domain-rules): the host's udp/tcp 53 → local resolver, with a mark
     /// exclusion so idnet's own marked sockets escape it. Needs CAP_NET_ADMIN — throws on failure, as the interface says.
     /// <paramref name="serverAddress"/> (the Windows marker-alias pick) is ignored: the nft rules match on PORT, whatever
@@ -760,6 +768,8 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                 $"+ systemctl disable --now {unitFile}",
                 $"+ rm -f {unitPath}",
                 $"+ systemctl daemon-reload",
+                $"+ rm -f {SysctlDropInPath} + sysctl -w net.ipv4.ip_forward=0 (exit-role drop-in, when present)",
+                "+ iptables: delete the IDNET/IDFWD jump rules, flush + delete both chains (exit-node NAT teardown)",
                 $"+ rm -f {target}",
                 o.PurgeData ? $"+ rm -rf {EtcIdnetDirectory} {StateDirectory}" : $"+ keep {StateDirectory} (pass --purge-data to delete it)",
             };
@@ -782,6 +792,19 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
             RunServiceTool("systemctl", ["daemon-reload"], bestEffort: true);
             TryDelete(ModulesLoadPath);
+            if (File.Exists(SysctlDropInPath))
+            {
+                // #247: the exit role's persistence must not outlive the product — an ip_forward=1 that survives every
+                // uninstall is a host policy nobody can trace. The drop-in's presence is the ownership proof: we revert
+                // the sysctl we set even when another app turned forwarding on too (accepted in the spec's Risks; the
+                // host falls back to the distro default on the next boot).
+                TryDelete(SysctlDropInPath);
+                RunServiceTool("sysctl", ["-w", "net.ipv4.ip_forward=0"], bestEffort: true);
+                lines.Add($"removed {SysctlDropInPath} and reverted net.ipv4.ip_forward.");
+            }
+
+            TeardownExitNodeNat(); // #247: best effort, never throws — deletes the IDNET/IDFWD jump rules + chains when present (a plain-role host holds nothing; idempotent)
+            lines.Add("removed the exit-node NAT state (IDNET/IDFWD chains) when present.");
             if (File.Exists(target))
             {
                 File.Delete(target);
