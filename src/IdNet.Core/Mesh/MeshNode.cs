@@ -2136,7 +2136,9 @@ public sealed class MeshNode : IAsyncDisposable
     /// by timeout while this read is still in flight; when we abandon it, its eventual exception must not go unobserved.</summary>
     private Task<ControlMessage?> StartPendingRead(Stream stream, CancellationToken ct)
     {
-        var t = ControlFraming.ReadAsync(stream, ct);
+        // #249's throttled skip notice for undecodable known-type frames names its sender: the control server we read from.
+        Action<string>? skipDiag = Diag is null ? null : text => Diag?.Invoke($"{_opt.ServerControlTcp}: {text}");
+        var t = ControlFraming.ReadAsync(stream, ct, skipDiag);
         _ = t.ContinueWith(static f => _ = f.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted | System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously);
         return t;
     }
@@ -2256,7 +2258,11 @@ public sealed class MeshNode : IAsyncDisposable
 
 
                             case ControlUnknown uk:
-                                Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
+                                if (!uk.Undecodable)
+                                {
+                                    Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)"); // #249: a known type that failed to decode stays OFF this line — it is reported by the throttled skipDiag notice instead
+                                }
+
                                 break;
 
                             case RekeyOk rekeyOk when liveSession is not null:

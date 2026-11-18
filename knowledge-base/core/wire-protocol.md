@@ -4,7 +4,7 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:35:00+05:00 }
 sources:
   - id: spec-213
     resource: https://github.com/idchrono/id-network/issues/213
@@ -39,6 +39,9 @@ sources:
   - id: plan-lan-direct
     resource: https://github.com/idchrono/id-network/issues/178
     title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
+  - id: spec-249
+    resource: https://github.com/idchrono/id-network/issues/249
+    title: "Control frame of a known type missing a required field tears down the session (ControlUnknown discipline)"
 ---
 
 # Wire protocol
@@ -142,6 +145,16 @@ unknown type (a newer peer broadcasting a message this build predates) is skippe
 `ControlUnknown(type)` — **never an exception**: an unknown type must not kill the control link, or a mixed-version
 mesh would loop into reconnect storms every time the newer side sends something new. `ControlUnknown` is never
 serialized (it has no wire discriminator).
+
+The same never-fatal discipline covers a **known type whose body this build cannot decode** (#249): a frame whose
+deserialize throws `JsonException` / `InvalidOperationException` (a missing `required` member, a wrong field type —
+mixed-version senders evolve message fields) is also skipped as `ControlUnknown(type)` on both readers, never thrown
+— one malformed frame from an authenticated member must not tear the session down into a reconnect loop. The skip is
+visible, not silent: a one-in-N throttled diagnostic (N = 64: first occurrence + every 64th skip, static counter)
+rides the reader's diag sink. Skipping cannot desync the stream — the sealed session decrypts and sequence-checks
+the frame before any JSON decode. The deserializer *itself* still throws on required-member shapes (pinned by
+`ProtocolVectorsTests`); live-session survival and the throttled diagnostic are covered by
+`tests/IdNet.Tests/UndecodableControlFrameTests.cs`.
 
 ### `PeerEntry` (directory record)
 ```jsonc
