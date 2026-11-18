@@ -743,7 +743,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Connect to the server, register, and start all loops. Returns once registration completes.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
-        RestoreFromCache(); // plan lan-direct #178: seed the directory from the outage cache BEFORE dialing — a node that starts (or restarts) while the server is unreachable still knows whom it can reach on the LAN; the first registration replaces it wholesale
+        RestoreFromCache(); // plan lan-direct #178: seed the directory from the outage cache BEFORE dialing — a node that starts (or restarts) while the server is unreachable still knows whom it can reach on the LAN; the first registration seeds from it and every registration then reconciles the directory against the snapshot (spec #251) — not a wholesale replace: a live-sessioned entry the snapshot lacks survives until session teardown
 
         var (control, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // first failure must surface to the caller
         _control = control;
@@ -857,7 +857,34 @@ public sealed class MeshNode : IAsyncDisposable
             UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? [], transport: p.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
         }
 
-        WriteCache(); // the full snapshot replaces the outage cache wholesale (plan lan-direct #178)
+        // Spec #251: the registration snapshot is authoritative about MEMBERSHIP — reconcile the directory against it. A member
+        // that left while this node was offline never received its PeerLeft, so without this prune the outage-cache seed keeps
+        // the zombie in _peers/_ipToNode forever, re-persists it, and holds its direct/exit slot. Prune AFTER the upsert
+        // (never clear-then-add): peers the snapshot carries keep their sessions, pins and directory state untouched.
+        // Session guard: only entries that never authenticated a session (the cache-restored placeholders — the issue's zombie)
+        // are removable here. An absent peer WITH an established session is a mid-reconnect race the other way: after a server
+        // restart the first re-registering node sees everyone else absent, but their end-to-end sessions outlive the server —
+        // pruning one blackholes the direction of the node that kept its side (its stale-session detector needs ~60 s) until
+        // the peer's PeerJoined re-add. Such an entry self-heals: a live peer re-announces (PeerJoined); a departed one is
+        // cleared at session teardown and pruned by the reconcile of a LATER registration. A departure tears no session down
+        // by itself — SessionLooksStale wants a DATA frame sent AFTER the last authenticated receive and the keepalive probes
+        // are excluded from that counter, so an idle session never looks stale and the guarded entry can outlive the peer
+        // until the handshake path tears the session down (or PeerJoined re-adds the peer). The residual zombie class is
+        // narrower than before #251, not eliminated.
+        // The mirror race INSIDE the guard: a member that registered after this snapshot was built, whose PeerJoined has not
+        // been processed yet and whose entry only the data plane created, is sessionless and snapshot-absent — it is pruned
+        // with a spurious presence-left and a torn handshake, then re-added by that PeerJoined. The window is snapshot build
+        // → prune (milliseconds); closing it would mean touching the handshake path, which is wider than this fix.
+        var snapshotIds = new HashSet<string>(reg.Peers.Select(p => p.NodeIdHex), StringComparer.Ordinal);
+        foreach (var stale in _peers.ToArray())
+        {
+            if (stale.Key != NodeIdHex && !stale.Value.SessionReady && !snapshotIds.Contains(stale.Key) && _peers.TryRemove(stale.Key, out var gone))
+            {
+                RemoveDepartedPeer(stale.Key, gone);
+            }
+        }
+
+        WriteCache(); // the outage cache follows the reconciled directory — the snapshot plus any guarded live-sessioned entry it does not carry yet (plan lan-direct #178, spec #251)
     }
 
     /// <summary>Plan tcp-data-transport: records the registration's data-link token and derives the effective transport.</summary>
@@ -917,6 +944,40 @@ public sealed class MeshNode : IAsyncDisposable
             _ipToNode[ip] = nodeIdHex;
         }
         WriteCache(); // join / address / LAN-claim change: keep the outage cache current (plan lan-direct #178)
+    }
+
+    /// <summary>Departure bookkeeping for a peer already removed from <see cref="_peers"/>: overlay/gateway indexes, the
+    /// outage cache, its direct escape routes, the gateway anchors, and the presence event. ONE path serves both departures
+    /// the directory can see — the live <c>PeerLeft</c> broadcast and the registration-snapshot reconcile (spec #251: a
+    /// member that left while this node was offline vanishes with exactly the bookkeeping the live broadcast would have done).</summary>
+    private void RemoveDepartedPeer(string nodeIdHex, Peer gone)
+    {
+        if (gone.OverlayIp is not null)
+        {
+            // Value-checked: the reconcile prunes AFTER the snapshot upsert and an overlay IP can be reassigned (a server
+            // restart hands the same address to another member), so the map may already name the NEW owner — dropping that
+            // entry blackholes the live member until its own re-registration. Only the departed peer's own mapping goes.
+            _ipToNode.TryRemove(new KeyValuePair<IPAddress, string>(gone.OverlayIp, nodeIdHex));
+        }
+
+        _gateways.TryRemove(nodeIdHex, out _);
+        WriteCache(); // the outage cache must not resurrect a departed member for a direct handshake (plan lan-direct #178)
+        _opt.DirectEndpointsChanged?.Invoke(nodeIdHex, []); // and its escape routes go with it (plan lan-direct #178)
+        if (_gatewayNodeId == nodeIdHex)
+        {
+            _gatewayNodeId = null;
+            foreach (var gw in _gateways.Values) { _gatewayNodeId = gw.NodeIdHex; break; }
+        }
+        if (_preferredGatewayNodeId == nodeIdHex)
+        {
+            _preferredGatewayNodeId = null;
+            Diag?.Invoke($"gateway: preferred exit-node {nodeIdHex} left — preference cleared");
+        }
+        PeerPresenceChanged?.Invoke(new MeshPresence(nodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
+        if (gone.IsGateway)
+        {
+            FireGatewaySelectionChanged();
+        }
     }
 
     /// <summary>Plan lan-direct #178: swap in a peer's announced LAN endpoints — strict parse (the server already policy-checked;
@@ -2226,30 +2287,7 @@ public sealed class MeshNode : IAsyncDisposable
                                 break;
 
                             case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
-                                if (gone.OverlayIp is not null)
-                                {
-                                    _ipToNode.TryRemove(gone.OverlayIp, out _);
-                                }
-
-                                _gateways.TryRemove(left.NodeIdHex, out _);
-                                WriteCache(); // the outage cache must not resurrect a departed member for a direct handshake (plan lan-direct #178)
-                                _opt.DirectEndpointsChanged?.Invoke(left.NodeIdHex, []); // and its escape routes go with it (plan lan-direct #178)
-                                if (_gatewayNodeId == left.NodeIdHex)
-                                {
-                                    _gatewayNodeId = null;
-                                    foreach (var gw in _gateways.Values) { _gatewayNodeId = gw.NodeIdHex; break; }
-                                }
-                                if (_preferredGatewayNodeId == left.NodeIdHex)
-                                {
-                                    _preferredGatewayNodeId = null;
-                                    Diag?.Invoke($"gateway: preferred exit-node {left.NodeIdHex} left — preference cleared");
-                                }
-                                PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
-                                if (gone.IsGateway)
-                                {
-                                    FireGatewaySelectionChanged();
-                                }
-
+                                RemoveDepartedPeer(left.NodeIdHex, gone);
                                 break;
 
                             case UpdateNotify un: // plan update-push-on-publish: runtime announcement push — dedup and event semantics live in SetUpdate (same as the registration seed)
