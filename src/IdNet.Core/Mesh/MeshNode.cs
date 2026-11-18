@@ -2086,50 +2086,68 @@ public sealed class MeshNode : IAsyncDisposable
         var sw = System.Diagnostics.Stopwatch.StartNew(); // one clock for the whole dial+register so failures show where time went
         Diag?.Invoke($"tcp: dialing {_opt.ServerControlTcp}…");
         var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
-        if (_opt.FullTunnel && OperatingSystem.IsLinux())
-        {
-            TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
-        }
-
-        _opt.ProtectSocket?.Invoke(control.Client);            // Android: protect BEFORE connecting — a connected socket already inside the tunnel can't be moved out
-        await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
-        Diag?.Invoke($"tcp: connected to {_opt.ServerControlTcp} in {sw.ElapsedMilliseconds} ms");
-        control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
-
-        // Plan per-client-keys: a Noise IK handshake against the server's static key. The Register rides inside m1 (the
-        // handshake proves our node key, so it carries no MAC) and the Registered comes back inside m2; every later control
-        // frame is sealed under the session's tcp keys.
-        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanAddresses = OwnLanAddressesForRegistration(), Transport = _opt.Transport == DataTransport.Tcp ? "tcp" : null, ClientVersion = AppVersion.Current, Network = _opt.NetworkId! }; // plan lan-direct #178: RFC1918 interfaces × our UDP port, sanitized — absent when direct=off; plan tcp-badge #186: "tcp" declared for the tcp transport, absent for udp — the value this node connects with (Options.Transport), peers grey their LAN badge on it
-        Diag?.Invoke("tcp: session handshake (m1 carries the register), waiting for m2…");
-
-        // A silent server (one that never answers m1, or a middlebox eating the reply) must not hang us.
-        using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        responseTimeout.CancelAfter(TimeSpan.FromSeconds(10));
-        ControlSession session;
+        var prevUdpPlane = _udpPlane; // #250: a failed attempt must leave the planes exactly as it found them — captured before anything can throw
+        var prevLinkPlane = _linkPlane;
         try
         {
-            (session, var reply) = await ControlSession.ConnectAsync(control.GetStream(), _kp.Private, _serverPub, ControlFraming.Serialize(register), responseTimeout.Token).ConfigureAwait(false);
-            _udpPlane = new DatagramPlane(session.LocalKeys.Udp); // every datagram from now on rides this session's keys (the server bound them before m2)
-            _linkPlane = new DatagramPlane(session.LocalKeys.Link);
-            if (ControlFraming.Deserialize(reply) is not Registered reg)
+            if (_opt.FullTunnel && OperatingSystem.IsLinux())
             {
-                Diag?.Invoke($"tcp: unexpected m2 payload after {sw.ElapsedMilliseconds} ms (expected Registered)");
-                throw new InvalidOperationException("expected Registered response from server");
+                TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
             }
 
-            ApplyRegistration(reg);
-            Diag?.Invoke($"tcp: registered ok in {sw.ElapsedMilliseconds} ms — ip={reg.AssignedIp} peers={reg.Peers.Count}");
+            _opt.ProtectSocket?.Invoke(control.Client);            // Android: protect BEFORE connecting — a connected socket already inside the tunnel can't be moved out
+            await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
+            Diag?.Invoke($"tcp: connected to {_opt.ServerControlTcp} in {sw.ElapsedMilliseconds} ms");
+            control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
+
+            // Plan per-client-keys: a Noise IK handshake against the server's static key. The Register rides inside m1 (the
+            // handshake proves our node key, so it carries no MAC) and the Registered comes back inside m2; every later control
+            // frame is sealed under the session's tcp keys.
+            var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanAddresses = OwnLanAddressesForRegistration(), Transport = _opt.Transport == DataTransport.Tcp ? "tcp" : null, ClientVersion = AppVersion.Current, Network = _opt.NetworkId! }; // plan lan-direct #178: RFC1918 interfaces × our UDP port, sanitized — absent when direct=off; plan tcp-badge #186: "tcp" declared for the tcp transport, absent for udp — the value this node connects with (Options.Transport), peers grey their LAN badge on it
+            Diag?.Invoke("tcp: session handshake (m1 carries the register), waiting for m2…");
+
+            // A silent server (one that never answers m1, or a middlebox eating the reply) must not hang us.
+            using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            responseTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+            ControlSession session;
+            try
+            {
+                (session, var reply) = await ControlSession.ConnectAsync(control.GetStream(), _kp.Private, _serverPub, ControlFraming.Serialize(register), responseTimeout.Token).ConfigureAwait(false);
+                _udpPlane = new DatagramPlane(session.LocalKeys.Udp); // every datagram from now on rides this session's keys (the server bound them before m2)
+                _linkPlane = new DatagramPlane(session.LocalKeys.Link);
+                if (ControlFraming.Deserialize(reply) is not Registered reg)
+                {
+                    Diag?.Invoke($"tcp: unexpected m2 payload after {sw.ElapsedMilliseconds} ms (expected Registered)");
+                    throw new InvalidOperationException("expected Registered response from server");
+                }
+
+                ApplyRegistration(reg);
+                Diag?.Invoke($"tcp: registered ok in {sw.ElapsedMilliseconds} ms — ip={reg.AssignedIp} peers={reg.Peers.Count}");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException("coordination server accepted the TCP connection but never answered our register");
+            }
+            catch (EndOfStreamException e) // the server read m1 and closed without m2: its silent refusal (unknown / revoked key, replay, wrong server key) — the explicit-rejection class
+            {
+                Diag?.Invoke($"tcp: server closed the connection after m1 ({sw.ElapsedMilliseconds} ms) — handshake refused");
+                throw new HandshakeRejectedException(e);
+            }
+
+            return (control, session); // the attempt's only success exit: ownership of the socket moves to the caller with the tuple
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (Exception)
         {
-            throw new TimeoutException("coordination server accepted the TCP connection but never answered our register");
+            // #250: every throw that escaped the attempt above used to strand the TcpClient — the reconnect loop re-dials
+            // every ≤30 s, so a persistent failure (revoked device, rotated server key) leaked one socket per round — and
+            // left the planes swapped onto the keys of a registration the caller sees as FAILED (half-swapped while the
+            // old session is gone). Ownership transfers only with the tuple, so undo the plane swap to the exact
+            // pre-attempt state and close the socket before rethrowing.
+            _udpPlane = prevUdpPlane;
+            _linkPlane = prevLinkPlane;
+            try { control.Dispose(); } catch { /* the failed socket may already be dead — closing is best effort */ }
+            throw;
         }
-        catch (EndOfStreamException e) // the server read m1 and closed without m2: its silent refusal (unknown / revoked key, replay, wrong server key) — the explicit-rejection class
-        {
-            Diag?.Invoke($"tcp: server closed the connection after m1 ({sw.ElapsedMilliseconds} ms) — handshake refused");
-            throw new HandshakeRejectedException(e);
-        }
-        return (control, session);
     }
 
     /// <summary>Starts the next control read. The fault-observation continuation matters because a dead link is detected
