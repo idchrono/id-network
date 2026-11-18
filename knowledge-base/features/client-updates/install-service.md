@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
 sources:
+  - id: spec-248
+    resource: https://github.com/idchrono/id-network/issues/248
+    title: 'The server unit sets DOTNET_BUNDLE_EXTRACT_BASE_DIR=<data>/bundle-extract — a regenerable payload cache excluded from every data-dir backup and re-extracted on the next start'
   - id: spec-247
     resource: https://github.com/idchrono/id-network/issues/247
     title: 'Uninstall and exit-role changes must remove host state — uninstall removes the exit role’s sysctl drop-in (+ ip_forward revert, ownership-gated) and the IDNET/IDFWD chains; the Windows uninstall drains guard/routing state before deleting the binary'
@@ -133,7 +136,9 @@ downloads dir (default `/var/lib/idnet-downloads`), writes `/etc/idnet/web.env` 
 supplied — `--web-token-stdin` (the deploy procedure pipes it, so it never reaches argv, #211) or `--web-token-file` —
 renders the `idnet-server.service` unit (hardening, `CAP_NET_ADMIN`, `/dev/net/tun`, `Environment=IDNET_DL`/`IDNET_DL_DIR`,
 `DOTNET_BUNDLE_EXTRACT_BASE_DIR`, `EnvironmentFile=-/etc/idnet/web.env`), then `daemon-reload`, `enable --now` and a
-bounded `is-active` wait. `--trust-proxy` entries are never per-entry `ExecStart` arguments — since
+bounded `is-active` wait. `bundle-extract/` is a regenerable single-file payload cache, not state: the runtime
+re-extracts it on the next start, so `BackupService` excludes it from every data-dir archive
+([#248](https://github.com/idchrono/id-network/issues/248)). `--trust-proxy` entries are never per-entry `ExecStart` arguments — since
 [#236](https://github.com/idchrono/id-network/issues/236) they land in one `Environment=IDNET_WEB_TRUST_PROXY=<comma-list>` line (the
 bind address is not a deploy flag at all anymore; it is the Web UI bind setting persisted in `settings.json`). Re-running it **updates the binary and restarts the service, keeping `/var/lib/idnet` (the
 server key) and the unit**; a supplied `--web-token-stdin`/`--web-token-file` **always replaces `web.env`** (token

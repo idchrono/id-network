@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-18T17:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
 sources:
   - id: spec-254
     resource: https://github.com/idchrono/id-network/issues/254
@@ -227,10 +227,14 @@ host ([External exit gateway & full tunnel via services](#external-exit-gateway-
   `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
   `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
-  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except two deliberate exclusions: root-level
-  `security.json` (the TOTP secret) — restoring brings the web admin up with 2FA OFF, re-enroll via the Security tab or
-  `--web-totp-reset` — and the live SQLite store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be
-  archived consistently), so a restored node comes up with **empty logs and empty dashboard history**. Restore it with
+  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except deliberate exclusions: the backup
+  directory itself, root-level `security.json` (the TOTP secret; restoring brings the web admin up with 2FA OFF —
+  re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/` directory (leftover keys from the
+  removed built-in TLS feature), the root-level `bundle-extract/` directory (a regenerable single-file payload extract
+  cache, never a credential, [#248](https://github.com/idchrono/id-network/issues/248)), any stray `*.tmp` file at
+  any depth (the stores write atomically via tmp+rename, so a leftover is never the live copy), and the live SQLite
+  store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be archived consistently), so a restored
+  node comes up with **empty logs and empty dashboard history**. Restore it with
   `sudo idnet-server restore idnet-backup-….tar.gz` on the host (stop → safety-copy the data dir to
   `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
 - **Update** = re-run `idnet-server install-service`: the binary is replaced and the service restarted in place; the

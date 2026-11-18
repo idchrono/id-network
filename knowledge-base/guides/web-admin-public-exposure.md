@@ -4,7 +4,7 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: The supported public-HTTPS path — Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed built-in TLS (#233).
 tags: [deployment, security, reverse-proxy, nginx, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T02:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
 sources:
   - id: spec-252
     resource: https://github.com/idchrono/id-network/issues/252
@@ -142,7 +142,8 @@ NPM is now the only supported public-HTTPS path — continue below.
     recommended way to keep the credential out of the data dir, but it is no longer the only way to keep one code
     across restarts.
   - **Backup/rotation consequences.** `<data>/web-token` lives in the data dir, so it **rides in every backup
-    archive** (the exclusions are only `security.json`, `idnet.db*`, the backup dir and `*.tmp`): the archive is a
+    archive** (the exclusions are only `security.json`, `tls/`, `idnet.db*`, `bundle-extract/`, the backup dir and
+    `*.tmp`): the archive is a
     credential dump including the admin code of the boot it snapshot — since #236 a **restored server keeps serving
     that archived code** (the file is read back). Treat archives like secrets, and note a pinned code (`web.env`
     beats the file) is what makes a restored host's credential differ from the archive's.
