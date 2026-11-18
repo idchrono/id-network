@@ -43,6 +43,11 @@ public static class ClientHost
     /// session-0 process — which has no console signals — still runs the exact existing teardown.</summary>
     public static async Task<int> RunAsync(string[] args, ClientHostOptions o, CancellationToken? stopRequest = null)
     {
+        // Spec #243: the global fire-and-forget fault observer at the top of the run path — every platform client and the
+        // Windows service enter here, so one line covers them all. Warn rides AppLog (kept at the default level; ring +
+        // stderr mirror); idempotent, so a repeated in-process start never double-subscribes.
+        UnobservedTaskLogging.Install((_, message) => AppLog.Warn(message));
+
         // Plan silent-state-traps task 04: a bare run is the plain `start` every platform's usage text promises — the old
         // early "print Usage, exit 0" is gone, so no args fall through to CliOptions.Parse's defaults (exactly the `--web`
         // desktop path) and start the host. The one-shot commands, -h/--help and -v/--version below are unchanged and
