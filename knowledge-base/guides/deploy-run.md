@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-18T03:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-18T17:20:00+05:00 }
 sources:
   - id: spec-254
     resource: https://github.com/idchrono/id-network/issues/254
@@ -408,7 +408,8 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
   a client killed while its guard stood leaves the OS internet block in place — deliberately strict (the block IS the
   leak prevention). Restore internet the honest way in the UI (**Disconnect**), or drain the leftovers with
   `idnet-client-linux cleanup-routing` (same command on the other desktop builds): Linux deletes the `IDNETGUARD`/
-  `IDNETGUARD6` chains and their OUTPUT jumps, macOS flushes its pf anchors and strips any pre-#254 `/etc/pf.conf`
+  `IDNETGUARD2` and `IDNETGUARD6`/`IDNETGUARD62` chains (both atomic-rotation slots of each family, #246) and their
+  OUTPUT jumps, macOS flushes its pf anchors and strips any pre-#254 `/etc/pf.conf`
   marker block, Windows deletes the
   `idnet leak guard` rule group and restores the pre-guard profile policy from the snapshot file. Reboot semantics
   differ: Linux/macOS blocks do not survive reboot (plain internet returns until the next guarded connect), the Windows

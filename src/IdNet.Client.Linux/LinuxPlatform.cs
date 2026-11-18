@@ -349,7 +349,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     // ---- leak guard (plan leak-guard-desktop): the IDNETGUARD filter chain (v4+v6). Install throws with the failing
     // iptables command; Remove is the drain (also called by CleanupRouting); GuardInstalled is the cheap jump probe.
     public void Install(GuardPolicy policy) => LeakGuard.Install(policy);
-    public void Refresh(GuardPolicy policy) => LeakGuard.Install(policy); // the fill is a flush-and-refill rewrite — same converge
+    public void Refresh(GuardPolicy policy) => LeakGuard.Install(policy); // the atomic rotation (#246): candidate chain refilled off-jump, jump swapped in place — never a fail-open window
     public void Remove() => LeakGuard.Remove();
     public bool GuardInstalled => LeakGuard.IsInstalled();
 
@@ -414,14 +414,16 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     }
 
     /// <inheritdoc />
-    /// <remarks>Linux judges the chain dump + OUTPUT jump against the expected policy via the pure
-    /// <see cref="LinuxProbe.AssessGuard"/> (plan leak-guard-desktop); an absent chain is a normal answer, not an error —
-    /// <c>iptables -S</c> fails on it and <see cref="TryCapture"/> reads that as null.</remarks>
+    /// <remarks>Plan leak-guard-desktop; #246: the OUTPUT jump lives on either rotation name, so the probe first reads
+    /// <c>-S OUTPUT</c>, resolves the chain the jump actually targets (<see cref="LeakGuard.LiveChain"/>; unresolved =
+    /// the primary name, whose absence is today's honest "not loaded" answer) and dumps THAT chain through the same
+    /// read-only <see cref="TryCapture"/> plumbing. An absent chain is a normal answer, not an error.</remarks>
     public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
     {
-        var chain = TryCapture("iptables", $"-S {LeakGuard.Chain}");
-        var output = TryCapture("iptables", "-S OUTPUT") ?? "";
-        var (installed, allowListMatches, detail) = LinuxProbe.AssessGuard(chain, output, expected);
+        var output = TryCapture("iptables", "-S OUTPUT");
+        var live = LeakGuard.LiveChain(output) ?? LeakGuard.Chain;
+        var chain = TryCapture("iptables", $"-S {live}");
+        var (installed, allowListMatches, detail) = LinuxProbe.AssessGuard(chain, output ?? "", expected, live);
         return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 
@@ -433,7 +435,10 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     {
         var chain = TryCapture("iptables", "-t nat -S " + DnsRedirect.Chain);
         var output = TryCapture("iptables", "-t nat -S OUTPUT") ?? "";
-        var guard = TryCapture("iptables", $"-S {LeakGuard.Chain}");
+        // #246: the guard's live chain is whichever rotation name the filter OUTPUT jump targets — the #147 twin must
+        // be read off THAT chain, or a guard that rotated to the slot would answer the nat check from the retired one.
+        var guardOutput = TryCapture("iptables", "-S OUTPUT");
+        var guard = TryCapture("iptables", $"-S {LeakGuard.LiveChain(guardOutput) ?? LeakGuard.Chain}");
         var (chainPresent, pointsAtResolver, toPort, guardAllows, detail) = LinuxProbe.AssessDnsRedirect(chain, output, guard, resolverPort);
         return new DnsRedirectObserved(chainPresent, pointsAtResolver, toPort, guardAllows, detail);
     }

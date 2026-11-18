@@ -5,8 +5,10 @@ namespace IdNet.Tests;
 
 /// <summary>Plan leak-guard-desktop task 02: the Linux guard's command builders pinned exactly — the chain body is the
 /// allow-list, nothing more (the DROP standing last is the feature; a reordered or extra ACCEPT is a leak), the mark
-/// rule carries <see cref="MeshNode.SocketMark"/>, teardown removes the jump before the chain. Pure text: no iptables
-/// is ever executed here, so these run on any host, root-free.</summary>
+/// rule carries <see cref="MeshNode.SocketMark"/>, teardown removes the jump before the chain. #246 adds the atomic
+/// rotation: the command shapes through the process seam prove that the OUTPUT jump NEVER points at a half-populated
+/// chain, in either direction, and that a failure mid-refresh leaves the old chain and the jump exactly as before.
+/// Pure text: no iptables is ever executed here, so these run on any host, root-free.</summary>
 public class LeakGuardLinuxTests
 {
     private static GuardPolicy Policy(string? tun = "idnet0", bool v6 = true) => new(
@@ -98,22 +100,206 @@ public class LeakGuardLinuxTests
     [Fact]
     public void Teardown_JumpOutBeforeChainDelete()
     {
+        // #246: the drain covers BOTH rotation names, every jump out first, then flush + delete — never a stranded jump.
         Assert.Equal(
         [
             "-t filter -D OUTPUT -j IDNETGUARD",
+            "-t filter -D OUTPUT -j IDNETGUARD2",
             "-t filter -F IDNETGUARD",
             "-t filter -X IDNETGUARD",
+            "-t filter -F IDNETGUARD2",
+            "-t filter -X IDNETGUARD2",
         ], LeakGuard.TeardownCommands());
-        Assert.Equal("-t filter -D OUTPUT -j IDNETGUARD6", LeakGuard.TeardownCommandsV6()[0]);
+        Assert.Equal(
+        [
+            "-t filter -D OUTPUT -j IDNETGUARD6",
+            "-t filter -D OUTPUT -j IDNETGUARD62",
+            "-t filter -F IDNETGUARD6",
+            "-t filter -X IDNETGUARD6",
+            "-t filter -F IDNETGUARD62",
+            "-t filter -X IDNETGUARD62",
+        ], LeakGuard.TeardownCommandsV6());
     }
 
     [Fact]
     public void LeftoversProbe_CountsGuardChainsAsMarkers()
     {
-        // The `cleanup-routing` verification must report a stranded guard as debris (both families).
+        // The `cleanup-routing` verification must report a stranded guard as debris (both families) — and across the
+        // #246 rotation both slot names of each family count (the rotation names carry their family name, which is
+        // exactly why the substring markers hold for them too).
         Assert.True(NetConfig.RoutingLeftoversPresent(null, ["-N IDNETGUARD\n-A IDNETGUARD -j DROP\n", null, null]));
         Assert.True(NetConfig.RoutingLeftoversPresent(null, [null, "-N IDNETGUARD6\n", null]));
+        Assert.True(NetConfig.RoutingLeftoversPresent(null, ["-N IDNETGUARD2\n-A IDNETGUARD2 -j DROP\n", null, null]));
+        Assert.True(NetConfig.RoutingLeftoversPresent(null, [null, "-N IDNETGUARD62\n", null]));
         Assert.False(NetConfig.RoutingLeftoversPresent(null, ["-P OUTPUT ACCEPT\n-N DOCKER\n", "-P OUTPUT ACCEPT\n", null]));
+    }
+
+    // ---- #246: the atomic rotation, proven through the fake process seam (AC1) --------------------------------------
+
+    private const string V4JumpPrimary = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD\n";
+    private const string V4JumpAlt = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD2\n";
+
+    /// <summary>The <see cref="LeakGuard"/> exec seam fake: records every (program, arguments), answers the read
+    /// commands from scripted OUTPUT dumps, and scripts a failure on the Nth command containing a substring — the
+    /// Nth-command injection the #246 acceptance criterion asks for.</summary>
+    private sealed class FakeExec
+    {
+        public List<(string Program, string Args)> Calls { get; } = [];
+        public string V4Output { get; init; } = "-P OUTPUT ACCEPT\n";
+        public string V6Output { get; init; } = "-P OUTPUT ACCEPT\n";
+        public bool Ip6Tables { get; init; }
+        public string? FailOnContains { get; init; }
+        public int FailOnNthMatch { get; init; } = 1;
+
+        public LeakGuard.ExecOutcome Exec(string program, string arguments)
+        {
+            Calls.Add((program, arguments));
+            if (FailOnContains is not null && arguments.Contains(FailOnContains, StringComparison.Ordinal)
+                && Calls.Count(c => c.Args.Contains(FailOnContains, StringComparison.Ordinal)) >= FailOnNthMatch)
+            {
+                return new LeakGuard.ExecOutcome(1, "", "scripted failure");
+            }
+
+            var dump = program == "ip6tables" ? V6Output : V4Output;
+            if (arguments is "-S OUTPUT" or "-w 5 -S OUTPUT")
+            {
+                return program == "ip6tables" && !Ip6Tables
+                    ? new LeakGuard.ExecOutcome(1, "", "ip6tables: command not found")
+                    : new LeakGuard.ExecOutcome(0, dump, "");
+            }
+
+            if (arguments.StartsWith("-C OUTPUT -j ", StringComparison.Ordinal))
+            {
+                var target = arguments["-C OUTPUT -j ".Length..];
+                return dump.Split('\n').Any(l => l.Trim().EndsWith($"-j {target}", StringComparison.Ordinal))
+                    ? new LeakGuard.ExecOutcome(0, "", "")
+                    : new LeakGuard.ExecOutcome(1, "", "Chain doesn't exist in target `OUTPUT'"); // message irrelevant
+            }
+
+            return new LeakGuard.ExecOutcome(0, "", ""); // -N / -F / -A / -X / -R succeed
+        }
+    }
+
+    [Fact] // AC1: failure injected at the Nth command of a refresh must leave the old chain AND the jump exactly as
+    // before — the guard stays fail-closed on the complete old chain, no partial state is published
+    public void Refresh_FailureMidFill_LeavesOldChainAndJumpUntouched_StillFailClosed()
+    {
+        var fake = new FakeExec { V4Output = V4JumpPrimary, FailOnContains = "-A IDNETGUARD2 -d 255.255.255.255/32" };
+
+        Assert.Throws<Exception>(() => LeakGuard.Install(Policy(v6: false), fake.Exec));
+
+        var touchedLiveState = fake.Calls
+            .Where(c => c.Program == "iptables")
+            .Select(c => c.Args)
+            .Where(a => a.StartsWith("-R OUTPUT", StringComparison.Ordinal)
+                || a.StartsWith("-A OUTPUT", StringComparison.Ordinal) || a.StartsWith("-D OUTPUT", StringComparison.Ordinal)
+                || a is "-t filter -F IDNETGUARD" or "-t filter -X IDNETGUARD"
+                || a.StartsWith("-t filter -A IDNETGUARD ", StringComparison.Ordinal))
+            .ToList();
+        Assert.Empty(touchedLiveState); // the jump never moved, the old chain never changed — OUTPUT still ends in the old DROP
+        Assert.Contains(fake.Calls, c => c.Args.StartsWith("-t filter -A IDNETGUARD2 ", StringComparison.Ordinal));
+        // …and the failure landed mid-fill: the candidate never reached its catch-all DROP
+        Assert.DoesNotContain(fake.Calls, c => c.Args == "-t filter -A IDNETGUARD2 -j DROP");
+    }
+
+    [Fact] // The invariant: the candidate is filled COMPLETE — down to its catch-all DROP — strictly before the jump
+    // re-points to it; the retired chain is deleted only after the swap
+    public void Refresh_FillsCandidateCompletely_BeforeRepointingTheJump()
+    {
+        var fake = new FakeExec { V4Output = V4JumpPrimary };
+        LeakGuard.Install(Policy(v6: false), fake.Exec);
+
+        var args = fake.Calls.Select(c => c.Args).ToList();
+        var fill = LeakGuard.InstallCommands(Policy(v6: false), LeakGuard.ChainAlt);
+        var i = args.IndexOf($"-N {LeakGuard.ChainAlt}");
+        Assert.True(i > 0, "the candidate rotation slot is created first");
+        Assert.Equal(fill, args.Skip(i + 1).Take(fill.Count).ToList()); // exactly the live chain's allow-list, flush-first, DROP-last
+        Assert.Equal($"-R OUTPUT 1 -j {LeakGuard.ChainAlt}", args[i + 1 + fill.Count]); // in-place swap, no -D/-A window
+        Assert.Equal(["-t filter -F IDNETGUARD", "-t filter -X IDNETGUARD"], args.Skip(i + 2 + fill.Count).ToList()); // retire after the jump moved
+    }
+
+    [Fact] // Two-chain rotation: with the jump on the slot, the next refresh rebuilds the primary and swaps back
+    public void Refresh_SwapsBackToThePrimaryChain()
+    {
+        var fake = new FakeExec { V4Output = V4JumpAlt };
+        LeakGuard.Install(Policy(v6: false), fake.Exec);
+
+        var args = fake.Calls.Select(c => c.Args).ToList();
+        var fill = LeakGuard.InstallCommands(Policy(v6: false));
+        var i = args.IndexOf($"-N {LeakGuard.Chain}");
+        Assert.True(i > 0);
+        Assert.Equal(fill, args.Skip(i + 1).Take(fill.Count).ToList());
+        Assert.Equal($"-R OUTPUT 1 -j {LeakGuard.Chain}", args[i + 1 + fill.Count]);
+        Assert.Equal(["-t filter -F IDNETGUARD2", "-t filter -X IDNETGUARD2"], args.Skip(i + 2 + fill.Count).ToList());
+    }
+
+    [Fact] // First install (no guard jump anywhere) keeps the pre-#246 command shape: fill the primary, the jump
+    // only gets added last — "first install keeps the same rotation"
+    public void FirstInstall_AddsTheJumpLast_OldCommandShapeUnchanged()
+    {
+        var fake = new FakeExec(); // V4Output has no guard jump
+        LeakGuard.Install(Policy(v6: false), fake.Exec);
+
+        var args = fake.Calls.Select(c => c.Args).ToList();
+        var fill = LeakGuard.InstallCommands(Policy(v6: false));
+        var i = args.IndexOf($"-N {LeakGuard.Chain}");
+        Assert.True(i > 0);
+        Assert.Equal(fill, args.Skip(i + 1).Take(fill.Count).ToList());
+        Assert.Equal($"-C OUTPUT -j {LeakGuard.Chain}", args[i + 1 + fill.Count]);
+        Assert.Equal($"-A OUTPUT -j {LeakGuard.Chain}", args[i + 2 + fill.Count]);
+        Assert.Equal(args.Count, i + 3 + fill.Count); // nothing mutates after the jump
+    }
+
+    [Fact] // The v6 twin rotates the same way on ip6tables: fill IDNETGUARD62, in-place re-point, retire IDNETGUARD6
+    public void Refresh_V6Twin_RotatesTheSameWay()
+    {
+        var fake = new FakeExec { Ip6Tables = true, V6Output = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD6\n" };
+        LeakGuard.Install(Policy(), fake.Exec);
+
+        var v6 = fake.Calls.Where(c => c.Program == "ip6tables").Select(c => c.Args).ToList();
+        var fill = LeakGuard.InstallCommandsV6(Policy(), LeakGuard.ChainV6Alt);
+        var i = v6.IndexOf($"-N {LeakGuard.ChainV6Alt}");
+        Assert.True(i > 0);
+        Assert.Equal(fill, v6.Skip(i + 1).Take(fill.Count).ToList());
+        Assert.Equal($"-R OUTPUT 1 -j {LeakGuard.ChainV6Alt}", v6[i + 1 + fill.Count]);
+        Assert.Equal(["-t filter -F IDNETGUARD6", "-t filter -X IDNETGUARD6"], v6.Skip(i + 2 + fill.Count).ToList());
+    }
+
+    [Fact] // No ip6tables host: the v6 half is skipped exactly as today — only the probe ever touches ip6tables
+    public void Refresh_NoIp6Tables_V6HalfSkipped()
+    {
+        var fake = new FakeExec { Ip6Tables = false };
+        LeakGuard.Install(Policy(), fake.Exec); // must not throw
+
+        Assert.DoesNotContain(fake.Calls, c => c.Program == "ip6tables" && !c.Args.Contains("-S OUTPUT"));
+    }
+
+    [Fact] // The pure jump-target parser the doctor (task 02) and the rotation both read
+    public void LiveJump_ParsesBothRotationNames_AndCountsRulePositions()
+    {
+        Assert.Null(LeakGuard.LiveChain("-P OUTPUT ACCEPT\n"));
+        Assert.Null(LeakGuard.LiveChain(null));
+        Assert.Equal(LeakGuard.Chain, LeakGuard.LiveChain(V4JumpPrimary));
+        Assert.Equal(LeakGuard.ChainAlt, LeakGuard.LiveChain(V4JumpAlt));
+
+        // a foreign jump never matches, and the rule number counts -A lines only (how -R OUTPUT <rulenum> counts)
+        var (name, rule) = LeakGuard.LiveJump("-P OUTPUT ACCEPT\n-A OUTPUT -p udp -m udp --dport 53 -j IDNETDNS\n-A OUTPUT -j IDNETGUARD2\n",
+            LeakGuard.Chain, LeakGuard.ChainAlt);
+        Assert.Equal(LeakGuard.ChainAlt, name);
+        Assert.Equal(2, rule);
+
+        // suffix-exact: a v4 primary jump is never read as the v6 family's (or as the v4 slot's)
+        Assert.Equal((null, null), LeakGuard.LiveJump(V4JumpPrimary, LeakGuard.ChainV6, LeakGuard.ChainV6Alt));
+        var (v6Name, _) = LeakGuard.LiveJump("-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD6\n", LeakGuard.ChainV6, LeakGuard.ChainV6Alt);
+        Assert.Equal(LeakGuard.ChainV6, v6Name);
+    }
+
+    [Fact] // The cheap installed-ness probe follows the rotation: a jump to either name answers installed
+    public void IsInstalled_TrueForEitherRotationJumpTarget()
+    {
+        Assert.True(LeakGuard.IsInstalled(new FakeExec { V4Output = V4JumpPrimary }.Exec));
+        Assert.True(LeakGuard.IsInstalled(new FakeExec { V4Output = V4JumpAlt }.Exec));
+        Assert.False(LeakGuard.IsInstalled(new FakeExec().Exec));
     }
 
     [Fact] // issue #245: the availability fallback's `-w` must be BOUNDED — bare -w waits forever for the xtables lock
