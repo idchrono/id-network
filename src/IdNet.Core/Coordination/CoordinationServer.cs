@@ -396,6 +396,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _serverKey = serverKey;
 
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
+        AcceptCall = ct => _tcp.AcceptTcpClientAsync(ct); // the seam's default: the real accept (spec #243)
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
         // Windows reports an ICMP port-unreachable for an earlier send as WSAECONNRESET on the NEXT receive, which would end
         // UdpLoopAsync — and with it the relay for every member — the first time a frame is relayed to a client's old port
@@ -441,14 +442,28 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <c>floodGuard</c> ctor parameter. The gates are unconditional (spec #236); the server binary runs the default options.</summary>
     internal FloodGuard Flood => _flood;
 
+    /// <summary>Test seam (spec #243): the accept call <see cref="AcceptLoopAsync"/> makes — defaults to the real
+    /// <c>_tcp.AcceptTcpClientAsync(ct)</c>; a test replaces it to inject a transient failure exactly where the accept
+    /// happens (loop-resilience tests). Same internal-seam style as <see cref="Flood"/>; production never touches it.</summary>
+    internal Func<CancellationToken, ValueTask<TcpClient>> AcceptCall { get; set; }
+
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             TcpClient client;
-            try { client = await _tcp.AcceptTcpClientAsync(ct).ConfigureAwait(false); }
+            try { client = await AcceptCall(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                // Spec #243: a transient accept fault (EMFILE / ENOBUFS / a listener blip) used to end control-connection
+                // intake forever — a socket error must not kill the loop (the MeshNode.UdpReceiveLoopAsync pattern). Log it,
+                // back off briefly so a persistent error can't hot-spin, go on.
+                LogThrottled(LogLevel.Warn, "loop|accept", $"tcp: accept failed ({e.GetType().Name}: {e.Message}) — loop continues");
+                try { await Task.Delay(100, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+                continue;
+            }
 
             // Plan server-admission-hardening #213 AC 1: per-source + global bucket in front of the handler — over budget the
             // connection closes with zero bytes and zero handshake work (the IK responder pass costs real CPU: Elligator2 + DH +
@@ -1029,38 +1044,61 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             try { r = await _udp.ReceiveAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
-
-            if (FindUdpSession(r.Buffer, r.RemoteEndPoint) is not { } found) { Interlocked.Increment(ref _udpDropped); continue; } // no live session opens it: a replay, stale/foreign keys or noise — dropped silently, never answered
-            var (sender, env) = found;
-            Interlocked.Increment(ref _udpRx);
-            if (!env.SrcId.AsSpan().SequenceEqual(sender.NodeId))
+            catch (SocketException e) when (!ct.IsCancellationRequested)
             {
-                Interlocked.Increment(ref _udpDropped); // anti-spoof: a session speaks only for its own node
+                // Spec #243: a transient socket fault (an interface flap, ICMP backpressure) used to end ALL UDP handling —
+                // the WhoAmI answers and the relay for every member. Log it, back off briefly so a persistent error can't
+                // spin, go on (the MeshNode.UdpReceiveLoopAsync pattern).
+                LogThrottled(LogLevel.Warn, "loop|udp-receive", $"udp: receive failed ({e.SocketErrorCode}: {e.Message}) — loop continues");
+                try { await Task.Delay(100, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
                 continue;
             }
 
-            _endpointObserved?.Invoke(r.RemoteEndPoint); // plan auto-server-address: the source is the client's dial-able endpoint — only an AUTHENTICATED one (#212: an unauthenticated garbage datagram must not pin the WAN address)
-
-            switch (env.Type)
+            string? senderIdHex = null; // set once the datagram opened a session — names the fault in the body catch below
+            try // spec #243: the whole post-receive body — the host's endpointObserved callback, the WhoAmI send and the relay's synchronous _udp.Send can each throw; one bad datagram must never end the loop
             {
-                case UdpType.WhoAmI:
-                    RecordObserved(sender, r.RemoteEndPoint);
-                    await _udp.SendAsync(sender.Tx.Seal(Wire.Encode(UdpType.WhoAmIResp, Array.Empty<byte>(), env.SrcId, Wire.EncodeEndpoint(r.RemoteEndPoint))), r.RemoteEndPoint).ConfigureAwait(false);
-                    break;
+                if (FindUdpSession(r.Buffer, r.RemoteEndPoint) is not { } found) { Interlocked.Increment(ref _udpDropped); continue; } // no live session opens it: a replay, stale/foreign keys or noise — dropped silently, never answered
+                var (sender, env) = found;
+                senderIdHex = sender.Member.NodeIdHex;
+                Interlocked.Increment(ref _udpRx);
+                if (!env.SrcId.AsSpan().SequenceEqual(sender.NodeId))
+                {
+                    Interlocked.Increment(ref _udpDropped); // anti-spoof: a session speaks only for its own node
+                    continue;
+                }
 
-                default: // relay any peer-directed frame to its destination, re-sealed under the destination's session (membership check below)
-                    if (env.DstId.Length == 16)
-                    {
-                        RecordObserved(sender, r.RemoteEndPoint); // relaying also reveals the sender's address
-                        if (RelayTo(env.DstId, Wire.Encode(env.Type, env.SrcId, env.DstId, env.Body.Span)))
+                _endpointObserved?.Invoke(r.RemoteEndPoint); // plan auto-server-address: the source is the client's dial-able endpoint — only an AUTHENTICATED one (#212: an unauthenticated garbage datagram must not pin the WAN address)
+
+                switch (env.Type)
+                {
+                    case UdpType.WhoAmI:
+                        RecordObserved(sender, r.RemoteEndPoint);
+                        await _udp.SendAsync(sender.Tx.Seal(Wire.Encode(UdpType.WhoAmIResp, Array.Empty<byte>(), env.SrcId, Wire.EncodeEndpoint(r.RemoteEndPoint))), r.RemoteEndPoint).ConfigureAwait(false);
+                        break;
+
+                    default: // relay any peer-directed frame to its destination, re-sealed under the destination's session (membership check below)
+                        if (env.DstId.Length == 16)
                         {
-                            Interlocked.Increment(ref _udpRelayed);
-                            AccountExitTraffic(env.SrcId, env.DstId, r.Buffer.Length); // the sender's sealed datagram as received — the same bytes as before the session plane
-                            _traffic?.Tap(env.SrcId, env.DstId, r.Buffer.Length); // task 07 additive ledger tap — allocation-free (Interlocked/volatile only), runs AFTER RelayTo like the adjacent accounting call, never spanning it
+                            RecordObserved(sender, r.RemoteEndPoint); // relaying also reveals the sender's address
+                            if (RelayTo(env.DstId, Wire.Encode(env.Type, env.SrcId, env.DstId, env.Body.Span)))
+                            {
+                                Interlocked.Increment(ref _udpRelayed);
+                                AccountExitTraffic(env.SrcId, env.DstId, r.Buffer.Length); // the sender's sealed datagram as received — the same bytes as before the session plane
+                                _traffic?.Tap(env.SrcId, env.DstId, r.Buffer.Length); // task 07 additive ledger tap — allocation-free (Interlocked/volatile only), runs AFTER RelayTo like the adjacent accounting call, never spanning it
+                            }
+                            else { Interlocked.Increment(ref _udpDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
                         }
-                        else { Interlocked.Increment(ref _udpDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
-                    }
-                    break;
+
+                        break;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } // teardown in flight — end the loop cleanly
+            catch (ObjectDisposedException) { break; } // the socket was disposed — the receive above exits the same way next iteration
+            catch (Exception e)
+            {
+                // Body faults stay visible through this log line — the _udpDropped-adjacent visibility (spec #243); the drop counters stay as they are.
+                // The line claims no drop outcome: a fault after a SUCCESSFUL RelayTo (AccountExitTraffic / the traffic tap) did not drop that frame.
+                LogThrottled(LogLevel.Warn, senderIdHex is null ? "loop|udp-body" : $"loop|udp-body|{senderIdHex[..Math.Min(8, senderIdHex.Length)]}", $"udp: datagram handler faulted ({e.GetType().Name}: {e.Message}) — loop continues");
             }
         }
     }
@@ -1421,24 +1459,42 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             try { await Task.Delay(period, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
 
-            List<(string Id, Member Snap, TcpClient? Conn)> stale = [];
-            lock (_gate)
+            try // spec #243: nothing but cancellation/dispose may end the reaper — a sweep-level fault (the registry walk, anything below) is logged and the next sweep goes on
             {
-                stale.AddRange(_net.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (m.NodeIdHex, m, m.ControlConn)));
-            }
-
-            foreach (var (id, snap, conn) in stale)
-            {
-                // Evict ONLY the very registration captured in the snapshot: one that re-registered after the snapshot
-                // owns a fresh entry and socket the sweep must not touch (#242 — remove-by-id TOCTOU).
-                if (!RemoveMember(id, snap, conn)) // directory update + events — only when this snapshot still owns the entry
+                List<(string Id, Member Snap, TcpClient? Conn)> stale = [];
+                lock (_gate)
                 {
-                    _diag?.Invoke($"presence: node={id[..Math.Min(8, id.Length)]} sweep skipped — id no longer holds the snapshotted registration (re-registered or already gone)"); // the fresh session's own re-registration closed the superseded socket
-                    continue;
+                    stale.AddRange(_net.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (m.NodeIdHex, m, m.ControlConn)));
                 }
 
-                try { conn?.Dispose(); } catch { /* already gone */ } // force the evicted client to observe EOF and re-register — see summary above
-                _diag?.Invoke($"presence: node={id[..Math.Min(8, id.Length)]} silent for over {_presenceTimeout.TotalSeconds:0}s — evicted, control connection closed");
+                foreach (var (id, snap, conn) in stale)
+                {
+                    try // spec #243: guard EACH member's eviction — RemoveMember dispatches Broadcast / PresenceChanged / RaiseRegistryPresence synchronously on this thread, and ONE throwing subscriber must not skip the remaining stale members of this sweep nor kill the reaper
+                    {
+                        // Evict ONLY the very registration captured in the snapshot: one that re-registered after the snapshot
+                        // owns a fresh entry and socket the sweep must not touch (#242 — remove-by-id TOCTOU).
+                        if (!RemoveMember(id, snap, conn)) // directory update + events — only when this snapshot still owns the entry
+                        {
+                            // Spec #243: the post-decision _diag lines sit OUTSIDE the guarded decision — a throwing diag host
+                            // must not relabel a skipped sweep or a COMPLETED eviction as an "eviction faulted" Warn.
+                            try { _diag?.Invoke($"presence: node={id[..Math.Min(8, id.Length)]} sweep skipped — id no longer holds the snapshotted registration (re-registered or already gone)"); } // the fresh session's own re-registration closed the superseded socket
+                            catch { /* a diag fault is not an eviction fault */ }
+                            continue;
+                        }
+
+                        try { conn?.Dispose(); } catch { /* already gone */ } // force the evicted client to observe EOF and re-register — see summary above
+                        try { _diag?.Invoke($"presence: node={id[..Math.Min(8, id.Length)]} silent for over {_presenceTimeout.TotalSeconds:0}s — evicted, control connection closed"); }
+                        catch { /* a diag fault is not an eviction fault — the eviction already succeeded (spec #243) */ }
+                    }
+                    catch (Exception e)
+                    {
+                        LogThrottled(LogLevel.Warn, $"loop|reaper|{id[..Math.Min(8, id.Length)]}", $"presence: node={id[..Math.Min(8, id.Length)]} eviction faulted ({e.GetType().Name}: {e.Message}) — sweep continues");
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                LogThrottled(LogLevel.Warn, "loop|reaper", $"presence: sweep faulted ({e.GetType().Name}: {e.Message}) — next sweep continues");
             }
         }
     }
