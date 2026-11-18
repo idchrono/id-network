@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T02:30:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-18T03:40:00+05:00 }
 sources:
+  - id: spec-254
+    resource: https://github.com/idchrono/id-network/issues/254
+    title: "macOS leak guard, DNS redirect and exit NAT load runtime pf anchors under com.apple/* — cleanup-routing flushes them and only strips a pre-#254 /etc/pf.conf marker block"
   - id: spec-252
     resource: https://github.com/idchrono/id-network/issues/252
     title: "Remove the built-in Let's Encrypt subsystem — the --tls-* deploy pins and the public :443/:80 host are gone (a unit still passing the pins exits 2 → install-service --force), the unit's bind-capability grant leaves on that rewrite, and open-firewall.sh keeps no 80/443 pair"
@@ -405,7 +408,8 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
   a client killed while its guard stood leaves the OS internet block in place — deliberately strict (the block IS the
   leak prevention). Restore internet the honest way in the UI (**Disconnect**), or drain the leftovers with
   `idnet-client-linux cleanup-routing` (same command on the other desktop builds): Linux deletes the `IDNETGUARD`/
-  `IDNETGUARD6` chains and their OUTPUT jumps, macOS strips its `/etc/pf.conf` marker block, Windows deletes the
+  `IDNETGUARD6` chains and their OUTPUT jumps, macOS flushes its pf anchors and strips any pre-#254 `/etc/pf.conf`
+  marker block, Windows deletes the
   `idnet leak guard` rule group and restores the pre-guard profile policy from the snapshot file. Reboot semantics
   differ: Linux/macOS blocks do not survive reboot (plain internet returns until the next guarded connect), the Windows
   policy flip DOES survive until cleanup/restore. `cleanup-routing` also runs on every service start before connecting.

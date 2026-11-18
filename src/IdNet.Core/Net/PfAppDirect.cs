@@ -11,8 +11,9 @@ namespace IdNet.Core.Net;
 /// <see cref="MacProbe.HasAppDirectBlock"/> reads a surviving pair as a stale run and the doctor says "run cleanup-routing".
 /// <para/>
 /// An older version wrote its two halves between the SAME marker pair — the <c>no rdr</c> + <c>rdr on lo0 … → 127.0.0.1:</c>port
-/// lines in the translation section (before the first top-level filter statement, exactly where <see cref="PfDnsRedirect"/> puts its
-/// rdr, because pf refuses a file whose sections are out of order) and the <c>pass … route-to (lo0 127.0.0.1)</c> line at the end of
+/// lines in the translation section (before the first top-level filter statement, the same slot old versions also used for
+/// <see cref="PfDnsRedirect"/>'s rdr, because pf refuses a file whose sections are out of order; issue #254 loads that rdr into a
+/// runtime anchor instead) and the <c>pass … route-to (lo0 127.0.0.1)</c> line at the end of
 /// the file — so one <see cref="StripBlock"/> removes both. <see cref="MacProbe.HasAppDirectBlock"/> matches on
 /// <see cref="MarkerBegin"/> alone, so a half-written pair (killed mid-install) is still detected and stripped.</summary>
 public static class PfAppDirect

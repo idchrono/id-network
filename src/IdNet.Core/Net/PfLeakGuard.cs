@@ -4,22 +4,26 @@ using System.Net.Sockets;
 namespace IdNet.Core.Net;
 
 /// <summary>The macOS form of the leak guard (the pf twin of Linux' <see cref="LeakGuard"/> chain, plan leak-guard-desktop):
-/// a marker-delimited block in <c>/etc/pf.conf</c> that blocks the host's own outbound traffic while passing the allow-list
-/// — loopback, the tunnel interface, the LANs, mDNS/SSDP/multicast/DHCP-shaped traffic, and idnet's own reach-the-server
-/// flows (Darwin has neither SO_MARK nor a firewall program-match, so the server/DoH addresses ride a <c>const</c> pf
-/// table — the table IS the exemption). INPUT stays open: a machine under the guard is still reachable FROM the LAN, and
-/// replies to LAN hosts ride the states the inbound pass creates. The guard lives in the config file, so it survives the
-/// death of the tunnel — a crashed session leaves the block, not a physical route.
-/// <para/>The block COEXISTS with <see cref="PfDnsRedirect"/>'s and <see cref="PfNat"/>'s marker pairs — each manages only
-/// its own pair; pf evaluates first-match, so the block is inserted ahead of the filter anchors (the same placement
-/// helper — our passes and block must be evaluated before any pass rule further down the file). Unlike those two, the
-/// guard validates with <c>pfctl -n -f</c> BEFORE loading and restores the previous file byte-for-byte when validation fails
-/// — a pf.conf that does not parse would brick the network on the NEXT boot's load, and that is exactly the failure mode
-/// issue #46 burned this repo once. The block builders are pure data (testable off-macOS); execution needs root.</summary>
+/// a rule block that blocks the host's own outbound traffic while passing the allow-list — loopback, the tunnel interface,
+/// the LANs, mDNS/SSDP/multicast/DHCP-shaped traffic, and idnet's own reach-the-server flows (Darwin has neither SO_MARK nor
+/// a firewall program-match, so the server/DoH addresses ride a <c>const</c> pf table — the table IS the exemption). INPUT
+/// stays open: a machine under the guard is still reachable FROM the LAN, and replies to LAN hosts ride the states the
+/// inbound pass creates. The block lives in the dedicated <see cref="PfAnchor.GuardName"/> anchor (issue #254), loaded at
+/// runtime and verified present in the kernel ruleset before "armed" is reported, so it survives the death of the tunnel —
+/// a crashed session leaves the block, not a physical route — while never rewriting or reloading the host's
+/// <c>/etc/pf.conf</c> (macOS 26 refuses a whole-file <c>pfctl -f</c> on a live pf, and the host file may not parse at all).
+/// <para/>The block COEXISTS with <see cref="PfDnsRedirect"/>'s and <see cref="PfNat"/>'s marker pairs; the anchor is a child
+/// of the stock <c>anchor "com.apple/*"</c> wildcard, named to sort before Apple's own children, so our passes and
+/// catch-all block are evaluated first (pf is first-match). The old marker block in <c>/etc/pf.conf</c> is legacy cleanup
+/// only — <see cref="Remove"/> strips it once, byte-for-byte safely, and reloads the file only when it actually changed.
+/// The block builders are pure data (testable off-macOS); execution needs root.</summary>
 public static class PfLeakGuard
 {
     internal const string MarkerBegin = "# idnet leak guard begin — managed by the idnet client; do not edit between markers";
     internal const string MarkerEnd = "# idnet leak guard end";
+
+    /// <summary>The catch-all deny fragment every guard anchor must contain — the "armed" signature read back from the kernel.</summary>
+    internal const string DenySignature = "block drop out quick";
 
     /// <summary>The server-address exemption table (pf names allow underscores; <c>const</c> — the ruleset rewrites it wholesale).</summary>
     internal const string ServerTable = "idnetguard";
@@ -27,9 +31,9 @@ public static class PfLeakGuard
     /// <summary>The pinned DoH-provider exemption table.</summary>
     internal const string DohTable = "idnetguard_doh";
 
-    /// <summary>Install the guard (macOS, needs root): enable pf, write the block (strip-first — converges over a
-    /// crashed run), validate the whole file, load it. On ANY failure after the write the previous file is restored
-    /// byte-for-byte before the throw — never leave a pf.conf that could brick a later boot's load.</summary>
+    /// <summary>Install the guard (macOS, needs root): enable pf, then load the block into <see cref="PfAnchor.GuardName"/>
+    /// and verify the kernel ruleset contains it. Genuine failures throw — the lifecycle logs them and the connect proceeds
+    /// fail-open per #123, with the doctor failing the check. The host's <c>/etc/pf.conf</c> is never written or reloaded.</summary>
     public static void Install(GuardPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
@@ -39,11 +43,35 @@ public static class PfLeakGuard
         }
 
         PfDnsRedirect.EnsurePfEnabled(); // pf OFF must not let an installed guard read as enforced (shared with PfNat/PfDnsRedirect)
-        ApplyTo(PfDnsRedirect.PfConfPath, policy, (command, arguments) => MacNetConfig.RunIpc(command, arguments));
+        var (anchor, rules, signatures) = Plan(policy);
+        PfAnchor.Apply(anchor, rules, signatures, tempDir: null, run: MacNetConfig.RunIpc, capture: MacNetConfig.CaptureIpc);
     }
 
-    /// <summary>Best-effort removal — explicit Disconnect and the crash drain (<c>cleanup-routing</c>). Never throws;
-    /// strips only this client's guard block and leaves every other rule byte-for-byte.</summary>
+    /// <summary>The anchor name, rule block and required kernel signatures of <paramref name="policy"/> — the seam
+    /// <see cref="Install"/> runs through, pinned off-host by tests.</summary>
+    internal static (string Anchor, string Rules, IReadOnlyList<string> Signatures) Plan(GuardPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        return (PfAnchor.GuardName, Block(policy), GuardSignatures(policy));
+    }
+
+    /// <summary>The fragments the kernel's anchor dump must contain for the guard to count as armed: the catch-all deny,
+    /// the broadcast allow (comments and tables do not survive into the ruleset), and the tunnel pass when a session has one.</summary>
+    internal static IReadOnlyList<string> GuardSignatures(GuardPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        var signatures = new List<string> { DenySignature, "to 255.255.255.255/32" };
+        if (policy.TunnelInterface is { Length: > 0 } tun)
+        {
+            signatures.Add($"on {tun}");
+        }
+
+        return signatures;
+    }
+
+    /// <summary>Best-effort removal — explicit Disconnect and the crash drain (<c>cleanup-routing</c>). Never throws; flushes
+    /// the anchor, then strips only this client's legacy guard block out of the pf config, leaving every other rule and the
+    /// sibling marker pairs byte-for-byte, and reloads the file only when the strip actually changed it.</summary>
     public static void Remove()
     {
         if (!OperatingSystem.IsMacOS())
@@ -53,22 +81,30 @@ public static class PfLeakGuard
 
         try
         {
-            var path = PfDnsRedirect.PfConfPath;
-            var existing = File.Exists(path) ? File.ReadAllText(path) : "";
-            var stripped = StripBlock(existing);
-            if (stripped != existing)
-            {
-                File.WriteAllText(path, stripped.Length == 0 ? "" : stripped); // only touch the file when we actually own something in it
-                MacNetConfig.RunIpcQuiet("pfctl", $"-f {path}"); // the RUNNING ruleset keeps blocking until reloaded — without this the guard would outlive the Disconnect
-            }
+            RemoveWith(PfDnsRedirect.PfConfPath, MacNetConfig.RunIpcQuiet, MacNetConfig.RunIpcQuiet);
         }
         catch { /* best effort by contract */ }
     }
 
-    /// <summary>True when the guard block stands in the pf config (the cheap installed-ness the lifecycle mirrors into
-    /// the status; the doctor refines it into a verdict). A read, never a mutation.</summary>
-    /// <summary>The raw <c>/etc/pf.conf</c> text for the read-only diagnostics probe (null when unreadable) — the probe
-    /// judges the marker block itself via <c>MacProbe.ParseGuard</c>; reading never mutates (plan leak-guard-desktop).</summary>
+    /// <summary>The seam behind <see cref="Remove"/>: flush the guard anchor so a crashed session's block does not outlive
+    /// the cleanup, then remove the pre-#254 marker block from <paramref name="path"/> and reload that file only when the
+    /// strip changed it. The reload is the legacy path only; the anchor load is proven by <see cref="Install"/>.</summary>
+    internal static void RemoveWith(string path, Action<string, string> flush, Action<string, string> reload)
+    {
+        flush("pfctl", PfAnchor.FlushArgs(PfAnchor.GuardName));
+        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        var stripped = StripBlock(existing);
+        if (stripped != existing)
+        {
+            File.WriteAllText(path, stripped.Length == 0 ? "" : stripped); // only touch the file when we actually own something in it
+            reload("pfctl", $"-f {path}"); // the RUNNING ruleset keeps blocking until reloaded — without this the guard would outlive the Disconnect
+        }
+    }
+
+    /// <summary>The raw legacy <c>/etc/pf.conf</c> text (null when unreadable). Kept as a plain read of the host file: the
+    /// guard lives in <see cref="PfAnchor.GuardName"/> and the doctor judges the anchor's kernel rules through
+    /// <c>MacProbe.ParseGuard</c>, so nothing on the guard path installs or judges a marker block any more — reading never
+    /// mutates (plan leak-guard-desktop; anchor path issue #254).</summary>
     public static string? ReadConf()
     {
         try
@@ -81,6 +117,9 @@ public static class PfLeakGuard
         }
     }
 
+    /// <summary>True when the guard's anchor holds the catch-all deny in the RUNNING kernel ruleset (the cheap
+    /// installed-ness the lifecycle mirrors into the status; the doctor refines it into a verdict). A read, never a
+    /// mutation; off-macOS it stays an honest false.</summary>
     public static bool IsInstalled()
     {
         if (!OperatingSystem.IsMacOS())
@@ -90,28 +129,10 @@ public static class PfLeakGuard
 
         try
         {
-            return File.Exists(PfDnsRedirect.PfConfPath) && File.ReadAllText(PfDnsRedirect.PfConfPath).Contains(MarkerBegin, StringComparison.Ordinal);
+            var observed = MacNetConfig.CaptureIpc("pfctl", PfAnchor.ShowRulesArgs(PfAnchor.GuardName));
+            return PfAnchor.Verify(observed, [DenySignature]);
         }
         catch { return false; }
-    }
-
-    /// <summary>Write the block into <paramref name="path"/>, then run <paramref name="run"/> to validate (<c>-n -f</c>) and
-    /// load (<c>-f</c>) — the seam-dispatched core of <see cref="Install"/> so tests drive the validate-fails-restore
-    /// path against a temp file with a scripted runner (exposed for tests).</summary>
-    internal static void ApplyTo(string path, GuardPolicy policy, Action<string, string> run)
-    {
-        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
-        File.WriteAllText(path, BuildFileContent(existing, policy));
-        try
-        {
-            run("pfctl", $"-n -f {path}"); // issue #46 rule: validate the WHOLE file before loading — after a write of ours. macOS pfctl parses ONLY with the file after -f (`-n` alone rejects a bare path)
-            run("pfctl", $"-f {path}");
-        }
-        catch
-        {
-            try { File.WriteAllText(path, existing); } catch { /* the disk is telling us worse things */ }
-            throw;
-        }
     }
 
     /// <summary>The marker-delimited guard block as written into the pf config (exposed for tests). Order is load-bearing:
@@ -203,20 +224,6 @@ public static class PfLeakGuard
             kept.Add(line);
         }
         return string.Join('\n', kept);
-    }
-
-    /// <summary>The full pf-config body after install: the user's rules (any stale guard block stripped first) plus our
-    /// block ahead of the filter section — so re-installing over a crashed run converges, and removal restores exactly
-    /// what was there before us (exposed for tests).</summary>
-    internal static string BuildFileContent(string existing, GuardPolicy policy)
-    {
-        var pristine = StripBlock(existing);
-        if (pristine.Length > 0 && !pristine.EndsWith('\n'))
-        {
-            pristine += "\n";
-        }
-
-        return PfDnsRedirect.InsertInTranslationSection(pristine, Block(policy));
     }
 
     private static bool IsV4(string cidr) => Family(cidr) == AddressFamily.InterNetwork;
