@@ -67,11 +67,12 @@ public interface IClientDiagnostics
     /// check); null lets platforms fall back to their own captured session context or report what they cannot verify.</summary>
     DiagProbeResult RoutingProbe(TunnelRouting? active);
 
-    /// <summary>The installed leak-guard reality (plan leak-guard-desktop): Linux dumps the <c>IDNETGUARD</c> chain and its
-    /// OUTPUT jump, macOS reads the pf load state (<c>pfctl -s info</c>), the live main ruleset's <c>com.apple/*</c> anchor
-    /// attachment (<c>pfctl -sr</c>) and the guard anchor's rules (<c>pfctl -a &lt;anchor&gt; -s rules</c>), Windows reads the
-    /// profile's outbound policy, the guard rule group and its state file. A host <c>/etc/pf.conf</c> that does not parse is
-    /// reported by macOS as HOST state in the detail — it never fails the verdict (the anchor enforces).
+    /// <summary>The installed leak-guard reality (plan leak-guard-desktop): Linux reads the OUTPUT jump, resolves the live
+    /// <c>IDNETGUARD</c>/<c>IDNETGUARD2</c> chain it targets (#246) and dumps that chain, macOS reads the pf load state
+    /// (<c>pfctl -s info</c>), the live main ruleset's <c>com.apple/*</c> anchor attachment (<c>pfctl -sr</c>) and the guard
+    /// anchor's rules (<c>pfctl -a &lt;anchor&gt; -s rules</c>), Windows reads the profile's outbound policy, the guard rule
+    /// group and its state file. A host <c>/etc/pf.conf</c> that does not parse is reported by macOS as HOST state in the
+    /// detail — it never fails the verdict (the anchor enforces).
     /// <paramref name="expected"/> is the policy the
     /// app last handed the guard (from the doctor context — the check owns intent, the probe only measures): when present
     /// the probe's pure parser diffs it against the installed exception set (a missing LAN/interface/server entry = stale

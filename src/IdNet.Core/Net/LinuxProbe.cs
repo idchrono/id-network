@@ -226,9 +226,11 @@ public static class LinuxProbe
         return parts.Length == 4 && parts.All(p => p.Length is > 0 and <= 3 && p.All(char.IsAsciiDigit));
     }
 
-    /// <summary>Judge the installed Linux leak guard: <paramref name="chainDump"/> is <c>iptables -S IDNETGUARD</c> stdout
+    /// <summary>Judge the installed Linux leak guard: <paramref name="chainDump"/> is <c>iptables -S {chain}</c> stdout
     /// (null = chain absent — the command fails), <paramref name="outputRules"/> the <c>iptables -S OUTPUT</c> dump. The
     /// block stands when the chain exists, its final catch-all DROP is in it and OUTPUT actually jumps to it.
+    /// <paramref name="chain"/> (#246) is the chain the OUTPUT jump actually lives on — <see cref="LeakGuard.LiveChain"/>
+    /// resolves it across the atomic rotation's two names; the default keeps the primary-name reading.
     /// <paramref name="expected"/> (the policy the app last handed the guard, null = only ask whether it stands) is
     /// matched against the builder's OWN key fragments — <c>-o &lt;tun&gt;</c>, <c>-d &lt;cidr&gt;</c>, <c>-d &lt;ip&gt; -p tcp
     /// --dport &lt;port&gt;</c> — so the probe always asks exactly what <c>LeakGuard.InstallCommands</c> installs; BOTH
@@ -236,25 +238,25 @@ public static class LinuxProbe
     /// install-dialect fragments reported every host-IP allow missing on real hosts). v6 is
     /// reported in the detail but never required: Install skips the ip6tables twin silently where ip6tables is absent.</summary>
     public static (bool Installed, bool AllowListMatches, string Detail) AssessGuard(
-        string? chainDump, string outputRules, GuardPolicy? expected)
+        string? chainDump, string outputRules, GuardPolicy? expected, string chain = LeakGuard.Chain)
     {
         var lines = (chainDump ?? "").Split('\n').Select(l => NormalizeSavedRule(l.Trim())).Where(l => l.Length > 0 && l.StartsWith("-A ", StringComparison.Ordinal)).ToList();
         var chainPresent = chainDump is not null && lines.Count > 0;
         var denyPresent = lines.Any(l => l.EndsWith("-j DROP", StringComparison.Ordinal));
-        var jumpPresent = outputRules.Contains($"-j {LeakGuard.Chain}", StringComparison.Ordinal);
+        var jumpPresent = outputRules.Contains($"-j {chain}", StringComparison.Ordinal);
         if (!chainPresent)
         {
-            return (false, true, $"chain '{LeakGuard.Chain}' not loaded");
+            return (false, true, $"chain '{chain}' not loaded");
         }
 
         if (!denyPresent)
         {
-            return (false, true, $"chain '{LeakGuard.Chain}' loaded but its catch-all DROP is gone");
+            return (false, true, $"chain '{chain}' loaded but its catch-all DROP is gone");
         }
 
         if (!jumpPresent)
         {
-            return (false, true, $"chain '{LeakGuard.Chain}' loaded, OUTPUT does not jump to it");
+            return (false, true, $"chain '{chain}' loaded, OUTPUT does not jump to it");
         }
 
         if (expected is null)
@@ -323,8 +325,11 @@ public static class LinuxProbe
 
     /// <summary>DNS-redirection reality (plan #171, the doctor's <c>system-dns-path</c>): the pure reading of
     /// <c>iptables -t nat -S {DnsRedirect.Chain}</c> (null = chain absent, the way <c>TryCapture</c> reports it),
-    /// <c>iptables -t nat -S OUTPUT</c> and <c>iptables -S {LeakGuard.Chain}</c> (null = guard not armed) against the
-    /// session's live resolver port. Present = the chain holds a REDIRECT and OUTPUT jumps to it;
+    /// <c>iptables -t nat -S OUTPUT</c> and <c>iptables -S {guardChain}</c> (null = guard not armed) against the
+    /// session's live resolver port. <paramref name="guardDump"/> is the dump of the guard's LIVE chain — #246 put the
+    /// OUTPUT jump on one of the two rotation names, so the caller resolves it with <see cref="LeakGuard.LiveChain"/>
+    /// before dumping; a default primary-name read would judge the retired chain.
+    /// Present = the chain holds a REDIRECT and OUTPUT jumps to it;
     /// points = that REDIRECT's <c>--to-ports</c> is the resolver's port (the Windows-style address has no meaning in
     /// nat REDIRECT — every rewritten packet lands on loopback:port by construction); guard-allowed = an armed guard
     /// carries the loopback-dst ACCEPT twin (its absence is exactly the pre-#147 shape: redirect installed, guard
