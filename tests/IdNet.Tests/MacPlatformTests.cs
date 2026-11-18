@@ -4,6 +4,7 @@ using IdNet.Core.Net;
 using IdNet.Client.App;
 using IdNet.Client.Mac;
 using IdNet.Client.Platform;
+using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
@@ -74,6 +75,46 @@ public class MacPlatformTests
         var ex = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("192.168.50.7"))); // no captured physical gateway — the guard fires before any route call (safe off-macOS): direct endpoints only get rows inside a full-tunnel session
         Assert.Contains("physical gateway", ex.Message);
         Platform.RemoveDirectRoute(IPAddress.Parse("192.168.50.7")); // destination-matched delete needs no stored state — cleanup and crash recovery call it with none (RunIpcQuiet never throws)
+    }
+
+    // ---- self-update daemon probe stays bounded (#245) ----------------------------------------------------------
+
+    [Fact]
+    public async Task Self_Update_With_The_Production_Daemon_Probe_Falls_Back_To_Reexec_When_Launchd_Is_Unreachable()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            return; // on a real Mac `launchctl print` answers for the live host — the loaded/unloaded battery is the manual macOS check
+        }
+
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "idnet-mac-daemon-probe-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var exe = Path.Combine(dir, "idnet-client-mac");
+            File.WriteAllBytes(exe, new byte[] { 1 });
+            var staged = Path.Combine(dir, "staged");
+            File.WriteAllBytes(staged, new byte[] { 2 });
+
+            SelfRestart? plan = null;
+            var platform = new MacPlatform
+            {
+                ExecutablePathProvider = () => exe,
+                RestartRunner = p => { plan = p; return null; }, // recorded — CI never restarts anything
+                // DaemonActiveProbe deliberately NOT injected: the production probe runs, and off macOS its `launchctl` spawn
+                // fails (and a hung launchctl would now time out) — #245 must keep both as "not loaded", never a throw out of install.
+            };
+
+            var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+            Assert.Null(err); // the probe's failure posture is a decision, not an exception
+            Assert.NotNull(plan);
+            Assert.False(plan!.ViaService); // unreachable launchd → the re-exec branch, exactly like "no daemon loaded"
+            Assert.Equal(exe, plan.Executable);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1) -----------------------------------------------

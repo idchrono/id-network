@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using IdNet.Core.Install;
 using IdNet.Core.Mesh;
 
 namespace IdNet.Core.Net;
@@ -89,36 +89,34 @@ public static class DnsRedirect
         $"-t nat -X {Chain}",
     ];
 
-    /// <summary>Run an iptables command, throwing with its stderr when it fails (install path).</summary>
+    private static readonly ProcessRunner Runner = new();
+
+    /// <summary>#245: every iptables spawn is bounded — the redirect commands answer in milliseconds, the bound is
+    /// for a wedged xtables-lock holder, same seconds-scale as the <see cref="LeakGuard"/> commands.</summary>
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Run an iptables command, throwing with its stderr when it fails (install path). A #245 timeout
+    /// surfaces the same way — with the hung command and its bound in the message.</summary>
     private static void RunOrThrow(string arguments)
     {
-        string err;
-        int code;
+        ProcessResult result;
         try
         {
-            var psi = new ProcessStartInfo("iptables", arguments) { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            err = p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            code = p.ExitCode;
+            result = Runner.Run("iptables", ProcessRunner.SplitArguments(arguments), CommandTimeout);
         }
-        catch (Exception ex) { throw new Exception($"`iptables {arguments}` failed: {ex.Message}"); } // e.g. iptables not installed
-        if (code != 0)
+        catch (Exception ex) { throw new Exception($"`iptables {arguments}` failed: {ex.Message}"); } // e.g. iptables not installed, or a timeout
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`iptables {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`iptables {arguments}` failed: {result.StandardError.Trim()}");
         }
     }
 
-    /// <summary>Best-effort iptables that never throws (teardown / idempotency probes); returns the exit code (-1 when it could not run at all).</summary>
+    /// <summary>Best-effort iptables that never throws (teardown / idempotency probes); returns the exit code (-1 when it could not run at all — including on a #245 timeout, which is a failed probe).</summary>
     private static int RunQuiet(string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo("iptables", arguments) { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            return p.ExitCode;
+            return Runner.Run("iptables", ProcessRunner.SplitArguments(arguments), CommandTimeout).ExitCode;
         }
         catch { return -1; }
     }

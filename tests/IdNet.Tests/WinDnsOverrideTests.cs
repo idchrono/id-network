@@ -217,6 +217,48 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
+    // ---- the #245 tokenizer feeding the REAL exec path (#245: RealExec now runs through the bounded runner's ArgumentList) --
+    // Every install/restore test above fakes ExecOverride, so RealExec — and with it SplitCommandLine, which reproduces
+    // the old ProcessStartInfo(string) quoting — never runs in CI unless the tokenization is pinned directly. These
+    // tests feed the EXACT command lines the production code composes (the same builders the pins above use), so a
+    // change to a builder breaks the tokenizer test, and a tokenizer change breaks the contract the builders rely on.
+
+    [Fact]
+    public void SplitCommandLine_Keeps_The_Powershell_Command_Payload_As_One_Argument()
+    {
+        // The shape SetDnsServers composes for the write: five flag tokens, then the whole -Command payload — embedded
+        // single quotes and inner spaces included, boundary quotes stripped — as ONE argument, exactly as the old
+        // quoted command-line start passed it to powershell.exe.
+        Assert.Equal(
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+             "Set-DnsClientServerAddress -InterfaceIndex 18 -ServerAddresses '8.8.8.8','9.9.9.9' -ErrorAction Stop"],
+            WinDnsOverride.SplitCommandLine(WinDnsOverride.SetDnsArgs(18, ["8.8.8.8", "9.9.9.9"])));
+
+        // The reset form (null-snapshot restore): same flag tokens, the payload survives whole.
+        Assert.Equal(
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+             "Set-DnsClientServerAddress -InterfaceIndex 7 -ResetServerAddresses -ErrorAction Stop"],
+            WinDnsOverride.SplitCommandLine(WinDnsOverride.ResetDnsArgs(7)));
+    }
+
+    [Fact]
+    public void SplitCommandLine_Keeps_The_Quoted_Netsh_Interface_Name_As_One_Argument()
+    {
+        // The marker-alias line WinResolverBind composes: "Loopback Pseudo-Interface 1" is the whole contract — its
+        // spaces must survive inside one argument (netsh takes the friendly name as a single token, boundary quotes stripped).
+        Assert.Equal(
+            ["interface", "ip", "add", "address", "Loopback Pseudo-Interface 1", "127.0.0.54", "255.255.255.255"],
+            WinDnsOverride.SplitCommandLine(WinResolverBind.AddAliasArgs("127.0.0.54")));
+        Assert.Equal(
+            ["interface", "ip", "delete", "address", "Loopback Pseudo-Interface 1", "127.0.0.54"],
+            WinDnsOverride.SplitCommandLine(WinResolverBind.DeleteAliasArgs("127.0.0.54")));
+    }
+
+    // Note on deliberately unpinned semantics: the tokenizer treats `\"` and a doubled `""` inside a quoted run the
+    // simple toggle way, which differs from CommandLineToArgvW — no command line THIS code emits ever carries an inner
+    // double quote (powershell payloads are single-quoted arrays, the netsh name is a fixed unquoted-inside string),
+    // so that difference is unreachable from production and stays out of the pinned contract.
+
     // ---- the ifindex→registry-key mapping: GUID conversion primary, InterfaceIdx scan fallback ----------------------
     // Proven here as the pure resolver composition ("which key path WOULD be opened") — off-Windows there is no HKLM to
     // open; the live ReadDnsServers wires exactly these four functions (seam resolver, existence probe, scan, error).

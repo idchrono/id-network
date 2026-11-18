@@ -1,7 +1,7 @@
-using System.Diagnostics;
 using System.Text.RegularExpressions;
 using IdNet.Client.Platform;
 using IdNet.Core.Dns;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Linux;
 
@@ -152,29 +152,21 @@ public static class LinuxSystemDns
     private static bool IsPlainEntry(string token) =>
         DnsForwarderGrammar.TryParseEntry(token, out var kind, out _) && kind == DnsEntryKind.Plain;
 
-    /// <summary>Read-only helper capture with a hard deadline — missing binary, non-zero exit, hang: all read as "" so
-    /// detection just says "not detected" (the class's never-throw contract).</summary>
+    private static readonly ProcessRunner CommandRunner = new();
+
+    /// <summary>The helper's own bound — the hard deadline this probe always had (#245 keeps the bound, the shared
+    /// runner adds the concurrent drain + tree kill); a timeout reads exactly like the old expiry: "not detected".</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>Read-only helper capture through the bounded <see cref="ProcessRunner"/> — missing binary, non-zero
+    /// exit, hang: all read as "" so detection just says "not detected" (the class's never-throw contract); the runner
+    /// drains both streams concurrently and kills the tree on expiry, so a chatty or wedged resolved can never stall us.</summary>
     private static string TryCapture(string fileName, string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            var stdout = p.StandardOutput.ReadToEndAsync();
-            if (!p.WaitForExit(2000))
-            {
-                try
-                {
-                    p.Kill(entireProcessTree: true);
-                }
-                catch
-                {
-                }
-
-                return "";
-            }
-
-            return p.ExitCode == 0 ? stdout.Result : "";
+            var result = CommandRunner.Run(fileName, ProcessRunner.SplitArguments(arguments), ProbeTimeout);
+            return result.ExitCode == 0 ? result.StandardOutput : "";
         }
         catch (Exception e)
         {

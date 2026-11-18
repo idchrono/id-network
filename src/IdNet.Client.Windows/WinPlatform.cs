@@ -361,21 +361,27 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         }
     }
 
+    /// <summary>Shared bounded runner for the static spawn helpers (#245) — the instance's <see cref="Runner"/> seam
+    /// covers the service-manager calls; these probe helpers have no seam and go straight to production.</summary>
+    private static readonly ProcessRunner CommandRunner = new();
+
+    /// <summary>#245: the read-only netsh probes and the `sc.exe query` self-update probe run seconds-scale — the same
+    /// bound task 02 put on the equivalent Core probes — so a hung netsh/SCM read cannot park a doctor refresh.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunScCommand
-    /// below — same child-process posture, but capturing output instead of discarding it).</summary>
+    /// below — same child-process posture, but capturing output instead of discarding it). A #245 timeout arrives as
+    /// <see cref="ProcessTimeoutException"/> naming the hung command and its bound — <see cref="ShowRule"/> reads it
+    /// as "no rule", exactly like a nonzero exit.</summary>
     private static string Capture(string fileName, string arguments)
     {
-        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string output = p.StandardOutput.ReadToEnd();
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode
-        if (p.ExitCode != 0)
+        var result = CommandRunner.Run(fileName, ProcessRunner.SplitArguments(arguments), ProbeTimeout);
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`{fileName} {arguments}` failed: {result.StandardError.Trim()}");
         }
 
-        return output;
+        return result.StandardOutput;
     }
 
     /// <summary>The LUID of our own adapter, or an actionable error when this platform instance never created one
@@ -542,12 +548,9 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     {
         try
         {
-            var psi = new ProcessStartInfo("sc.exe", $"query {ServiceName}") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            string outp = p.StandardOutput.ReadToEnd();
-            p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — the exit code + STATE line are all we read
-            p.WaitForExit();
-            return p.ExitCode == 0 && ServiceRunningFromQuery(outp);
+            // #245 bounded: a hung SCM query must read as "not running" (→ relaunch branch), never as a stalled self-update install
+            var result = CommandRunner.Run("sc.exe", ["query", ServiceName], ProbeTimeout);
+            return result.ExitCode == 0 && ServiceRunningFromQuery(result.StandardOutput);
         }
         catch { return false; } // no sc.exe at all (not on Windows) → relaunch branch
     }
@@ -842,7 +845,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     /// <summary>Splits a <c>sc.exe</c> argument string (the recovery helpers return one, no quoted values) into argv.</summary>
     internal static IReadOnlyList<string> SplitArguments(string arguments) =>
-        arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        ProcessRunner.SplitArguments(arguments);
 
     /// <summary>Whether the SCM reports the service RUNNING right now (a missing/stopped service answers false).</summary>
     private bool IsServiceRunning()
@@ -1044,16 +1047,11 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     /// <summary>The redirect-and-drain sc.exe spawn (the class's existing child-process pattern, cf.
     /// <see cref="IsClientWinServiceRunning"/>): the output is drained so a full pipe can never stall us and is NOT
-    /// parsed — the command itself is the idempotent action; only the exit code says whether it took.</summary>
-    private static bool RunScCommand(string arguments)
-    {
-        var psi = new ProcessStartInfo("sc.exe", arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — nothing is parsed, the command is the action
-        p.WaitForExit();
-        return p.ExitCode == 0;
-    }
+    /// parsed — the command itself is the idempotent action; only the exit code says whether it took. #245: bounded
+    /// by the default — a hung sc.exe throws <see cref="ProcessTimeoutException"/>, which <see cref="RunRecoveryCommand"/>
+    /// already reports as a failed (non-fatal) recovery step.</summary>
+    private static bool RunScCommand(string arguments) =>
+        CommandRunner.Run("sc.exe", ProcessRunner.SplitArguments(arguments)).ExitCode == 0;
 
     /// <summary>The production self-stop: hand the update-restart exit code to
     /// <see cref="ServiceRuntime.RequestRestart"/> — the service's own stop token is cancelled (the full graceful

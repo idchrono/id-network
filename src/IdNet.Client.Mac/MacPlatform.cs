@@ -619,21 +619,27 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 
+    /// <summary>Shared bounded runner for the static spawn helpers (#245) — the instance's <see cref="Runner"/> seam
+    /// covers the service-manager calls; these doctor/self-update helpers have no seam and go straight to production.</summary>
+    private static readonly ProcessRunner CommandRunner = new();
+
+    /// <summary>#245: the read-only doctor probes (route/ifconfig/pfctl) and the `launchctl print` probe run seconds-scale
+    /// — the same bound task 02 put on the equivalent Core probes — so a wedged pfctl/route cannot park a doctor refresh.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —
-    /// same failure shape, but capturing output instead of discarding it).</summary>
+    /// same failure shape, but capturing output instead of discarding it). A #245 timeout arrives as
+    /// <see cref="ProcessTimeoutException"/> naming the hung command and its bound — the doctor's catch around it reads
+    /// it as a failed probe, exactly like a nonzero exit.</summary>
     private static string Capture(string fileName, string arguments)
     {
-        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string output = p.StandardOutput.ReadToEnd();
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode
-        if (p.ExitCode != 0)
+        var result = CommandRunner.Run(fileName, ProcessRunner.SplitArguments(arguments), ProbeTimeout);
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`{fileName} {arguments}` failed: {result.StandardError.Trim()}");
         }
 
-        return output;
+        return result.StandardOutput;
     }
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
@@ -675,11 +681,8 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     {
         try
         {
-            var psi = new ProcessStartInfo("launchctl", $"print system/{label}") { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — the exit code is all we read (the state dump goes to stdout and is ignored)
-            p.WaitForExit();
-            return p.ExitCode == 0;
+            // #245 bounded: a hung launchctl must read as "not loaded" (→ re-exec branch), never as a stalled self-update install
+            return CommandRunner.Run("launchctl", ["print", $"system/{label}"], ProbeTimeout).ExitCode == 0;
         }
         catch { return false; } // no launchctl at all (not on macOS) → re-exec branch
     }
@@ -1058,15 +1061,12 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         }
     }
 
-    private static void RunTool(string fileName, string arguments) // throws with stderr when it fails (cf. NetConfig.RunIpc — one helper so both fail the same way)
+    private static void RunTool(string fileName, string arguments) // throws with stderr when it fails (cf. NetConfig.RunIpc — one helper so both fail the same way); #245: the default bound — a hung launchctl surfaces as ProcessTimeoutException naming command + bound
     {
-        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode (cf. NetConfig.RunIpc)
-        if (p.ExitCode != 0)
+        var result = CommandRunner.Run(fileName, ProcessRunner.SplitArguments(arguments));
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`{fileName} {arguments}` failed: {result.StandardError.Trim()}");
         }
     }
 

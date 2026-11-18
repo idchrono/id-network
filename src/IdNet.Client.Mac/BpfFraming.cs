@@ -1,10 +1,10 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Mac;
 
@@ -414,35 +414,20 @@ internal static class BpfFraming
         return (0, []);
     }
 
-    /// <summary>Runs a read-only tool with a timeout and returns its stdout; null on any failure
-    /// (missing binary, nonzero exit — how <c>route</c> answers "not in table" — timeout, spawn error).</summary>
+    private static readonly ProcessRunner CommandRunner = new();
+
+    /// <summary>The next-hop probe's own bound — this helper's existing hard deadline (#245 keeps it; the shared runner
+    /// adds the concurrent drain + tree kill). Flow setup must not wait on a wedged <c>route</c>/<c>arp</c>.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>Runs a read-only tool through the bounded <see cref="ProcessRunner"/> and returns its stdout; null on any
+    /// failure (missing binary, nonzero exit — how <c>route</c> answers "not in table" — #245 timeout, spawn error).</summary>
     private static string? TryCapture(string file, string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo(file, arguments)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var p = Process.Start(psi)!;
-            var output = p.StandardOutput.ReadToEnd();
-            if (!p.WaitForExit(3000))
-            {
-                try
-                {
-                    p.Kill(entireProcessTree: true);
-                }
-                catch
-                {
-                    // best effort — the missing exit code rejects it below
-                }
-
-                return null;
-            }
-
-            return p.ExitCode == 0 ? output : null;
+            var result = CommandRunner.Run(file, ProcessRunner.SplitArguments(arguments), ProbeTimeout);
+            return result.ExitCode == 0 ? result.StandardOutput : null;
         }
         catch
         {

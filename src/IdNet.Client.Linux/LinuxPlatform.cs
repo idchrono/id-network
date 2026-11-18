@@ -457,21 +457,28 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         catch (Exception ex) { return (null, ex.Message); }
     }
 
+    /// <summary>Shared bounded runner for the static spawn helpers (#245) — the instance's <see cref="Runner"/> seam
+    /// covers the service-manager calls; these doctor/self-update helpers have no seam and go straight to production.</summary>
+    private static readonly ProcessRunner CommandRunner = new();
+
+    /// <summary>#245: the read-only doctor probes and the `systemctl is-active` probe run seconds-scale — the same
+    /// bound as the iptables/ip commands task 02 bounded in Core — so a wedged xtables-lock holder cannot park a
+    /// doctor refresh or a self-update restart.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —
-    /// same failure shape, but capturing output instead of discarding it).</summary>
+    /// same failure shape, but capturing output instead of discarding it). A #245 timeout arrives as
+    /// <see cref="ProcessTimeoutException"/> naming the hung command and its bound — <see cref="TryCapture"/>/<see cref="TryProbe"/>
+    /// read it as a failed probe, exactly like a nonzero exit.</summary>
     private static string Capture(string fileName, string arguments)
     {
-        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string output = p.StandardOutput.ReadToEnd();
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode
-        if (p.ExitCode != 0)
+        var result = CommandRunner.Run(fileName, ProcessRunner.SplitArguments(arguments), ProbeTimeout);
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`{fileName} {arguments}` failed: {result.StandardError.Trim()}");
         }
 
-        return output;
+        return result.StandardOutput;
     }
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
@@ -510,11 +517,8 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     {
         try
         {
-            var psi = new ProcessStartInfo("systemctl", $"is-active --quiet {unit}") { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — the exit code is all we read (--quiet prints nothing either way)
-            p.WaitForExit();
-            return p.ExitCode == 0;
+            // #245 bounded: a hung systemctl must read as "not active" (→ re-exec branch), never as a stalled self-update install
+            return CommandRunner.Run("systemctl", ["is-active", "--quiet", unit], ProbeTimeout).ExitCode == 0;
         }
         catch { return false; } // no systemctl at all (container, non-systemd distro) → re-exec branch
     }
@@ -675,7 +679,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                 }
 
                 lines.Add($"stopping {unitFile}");
-                var stopError = RunServiceTool("systemctl", ["stop", unitFile], bestEffort: true);
+                var stopError = RunServiceTool("systemctl", ["stop", unitFile], bestEffort: true, timeout: ProcessRunner.ServiceLifecycleTimeout);
                 if (stopError is not null)
                 {
                     lines.Add($"note: {stopError} — continuing"); // a stopped service is the normal case, not an error
@@ -684,14 +688,14 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                 var replaceError = SelfInstall.ReplaceExecutable(source, target);
                 if (replaceError is not null)
                 {
-                    var restartAfterFailure = RunServiceTool("systemctl", ["start", unitFile], bestEffort: true);
+                    var restartAfterFailure = RunServiceTool("systemctl", ["start", unitFile], bestEffort: true, timeout: ProcessRunner.ServiceLifecycleTimeout);
                     var suffix = restartAfterFailure is null
                         ? "the previous binary was kept and the service was restarted."
                         : $"the service could not be restarted — run 'systemctl start {unitFile}'.";
                     return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
                 }
 
-                var startError = RunServiceTool("systemctl", ["start", unitFile]);
+                var startError = RunServiceTool("systemctl", ["start", unitFile], timeout: ProcessRunner.ServiceLifecycleTimeout);
                 if (startError is not null)
                 {
                     return Task.FromResult(ServiceInstallResult.Fail(startError));
@@ -881,12 +885,13 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     ];
 
     /// <summary>Runs one helper and returns null on success or an actionable one-line error (best effort = failures are
-    /// reported as notes and never abort the install).</summary>
-    private string? RunServiceTool(string fileName, IReadOnlyList<string> args, bool bestEffort = false)
+    /// reported as notes and never abort the install). <paramref name="timeout"/> bounds the wait explicitly — service
+    /// lifecycle stop/start pass <see cref="ProcessRunner.ServiceLifecycleTimeout"/>, everything else keeps the default.</summary>
+    private string? RunServiceTool(string fileName, IReadOnlyList<string> args, bool bestEffort = false, TimeSpan? timeout = null)
     {
         try
         {
-            var result = Runner.Run(fileName, args);
+            var result = timeout is { } bound ? Runner.Run(fileName, args, bound) : Runner.Run(fileName, args);
             if (result.ExitCode == 0)
             {
                 return null;
@@ -931,15 +936,12 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         }
     }
 
-    private static void RunTool(string fileName, string arguments) // throws with stderr when it fails (cf. NetConfig.RunIpc — one helper so both fail the same way)
+    private static void RunTool(string fileName, string arguments) // throws with stderr when it fails (cf. NetConfig.RunIpc — one helper so both fail the same way); #245: the default bound — a hung systemctl surfaces as ProcessTimeoutException naming command + bound
     {
-        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode (cf. NetConfig.RunIpc)
-        if (p.ExitCode != 0)
+        var result = CommandRunner.Run(fileName, ProcessRunner.SplitArguments(arguments));
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`{fileName} {arguments}` failed: {result.StandardError.Trim()}");
         }
     }
 

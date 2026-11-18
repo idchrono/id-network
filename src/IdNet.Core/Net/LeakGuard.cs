@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Install;
 using IdNet.Core.Mesh;
 
 namespace IdNet.Core.Net;
@@ -25,6 +25,25 @@ public static class LeakGuard
     /// <summary>The v6 twin (ip6tables, filter/OUTPUT). One name keeps the leftovers-probe honest for both families.</summary>
     public const string ChainV6 = "IDNETGUARD6";
 
+    /// <summary>The BOUNDED xtables lock wait of the availability fallback (#245): a bare <c>-w</c> waits forever for
+    /// the lock, so a stuck holder (firewalld, an iptables-restore loop) used to hang Connect indefinitely. 5 s is the
+    /// spec's floor (5–10): a healthy concurrent holder releases long before, a stuck one must not park the caller.</summary>
+    internal const int LockWaitSeconds = 5;
+
+    /// <summary>The availability probes (exposed for tests; no execution): a bare rule dump first, then the same with
+    /// the bounded <c>-w</c> lock wait — never the bare <c>-w</c> (#245).</summary>
+    internal static IReadOnlyList<string> AvailabilityProbes() =>
+    [
+        "-S OUTPUT",
+        $"-w {LockWaitSeconds} -S OUTPUT",
+    ];
+
+    /// <summary>Shared bounded runner for every iptables/ip6tables spawn (#245). 10 s comfortably covers the worst
+    /// probe (the fallback's own <c>-w</c> caps its lock wait) and the millisecond-scale rule commands.</summary>
+    private static readonly ProcessRunner Runner = new();
+
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>Install (or re-converge) the guard from <paramref name="policy"/>. Throws with the failing command's
     /// stderr when the v4 half fails; the v6 half is skipped (never fatal) when ip6tables is absent — the host simply
     /// has no v6 stack to guard.</summary>
@@ -36,9 +55,21 @@ public static class LeakGuard
             throw new PlatformNotSupportedException("the Linux leak guard needs Linux (iptables) — run it on a Linux host");
         }
 
-        if (RunQuiet("iptables", "-S OUTPUT") != 0 && RunQuiet("iptables", "-w -S OUTPUT") != 0)
+        var available = false;
+        string? lastProbeFailure = null;
+        foreach (var probe in AvailabilityProbes())
         {
-            throw new Exception("`iptables` is unavailable — cannot install the leak guard (is iptables installed and are we root?)");
+            (var probeExit, lastProbeFailure) = RunProbe("iptables", probe);
+            if (probeExit == 0)
+            {
+                available = true;
+                break;
+            }
+        }
+
+        if (!available)
+        {
+            throw new Exception(AvailabilityUnavailableMessage(lastProbeFailure));
         }
 
         if (RunQuiet("iptables", $"-N {Chain}") != 0) { /* exists — flushed and refilled below */ }
@@ -210,39 +241,53 @@ public static class LeakGuard
     private static bool IsV6(string cidr) => (IPAddress.TryParse(cidr, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6)
         || (cidr.IndexOf('/') > 0 && IPAddress.TryParse(cidr[..cidr.IndexOf('/')], out var net) && net.AddressFamily == AddressFamily.InterNetworkV6);
 
-    private static bool HasIp6Tables() => RunQuiet("ip6tables", "-S OUTPUT") == 0 || RunQuiet("ip6tables", "-w -S OUTPUT") == 0;
+    private static bool HasIp6Tables() => AvailabilityProbes().Any(probe => RunQuiet("ip6tables", probe) == 0);
 
     private static void RunOrThrow(string program, string arguments)
     {
-        string err;
-        int code;
+        ProcessResult result;
         try
         {
-            var psi = new ProcessStartInfo(program, arguments) { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            err = p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            code = p.ExitCode;
+            result = Runner.Run(program, ProcessRunner.SplitArguments(arguments), CommandTimeout);
         }
-        catch (Exception ex) { throw new Exception($"`{program} {arguments}` failed: {ex.Message}"); } // e.g. iptables not installed
-        if (code != 0)
+        catch (Exception ex) { throw new Exception($"`{program} {arguments}` failed: {ex.Message}"); } // e.g. iptables not installed, or a #245 timeout — the message names the hung command and the bound
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`{program} {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`{program} {arguments}` failed: {result.StandardError.Trim()}");
         }
     }
 
-    private static int RunQuiet(string program, string arguments)
+    private static int RunQuiet(string program, string arguments) => RunProbe(program, arguments).ExitCode; // swallow-to--1 for every caller that only asks "did it work"
+
+    /// <summary>One availability probe with the failure kept (#245 review): the exit code plus why it failed — the
+    /// probe's stderr, an exit note when it printed nothing, or the exception message when the run itself failed (a
+    /// missing tool, a #245 timeout naming the command and its bound). That detail is what turns the generic
+    /// "is iptables installed and are we root?" into the xtables-lock scenario's real reason.</summary>
+    private static (int ExitCode, string? Failure) RunProbe(string program, string arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo(program, arguments) { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            return p.ExitCode;
+            var result = Runner.Run(program, ProcessRunner.SplitArguments(arguments), CommandTimeout);
+            if (result.ExitCode == 0)
+            {
+                return (0, null);
+            }
+
+            var detail = result.StandardError.Trim();
+            return (result.ExitCode, detail.Length > 0 ? detail : $"exit {result.ExitCode}");
         }
-        catch { return -1; }
+        catch (Exception ex)
+        {
+            return (-1, ex.Message); // a #245 timeout is a failed probe, same as a missing tool — the caller moves on
+        }
     }
+
+    /// <summary>The thrown message when every availability probe failed (#245 review): the generic hint plus the LAST
+    /// probe's failure detail, so the bounded <c>-w</c> lock-wait expiry reads as itself, not as a missing tool.
+    /// Internal and pure — pinned by <c>LeakGuardLinuxTests</c> without root.</summary>
+    internal static string AvailabilityUnavailableMessage(string? lastProbeFailure)
+        => "`iptables` is unavailable — cannot install the leak guard (is iptables installed and are we root?)"
+           + (string.IsNullOrWhiteSpace(lastProbeFailure) ? "" : $" — last probe: {lastProbeFailure}");
 }
 
 /// <summary>The shape of one guard installation (plan leak-guard-desktop) — immutable data the platform builders turn
