@@ -3,6 +3,12 @@ using Xunit;
 
 namespace IdNet.Tests;
 
+/// <summary>Serializes this class with every other collection: the facts below swap a process-wide environment variable
+/// and <see cref="ConfigPaths.OverrideDirectory"/>, and a plain <c>[Collection]</c> attribute only keeps its own members
+/// apart — a concurrent collection (e.g. <c>engine-session</c>'s service bootstrap) still observes/overwrites both.</summary>
+[CollectionDefinition("config-paths", DisableParallelization = true)]
+public sealed class ConfigPathsCollection { }
+
 /// <summary>The OS-aware home of per-machine client state (<see cref="ConfigPaths"/>): one place every store and the
 /// single-instance channel resolve their default file. The XDG tests mutate a process-wide environment variable, so they
 /// run in their own collection (never concurrently with anything else).</summary>
