@@ -287,3 +287,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 .update-panel .update-line { margin: 0 0 var(--s1); font-size: 13px; }
 .hero-utility { margin: 0; }
 .hero-utility-link { margin-left: var(--s2); }
+
+/* staleness flag (issue #271): the pressable wrapper of the kit warn badge that rides the header version line (#ver) and
+   the ☰ footer — flat, no button chrome: the badge IS the affordance, the cursor and the title carry the press */
+.stale-flag { border: 0; background: transparent; padding: 0; margin-left: var(--s2); display: inline-flex; align-items: center; vertical-align: baseline; }

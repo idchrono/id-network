@@ -2,7 +2,7 @@
 // client context, so the Storybook review covers the shapes the pages actually render — not a second mock markup.
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { ReactNode } from "react";
-import { ConfirmProvider } from "@idnet/ui";
+import { AppHeader, ConfirmProvider } from "@idnet/ui";
 import { createStore, initStore, reducer, StoreContext, type ClientStore, type DiagSub } from "../store";
 import { ClientContext, type ClientCtx } from "../client";
 import type { Profile, StateFrame, TempReport, UpdateResponse } from "../types";
@@ -13,6 +13,7 @@ import ProfilesPage from "../pages/ProfilesPage";
 import RoutingPage from "../pages/RoutingPage";
 import DiagnosticsPage from "../pages/DiagnosticsPage";
 import UpdatePanel from "../pages/updates/UpdatePanel";
+import StaleBuildFlag from "../components/StaleBuildFlag";
 import "../style.css";
 
 const PROFILES: Profile[] = [
@@ -43,10 +44,12 @@ const ROUTING = {
   // plan internet-filter #161 — the composite renders the Internet filter card with a populated blacklist
   internetFilter: { mode: "blacklist", domains: ["(?:^|\\.)example\\.com$", "ads\\.tracker\\.net"], cidrs: ["203.0.113.0/24"] },
 } as const;
-const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false };
+const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
-const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false };
-const ERRORED: UpdateResponse = { state: "error", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false };
+const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
+// Issue #271 AC 4: connected, nothing ever announced — the shape UpdateService really answers with (no source ⇒ no check ever ran).
+const NO_SOURCE: UpdateResponse = { state: "up-to-date", autoUpdate: false };
+const ERRORED: UpdateResponse = { state: "error", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
 // Issue #183: the auto-update switch variants — off (the default, pressable), on, and a deploy pin (read-only, effective value shows).
 const AUTO_UPDATE_ON: UpdateResponse = { ...OFFER, autoUpdate: true };
 const AUTO_UPDATE_PINNED: UpdateResponse = { ...OFFER, autoUpdate: true, autoUpdatePinned: true };
@@ -161,6 +164,18 @@ export const UpdatePanelOffer: Story = { name: "UpdatePanel — offer", render: 
 export const UpdatePanelUpToDate: Story = { name: "UpdatePanel — up to date", render: () => <Providers page="connection" update={UP_TO_DATE}><UpdatePanel /></Providers> };
 export const UpdatePanelError: Story = { name: "UpdatePanel — error", render: () => <Providers page="connection" update={ERRORED}><UpdatePanel /></Providers> };
 export const UpdatePanelChecking: Story = { name: "UpdatePanel — checking (no snapshot yet)", render: () => <Providers page="connection" update={PENDING}><UpdatePanel /></Providers> };
+// Issue #271 AC 4: no source ever announced — the warn line says the quiet part. And the header flag (Approach 2): the same
+// stale stamp pair the #271 support screenshot carries, in the #ver line exactly as the shell renders it.
+export const UpdatePanelNoSource: Story = { name: "UpdatePanel — no update source (warn)", render: () => <Providers page="connection" update={NO_SOURCE}><UpdatePanel /></Providers> };
+const STALE_STAMPS: Partial<StateFrame> = { appVersion: "2026.11.16.001945", serverVersion: "2026.11.18.222915" };
+export const HeaderStaleFlag: Story = {
+  name: "Header — stale build flag",
+  render: () => (
+    <Providers page="connection" st={STALE_STAMPS}>
+      <AppHeader product="client" version={<>{/* the shell's #ver string, built the same way App.tsx builds it */}v2026.11.16.001945 · server v2026.11.18.222915<StaleBuildFlag /></>} />
+    </Providers>
+  ),
+};
 // Issue #183: the auto-update switch states — default OFF, ON, and the deploy-pinned row (disabled, effective value, pin hint).
 export const UpdatePanelAutoUpdateOff: Story = { name: "UpdatePanel — auto-update off", render: () => <Providers page="connection" update={OFFER}><UpdatePanel /></Providers> };
 export const UpdatePanelAutoUpdateOn: Story = { name: "UpdatePanel — auto-update on", render: () => <Providers page="connection" update={AUTO_UPDATE_ON}><UpdatePanel /></Providers> };

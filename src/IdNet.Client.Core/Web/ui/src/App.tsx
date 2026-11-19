@@ -16,6 +16,7 @@ import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
 import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
+import StaleBuildFlag from "./components/StaleBuildFlag";
 import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
@@ -610,7 +611,7 @@ export default function App() {
                 ref={setHeaderEl}
                 product="client"
                 conn={{ kind: s.connLive === "live" ? "connected" : s.connLive === "down" ? "connecting" : "idle", label: s.connLive === "live" ? "live" : s.connLive === "down" ? "reconnecting…" : null }}
-                version={version}
+                version={<>{version}<StaleBuildFlag /></>}
                 onLogout={native ? undefined : logout}
               />
 
@@ -623,7 +624,7 @@ export default function App() {
                   dirty: s.anyDraftDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere (plan #74: any draft, not just the traffic rules)
                   footer: (
                     <>
-                      <span>{version}</span>
+                      <span>{version}<StaleBuildFlag /></span>
                       {!native && (
                         <Button variant="ghost" title="forget the token and sign in again" onClick={logout}>
                           change token
