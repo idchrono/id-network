@@ -72,6 +72,25 @@ public class IpPacketTests
     [Fact]
     public void DstPort_Is_Null_When_There_Is_No_Room_For_A_Transport_Header() => Assert.Null(IpV4.DstPort(new byte[20]));
 
+    [Theory]
+    [InlineData(0x00, 0x01)] // offset 1 (8 bytes), no flags
+    [InlineData(0x20, 0xB9)] // MF set, offset 185 — a middle fragment
+    [InlineData(0x1F, 0xFF)] // the largest offset — the last bits of the field
+    public void DstPort_Is_Null_For_A_Non_First_Fragment(int flagsAndOffsetHigh, int offsetLow) // the "port" of such a packet would be payload bytes (plan #268)
+    {
+        var pkt = TcpPacket(443);
+        pkt[6] = (byte)flagsAndOffsetHigh; pkt[7] = (byte)offsetLow;
+        Assert.Null(IpV4.DstPort(pkt));
+    }
+
+    [Fact]
+    public void DstPort_Reads_The_First_Fragment_Which_Still_Carries_The_Transport_Header() // offset 0 — only MF set (plan #268)
+    {
+        var pkt = TcpPacket(443);
+        pkt[6] = 0x20;
+        Assert.Equal(443, IpV4.DstPort(pkt));
+    }
+
     // ---- IpV4.TryFlow (plan traffic-rules-app-groups) ---------------------------------------
 
     /// <summary>192.0.2.10:<paramref name="srcPort"/> → 198.51.100.20:<paramref name="dstPort"/> over <paramref name="proto"/>, with
