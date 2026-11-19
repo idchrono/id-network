@@ -22,6 +22,14 @@ if [[ ! -d node_modules ]]; then
   npm ci
 fi
 
+# The server-index build wipes src/IdNet.Server/Web/static (emptyOutDir in vite.config.ts) — that deletes the
+# tracked favicon.ico with it. Keep a copy across the builds and put it back (#270), so running this script
+# never leaves the tree dirty over a file no build owns — also when a build fails halfway.
+FAVICON="src/IdNet.Server/Web/static/favicon.ico"
+favicon_backup="$(mktemp)"
+cp "$FAVICON" "$favicon_backup" || { rm -f "$favicon_backup"; exit 1; }
+trap 'mkdir -p "$(dirname "$FAVICON")"; cp "$favicon_backup" "$FAVICON"; rm -f "$favicon_backup"' EXIT
+
 for WORKSPACE in @idnet/client-ui @idnet/server-ui; do
   echo "==> building single-file bundle(s) for workspace $WORKSPACE"
   npm run build --workspace "$WORKSPACE"
