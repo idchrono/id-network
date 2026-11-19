@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
+using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
 using Xunit;
 
@@ -103,5 +104,35 @@ public class UndecodableControlFrameTests
         Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(ms, CancellationToken.None, diag.Enqueue));
 
         Assert.DoesNotContain(diag, l => l.Contains("totally-future-type")); // unknown types stay silent — only the undecodable known ones get the #249 notice
+    }
+
+    /// <summary>#270: the bare-bytes <see cref="ControlFraming.Deserialize"/> promise "never throws on malformed input" is now
+    /// total over the #249 twin pair — its guards catch <c>JsonException OR InvalidOperationException</c>, the pair the codebase
+    /// treats as the expected decode-failure classes (probing this type graph under .NET 10 shows JsonException as what STJ
+    /// actually throws; the twin is the repo-wide contract). And the data-link hello path sits unguarded on top of that
+    /// promise: <see cref="DataLinkFraming.OpenOpening"/> must return null — never an exception — for every shape, so the
+    /// server's trial-open loop and the client's accept wait cannot be crashed by one openable-but-undecodable opening frame.</summary>
+    [Theory]
+    [InlineData("""{"t":"rekey-init"}""")]                                                        // missing required member — the #249 incident shape
+    [InlineData("""{"t":"rekey-init","M1":42}""")]                                                // wrong field type on a known type
+    [InlineData("""{"t":"register","NodeIdHex":{"x":1},"PubKeyHex":"p","Hostname":"h","Network":"n"}""")] // an object where a string belongs
+    [InlineData("""{"t":"registered","AssignedIp":"1","Peers":{"a":1},"DataToken":"d"}""")]       // an object where a list belongs
+    [InlineData("""{"t":"peer-joined","Peer":"notanobject"}""")]                                  // a string where an object belongs
+    [InlineData("""{"t":"data-link","NodeIdHex":"a","Token":true}""")]                            // the hello type itself, undecodable body
+    [InlineData("null")]                                                                          // valid JSON, not an object root
+    [InlineData("[1,2,3]")]                                                                       // array root
+    [InlineData("true")]                                                                          // bare literal
+    public void Deserialize_Is_Total_And_The_Hello_Path_Survives_Every_Malformed_Shape(string json)
+    {
+        var bytes = Encoding.UTF8.GetBytes(json);
+
+        var ex = Record.Exception(() => ControlFraming.Deserialize(bytes)); // the total contract: no exception type escapes…
+        Assert.Null(ex);
+        Assert.Null(ControlFraming.Deserialize(bytes));                     // …and the answer for every shape is null
+
+        var key = new byte[32];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(key);
+        using var rx = SessionCipher.ForDatagrams(key);
+        Assert.Null(DataLinkFraming.OpenOpening(rx, rx.Seal(bytes)));        // the unguarded hello path over the same promise: a frame the key OPENS but the decoder cannot read is null, not fatal
     }
 }

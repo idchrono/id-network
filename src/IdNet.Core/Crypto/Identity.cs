@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IdNet.Core.Install;
 
 namespace IdNet.Core.Crypto;
 
@@ -21,23 +22,25 @@ public sealed record KeyPair(byte[] Private, byte[] Public)
 
     private sealed record Persisted(string PrivateHex, string PublicHex);
 
-    public void Save(string path)
-    {
-        var dir = System.IO.Path.GetDirectoryName(path);
-        if (dir is { Length: > 0 })
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(new Persisted(Private.ToHex(), Public.ToHex())));
-        File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't leave a torn gateway key
-    }
+    public void Save(string path) =>
+        ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(new Persisted(Private.ToHex(), Public.ToHex()))); // #270: the secret-file rule (ServerKeyStore #211 pattern) — a 0600 temp + rename, the key never lands umask-born
 
     public static KeyPair Load(string path)
     {
         var p = JsonSerializer.Deserialize<Persisted>(File.ReadAllText(path))!;
-        return new KeyPair(Convert.FromHexString(p.PrivateHex), Convert.FromHexString(p.PublicHex));
+        var priv = Convert.FromHexString(p.PrivateHex);
+        var pub = Convert.FromHexString(p.PublicHex);
+        if (priv.Length != 32 || pub.Length != 32) // #270: an X25519 keypair or nothing — a wrong-length half would mint a NodeId from garbage
+        {
+            throw new InvalidDataException($"{path}: keypair halves must be 32 bytes, got {priv.Length} and {pub.Length}");
+        }
+
+        if (!pub.SequenceEqual(Crypto.PublicKeyFromPrivate(priv))) // a tampered public half must not silently change who this node is
+        {
+            throw new InvalidDataException($"{path}: public half does not match the private half");
+        }
+
+        return new KeyPair(priv, pub);
     }
 }
 

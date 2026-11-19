@@ -195,7 +195,7 @@ public static class ControlFraming
         }
 
         try { return JsonSerializer.Deserialize<ControlMessage>(json, Json); }
-        catch (JsonException) { return null; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; } // #270: the never-throws promise covers the #249 InvalidOperationException twin, not just JsonException — same guard ReadAsync applies
     }
 
     /// <summary>One whole wire frame: [4-byte big-endian length][UTF-8 JSON].</summary>
@@ -278,7 +278,7 @@ public static class ControlFraming
                 return KnownTypes.Contains(name);
             }
         }
-        catch (JsonException) { /* malformed frame: surface as unknown, never fatal */ }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { /* malformed frame: surface as unknown, never fatal */ } // #270: the probe guard is part of the never-throws promise — same twin
         return false;
     }
 

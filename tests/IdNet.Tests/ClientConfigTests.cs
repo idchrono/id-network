@@ -81,6 +81,36 @@ public class ClientConfigTests
     }
 
     [Fact]
+    public void KeyPair_Save_Is_0600_And_Load_Rejects_Wrong_Length_Or_Mismatched_Halves()
+    {
+        // #270: the gateway identity is a secret file — 0600 from birth (secrets-at-rest.md), and a corrupt file must
+        // refuse to load instead of minting a node id from garbage key material.
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-kp-{Guid.NewGuid():N}");
+        var path = Path.Combine(dir, "gateway-key.json");
+        try
+        {
+            var kp = KeyPair.Generate();
+            kp.Save(path);
+            if (!OperatingSystem.IsWindows()) // modes do not exist on Windows — the same guard as the other secret-file tests
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+            }
+
+            var priv31 = new string('a', 62); // 62 hex chars = 31 bytes — valid hex, wrong key
+            File.WriteAllText(path, $$"""{"PrivateHex":"{{priv31}}","PublicHex":"{{kp.Public.ToHex()}}"}""");
+            Assert.Throws<InvalidDataException>(() => KeyPair.Load(path));
+
+            var mismatched = System.Text.Json.JsonSerializer.Serialize(new { PrivateHex = kp.Private.ToHex(), PublicHex = new string('b', 64) });
+            File.WriteAllText(path, mismatched);
+            Assert.Throws<InvalidDataException>(() => KeyPair.Load(path)); // 32-byte public half that does not derive from the private half
+
+            kp.Save(path); // the honest round-trip still works after the tampering
+            Assert.Equal(kp.Private.ToHex(), KeyPair.Load(path).Private.ToHex());
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public void Defaults_Applied_When_Omitted_And_Unknown_Fields_Ignored() // older clients must read newer server output
     {
         var back = ClientConfig.Parse("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","futureField":42}""");

@@ -28,7 +28,7 @@ Rules for an agent doing UI work:
 - A UI change is checked **in the demo**, at 1440 and 390 px, in the states the mock/approval covers — never reported as done from reading the code. The demo is deterministic (fixed seed, timestamps relative to start), so screenshots are comparable.
 - Every visual claim comes with captures regenerated from the running demo: `node scripts/ui-visual-check.mjs` (client → `.tmp/docs/design/146-control-center/`) or `node scripts/ui-visual-check-server.mjs` (server → `.tmp/docs/design/155-server-control-center/`). The captures are task scratch under `.tmp/` — never committed.
 - Every interface is a **Storybook primitive**: `npm run storybook` (port 6006) — add or update the primitive's story, and the page composite under the app's `storybook/` folder (`Server/Composites` renders the seven server surfaces from the same fixtures). Page-specific stylesheets are not allowed; the server's `page-style-guard.test.ts` fails if one returns.
-- After any Web UI change, regenerate the committed single-file bundles with `scripts/ui-build.sh` and restore `src/IdNet.Server/Web/static/favicon.ico`, which the script deletes.
+- After any Web UI change, regenerate the committed single-file bundles with `scripts/ui-build.sh`, which keeps `src/IdNet.Server/Web/static/favicon.ico` in place itself.
 
 # Project knowledge base
 
