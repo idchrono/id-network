@@ -6,6 +6,9 @@ tags: [usage, ssh, dns, access-control]
 status: stable
 generated: { by: agent/deepseek-flash, at: 2026-11-18T03:40:00+05:00 }
 sources:
+  - id: spec-268
+    resource: https://github.com/idchrono/id-network/issues/268
+    title: "Non-first IP fragments are port-classified as portless (IpV4.DstPort gate) so crafted fragments cannot ride a port-scoped rule"
   - id: spec-254
     resource: https://github.com/idchrono/id-network/issues/254
     title: "macOS DNS redirection moved from an /etc/pf.conf marker block to the runtime rdr anchor com.apple/000.idnet-dns (check it with pfctl -a)"
@@ -128,8 +131,11 @@ Matching (`PeerAccessPolicy.Evaluate`) picks the most specific applicable rule �
    `"*"` rules are never consulted for that packet; a non-matching exact rule (port miss) does not suppress the fallback.
 3. Within each node scope port specificity applies: an explicit range hit beats a wildcard (no ports = every protocol/
    port), and a range rule only matches when the packet carries a TCP/UDP port inside one of its ranges — **portless
-   traffic (ICMP, raw IP) can never match a range rule**. At equal specificity **Block beats Allow** (deny on ambiguity).
-   No applicable rule = allowed.
+   traffic (ICMP, raw IP) can never match a range rule**, and **non-first IP fragments are classified as portless**:
+   `IpV4.DstPort` returns null for a non-zero fragment offset — their transport header rode in the first fragment, so
+   what sits at the port offset is payload — the stricter classification matching `IpV4.TryFlow`, which means members
+   fragmenting real app traffic are judged by wildcard-port rules only (#268). At equal specificity **Block beats
+   Allow** (deny on ambiguity). No applicable rule = allowed.
 
 Consequences worth knowing:
 
