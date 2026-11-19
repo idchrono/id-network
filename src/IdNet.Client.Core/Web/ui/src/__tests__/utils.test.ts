@@ -31,6 +31,7 @@ import {
   rulePatternSet,
   sectionLabel,
   sortVisibleFamilies,
+  stampOlder,
   trafficSavedMessage,
   tunnelApps,
   visibleFamilies,
@@ -576,5 +577,49 @@ describe("validateDnsEntry (plan dns-forwarding #135)", () => {
     expect(dnsEntryTransport("192.168.1.1:5300")).toBe("DNS");
     expect(dnsEntryTransport("system")).toBe("DNS"); // plan system-dns #167: the alias expands to plain servers
     expect(dnsEntryTransport("System")).toBe("DNS");
+  });
+});
+
+// ---- stampOlder (issue #271: the header staleness flag's only judgement) ----------------------
+describe("stampOlder (strict newer/equal/older over dot-separated numeric stamps)", () => {
+  it("older stamp vs newer server stamp — and the strict reverse", () => {
+    expect(stampOlder("2026.11.16.001945", "2026.11.18.222915")).toBe(true); // the #271 field case, three days behind
+    expect(stampOlder("2026.11.18.222915", "2026.11.16.001945")).toBe(false); // a client NEWER than its server never flags
+  });
+
+  it("equal stamps are never older — either way", () => {
+    expect(stampOlder("2026.11.18.222915", "2026.11.18.222915")).toBe(false);
+  });
+
+  it("segments compare NUMERICALLY, not lexicographically", () => {
+    expect(stampOlder("2026.9.1", "2026.10.1")).toBe(true); // "9" < "10" as numbers; lexicographically this is false
+    expect(stampOlder("2026.11.16.099999", "2026.11.16.100000")).toBe(true); // leading-zero segments stay numeric
+    expect(stampOlder("2026.11.9.1", "2026.11.10.1")).toBe(true);
+  });
+
+  it("prefix-wise: a stamp that runs out while matching is the older one", () => {
+    expect(stampOlder("2026.11.16", "2026.11.16.001945")).toBe(true);
+    expect(stampOlder("2026.11.16.001945", "2026.11.16")).toBe(false);
+    expect(stampOlder("2026.11.16.001945", "2026.11.16.001945")).toBe(false);
+  });
+
+  it("dev stamps are not comparable — the flag stays silent, never lies", () => {
+    expect(stampOlder("2026.10.26-9f8e7d", "2026.11.18.222915")).toBe(false);
+    expect(stampOlder("2026.11.18.222915", "2026.10.26-9f8e7d")).toBe(false);
+    expect(stampOlder("2026.10.20-1a2b3c", "2026.10.24-55aa01")).toBe(false); // two dev builds: equal prefix, silent
+  });
+
+  it("a missing or empty stamp on either side never flags", () => {
+    for (const bad of [null, undefined, "", "   "]) {
+      expect(stampOlder(bad, "2026.11.18.222915")).toBe(false); // no serverVersion yet (never connected) — no false alarm
+      expect(stampOlder("2026.11.16.001945", bad)).toBe(false);
+      expect(stampOlder(bad, bad)).toBe(false);
+    }
+  });
+
+  it("any junk segment poisons the pair in both directions", () => {
+    expect(stampOlder("2026.11.16.rc1", "2026.11.18.222915")).toBe(false);
+    expect(stampOlder("2026.11.16.", "2026.11.18.222915")).toBe(false); // an empty segment is junk, not 0
+    expect(stampOlder("v2026.11.16.001945", "2026.11.18.222915")).toBe(false); // the header adds the v — the store value never carries it
   });
 });

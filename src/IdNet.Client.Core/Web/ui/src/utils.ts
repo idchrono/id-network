@@ -821,3 +821,28 @@ export function rateSparkProps(hist: RateSample[]): { series: SparklineSeries[];
     ariaLabel: `rate over the last ${hist.length} s (of ${RATE_HISTORY_CAP}) — peak ${fmtRate(max)}`,
   };
 }
+
+// ---- build stamps (issue #271) ---------------------------------------------------------------
+// True only when `a` is STRICTLY older than `b`: dot-separated segments compared NUMERICALLY, prefix-wise (a stamp that
+// runs out while every shared segment matched is the OLDER one — "2026.11.16" predates "2026.11.16.001945"). A missing
+// or unparseable stamp — any non-numeric segment, the dev stamps included ("2026.10.26-9f8e7d") — is never comparable:
+// the comparison answers false every way, so the staleness flag can miss but never lie (issue #271, accepted risk).
+export function stampOlder(a: string | null | undefined, b: string | null | undefined): boolean {
+  const seg = (s: string | null | undefined): number[] | null => {
+    if (!s || !s.trim()) return null;
+    const parts = s.trim().split(".");
+    const nums: number[] = [];
+    for (const p of parts) {
+      if (!/^\d+$/.test(p)) return null;
+      nums.push(Number(p));
+    }
+    return nums;
+  };
+  const pa = seg(a);
+  const pb = seg(b);
+  if (!pa || !pb) return false;
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i];
+  }
+  return pa.length < pb.length;
+}
