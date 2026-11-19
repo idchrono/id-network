@@ -453,6 +453,21 @@ public class SessionCipherTests
     }
 
     [Fact]
+    public void Tai64N_Windowed_Floor_Admits_The_Past_Window_And_Keeps_The_Edges_Refused()
+    {
+        // #269: the replay floor admits a stamp strictly inside (floor − window, floor) — a clock that stepped
+        // backwards recovers — while an equal stamp stays a replay and a stamp at or past the window edge stays refused.
+        var floor = Tai64N.Encode(new DateTime(2026, 11, 19, 12, 0, 0, DateTimeKind.Utc));
+        var window = Tai64N.MaxFutureSkew; // 5 min
+        Assert.True(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 12, 0, 1, DateTimeKind.Utc)), floor, window)); // strictly newer: the plain replay rule
+        Assert.True(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 56, 0, DateTimeKind.Utc)), floor, window)); // in the window: a 4-min backward step
+        Assert.False(Tai64N.IsAfterWithWindow(floor, floor, window)); // equal to the floor is still a replay
+        Assert.False(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 55, 0, DateTimeKind.Utc)), floor, window)); // exactly the window edge (floor − 5 min): refused
+        Assert.False(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 50, 0, DateTimeKind.Utc)), floor, window)); // older than the window edge: refused
+        Assert.False(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 40, 0, DateTimeKind.Utc)), floor, window)); // older than the window: refused
+    }
+
+    [Fact]
     public void Tai64N_Rejects_Malformed_Stamps_And_Pre_Epoch_Times()
     {
         Assert.False(Tai64N.TryDecode(new byte[11], out _));

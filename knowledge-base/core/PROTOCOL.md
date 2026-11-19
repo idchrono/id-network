@@ -181,7 +181,7 @@ client → server  {"t":"rekey-init","M1":"<base64 m1>"}    m1 payload = TAI64N 
 server → client  {"t":"rekey-ok","M2":"<base64 m2>"}      m2 payload = padLen ‖ pad 0..64 (no body)
 ```
 
-The inner m1/m2 use the same pattern, prologue and Elligator2 codec as the connection handshake, without the `[len]` prefix. The server answers only when m1 authenticates, proves the **session's own** static key (a rekey cannot switch identity), the session is still the member's current one, and the stamp is newer than the last accepted for that node (same replay table). A refused rekey is logged (`rekey refused — …`) and **closes the connection**; the client then reconnects with a full handshake.
+The inner m1/m2 use the same pattern, prologue and Elligator2 codec as the connection handshake, without the `[len]` prefix. The server answers only when m1 authenticates, proves the **session's own** static key (a rekey cannot switch identity), the session is still the member's current one, and the stamp is newer than the last accepted for that node — or lies strictly inside its 5-minute past window (#269): a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor (same replay table). A refused rekey is logged (`rekey refused — …`) and **closes the connection**; the client then reconnects with a full handshake.
 
 Key switch — lossless in both directions:
 

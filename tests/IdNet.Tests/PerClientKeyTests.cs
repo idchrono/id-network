@@ -233,12 +233,12 @@ public class PerClientKeyTests
 
         Assert.True(await WaitForLogAsync(log, "refused silently — replayed or stale handshake"));
 
-        // A fresh handshake carrying an OLDER (or equal) stamp is the same replay class.
+        // A fresh handshake carrying a stamp older than the 5-min past window (#269) is the same replay class.
         using (var stale = new TcpClient())
         {
             await stale.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
             var counted = new ReadCountingStream(stale.GetStream());
-            var seams = new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-5)));
+            var seams = new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-10)));
             await Assert.ThrowsAsync<EndOfStreamException>(() => ControlSession.ConnectAsync(counted, kp.Private, serverPub, register, seams, cts.Token));
             Assert.Equal(0, counted.BytesRead);
         }
@@ -281,7 +281,8 @@ public class PerClientKeyTests
     public async Task Stamp_Within_The_Window_Is_Accepted_Equal_And_Older_Stay_Refused()
     {
         // #212: the bound admits a slightly fast clock (+4 min); at the floor the existing replay class stands —
-        // an equal or older stamp after the accepted one is refused silently.
+        // an equal stamp or one older than the 5-min past window is refused silently (#269: only a stamp strictly
+        // inside (floor − 5 min, floor) recovers — see Backward_Clock_Step_Inside_The_Window_Recovers_And_The_Floor_Holds).
         using var cts = new CancellationTokenSource(Budget);
         var (fx, log) = Server();
         await using var _fx = fx;
@@ -301,7 +302,7 @@ public class PerClientKeyTests
         }
 
         Assert.NotNull(admitted);
-        foreach (var stamp in new[] { fastStamp, Tai64N.Encode(DateTime.UtcNow.AddMinutes(-1)) }) // equal to the floor, then older than it
+        foreach (var stamp in new[] { fastStamp, Tai64N.Encode(DateTime.UtcNow.AddMinutes(-10)) }) // equal to the floor, then older than its past window
         {
             using var conn = new TcpClient();
             await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
@@ -312,6 +313,57 @@ public class PerClientKeyTests
         }
 
         Assert.True(await WaitForLogAsync(log, "refused silently — replayed or stale handshake"));
+    }
+
+    [Fact]
+    public async Task Backward_Clock_Step_Inside_The_Window_Recovers_And_The_Floor_Holds()
+    {
+        // #269: a client whose clock stepped backwards below the floor (VM snapshot revert, NTP step) recovers on its
+        // own — an m1 stamped inside the 5-min past window is admitted, no server restart — but the floor never
+        // rewinds: the byte-identical replay of the FLOOR stamp stays refused (had the floor moved back to the
+        // in-window stamp, that replay would now look strictly newer), and a stamp older than the window is refused.
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("snapshot", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var register = ControlFraming.Serialize(new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "snapshot", Network = cfg.Network });
+
+        // The honest registration at stamp T, recorded on the wire — the floor is T.
+        using var conn = new TcpClient();
+        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+        var tap = new TapStream(conn.GetStream());
+        var (session, _) = await ControlSession.ConnectAsync(tap, kp.Private, serverPub, register, cts.Token);
+        using var _session = session;
+        var floorM1 = tap.Written.ToArray();
+
+        // The clock is 4 minutes behind: a fresh m1 is admitted — the node is not locked out of its own handshakes.
+        using (var stepBack = new TcpClient())
+        {
+            await stepBack.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+            var (stepSession, stepReply) = await ControlSession.ConnectAsync(stepBack.GetStream(), kp.Private, serverPub, register,
+                new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-4))), cts.Token);
+            Assert.IsType<Registered>(ControlFraming.Deserialize(stepReply)); // admitted with an m2 — no silent close
+            stepSession.Dispose();
+        }
+
+        // The floor held at T: the byte-identical replay of the floor m1 is still refused, silently.
+        using (var replay = await ControlClient.SendRawAsync(fx.Server, floorM1, cts.Token))
+        {
+            Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(replay));
+        }
+
+        Assert.True(await WaitForLogAsync(log, "refused silently — replayed or stale handshake"), "the floor-stamp replay must name its own reason");
+
+        // Older than the window: refused silently, exactly like before the window existed.
+        using (var tooOld = new TcpClient())
+        {
+            await tooOld.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+            var counted = new ReadCountingStream(tooOld.GetStream());
+            var seams = new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-10)));
+            await Assert.ThrowsAsync<EndOfStreamException>(() => ControlSession.ConnectAsync(counted, kp.Private, serverPub, register, seams, cts.Token));
+            Assert.Equal(0, counted.BytesRead);
+        }
     }
 
     [Fact]
