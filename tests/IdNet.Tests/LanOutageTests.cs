@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Crypto;
@@ -331,6 +332,75 @@ public class LanOutageTests
             conn.Dispose(); // departure -> PeerLeft everywhere
             await WaitUntilAsync(() => !File.ReadAllText(cachePath).Contains(Identity.Display(kpM.Id)));
             // and while the outage lasts the responder has nobody to answer for: unknown member = silence (task-03's gate, cache-backed)
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_Member_That_Left_While_Offline_Is_Pruned_On_ReRegistration()
+    {
+        // #251: the outage cache re-seeds the directory at start, but the registration snapshot is authoritative — a
+        // member that left while this node was offline never received its PeerLeft, so the first registration after
+        // (re)connecting prunes it with the same departure bookkeeping the live broadcast does. Snapshot peers are
+        // reconciled, not replaced: they keep their directory state, and NO presence event fires for them.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-outage-{Guid.NewGuid():N}");
+        var cachePath = Path.Combine(dir, "mesh-cache.json");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var (cfgA, kpA) = fx.Mint("keeper");
+            var serverPub = Convert.FromHexString(cfgA.ServerPubHex);
+            MeshNode.Options Opts(Action<string, IReadOnlyList<IPAddress>>? onDirect) => new(
+                new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort),
+                NetworkId: cfgA.Network, Name: cfgA.Name, Direct: true, DirectoryCachePath: cachePath, DirectEndpointsChanged: onDirect);
+
+            var (tunA, _) = LoopbackTun.CreatePair();
+            var a1 = new MeshNode(kpA, serverPub, tunA, Opts(null));
+            await a1.StartAsync(cts.Token);
+
+            var (cfgB, kpB) = fx.Mint();
+            var (connB, regB, _) = await ControlClient.RawRegisterAsync(fx.Server, kpB, serverPub, cfgB.Network, "leaver", cts.Token, lanAddresses: ["192.168.9.9:44444"]);
+            Assert.NotNull(regB);
+            var (cfgC, kpC) = fx.Mint();
+            var (connC, regC, _) = await ControlClient.RawRegisterAsync(fx.Server, kpC, serverPub, cfgC.Network, "stayer", cts.Token, lanAddresses: ["192.168.7.7:45555"]);
+            Assert.NotNull(regC);
+            var bHex = Identity.Display(kpB.Id);
+            var cHex = Identity.Display(kpC.Id);
+            await WaitUntilAsync(() => a1.GetPeers().Any(p => p.NodeIdHex == bHex) && a1.GetPeers().Any(p => p.NodeIdHex == cHex));
+
+            await a1.DisposeAsync(); // A goes offline: its view — B and C — sits frozen in the outage cache
+
+            connB.Dispose(); // B leaves WHILE A is offline — the PeerLeft broadcast reaches nobody
+            await WaitUntilAsync(() => !fx.Server.SnapshotMembers().Any(m => m.NodeIdHex == bHex), () => "the server never noticed B's departure");
+
+            var directA2 = new ConcurrentQueue<string>();
+            var presenceA2 = new ConcurrentQueue<string>();
+            var (tunA2, _) = LoopbackTun.CreatePair();
+            await using var a2 = new MeshNode(kpA, serverPub, tunA2, Opts((peer, ips) => directA2.Enqueue($"{peer}={string.Join("+", ips)}")));
+            a2.PeerPresenceChanged += p => presenceA2.Enqueue($"{(p.Joined ? "join" : "left")} {p.NodeIdHex}");
+            Assert.Contains(bHex, File.ReadAllText(cachePath)); // precondition: the cache still carries the zombie
+
+            await a2.StartAsync(cts.Token); // the restore seeds B and C; the registration snapshot carries only C
+
+            // Directory: B is gone — and it announced its departure exactly once, with its escape routes retired empty.
+            Assert.DoesNotContain(a2.GetPeers(), p => p.NodeIdHex == bHex);
+            Assert.Equal(1, presenceA2.Count(e => e == $"left {bHex}"));
+            Assert.Contains($"{bHex}=", directA2);
+            // Snapshot peers keep their state: C stays, hostnamed, with NO presence event of any kind — no flapping.
+            Assert.DoesNotContain(presenceA2, e => e.Contains(cHex, StringComparison.Ordinal));
+            var stayed = Assert.Single(a2.GetPeers(), p => p.NodeIdHex == cHex);
+            Assert.Equal("stayer", stayed.Name); // its directory state (device name from registration) survived the reconcile
+            // The written cache has no B entry but keeps C with its LAN claim (the snapshot data survived the reconcile).
+            var cache = File.ReadAllText(cachePath);
+            Assert.DoesNotContain(bHex, cache);
+            Assert.Contains(cHex, cache);
+            Assert.Contains("192.168.7.7:45555", cache);
+            connC.Dispose();
         }
         finally
         {
