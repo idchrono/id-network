@@ -248,3 +248,31 @@ export interface ProxyUpdate {
     allowMode?: "all" | "selected";
     allowedDevices?: string[];
 }
+
+// GET /api/temp + POST /api/temp/clean (spec #237 S4) — the Maintenance temporary-files card. The wire is the client's
+// S3 shape byte-for-byte (one kit panel renders both hosts' inventory): one row per debris class with matches; the
+// clean answers what went and what refused.
+export interface TempItem {
+    id: string; // the debris class id (release-staging, backup-part, data-tmp, downloads-tmp) — stable, from the source owner
+    label: string;
+    root: string; // the folder the class lives in — the card shows what a clean would walk
+    bytes: number; // total of the class's stale entries (recursive for directory classes)
+    count: number;
+}
+
+export interface TempReport {
+    totalBytes: number;
+    totalCount: number;
+    items: TempItem[];
+}
+
+export interface TempFailure {
+    path: string;
+    error: string;
+}
+
+export interface TempCleanResult {
+    freedBytes: number;
+    removed: number;
+    failed: TempFailure[];
+}

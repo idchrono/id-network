@@ -1,5 +1,6 @@
 import { cx } from "../cx";
 import { fmtBytes } from "../format";
+import type { ReactNode } from "react";
 import { Button } from "./Button";
 import { EmptyState } from "./EmptyState";
 import { Hint } from "./Hint";
@@ -29,11 +30,13 @@ export interface TempFilesPanelProps {
   items: TempFilesPanelItem[]; // one row per class with debris; [] renders the empty state
   busy?: boolean; // the clean POST is in flight: the button shows its spinner and nothing else is offered
   onClean?: () => void; // the clean press — the app confirms, POSTs, toasts and reloads; the panel just asks
+  hint?: ReactNode; // the "what clean removes" hint body — each host names ITS debris classes and windows (spec #237 S4); defaults to the client's
+  emptyText?: ReactNode; // the empty-state line — same host-specific classes as the hint (spec #237 S4); defaults to the client's
   id?: string;
   className?: string;
 }
 
-export function TempFilesPanel({ items, busy = false, onClean, id, className }: TempFilesPanelProps) {
+export function TempFilesPanel({ items, busy = false, onClean, hint, emptyText, id, className }: TempFilesPanelProps) {
   const empty = items.length === 0;
   const totalBytes = items.reduce((a, i) => a + i.bytes, 0);
   const totalCount = items.reduce((a, i) => a + i.count, 0);
@@ -49,7 +52,9 @@ export function TempFilesPanel({ items, busy = false, onClean, id, className }: 
       }
     >
       {empty ? (
-        <EmptyState id="temp-empty">no temporary files — abandoned downloads, crashed-update binaries and stale settings writes all left no debris.</EmptyState>
+        <EmptyState id="temp-empty">
+          {emptyText ?? "no temporary files — abandoned downloads, crashed-update binaries and stale settings writes all left no debris."}
+        </EmptyState>
       ) : (
         <Stack gap="md">
           <SummaryStrip>
@@ -69,13 +74,15 @@ export function TempFilesPanel({ items, busy = false, onClean, id, className }: 
             </Table>
           </TableWrap>
           <Hint summary="what clean removes">
-            <p>
-              Each row is one class of abandoned debris — downloads of updates nobody installed, binaries a crashed self-update
-              left next to the program, half-written settings files. Clean deletes exactly the rows listed: a download still
-              running, the staged update waiting for its Install press, and anything younger than an hour is never listed and
-              never removed. A file that refuses deletion — another user&rsquo;s under a shared temp, the running image parked by
-              Windows — stays and the rest of the sweep still goes.
-            </p>
+            {hint ?? (
+              <p>
+                Each row is one class of abandoned debris — downloads of updates nobody installed, binaries a crashed self-update
+                left next to the program, half-written settings files. Clean deletes exactly the rows listed: a download still
+                running, the staged update waiting for its Install press, and anything younger than an hour is never listed and
+                never removed. A file that refuses deletion — another user&rsquo;s under a shared temp, the running image parked by
+                Windows — stays and the rest of the sweep still goes.
+              </p>
+            )}
           </Hint>
         </Stack>
       )}
