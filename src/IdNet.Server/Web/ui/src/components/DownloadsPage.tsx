@@ -509,11 +509,13 @@ export default function DownloadsPage({ onState }: { onState?: (d: DownloadsResp
                             </Table>
                         </TableWrap>
                     )}
-                    {/* plan #83 item 7 — interrupted uploads leave <dl-dir>/.staging-* dirs the catalog never shows; the
-                        server prunes ones older than a day on restart, so the line reports and explains, no delete button */}
+                    {/* plan #83 item 7 — .staging-* dirs the catalog never shows; spec #237 S4 aligned the wording with
+                        the temporary-files card below: a dir this process still holds a staged release for is awaiting its
+                        publish (not "abandoned"), and abandoned debris is what that card lists and reclaims; restart still
+                        prunes dirs older than a day. Reports and explains, no delete button here. */}
                     {staging.length > 0 && (
                         <p className="dim" id="dl-staging">
-                            {`staged leftovers: ${staging.map((s) => `${s.version} (${fmtBytes(s.sizeBytes)})`).join(" · ")} — interrupted uploads; folders older than a day are pruned automatically on restart`}
+                            {`staged uploads: ${staging.map((s) => `${s.version} (${fmtBytes(s.sizeBytes)})`).join(" · ")} — kept for a publish in progress or its retry; abandoned ones are listed on the temporary-files card below, and dirs older than a day are pruned automatically on restart`}
                         </p>
                     )}
                     <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on; plan #84: set once, so last */}

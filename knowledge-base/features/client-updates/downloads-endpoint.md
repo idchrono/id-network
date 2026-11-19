@@ -225,8 +225,9 @@ victim as well as a retention-pass artifact tree owned by another user — is re
 `Undeleted` list and surfaced additively on `GET /api/downloads` as **`undeleted: [paths]`** (#236) with a
 `#dl-undeleted` warn line on the Downloads card ("could not delete: … — clean these paths up by hand"), never
 silently. The tab renders the staging inventory as a dim
-`#dl-staging` line — "staged leftovers: `<version>` (`<size>`) … — interrupted uploads; folders older than a day are
-pruned automatically on restart" — deliberately with **no delete button for unknown suffixes**: a live upload is indistinguishable from
+`#dl-staging` line — "staged uploads: `<version>` (`<size>`) … — kept for a publish in progress or its retry; abandoned
+ones are listed on the temporary-files card below, and dirs older than a day are pruned automatically on restart" —
+deliberately with **no delete button for unknown suffixes**: a live upload is indistinguishable from
 debris at rest, so removal stays the server's job; a leftover whose name is a release stamp can be removed through
 `DELETE /api/downloads/{version}` (contract:
 [`GET /api/downloads`](../../server/web-api-contract.md#get-apidownloads--catalog-read)).

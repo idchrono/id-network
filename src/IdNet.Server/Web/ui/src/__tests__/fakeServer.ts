@@ -429,6 +429,7 @@ export function stubServer(
         "/api/clients": { clients: [] },
         "/api/dashboard": DASHBOARD_EMPTY,
         "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] },
+        "/api/temp": { totalBytes: 0, totalCount: 0, items: [] }, // spec #237 S4: the Maintenance temp card defaults empty (a seeded row overrides wholesale; POST /api/temp/clean below zeros it live)
         "/api/proxy": { enabled: false, port: 1080, httpEnabled: false, httpPort: 3128, username: "", hasPassword: false, allowMode: "all", allowedDevices: [], status: { state: "disabled", listeners: [] } },
         // spec #236 settings-card defaults: a loopback bind with no saved diff, nothing trusted, no pin, nothing
         // detected, and a wired downloads runtime that is on. Tests override any row wholesale; the live mirrors below
@@ -556,6 +557,13 @@ export function stubServer(
                 deleted: doomed.length,
                 ...(doomed.length > 0 && { oldestUtc: new Date(doomed[0]).toISOString(), newestUtc: new Date(doomed[doomed.length - 1]).toISOString() }),
             });
+        }
+        if (p === "/api/temp/clean" && _init?.method === "POST") {
+            // spec #237 S4: zero out the seeded report — the fake has no disk, so nothing refuses (failed: []); the row
+            // itself is REPLACED so the card's reload after a clean reads the empty shape, like the real sweep.
+            const cur = (table["/api/temp"] ?? { totalBytes: 0, totalCount: 0 }) as { totalBytes: number; totalCount: number };
+            table["/api/temp"] = { totalBytes: 0, totalCount: 0, items: [] };
+            return jsonOk({ freedBytes: cur.totalBytes, removed: cur.totalCount, failed: [] });
         }
         let body = table[p];
         const dash = /^\/api\/dashboard(?:\?(.*))?$/.exec(p); // DashboardPage's ?range=Xh[&since=…] — one canned row (or answer fn) for all

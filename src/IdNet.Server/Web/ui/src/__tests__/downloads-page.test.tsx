@@ -446,10 +446,11 @@ describe("downloads page — publish frees the section, delete is busy", () => {
 });
 
 // Plan #83 task 10 — interrupted uploads leave .staging-* dirs the catalog never shows; GET /api/downloads answers them as
-// an additive `staging` array (task 02) and the enabled downloads tab reports each leftover with a human-readable size,
-// explaining that stale ones are pruned on restart. An empty array — or an older answer without the field at all — renders
-// no line.
-describe("downloads page — staging leftovers line", () => {
+// an additive `staging` array (task 02) and the enabled downloads tab reports each of them with a human-readable size,
+// explaining that stale ones are pruned on restart. Spec #237 S4 aligned the wording: a dir the server still holds a
+// staged release for waits for its publish (not "abandoned") — abandoned ones are the temporary-files card's rows.
+// An empty array — or an older answer without the field at all — renders no line.
+describe("downloads page — staged uploads line", () => {
     const line = () => document.querySelector("#dl-staging")?.textContent ?? null;
 
     it("answers staging entries: the line names every version with its human-readable size and the restart prune", async () => {
@@ -466,11 +467,12 @@ describe("downloads page — staging leftovers line", () => {
 
         const text = line();
         expect(text).not.toBeNull();
-        expect(text).toContain("staged leftovers:");
+        expect(text).toContain("staged uploads:");
         expect(text).toContain("2026.11.06.101010 (1.5 MB)");
         expect(text).toContain("stray-suffix (200 MB)");
         expect(text?.indexOf("2026.11.06.101010")).toBeLessThan(text?.indexOf("stray-suffix") ?? -1); // reported in the server's order, joined
-        expect(text).toContain("interrupted uploads");
+        expect(text).toContain("kept for a publish in progress"); // spec #237 S4: not everything listed is abandoned debris
+        expect(text).toContain("temporary-files card below"); // …and the card that reclaims abandoned ones is named
         expect(text).toContain("pruned automatically on restart");
     });
 

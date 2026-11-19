@@ -645,7 +645,9 @@ int Serve(string[] a)
                     DownloadsSource: null,
                     // The live downloads switch + dir (spec #236 task 02) and the runtime public-IP pin (PUT /api/settings/public-ip).
                     Downloads: dlRuntime,
-                    SetPublicIp: publicAddress.SetPin)
+                    SetPublicIp: publicAddress.SetPin,
+                    // The temporary-files inventory behind the Maintenance card (spec #237 S4): the LIVE runtime rides along, so an enable/disable/dir switch moves the staging row without a restart.
+                    Temp: new IdNet.Server.Maintenance.TempFilesService(dataDir, dlRuntime, backups))
                 { Host = webBind }); // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
                 web.Start();
                 if (dlSource is { } meshRootSource)

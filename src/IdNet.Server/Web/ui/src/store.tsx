@@ -7,7 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import type { ReactNode } from "react";
 import { useToasts } from "@idnet/ui"; // plan #66 P5: the kit toast machinery — 4.2 s info, fold ×N, sticky errors, aria-live
 import type { ToastItem as KitToastItem } from "@idnet/ui";
-import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent } from "./types";
+import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent, TempReport } from "./types";
 import { createApi, type ApiFn, type AuthStatusResponse } from "./api";
 import { applyDeltaResponse, applyFullResponse, emptyDashboardCache, type DashboardCache, type DashboardRange } from "./dashboardCache";
 import { ADMIN_TOKEN_TERM } from "./glossary";
@@ -50,6 +50,7 @@ export interface Store {
     activeTab: TabId; // which tab is selected in the tab bar (default "overview"; not persisted — boot lands on Overview, or on Logs for a shared "#/logs?…" link)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
+    tempData: TempReport | null; // cached GET /api/temp for the Maintenance temporary-files card (spec #237 S4) — never polled, the card refreshes after a clean
     dashboard: DashboardCache; // selected range + host-history cache — survives tab switches so polling resumes with a delta
     totpRequired: boolean; // live GET /api/auth/status answer — gate code field + which 401 copy is honest (plan #81 task 11)
     authStatus: AuthStatusState | null; // the whole probe answer + receivedAt — header version, dashboard uptime tile (plan #83 item 1); null until the first answer
@@ -68,6 +69,7 @@ type Action =
     | { type: "set-tab"; tab: TabId } // tab bar click — switch active tab
     | { type: "backups-data"; data: BackupsResponse | null } // loadBackups() result stored for the backups tab
     | { type: "downloads-data"; data: DownloadsResponse | null } // loadDownloads() result stored for the downloads tab
+    | { type: "temp-data"; data: TempReport | null } // loadTemp() result stored for the Maintenance temp card (spec #237 S4)
     | { type: "dashboard-range"; rangeHours: DashboardRange } // range selector — the cache is kept (a narrower range slices it)
     | { type: "dashboard-full"; resp: DashboardResponse; rangeHours: DashboardRange } // full GET /api/dashboard?range=Xh
     | { type: "dashboard-delta"; resp: DashboardResponse } // delta GET …&since= — merged into the cached history
@@ -101,6 +103,8 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, backupsData: a.data };
         case "downloads-data":
             return { ...s, downloadsData: a.data };
+        case "temp-data":
+            return { ...s, tempData: a.data };
         case "dashboard-range":
             return { ...s, dashboard: { ...s.dashboard, rangeHours: a.rangeHours } };
         case "dashboard-full":
@@ -129,6 +133,7 @@ function initStore(): Store {
         activeTab: window.location.hash.startsWith("#/logs") ? "logs" : "overview",
         backupsData: null,
         downloadsData: null,
+        tempData: null, // the disk inventory loads when the Maintenance card first mounts, not at sign-in (spec #237 S4)
         dashboard: emptyDashboardCache(),
         totpRequired: false, // unknown until GET /api/auth/status lands; failures keep the token-only layout
         authStatus: null, // the whole answer arrives with the same probe — version/uptime read only once it is in hand
@@ -154,6 +159,7 @@ export interface Admin {
     setTab(tab: TabId): void; // tab bar click — switch active tab
     loadBackups(): Promise<void>; // GET /api/backups and store result in store.backupsData (no modal)
     loadDownloads(): Promise<void>; // GET /api/downloads and store result in store.downloadsData (no modal)
+    loadTemp(): Promise<TempReport | null>; // GET /api/temp and store result in store.tempData; resolves the report, or null when the read failed (spec #237 S4)
     setRange(rangeHours: DashboardRange): void; // dashboard range selector — keeps the history cache
     applyFull(resp: DashboardResponse, rangeHours: DashboardRange): void; // replace the dashboard history (cache now covers rangeHours)
     applyDelta(resp: DashboardResponse): void; // merge a since= delta into the dashboard history and trim by server time
@@ -216,6 +222,19 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             toast((e as Error).message, true);
         }
     }, [toast]);
+
+    // The Maintenance temp card's inventory read (spec #237 S4). A failure resolves null WITHOUT a toast: the card
+    // itself carries the honest failure line with its retry (the client StoragePage convention) — a second toast on
+    // every Maintenance open would just echo it.
+    const loadTemp = useCallback(async (): Promise<TempReport | null> => {
+        try {
+            const data = await apiRef.current<TempReport>("/api/temp");
+            dispatch({ type: "temp-data", data });
+            return data;
+        } catch {
+            return null;
+        }
+    }, []);
 
     const setTab = useCallback((tab: TabId): void => {
         activeTabRef.current = tab;
@@ -375,6 +394,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             setTab,
             loadBackups: () => loadBackups(),
             loadDownloads: () => loadDownloads(),
+            loadTemp: () => loadTemp(),
             setRange(rangeHours) {
                 dispatch({ type: "dashboard-range", rangeHours });
             },
@@ -385,7 +405,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 dispatch({ type: "dashboard-delta", resp });
             },
         }),
-        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads, setAuthStatus],
+        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads, loadTemp, setAuthStatus],
     );
 
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

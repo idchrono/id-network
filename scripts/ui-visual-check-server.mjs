@@ -16,13 +16,21 @@ const chrome = process.env.CHROME || "google-chrome";
 mkdirSync(out, { recursive: true });
 
 const SIZES = [{ name: "1440", width: 1440, height: 1000 }, { name: "390", width: 390, height: 844 }];
+// Spec #237 S4 env knobs (deterministic per-state captures from an env-switched demo — the state comes from the
+// IDNET_UI_DEMO_* of the RUNNING demo; this only picks what is captured and where it lands):
+//   UI_TABS=maintenance    capture only these tab names — the device/public extras are skipped, so a second pass
+//                          against an IDNET_UI_DEMO_TEMP=none demo shoots just the surface that state changes
+//   UI_SHOT_SUFFIX=temp-none   write <tab>-<size>-temp-none.png instead of overwriting the default captures
+const onlyTabs = process.env.UI_TABS ? process.env.UI_TABS.split(",").map((t) => t.trim()).filter(Boolean) : null;
+const suffix = process.env.UI_SHOT_SUFFIX ? (process.env.UI_SHOT_SUFFIX.startsWith("-") ? process.env.UI_SHOT_SUFFIX : `-${process.env.UI_SHOT_SUFFIX}`) : "";
 // Admin surfaces are tabs (store state, not routes): the capture clicks the nav button by its label.
-const TABS = [
+const ALL_TABS = [
     ["overview", "Overview"],
     ["logs", "Logs"],
     ["access", "Access"],
     ["maintenance", "Maintenance"],
 ];
+const TABS = onlyTabs ? ALL_TABS.filter(([name]) => onlyTabs.includes(name)) : ALL_TABS;
 const PUBLIC = [
     ["gate", "/", false],
     ["join", "/join/demo-link-live", false],
@@ -106,9 +114,9 @@ async function capture(send, sessionId, { name, url, size, seed, tab, script, vi
         ? { x: 0, y: 0, width: size.width, height: size.height, scale: 1 }
         : { x: 0, y: 0, width: size.width, height: Math.ceil(css.height), scale: 1 };
     const shot = await send("Page.captureScreenshot", { format: "png", clip, captureBeyondViewport: !viewport }, sessionId);
-    const file = join(out, `${name}-${size.name}.png`);
+    const file = join(out, `${name}-${size.name}${suffix}.png`);
     writeFileSync(file, Buffer.from(shot.data, "base64"));
-    console.log(`${name}-${size.name}.png  ${size.width}×${Math.ceil(css.height)}`);
+    console.log(`${name}-${size.name}${suffix}.png  ${size.width}×${Math.ceil(css.height)}`);
 }
 
 async function withChrome(fn) {
@@ -161,6 +169,7 @@ await withChrome(async (send) => {
         for (const [name, tab] of TABS) {
             await capture(send, sessionId, { name, url: `${base}/`, size, seed: true, tab });
         }
+        if (onlyTabs) continue; // a UI_TABS pass shoots only its tabs — the rotate/public extras describe the default demo state, not this pass
         // #197: the destructive replacement flow — the confirm, then the link card it lands on (demo route).
         await capture(send, sessionId, { name: "devices-rotate-confirm", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_OPEN, viewport: true });
         await capture(send, sessionId, { name: "devices-rotate-card", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_CONFIRM, viewport: true });
@@ -173,4 +182,4 @@ await withChrome(async (send) => {
     }
 });
 
-console.log(`wrote ${(TABS.length + PUBLIC.length + 4) * SIZES.length} captures to ${out}`);
+console.log(`wrote ${(TABS.length + (onlyTabs ? 0 : PUBLIC.length + 4)) * SIZES.length} captures to ${out}`);
