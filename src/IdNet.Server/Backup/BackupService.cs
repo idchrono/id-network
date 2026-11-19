@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using IdNet.Core.Install;
 using IdNet.Core.Logging;
+using IdNet.Core.Maintenance;
 
 namespace IdNet.Server.Backup;
 
@@ -144,6 +145,15 @@ public class BackupService
             }
         }
     }
+
+    /// <summary>This service's crashed-backup debris class for the shared temporary-files scanner (spec #237 S4):
+    /// <c>*.part</c> siblings in the EFFECTIVE directory, named from this class's own <see cref="PartSuffix"/> — the
+    /// scanner duplicates no names. A creation streams continuously, so its <c>.part</c> mtime follows the bytes and a
+    /// 10-minute window can never interrupt one; a crashed creator's survivor is same-day reclaimable instead of waiting
+    /// for a retention pass that a disabled schedule never runs. Live through a settings directory switch: the source
+    /// is read per pass.</summary>
+    public TempFilesSource BackupPartTempFiles => TempFilesSource.TopLevelFiles(
+        "backup-part", "crashed backup writes", BackupDirectory, "*" + PartSuffix, TimeSpan.FromMinutes(10));
 
     public BackupConfig Config
     {

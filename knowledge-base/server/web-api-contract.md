@@ -15,7 +15,10 @@ sources:
     title: "Remove the built-in Let's Encrypt subsystem — the tls card, its routes and the SSE tls event are gone; a backup archive still excludes the leftover <data>/tls/ keys"
   - id: spec-237
     resource: https://github.com/idchrono/id-network/issues/237
-    title: 'Temporary-files contract — GET /api/temp + POST /api/temp/clean (shared IdNet.Core.Maintenance.TempFiles scanner; identical to the client area shipped by S3; the server side is the contract the #237 S4 slice wires — not mapped yet)'
+    title: 'Temporary files — GET /api/temp + POST /api/temp/clean wired by the #237 S4 slice (shared IdNet.Core.Maintenance.TempFiles scanner, identical to the client area shipped by S3; junk-only clean over the staging/backup-part/tmp debris classes)'
+  - id: temp-endpoints
+    resource: src/IdNet.Server/Web/TempEndpoints.cs
+    title: "GET /api/temp + POST /api/temp/clean over TempFilesService (src/IdNet.Server/Maintenance/TempFilesService.cs) — 401 unauthorized, 503 temporary-files inventory is not wired on this server; WebOptions.Temp"
   - id: client-temp-area
     resource: src/IdNet.Client.Core/Web/Api/TempApi.cs
     title: the live client-side twin of the /api/temp area (identical wire shape, spec #237 S3)
@@ -683,9 +686,9 @@ stream uses too); with 2FA on the gate reads only the Bearer header or `?session
 
 Deletes the manifest entry and the file (exact entry only, no traversal). Unknown → `404`. Response `204` empty.
 
-### Temporary files — the `/api/temp` area (#237 — **contract; not wired on the server yet**, the S4 slice maps it)
+### Temporary files — the `/api/temp` area (#237 S4 — wired, `Web/TempEndpoints.cs`)
 
-Declared by [#237](https://github.com/idchrono/id-network/issues/237), **not mapped on this host yet** — this is the contract the feature's server slice (S4, after #236) implements (`WebOptions.Temp` + a `TempEndpoints` area, `401`/`503` like the Backups endpoints). The client shipped the identical area with its S3 slice, and the wire shape is **identical on both hosts**:
+Mapped by [#237](https://github.com/idchrono/id-network/issues/237) S4: `WebOptions.Temp` (`IdNet.Server.Maintenance.TempFilesService`) + a `TempEndpoints` area, `401` `unauthorized` like every `/api` path and `503` `temporary-files inventory is not wired on this server` while the service is null — the Backups posture. The client shipped the identical area with its S3 slice, and the wire shape is **identical on both hosts**:
 
 ```
 GET  /api/temp       → { "totalBytes": 16777216, "totalCount": 3,
@@ -695,7 +698,7 @@ POST /api/temp/clean → { "freedBytes": 16777216, "removed": 3,
                          "failed": [ { "path": "/var/lib/idnet/downloads/.staging-2026.11.17-081000", "error": "…" } ] }
 ```
 
-One shared scanner (`IdNet.Core.Maintenance.TempFiles` — the same code behind the client's storage card and its 1 h `idnet-update-*` start sweep) selects from debris sources **declared by their owners**: abandoned `.staging-*` release uploads (registered staging and recently-touched directories never selected; directories sized recursively), crashed `BackupService` `<archive>.tar.gz.part` siblings, and data/downloads-dir atomic-write `*.tmp` — each with its own stale floor, so in-flight work is neither listed nor deleted, and an entry that refuses deletion (a locked staging dir) lands in `failed` per entry rather than throwing. `items: []` means nothing to show AND nothing to clean — one selection drives both routes. Both sit behind the central session gate like every `/api` path (`401` unauthenticated; with 2FA on only the Bearer header or `?session=`), answer `503` while the service is unwired, and are pure disk walks: the card loads on open and after a clean, it is never polled. The client-side half of the same spec — the manual update's **two-step Download → Install** (`POST /api/update/download`, install-only `POST /api/update/run`, and `GET /api/update`'s new `staged` / `downloading` / `stagedBytes` / `downloadedBytes` snapshot fields) — is the client web UI's contract, not mapped on this host: [client self-update](../features/client-updates/client-self-update.md).
+One shared scanner (`IdNet.Core.Maintenance.TempFiles` — the same code behind the client's storage card and its 1 h `idnet-update-*` start sweep) selects from debris sources **declared by their owners** — the server card's four classes and their stale windows (D3 of the S4 plan): `release-staging` = unregistered `.staging-*` dirs (≥ 10 min old) in the **live** downloads dir (`DownloadsRuntime`, resolved per pass), with this process's registered `_staged` set AND its in-flight staging writes (`_activeWrites`) skipped exactly via `LivePaths` — a staged release still awaiting its publish and an upload in progress are never abandoned debris; `backup-part` = `.part` siblings (≥ 10 min) of the `BackupService` archives (a `.part` streams continuously, so its mtime can never interrupt a creation); `data-tmp` / `downloads-tmp` = atomic-write `*.tmp` (≥ 5 min) in the data dir / downloads dir. Published version dirs and `bundle-extract/` match no pattern; directories are sized recursively. An entry that refuses deletion (a locked staging dir) lands in `failed` per entry rather than throwing. `items: []` means nothing to show AND nothing to clean — one selection drives both routes. Both sit behind the central session gate like every `/api` path (`401` unauthenticated; with 2FA on only the Bearer header or `?session=`), answer `503` while the service is unwired, and are pure disk walks: the Maintenance card loads on open and after a clean, it is never polled. The client-side half of the same spec — the manual update's **two-step Download → Install** (`POST /api/update/download`, install-only `POST /api/update/run`, and `GET /api/update`'s new `staged` / `downloading` / `stagedBytes` / `downloadedBytes` snapshot fields) — is the client web UI's contract, not mapped on this host: [client self-update](../features/client-updates/client-self-update.md).
 
 ### Proxy — the SOCKS5 + HTTP proxies on the mesh IP (plans server-socks5-proxy, server-http-proxy)
 
@@ -804,7 +807,8 @@ process — at construction (server start) **and on an hourly sweep while the se
 still holds a staged-integrity record for; a dir that refuses to die only logs. The retained copies a best-effort delete could not remove (e.g. a foreign-owner artifact tree the retention pass cannot erase)
 ride the additive **`undeleted`** array (#236) — absolute paths the operator must clean by hand instead of vanishing silently; the Downloads card renders them as a `#dl-undeleted` warn line
 ("could not delete: … — clean these paths up by hand"), shown in every state. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
-leftovers: … — interrupted uploads; folders older than a day are pruned automatically on restart"), deliberately with
+uploads: … — kept for a publish in progress or its retry; abandoned ones are listed on the temporary-files card below, and dirs older than a day are pruned
+automatically on restart"), deliberately with
 no delete button. Since plan #84 the enabled tab's sections run in frequency-of-use order — intro + the shareable
 **upload release** first, the versions catalog, then the set-once **update source for clients** last (the separate public-link row was removed by request after #155)
 (the on-but-empty catalog line points "up" at the folder pick) — and its update-source section says each thing once
@@ -1137,7 +1141,7 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | GET /api/logs/archive | `/download`'s rendered-match stream gzipped in memory (application/gzip, `logs-<stamp>.log.gz`) |
 | GET /api/dashboard | `MetricsStore.GetTrafficByMonths(current, previous)` + `HostSampleStore.Latest()` / `Buckets(from, 1 min)` from `<data>/idnet.db`; names via `WebOptions.Clients` at read time; live `HostMetricsSampler` for diskPath/loadAvg |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
-| GET /api/temp, POST /api/temp/clean | **#237 S4 — not wired yet (contract)**: `WebOptions.Temp` + a `TempEndpoints` area over the server `TempFilesService` composing the `.staging-*` (ReleasePublisher), `<archive>.tar.gz.part` (BackupService) and data/downloads `*.tmp` sources through the shared `IdNet.Core.Maintenance.TempFiles` scanner; 401/503 like the Backups endpoints |
+| GET /api/temp, POST /api/temp/clean | **#237 S4 — wired**: `WebOptions.Temp` + a `TempEndpoints` area over the server `TempFilesService` composing the unregistered `.staging-*` dirs (`ReleasePublisher._staged` + `_activeWrites` live-set skipped, 10 min floor, live `DownloadsRuntime` dir), `.part` (10 min, `BackupService`) and `*.tmp` (5 min, data/downloads dirs) sources through the shared `IdNet.Core.Maintenance.TempFiles` scanner; 401/503 like the Backups endpoints |
 
 ## Mesh DNS — resolved client-side (plan dns-two-mode-unification)
 

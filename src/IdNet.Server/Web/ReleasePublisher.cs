@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using IdNet.Core.Maintenance;
 using IdNet.Core.Updates;
 using IdNet.Server.Logging;
 
@@ -517,6 +518,15 @@ public class ReleasePublisher : IDisposable
             .Select(s => new StagingLeftover(s.Version, s.SizeBytes))
             .ToList();
     }
+
+    /// <summary>The temporary-files-card stale window (spec #237 S4): an UNREGISTERED <c>.staging-*</c> dir untouched for longer than this is interrupted-upload debris the Maintenance card may reclaim — far shorter than the prune's 24 h because the card's live-set skip below keeps a young or owned dir invisible either way, so no in-flight bytes can pay for the speed.</summary>
+    private static readonly TimeSpan StagingTempStaleAfter = TimeSpan.FromMinutes(10);
+
+    /// <summary>This publisher's staging debris class for the shared temporary-files scanner (spec #237 S4): built from its OWN <see cref="StagingPrefix"/> and dl dir (the scanner duplicates no names), with the exact live-path set — the staging dirs of every version still in the in-memory <c>_staged</c> table AND of every version with a write in flight in <c>_activeWrites</c> (a Stage body still streaming does NOT advance its staging dir's mtime, so the live set alone is what keeps the first upload of an old stamp invisible — the same ownership posture <see cref="HasActiveWrite"/> enforces on the explicit DELETE), both read under the same <see cref="_stageGate"/> — so the card never lists or deletes bytes a registered publish retry or this instance's own upload still owns, whatever their age. Selection, recursive sizing and best-effort deletion are the shared <see cref="TempFiles"/> pass, identical to the client's S3 card.</summary>
+    public TempFilesSource StagingTempFiles => new(
+        "release-staging", "abandoned release uploads", _downloadsDir,
+        [StagingPrefix + "*"], Directories: true, StaleAfter: StagingTempStaleAfter,
+        LivePaths: () => { lock (_stageGate) { return [.. _staged.Keys.Concat(_activeWrites.Keys).Distinct().Select(StagingDir)]; } });
 
     /// <summary>Stale-staging prune (plan #83 item 7, spec #236): delete <c>.staging-*</c> dirs whose last write is older than <see cref="StaleStagingAge"/> — interrupted-upload debris whose in-memory <c>_staged</c> records died with the old process. Runs at construction (server start) AND on the constructor-armed hourly sweep, so the gigabytes no longer wait for a restart. Conservative: nothing outside the <c>.staging-</c> prefix is ever named (a fresh dir from today's streaming upload survives, published dirs are nobody's business here); a whole sweep stands down while a publish is in flight, and a staging dir this process still holds an integrity record for (staged, awaiting its publish retry) is never swept out from under it — the 24 h window alone must not eat a retry the admin was promised. A dir that refuses to dies only logs (and joins <see cref="Undeleted"/>). Never throws — the server must start, and a timer callback must never take the process down.</summary>
     private void PruneStaleStaging()

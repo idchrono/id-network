@@ -24,6 +24,7 @@
 //   IDNET_UI_DEMO_BIND=restart      a saved 0.0.0.0 under a loopback socket — the bind section shows the restart notice
 //   IDNET_UI_DEMO_TRUST=env         trust-proxy pinned by IDNET_WEB_TRUST_PROXY — the list and its editor are locked
 //   IDNET_UI_DEMO_DOWNLOADS=off     the download endpoint starts off — empty card, 503 source, switch demoable
+//   IDNET_UI_DEMO_TEMP=none         the Maintenance temporary-files card starts clean — nothing listed, nothing to clean
 // All three route groups are LIVE in the demo: PUTs mutate the state (bind re-computes restartRequired, a public-IP pin
 // swaps /api/server/address, the downloads switch empties and restores the catalog) so every save path is clickable.
 // The PUBLIC pages are served here too: /join/{token} (+ /status), /downloads/ (rewritten to downloads.html, the browser
@@ -109,7 +110,7 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
 }
 
 // Fixed sub-paths; any other second segment is an id (client id, backup file name, release version).
-const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "downloads/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp"]);
+const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "downloads/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp", "temp/clean"]);
 
 // The /api/settings/* validators — the same coarse mirrors the vitest fake runs: separate literals from garbage, keep the
 // endpoints' exact 400 wordings, and let the ProxyTrust phrasing name the offending entry.
@@ -237,6 +238,15 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
         case "DELETE downloads/:id":
             s.downloads = { ...s.downloads, versions: s.downloads.versions.filter((v) => v.version !== a) };
             return [200, {}];
+        case "GET temp": // the Maintenance temporary-files card (spec #237 S4) — GET answers the seeded debris report
+            return [200, s.temp];
+        case "POST temp/clean": {
+            // like the real sweep: everything listed goes in one pass — the demo has no live paths that can refuse —
+            // and the report after it is the zero one the card reloads into its empty state
+            const [freedBytes, removed] = [s.temp.totalBytes, s.temp.totalCount];
+            s.temp = { totalBytes: 0, totalCount: 0, items: [] };
+            return [200, { freedBytes, removed, failed: [] }];
+        }
         case "GET logs":
             return pagedLogs(url.searchParams, s.logs);
         case "GET logs/download": {
@@ -353,6 +363,7 @@ export default function demoPlugin(): Plugin {
         bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart"] as const, "clean"),
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
         downloads: envSwitch("IDNET_UI_DEMO_DOWNLOADS", ["on", "off"] as const, "on"),
+        temp: envSwitch("IDNET_UI_DEMO_TEMP", ["full", "none"] as const, "full"),
     };
     const s = createDemoState(options);
 

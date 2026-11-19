@@ -57,6 +57,12 @@ export const MaintenanceDownloadsOff: Story = {
     name: "Maintenance · downloads off",
     render: () => <AdminSurface demo={{ downloads: "off" }}><MaintenancePage /></AdminSurface>,
 };
+// Spec #237 S4 — the temporary-files card rides the Maintenance composite in both demo states: the default renders the
+// seeded debris report; this one is the clean machine where the card has nothing to reclaim.
+export const MaintenanceTempNone: Story = {
+    name: "Maintenance · clean machine (no debris)",
+    render: () => <AdminSurface demo={{ temp: "none" }}><MaintenancePage /></AdminSurface>,
+};
 
 export const TokenGateStory: Story = {
     name: "Token gate",

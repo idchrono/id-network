@@ -22,6 +22,7 @@ import type {
     ProxySettings,
     ServerAddress,
     TrafficDeviceRow,
+    TempReport,
 } from "../src/types";
 import type { BindSettings, PublicIpSettings, SecurityStatus, TrustProxySettings } from "../src/api";
 
@@ -37,6 +38,7 @@ export interface DemoState {
     trustProxy: TrustProxySettings; // GET/PUT /api/settings/trust-proxy — env-pinned under IDNET_UI_DEMO_TRUST=env
     publicIp: PublicIpSettings; // GET/PUT /api/settings/public-ip — PUT mutates it live and swaps s.address
     logs: LogEntryRow[];
+    temp: TempReport; // GET /api/temp — the Maintenance temporary-files card (spec #237 S4); POST /api/temp/clean zeroes it; the empty machine under IDNET_UI_DEMO_TEMP=none
     security: SecurityStatus; // the Security tab's whole state — the TOTP fixture routes below mutate it
     host: DashboardHost; // GET /api/dashboard — latest vitals + the 12 h history history
     traffic: DashboardResponse["traffic"]; // the same endpoint's per-device month pair
@@ -260,6 +262,7 @@ export interface DemoOptions {
     bind?: "clean" | "restart"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket
     trustProxy?: "settings" | "env"; // spec #236: "env" seeds IDNET_WEB_TRUST_PROXY pinning (the card disables its controls)
     downloads?: "on" | "off"; // spec #236: "off" starts with the endpoint switch off — empty card, 503 source route
+    temp?: "full" | "none"; // spec #237 S4: "none" starts the clean machine — the Maintenance temp card has nothing to clean
 }
 
 // What clearing the public-IP pin falls back to — the auto-detected address the demo starts with (source token from
@@ -362,6 +365,21 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
                 : { entries: ["10.77.0.0/24", "127.0.0.1"], source: "settings" },
         publicIp: { ip: null, source: "default" },
         logs: opts.logs === "none" ? [] : makeLogs(),
+        // spec #237 S4: the Maintenance temp card's debris classes — the three the server declares (a crashed release
+        // upload dwarfs the rest, which is why staging leads). IDNET_UI_DEMO_TEMP=none starts the clean machine: an
+        // empty card with nothing to clean. POST /api/temp/clean zeroes the state live (plugin.ts).
+        temp:
+            opts.temp === "none"
+                ? { totalBytes: 0, totalCount: 0, items: [] }
+                : {
+                      totalBytes: 201_351_168,
+                      totalCount: 4,
+                      items: [
+                          { id: "release-staging", label: "abandoned release uploads", root: "/var/lib/idnet-server/downloads/published-client-releases", bytes: 188_743_680, count: 1 },
+                          { id: "backup-part", label: "crashed backup writes", root: "/var/lib/idnet-server/backups", bytes: 12_582_912, count: 1 },
+                          { id: "data-tmp", label: "abandoned data writes", root: "/var/lib/idnet-server", bytes: 24_576, count: 2 },
+                      ],
+                  },
         // #106: the two audit surfaces the demo could not render. Security starts off (the tab's 2FA-off state);
         // setup/confirm flip it through the other states, and IDNET_UI_DEMO_SECURITY=pending|on seeds the other two.
         // Join links: the seeded ones read from their URLs — /join/demo-link-live (live shell) and
