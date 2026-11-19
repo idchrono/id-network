@@ -32,7 +32,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly ConcurrentDictionary<IPEndPoint, UdpSession> _udpByEndpoint = new();
     private UdpSession[] _activeUdp = [];                   // copy-on-write under _gate, newest first — the trial order
     private readonly KeyPair _serverKey;                    // the server's static X25519 key (server-key.json): the Noise IK responder key every control session authenticates against (plan per-client-keys)
-    private readonly Dictionary<string, byte[]> _lastHandshakeTs = new(); // nodeIdHex -> TAI64N of the last ACCEPTED m1 (in memory, guarded by _gate): a replayed m1 is not newer and is dropped silently
+    private readonly Dictionary<string, byte[]> _lastHandshakeTs = new(); // nodeIdHex -> TAI64N of the last ACCEPTED m1 (in memory, guarded by _gate, advances only forward): an m1 not newer is dropped silently unless its stamp lies inside the 5-min past window (#269)
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
@@ -766,13 +766,17 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     refuse = "handshake timestamp too far in the future (client clock more than 5 min ahead)"; // #212: refusing keeps the floor honest — a future stamp must never lock the node out of every later handshake
                 }
-                else if (_lastHandshakeTs.TryGetValue(keyNodeId, out var last) && !Tai64N.IsAfter(incoming.Timestamp, last))
+                else if (_lastHandshakeTs.TryGetValue(keyNodeId, out var last) && !Tai64N.IsAfterWithWindow(incoming.Timestamp, last, Tai64N.MaxFutureSkew))
                 {
                     refuse = "replayed or stale handshake (timestamp not newer than the last accepted one)";
                 }
                 else
                 {
-                    _lastHandshakeTs[keyNodeId] = incoming.Timestamp;
+                    if (last is null || Tai64N.IsAfter(incoming.Timestamp, last))
+                    {
+                        _lastHandshakeTs[keyNodeId] = incoming.Timestamp; // #269: the floor only advances — a stamp admitted inside the past window never rewinds it
+                    }
+
                     recordApproved = _clientLookup(keyNodeId)!.ApprovedGateway; // #213: read the approval in the SAME lock that just validated the record
                 }
             }
@@ -935,13 +939,17 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     refuse = "rekey timestamp too far in the future (client clock more than 5 min ahead)"; // #212: same bound as the connection handshake; nothing is installed and the floor never advances
                 }
-                else if (_lastHandshakeTs.TryGetValue(member.NodeIdHex, out var last) && !Tai64N.IsAfter(responder!.Timestamp, last))
+                else if (_lastHandshakeTs.TryGetValue(member.NodeIdHex, out var last) && !Tai64N.IsAfterWithWindow(responder!.Timestamp, last, Tai64N.MaxFutureSkew))
                 {
                     refuse = "replayed or stale rekey (timestamp not newer than the last accepted one)";
                 }
                 else
                 {
-                    _lastHandshakeTs[member.NodeIdHex] = responder!.Timestamp;
+                    if (last is null || Tai64N.IsAfter(responder!.Timestamp, last))
+                    {
+                        _lastHandshakeTs[member.NodeIdHex] = responder!.Timestamp; // #269: the floor only advances — a stamp admitted inside the past window never rewinds it
+                    }
+
                     udp = current;
                 }
             }

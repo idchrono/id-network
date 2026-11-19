@@ -96,6 +96,30 @@ public static class Tai64N
     /// <summary>True when <paramref name="candidate"/> is strictly later than <paramref name="last"/> (the replay rule).</summary>
     public static bool IsAfter(ReadOnlySpan<byte> candidate, ReadOnlySpan<byte> last) => Compare(candidate, last) > 0;
 
+    /// <summary>Windowed replay-floor comparison (#269): true when <paramref name="candidate"/> is strictly newer than
+    /// <paramref name="floor"/> — the plain replay rule — or lies strictly inside the past window
+    /// <c>(floor − window, floor)</c>. A client whose clock stepped backwards below the floor (VM snapshot revert, NTP
+    /// step) recovers on its own instead of having every handshake refused until the <em>server</em> restarts. A stamp
+    /// equal to the floor stays a replay and a stamp at or older than <c>floor − window</c> stays refused — replay
+    /// strictness above the window is unchanged; the window's size deliberately matches <see cref="MaxFutureSkew"/>,
+    /// the future bound. Undecodable stamps fall back to the strict rule. Callers clamp the floor on acceptance to
+    /// <c>max(floor, candidate)</c> — this window never rewinds it.</summary>
+    public static bool IsAfterWithWindow(ReadOnlySpan<byte> candidate, ReadOnlySpan<byte> floor, TimeSpan window)
+    {
+        var cmp = Compare(candidate, floor);
+        if (cmp == 0)
+        {
+            return false; // byte-identical replay — refused inside the window too (#269 AC 3)
+        }
+
+        if (cmp > 0)
+        {
+            return true;
+        }
+
+        return TryDecode(candidate, out var c) && TryDecode(floor, out var f) && f - c < window;
+    }
+
     /// <summary>Admission bound (#212): a stamp more than this ahead of the server clock is refused, never accepted.
     /// TryDecode bounds the stamp's shape, not its sanity — a year-9999 stamp would otherwise pass the replay floor test
     /// and raise the node's floor into the future, after which every honest stamp looks stale: a permanent self-DoS

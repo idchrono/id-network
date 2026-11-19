@@ -174,7 +174,8 @@ with zero bytes written, the same silent-refusal shape as a wrong key ([server.m
 proves its static key (the server-minted node key) to the server key it dialled; the server then requires, in order:
 a parseable `register` naming that key, `Network` = `default`, a `clients.json` record for fingerprint(key) that exists,
 is not revoked and stores that pubkey, and a TAI64N stamp newer than the last one accepted for that node (replay
-protection; in memory). Any failure closes the connection without writing a byte — a prober learns nothing, not even
+protection; in memory; #269 admits a stamp strictly inside its 5-minute past window without ever rewinding the floor).
+Any failure closes the connection without writing a byte — a prober learns nothing, not even
 that the port speaks idnet. The client maps "EOF right after m1" to one clear error ("the server did not accept the
 connection — the device may be revoked, or the config is outdated / the server key changed; import a new config").
 Revoking a record therefore both evicts the live session and makes every later handshake of that key fail silently.
