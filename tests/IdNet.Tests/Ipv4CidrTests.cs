@@ -31,7 +31,25 @@ public sealed class Ipv4CidrTests
     [InlineData("192.168.50.7/33")]   // prefix out-of-range
     [InlineData("2001:db8::/32")]     // IPv6 never was
     [InlineData("192.168.1.0/24/8")]  // more than one slash
+    [InlineData("1.2.3.4/+8")]        // #270: a signed prefix is not the grammar — int.TryParse's sign tolerance is closed
+    [InlineData("1.2.3.4/ 8")]        // #270: whitespace padding inside the CIDR (the whole-string Trim ran first)
+    [InlineData("1.2.3.4/٨")]         // #270: an Arabic-Indic digit is a culture digit, not an ASCII digit
+    [InlineData("1.2.3.4/-0")]        // #270: negative zero is still a sign
     public void Parse_Rejects_Values_Outside_The_Acceptable_Form(string raw) => Assert.False(Ipv4Cidr.TryParse(raw, out _));
+
+    [Fact]
+    public void Slash_Zero_Is_Canonical_And_Matches_Every_Address()
+    {
+        // #270: ~0u << 32 is ~0u (C# shifts are mod-32), so Netmask(0) once made /0 the ONE address 1.2.3.4.
+        Assert.True(Ipv4Cidr.TryParse("1.2.3.4/0", out var p));
+        Assert.Equal("0.0.0.0/0", p.Cidr);
+        Assert.Equal(0u, p.Network);
+        Assert.Equal(0, p.PrefixLen);
+        foreach (var addr in new[] { "0.0.0.0", "1.2.3.4", "10.65.2.1", "255.255.255.255" })
+        {
+            Assert.True(Ipv4Cidr.Contains(p, Ipv4Cidr.ToUInt32(IPAddress.Parse(addr)))); // the default route covers everything
+        }
+    }
 
     [Fact]
     public void UInt_Roundtrips_The_Address_Bytes()

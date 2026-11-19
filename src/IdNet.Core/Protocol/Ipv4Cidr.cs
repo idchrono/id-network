@@ -28,7 +28,9 @@ public static class Ipv4Cidr
             return false; // a bare address is not an unambiguous CIDR here — require the prefix
         }
 
-        if (!int.TryParse(s[(slash + 1)..], out int prefixLen) || prefixLen is < 0 or > 32)
+        var prefixText = s[(slash + 1)..];
+        if (prefixText.Length == 0 || !prefixText.All(c => c is >= '0' and <= '9') // #270: ASCII digits only — int.TryParse alone also takes a sign, padded whitespace and culture digits
+            || !int.TryParse(prefixText, out int prefixLen) || prefixLen is < 0 or > 32)
         {
             return false;
         }
@@ -54,8 +56,11 @@ public static class Ipv4Cidr
     /// <summary>True when an IPv4 destination falls inside this CIDR (longest-prefix matching is the caller's job).</summary>
     public static bool Contains(in Parsed cidr, uint ip) => (ip & Netmask(cidr.PrefixLen)) == cidr.Network;
 
-    /// <summary>The network mask for a prefix length: the top <paramref name="prefixLen"/> bits set (/24 → 0xFFFFFF00, /8 → 0xFF000000).</summary>
-    private static uint Netmask(int prefixLen) => prefixLen >= 32 ? 0xFFFFFFFFu : (~0u << (32 - prefixLen)); // left shift by the number of LOW bits to clear — a right shift would set them instead and invert the mask's meaning
+    /// <summary>The network mask for a prefix length: the top <paramref name="prefixLen"/> bits set (/24 → 0xFFFFFF00, /8 → 0xFF000000, /0 → 0 — every address).</summary>
+    private static uint Netmask(int prefixLen) =>
+        prefixLen == 0 ? 0u : // #270: C# shifts are mod-32, so the general form would compute ~0u << 32 == ~0u and turn /0 into a one-address network
+        prefixLen >= 32 ? 0xFFFFFFFFu :
+        ~0u << (32 - prefixLen); // left shift by the number of LOW bits to clear — a right shift would set them instead and invert the mask's meaning
 
     /// <summary>Big-endian IPv4 → uint (the form the kernel and the matcher both use).</summary>
     public static uint ToUInt32(IPAddress ip)
