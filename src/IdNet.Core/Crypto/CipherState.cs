@@ -4,7 +4,7 @@ namespace IdNet.Core.Crypto;
 
 /// <summary>One-direction transport cipher: ChaCha20-Poly1305 with an explicit big-endian counter in
 /// every frame (bound into the AEAD) plus a sliding-window replay guard. UDP reordering is tolerated
-/// up to 64 frames behind the highest accepted counter; duplicates and too-old frames are dropped.</summary>
+/// up to 63 frames behind the highest accepted counter; duplicates and too-old frames are dropped.</summary>
 public sealed class CipherState(byte[] key)
 {
     private readonly byte[] _key = key;

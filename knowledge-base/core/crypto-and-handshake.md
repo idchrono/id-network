@@ -95,7 +95,7 @@ One `CipherState` per direction. A frame is:
 ```
 
 - The AEAD nonce comes from the same counter; the 8-byte header is passed as **associated data**, so a frame cannot be reordered or replayed without breaking its tag.
-- A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 64 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
+- A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 63 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
 - `Reset(newKey)` zeroes counters + keys for reuse after a re-handshake on the same connection.
 
 ## Noise IK (client ↔ server)
