@@ -926,7 +926,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         UdpSession? udp = null;
-        bool recordApproved = false; // the record's gateway approval, captured in the validation lock below (#213)
         if (refuse is null)
         {
             lock (_gate) // check-and-advance in one step, shared with the connection handshake's replay table
