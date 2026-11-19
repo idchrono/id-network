@@ -45,7 +45,7 @@ public sealed class Handshake
         /// <summary>Consume m2: derive keys and verify the responder's tag. Throws on tamper.</summary>
         public Handshake Complete(byte[] msg2)
         {
-            var (eB, tag) = Unframe(msg2);
+            var (eB, tag) = Unframe(msg2, M2Len);
 
             var es = Dh(EPriv, Rs);                 // DH(eA,sR) — same value the responder computed
             var ss = Dh(LocalPriv, Rs);             // DH(sA_priv,sR_pub) == responder's DH(sR_priv,sA_pub)
@@ -86,7 +86,7 @@ public sealed class Handshake
     /// <summary>Consume m1 and produce the completed handshake + message 2. Throws if m1 is forged.</summary>
     public static (Handshake done, byte[] msg2) Respond(byte[] msg1, ReadOnlySpan<byte> localStaticPriv /* sR */)
     {
-        var (eA, ctS) = Unframe(msg1);
+        var (eA, ctS) = Unframe(msg1, M1Len);
 
         var es = Dh(localStaticPriv, eA);         // DH(sR,eA) == initiator's DH(eA,sR)
         var k1 = DeriveKey(es, "idnet-k1");
@@ -120,11 +120,15 @@ public sealed class Handshake
 
     // #212 exception discipline: every handshake primitive speaks exactly one failure — CryptographicFailure — so
     // callers (the mesh receive loops) keep one silent-drop path and a probe never surfaces a raw CLR fault.
-    private static (byte[], byte[]) Unframe(byte[] m)
+    // PROTOCOL.md pins the message bodies: m1 = eA(32) || AEAD(sA 32)[=32+tag], m2 = eB(32) || tag — exact lengths.
+    internal const int M1Len = 32 + 32 + Crypto.TagLen;
+    internal const int M2Len = 32 + Crypto.TagLen;
+
+    private static (byte[], byte[]) Unframe(byte[] m, int expectedLen)
     {
-        if (m.Length < 32 + Crypto.TagLen) // an ephemeral + at least a tag; a short probe is a forgery, not an ArgumentException
+        if (m.Length != expectedLen) // strict #270: an over-long sealed static would bind a NodeId from non-32-byte key material, a short one is a forgery — no compat shims for bytes no shipped build sends
         {
-            throw new CryptographicFailure("handshake message shorter than an ephemeral and a tag");
+            throw new CryptographicFailure($"handshake message must be exactly {expectedLen} bytes, got {m.Length}");
         }
 
         return (m[..32], m[32..]);

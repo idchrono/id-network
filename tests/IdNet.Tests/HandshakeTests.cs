@@ -74,6 +74,24 @@ public class HandshakeTests
     }
 
     [Fact]
+    public void Oversized_And_Undersized_Frames_Are_Rejected()
+    {
+        // #270 strict frame lengths: PROTOCOL.md pins m1 = eA||sealed static = 80 B, m2 = eB||tag = 48 B.
+        // A valid-tag frame of any other length must not create a peer whose NodeId derives from non-32-byte key material.
+        var sA = NewPriv(); var sR = NewPriv(); var pubR = Crypto.PublicKeyFromPrivate(sR);
+        var (pending, m1) = Handshake.Initiate(sA, pubR);
+        var (_, m2) = Handshake.Respond(m1, sR);
+        Assert.Equal(80, m1.Length); // sealed static 32 + tag: an extra plaintext byte (33 B → 81 B total) is a forgery of shape, not a variant
+        Assert.Equal(48, m2.Length);
+
+        Assert.Throws<CryptographicFailure>(() => Handshake.Respond(Handshake.Frame(m1, new byte[] { 0x42 }), sR)); // 81 B, sealed static 33
+        Assert.Throws<CryptographicFailure>(() => Handshake.Respond(m1[..79], sR));                                  // 79 B, sealed static truncated
+        Assert.Throws<CryptographicFailure>(() => pending.Complete(Handshake.Frame(m2, new byte[] { 0 })));          // 49 B — the embedded tag stays VALID; only the length lies
+        Assert.Throws<CryptographicFailure>(() => pending.Complete(m2[..47]));                                       // 47 B
+        Assert.Throws<CryptographicFailure>(() => Handshake.Respond(Array.Empty<byte>(), sR));                       // the pre-#270 floor of ">= 48" is gone: any wrong length is refused
+    }
+
+    [Fact]
     public void Replay_Window_Rejects_Duplicates_And_Too_Old()
     {
         var key = new byte[32]; RandomNumberGenerator.Fill(key);
