@@ -141,6 +141,13 @@ export default function UpdatePanel() {
             )}
           </>
         )}
+        {/* issue #271: a snapshot that never received an announced source means every quiet check had nothing to read —
+            say it in the warning tone (the retired card's line and wording), never a silent dim row. */}
+        {u && !u.source && (
+          <div id="update-no-source" className="warn-text">
+            No update source yet — it appears once this client connects to a server that publishes updates.
+          </div>
+        )}
       </div>
       {/* issue #183: the opt-in auto-update switch — desktop only (Android's "auto" is a pre-download + system-install prompt).
           Disabled without a snapshot, while the settings POST / an install runs, and while a deploy pin overrides the file;

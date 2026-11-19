@@ -132,13 +132,17 @@ const demoUpdate = (): UpdateResponse => {
   const autoFields = { autoUpdate: auto === "on" || auto === "pinned", ...(auto === "pinned" ? { autoUpdatePinned: true } : {}) };
   const url = "https://mesh-control.example-company-infrastructure.net/downloads/2026.10.26-9f8e7d/idnet-client-windows-x64.zip";
   const version = "2026.10.26-9f8e7d";
+  // Issue #271: an offer is BORN from an announced source, so every announced row rides one; the source-less "up-to-date"
+  // row below is the honest wire shape of a client whose server publishes nothing (the engine never leaves Idle without a
+  // source) — the shape that makes the card's "No update source yet" warn line reviewable in the demo.
+  const source = "https://mesh-control.example-company-infrastructure.net/downloads/";
   if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", staged: false, downloading: false, ...autoFields };
   if (k === "error")
-    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "error", version, url, error: "download failed: sha256 mismatch — the artifact was not applied", staged: false, downloading: false, ...autoFields };
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "error", version, url, source, error: "download failed: sha256 mismatch — the artifact was not applied", staged: false, downloading: false, ...autoFields };
   if (k === "staged")
     // spec #237 S1: the artifact is verified and on disk — the desktop panel shows Install + "vX downloaded (…) — install to apply and restart"
-    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, staged: true, downloading: false, stagedBytes: 47_312_896, ...autoFields };
-  return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, staged: false, downloading: false, ...autoFields };
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, source, staged: true, downloading: false, stagedBytes: 47_312_896, ...autoFields };
+  return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, source, staged: false, downloading: false, ...autoFields };
 };
 
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
@@ -351,8 +355,8 @@ export function createDemoState(platformKey = "linux"): DemoState {
       state: "connected",
       status: "connected",
       peers,
-      appVersion: "2026.10.20-1a2b3c",
-      serverVersion: "2026.10.24-55aa01",
+      appVersion: "2026.11.16.001945",
+      serverVersion: "2026.11.18.222915", // issue #271: client strictly behind its server — the header staleness flag is the demo's default state (the support screenshot's pair)
       exitNode: demoExitNode() !== "off", // plan #181: the PROCESS role — IDNET_UI_DEMO_EXITNODE=1|degraded
       exitNat: demoExitNat(),
       transport: "udp",
