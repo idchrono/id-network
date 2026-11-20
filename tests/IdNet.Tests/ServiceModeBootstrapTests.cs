@@ -144,11 +144,11 @@ public sealed class ServiceModeBootstrapTests : IDisposable
     {
         ConfigPaths.OverrideDirectory = _dir;
         ProfileStore.Save([Stored("kept1", "kept-client", new string('c', 64))], "kept1");
+        new ConnectionStateStore().MarkConnected("kept1"); // a standing desire so the skip dials — the state wait the #279 rewrite uses
         var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64)); // present, but never read again
         var platform = new RecordingPlatform();
-        var logBefore = DateTime.UtcNow;
 
-        var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 200);
+        var code = await RunService(cfgPath, platform, () => platform.Has("create-tun"), settleMs: 200); // the skip dials with the STORED profile (#279 state wait): once it dialed, the import — the scrub's only companion — is proven skipped
 
         Assert.Equal(0, code);
         Assert.Equal(0, platform.ScrubCount); // bootstrap already done — scrubbing is the import's companion, not every start's
