@@ -355,8 +355,8 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.Contains("net.ipv4.ip_forward=0"));
         Assert.Equal(
             [
-                "-t nat -D POSTROUTING -g IDNET", "-t nat -F IDNET", "-t nat -X IDNET",
-                "-D FORWARD -g IDFWD", "-F IDFWD", "-X IDFWD",
+                "-t nat -D POSTROUTING -j IDNET", "-t nat -D POSTROUTING -g IDNET", "-t nat -F IDNET", "-t nat -X IDNET",
+                "-D FORWARD -j IDFWD", "-D FORWARD -g IDFWD", "-F IDFWD", "-X IDFWD",
             ],
             runner.Calls.Where(c => c.File == "iptables").Select(c => string.Join(' ', c.Args)).ToList());
         Assert.False(File.Exists(Target(prefix)));

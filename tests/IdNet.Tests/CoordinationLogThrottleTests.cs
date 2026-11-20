@@ -34,7 +34,9 @@ public class CoordinationLogThrottleTests
     {
         var lines = new List<string>();
         var gate = new object();
-        var window = TimeSpan.FromMilliseconds(500);
+        // #279: was 500 ms — a full-suite-loaded ThreadPool can push one of the twelve connections across the window
+        // boundary mid-flood (the (+11) fold then never appears). 5 s + the fixed wait costs seconds and cannot be crossed.
+        var window = TimeSpan.FromSeconds(5);
         await using var fx = MeshServerFixture.Create(
             serverLog: (_, msg) => { lock (gate) { lines.Add(msg); } },
             floodGuard: Admit(new FloodGuardOptions { LogThrottleWindow = window }));
@@ -60,7 +62,16 @@ public class CoordinationLogThrottleTests
 
         // The next connection of the same source is the first of a new window → it carries the twelve suppressions.
         await OpenAndCloseAsync(fx.Server, cts.Token);
-        await ControlClient.WaitUntilAsync(() => lines.Any(l => l.Contains("connection from") && l.Contains("(+11 suppressed)")), cts.Token);
+        // #279: wait for ALL THREE folded kinds — the handler emits them sequentially, and a single kind's arrival used
+        // to release the volume asserts while the other two were still in flight (observed: "never registered" at 1 ≠ 2).
+        await ControlClient.WaitUntilAsync(() =>
+        {
+            lock (gate)
+            {
+                return new[] { "connection from", "closed or sent a malformed first frame", "never registered" }
+                    .All(kind => lines.Any(l => l.Contains(kind) && l.Contains("(+11 suppressed)")));
+            }
+        }, cts.Token);
 
         // Volume: 13 connections from one source → exactly two lines of each kind (one per window), never thirteen.
         Assert.Equal(2, Count("connection from"));
