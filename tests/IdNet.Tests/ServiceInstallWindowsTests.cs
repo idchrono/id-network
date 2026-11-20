@@ -11,6 +11,7 @@ namespace IdNet.Tests;
 /// <c>sc.exe</c>: the argument file round-trips through the service's own <see cref="ServiceArgs.Load"/>, the pinned
 /// <c>sc.exe create</c>/<c>failure</c>/<c>failureflag</c> argv, the stop → replace → start update that keeps
 /// <c>service-args.json</c> intact, the version guard and purge. The real-host SCM smoke stays on the manual-checks list.</summary>
+[Collection("secret-acl")] // #277: swaps the process-wide WindowsSecretAcl.ApplierOverride — serializes with WindowsSecretAclTests
 public class ServiceInstallWindowsTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-install-win-").FullName;
@@ -210,6 +211,46 @@ public class ServiceInstallWindowsTests : IDisposable
     }
 
     [Fact]
+    public async Task Every_secret_file_write_goes_through_the_acl_helper()
+    {
+        // #277: a plain write inherits the directory's Users-readable ACL — every first-install and repair write of
+        // service-args.json / web-token.txt must end with WindowsSecretAcl.Apply (the real-ACL check is a Windows-host manual).
+        var seen = new List<string>();
+        WindowsSecretAcl.ApplierOverride = p => { seen.Add(p); return true; };
+        try
+        {
+            var dir = InstallDir();
+            var freshRunner = FreshRunner();
+            Assert.True((await Platform(freshRunner).InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None)).Ok);
+
+            var seenAfterFresh = seen.ToList();
+            Assert.Contains(Path.Combine(dir, "service-args.json"), seenAfterFresh);
+            Assert.Contains(Path.Combine(dir, "web-token.txt"), seenAfterFresh);
+
+            seen.Clear();
+            var dir2 = Path.Combine(_dir, "repair");
+            Directory.CreateDirectory(dir2);
+            File.WriteAllText(Path.Combine(dir2, WinPlatform.InstalledName), "win-binary"); // service installed, args file gone
+            var repairRunner = new RecordingRunner
+            {
+                Respond = (file, args) => file == "sc.exe" && args.Count > 0 && args[0] == "query"
+                    ? new ProcessResult(0, "STATE : 1  STOPPED", "")
+                    : new ProcessResult(0, "", ""),
+            };
+            var repair = Platform(repairRunner);
+            repair.InstallDirectoryOverride = dir2;
+            Assert.True((await repair.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None)).Ok);
+
+            Assert.Contains(Path.Combine(dir2, "service-args.json"), seen);
+            Assert.Contains(Path.Combine(dir2, "web-token.txt"), seen);
+        }
+        finally
+        {
+            WindowsSecretAcl.ApplierOverride = null;
+        }
+    }
+
+    [Fact]
     public async Task Fresh_install_copies_a_sibling_wintun_dll_beside_the_installed_exe()
     {
         var dir = InstallDir();
@@ -387,5 +428,45 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.True(drainAt >= 0 && drainAt < deleteAt); // the plan lists the drain where it runs: after the stop, before sc delete
         Assert.Empty(runner.Calls);
         Assert.False(File.Exists(Target(dir)));
+    }
+
+    // ---- #277: the service-args artifact loses its one-time --config after the first import -----------------------
+
+    [Fact]
+    public void Scrubbing_bootstrap_args_drops_the_one_time_config_pair_and_rewrites_under_the_acl()
+    {
+        var platform = Platform(ExistingRunner());
+        var path = Path.Combine(InstallDir(), "service-args.json");
+        ServiceArgs.Save(path, ["--service", "--config", "https://s.example.test/j/tokenish", "--web", "off"]);
+
+        var applied = new List<string>();
+        WindowsSecretAcl.ApplierOverride = p => { applied.Add(p); return true; };
+        try
+        {
+            platform.ScrubBootstrapArgs(); // what the service does after the first successful bootstrap import (#277)
+        }
+        finally
+        {
+            WindowsSecretAcl.ApplierOverride = null;
+        }
+
+        Assert.Equal(["--service", "--web", "off"], ServiceArgs.Load(path));
+        Assert.DoesNotContain("--config", File.ReadAllText(path), StringComparison.Ordinal);
+        Assert.Equal([path], applied); // the rewrite went out through the same SYSTEM + Administrators helper
+
+        platform.ScrubBootstrapArgs(); // idempotent: nothing left to drop, nothing rewritten
+        Assert.Single(applied);
+    }
+
+    [Fact]
+    public void Scrubbing_a_missing_or_unreadable_artifact_stays_silent()
+    {
+        var platform = Platform(ExistingRunner()); // nothing was installed into the overridden dir — no service-args.json
+        platform.ScrubBootstrapArgs(); // best effort by contract: no throw, no writes (#277)
+
+        var junk = Path.Combine(InstallDir(), "service-args.json");
+        File.WriteAllText(junk, "{ not json"); // even an unreadable artifact must not take the service down
+        platform.ScrubBootstrapArgs();
+        Assert.Equal("{ not json", File.ReadAllText(junk)); // left exactly as found
     }
 }

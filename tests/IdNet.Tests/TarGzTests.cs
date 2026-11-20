@@ -68,7 +68,7 @@ public class TarGzTests
         var entries = Assert.Single(ParseHeaders(raw));
         Assert.Equal("networks.json", entries.Name);
         Assert.Equal((byte)'0', entries.Type);
-        Assert.Equal("000644", entries.Mode); // 0644 octal, 6 digits
+        Assert.Equal("000600", entries.Mode); // #277: an unspecified mode floors a file at 0600 — the old fixed 0644 leaked restored secrets
         Assert.Equal("00000000005", entries.SizeField); // 5 octal, right-justified in 11 digits
         Assert.Equal("ustar", entries.Magic);
         // the stored checksum must equal the header sum with the field treated as spaces
@@ -110,6 +110,30 @@ public class TarGzTests
         {
             Assert.Equal(0, raw[i]);
         }
+    }
+
+    // ---- #277: the mode field is the member's real mode, floored at 0600 for files -------------------------------
+
+    [Fact]
+    public void Mode_Field_Carries_The_Real_Mode_Floors_Files_At_0600_And_Drops_High_Bits()
+    {
+        var data = new byte[] { 1 };
+        var tar = new MemoryStream();
+        TarGz.WriteTar(tar,
+        [
+            TarEntry.File("secret", data, DateTime.UnixEpoch, UnixFileMode.UserRead | UnixFileMode.UserWrite),
+            TarEntry.File("artifact", data, DateTime.UnixEpoch, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead),
+            TarEntry.File("smuggled", data, DateTime.UnixEpoch, (UnixFileMode)0x400 | UnixFileMode.UserRead | UnixFileMode.UserWrite), // setuid (04000) — no UnixFileMode enum member above the nine bits
+            TarEntry.Dir("secrets", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute),
+            TarEntry.Dir("plain"),
+        ]);
+        var entries = ParseHeaders(tar.ToArray());
+
+        Assert.Equal("000600", entries[0].Mode); // a 0600 secret stays 0600 — never rewritten to the old fixed 0644
+        Assert.Equal("000644", entries[1].Mode); // a real 0644 file keeps its own bits
+        Assert.Equal("000600", entries[2].Mode); // setuid never rides an archive (#277)
+        Assert.Equal("000700", entries[3].Mode); // directories carry the source mode
+        Assert.Equal("000755", entries[4].Mode); // and the historic default when none is given
     }
 
     [Fact]

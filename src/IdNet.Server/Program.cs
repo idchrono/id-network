@@ -601,6 +601,7 @@ int Serve(string[] a)
                         if (File.Exists(tokenFile))
                         {
                             var stored = File.ReadAllText(tokenFile).Trim();
+                            ServiceFiles.TightenSecretMode(tokenFile); // #277: tighten the admin code file on read, best effort like the read itself
                             if (stored.Length > 0)
                             {
                                 suppliedToken = stored;

@@ -1,3 +1,4 @@
+using IdNet.Core.Install;
 using System.Text.Json;
 using IdNet.Core.Crypto;
 
@@ -44,7 +45,9 @@ public static class ServerKeyStore
         Row? row;
         try
         {
-            row = JsonSerializer.Deserialize<Row>(File.ReadAllText(path), Json);
+            var text = File.ReadAllText(path);
+            ServiceFiles.TightenSecretMode(path); // #277: tighten on read — a 0644 server key from an old restore never stays that way
+            row = JsonSerializer.Deserialize<Row>(text, Json);
         }
         catch (JsonException ex)
         {

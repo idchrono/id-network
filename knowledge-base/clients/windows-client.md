@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-20T21:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T01:40:00+05:00 }
 sources:
+  - id: spec-277
+    resource: https://github.com/idchrono/id-network/issues/277
+    title: "Full-project review 2026-11-20 A: credential files — Windows token ACL (WindowsSecretAcl after every write)"
   - id: spec-279
     resource: https://github.com/idchrono/id-network/issues/279
     title: 'Audit C-chores on this platform — the instance pipe now carries an explicit DACL (creator + NT AUTHORITY\SYSTEM only; the default descriptor was connectable by any same-session user), and build.ps1 verifies the wintun zip against a pinned SHA-256 before unpacking (stable %TEMP% cache; a repeat build skips the download, never the verify)'
@@ -202,8 +205,10 @@ off, the token was user-supplied, or the web start failed — no stale token is 
 `--web-token` > env `IDNET_WEB_TOKEN` > file > generate — so a restart reuses the stored token instead of minting a new
 one; a one-shot command's own fallback still reads `<config dir>/web-token`, not this installer file, so on Windows pass
 `--web-token`/env explicitly. Both files get their inherited
-ACLs stripped after every write: full access only to SYSTEM and Administrators (raw SIDs, locale-independent;
-best-effort — on failure the installer warns and the file keeps the Program Files ACL).
+ACLs stripped after every write by `WindowsSecretAcl.Apply` (IdNet.Client.Core, #277 — restored after the C# port
+dropped the old installer's `icacls` step): protected DACL, full access only to SYSTEM (`S-1-5-18`) and Administrators
+(`S-1-5-32-544`), applied via `SetFileSecurityW` on an SDDL descriptor; best-effort — on failure the write is logged as a
+Warn and the file keeps the Program Files ACL (a token is never lost over an ACL).
 
 Re-running updates the service in place **while it is running**: the old service is stopped and deleted BEFORE any file is
 copied (a running service holds the exe image locked), and the installer polls until the SCM has actually dropped the deleted

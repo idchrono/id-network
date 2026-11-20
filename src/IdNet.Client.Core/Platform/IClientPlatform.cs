@@ -223,6 +223,13 @@ public interface IClientPlatform
     /// <see cref="ServiceUninstallOptions.PurgeData"/> is set (spec #215).</summary>
     Task<ServiceInstallResult> UninstallServiceAsync(ServiceUninstallOptions options, CancellationToken ct) =>
         Task.FromResult(ServiceInstallResult.Fail($"{Name} cannot uninstall a service — remove it manually"));
+
+    /// <summary>#277: removes the one-time <c>--config</c> bootstrap argument from this platform's persisted service
+    /// artifact (systemd unit / launchd plist / <c>service-args.json</c>) once its join token has been consumed by the
+    /// first successful import — the token is single-use with a 10-minute TTL, and a standing artifact must not carry a
+    /// claimable or burnable one. Best-effort by contract: never throws; a missing/unreadable artifact, a missing
+    /// <c>--config</c> or any IO/process failure is a silent no-op. Default: nothing persists here (desktop, tests).</summary>
+    void ScrubBootstrapArgs() { }
 }
 
 /// <summary>The platform used when a <see cref="DesktopApp"/> is built without one — tests and any host that only

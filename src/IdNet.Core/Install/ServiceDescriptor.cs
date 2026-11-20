@@ -4,8 +4,11 @@ namespace IdNet.Core.Install;
 /// client and the server build their systemd unit / LaunchDaemon from the same shape (spec #215: "one uniform
 /// install model"). Fields a renderer does not use are simply ignored (launchd fields for a systemd unit and vice
 /// versa), which keeps the two installers honest about what they actually configure.</summary>
-/// <remarks>No token or other secret ever belongs here: #211 closed the "admin token parked in a 0644 plist / argv"
-/// leak, and the installers persist the client's token in its own 0600 file instead.</remarks>
+/// <remarks>No long-lived token or other secret belongs here: #211 closed the "admin token parked in a 0644 plist / argv"
+/// leak, and the installers persist the client's token in its own 0600 file instead. The one exception is the transient
+/// <c>--config</c> join link of a first service install (#205) — a single-use, 10-minute-TTL token: the artifact that
+/// renders it is created 0600 / SYSTEM+Administrators-only and the argument is scrubbed after the first successful
+/// bootstrap import (#277), so it never sits world-readable.</remarks>
 public sealed record ServiceDescriptor
 {
     /// <summary>Unit / LaunchDaemon label / SCM service name (e.g. <c>idnet-client-linux</c>, <c>network.idnet.mac</c>).</summary>

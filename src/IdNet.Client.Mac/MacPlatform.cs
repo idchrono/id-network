@@ -868,7 +868,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
 
             ServiceFiles.CopyExecutable(source, target);
             ServiceFiles.EnsureDirectory(PlistDirectory);
-            File.WriteAllText(plistPath, plistText);
+            ServiceFiles.WriteSecretFile(plistPath, plistText); // #277: born 0600 root — the plist can carry the one-time --config join token until the first import scrubs it
             var exitPersistError = EnsureExitNodePersistence(o.ExitNode);
             if (exitPersistError is not null)
             {
@@ -1029,6 +1029,117 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
             return null;
         }
     }
+
+    /// <inheritdoc />
+    public void ScrubBootstrapArgs()
+    {
+        try
+        {
+            var executable = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+            if (executable is null)
+            {
+                return;
+            }
+
+            var self = Path.GetFullPath(executable);
+            var plistDir = PlistDirectory;
+            if (!Directory.Exists(plistDir))
+            {
+                return;
+            }
+
+            foreach (var plistPath in Directory.EnumerateFiles(plistDir, "*.plist"))
+            {
+                string plistText;
+                try
+                {
+                    plistText = File.ReadAllText(plistPath);
+                }
+                catch
+                {
+                    continue; // unreadable (or just deleted) — not a plist of this binary as far as we can see
+                }
+
+                if (!PlistRunsExecutable(plistText, self) || StripConfigFromPlist(plistText) is not { } scrubbed)
+                {
+                    continue; // not this binary's plist — a custom --label counts too (#277) — or no --config: no churn
+                }
+
+                ServiceFiles.WriteSecretFile(plistPath, scrubbed); // the running daemon keeps its argv; the scrubbed plist loads next boot (#277)
+            }
+        }
+        catch
+        {
+            // best-effort defence in depth (#277): the token is one-time with a 10-min TTL and the plist is already
+            // 0600 root — a failed scrub is never a daemon-start failure.
+        }
+    }
+
+    /// <summary>Drops the <c>--config</c> ProgramArguments entry and the value line right after it — the renderer
+    /// writes one escaped <c>&lt;string&gt;</c> per argument (<see cref="IdNet.Core.Install.LaunchDaemon"/>), and
+    /// <c>--config</c> itself carries no escapable character. Null when it is not there.</summary>
+    internal static string? StripConfigFromPlist(string plistText)
+    {
+        var lines = plistText.Split('\n');
+        var index = Array.IndexOf(lines, "        <string>--config</string>");
+        if (index < 0 || index + 1 >= lines.Length)
+        {
+            return null;
+        }
+
+        var kept = new List<string>(lines.Length - 2);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i == index || i == index + 1)
+            {
+                continue; // flag and value leave the plist together (#277)
+            }
+
+            kept.Add(lines[i]);
+        }
+
+        return string.Join('\n', kept);
+    }
+
+    /// <summary>True when the plist's <c>ProgramArguments</c> runs <paramref name="executable"/>: the array's first
+    /// <c>&lt;string&gt;</c> entry, XML-un-escaped (the renderer escapes per <see cref="LaunchDaemon"/>), full-path-compared
+    /// ordinal — the scrub discovers plists by what they RUN, so a custom <c>--label NAME</c> is found as well as the
+    /// canonical one (#277); a plist without that entry never matches.</summary>
+    private static bool PlistRunsExecutable(string plistText, string executable)
+    {
+        var lines = plistText.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].Trim() != "<key>ProgramArguments</key>")
+            {
+                continue;
+            }
+
+            for (var j = i + 1; j < lines.Length; j++)
+            {
+                var line = lines[j].Trim();
+                if (line.StartsWith("<string>", StringComparison.Ordinal) && line.EndsWith("</string>", StringComparison.Ordinal))
+                {
+                    return string.Equals(Path.GetFullPath(UnescapePlist(line[8..^9])), executable, StringComparison.Ordinal);
+                }
+
+                if (line == "</array>")
+                {
+                    return false;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The inverse of <see cref="LaunchDaemon.Escape"/> — a plist string value back to the raw argument.</summary>
+    private static string UnescapePlist(string value) => value
+        .Replace("&quot;", "\"", StringComparison.Ordinal)
+        .Replace("&apos;", "'", StringComparison.Ordinal)
+        .Replace("&lt;", "<", StringComparison.Ordinal)
+        .Replace("&gt;", ">", StringComparison.Ordinal)
+        .Replace("&amp;", "&", StringComparison.Ordinal);
 
     private string? RunServiceTool(string fileName, IReadOnlyList<string> args, bool bestEffort = false)
     {

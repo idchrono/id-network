@@ -9,6 +9,27 @@ public static class ServiceFiles
         UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
 
+    /// <summary>The one mode a secret file may hold at rest (secrets-at-rest: BORN 0600) — owner read/write.</summary>
+    public const UnixFileMode Secret0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    /// <summary>Tighten-on-read (#277): a secret file found with any mode beyond 0600 gets chmod'ed back to it —
+    /// the self-heal the client's token read has done since #211, now for the server-side secrets a pre-#277 restore
+    /// or a hand-copy may have left at 0644. Best effort: never turns a good read into a failure; a no-op on Windows.</summary>
+    public static void TightenSecretMode(string path)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & ~Secret0600) != 0)
+            {
+                File.SetUnixFileMode(path, Secret0600);
+            }
+        }
+        catch
+        {
+            // best effort — the read stands regardless
+        }
+    }
+
     /// <summary>Creates <paramref name="path"/> when absent and applies <paramref name="mode"/> (no-op on Windows,
     /// where modes do not exist). Ownership is the caller's job — it needs the service account's name.</summary>
     public static void EnsureDirectory(string path, UnixFileMode? mode = null)
