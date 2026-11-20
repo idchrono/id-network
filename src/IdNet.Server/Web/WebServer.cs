@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Coordination;
+using IdNet.Core.Web; // SecurityHeaders (#279 baseline trio)
 using IdNet.Core.Settings; // SettingsStore in WebOptions (plan sqlite-storage-and-server-dashboard task 06)
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
@@ -61,7 +62,7 @@ namespace IdNet.Server.Web;
 /// area refuses to rotate it (#197); null in tests that do not care, and the name guard still applies.
 /// <see cref="UpdateSignPublicKey"/> supplies the hex update-signing public key stamped into redeemed join-configs (spec #210);
 /// null = the field stays absent (downloads off / no key).</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null, DownloadsRuntime? Downloads = null, Action<string?>? SetPublicIp = null, IdNet.Server.Maintenance.TempFilesService? Temp = null)
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null, DownloadsRuntime? Downloads = null, Action<string?>? SetPublicIp = null, IdNet.Server.Maintenance.TempFilesService? Temp = null, int EventsKeepaliveMs = 15000)
 {
     /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Read at startup from
     /// <c>settings.json</c>'s <c>webHost</c> key (spec #236 — the flag/env is gone, the Web UI bind card writes it);
@@ -345,6 +346,19 @@ public sealed class WebServer : IAsyncDisposable
             });
         }
 
+        // #279 baseline security headers for EVERY response on this host: installed ahead of the session gate and every
+        // mapping, so API, SPA, public join/downloads — and the gate's 401/404 answers — all carry the trio. Both the
+        // primary and the mesh host come through MapRoutes, so one seam covers the whole server web surface; the values
+        // are shared with the client UI via SecurityHeaders. No CSP by design — see the helper's doc.
+        app.Use(async (ctx, next) =>
+        {
+            foreach (var (name, value) in SecurityHeaders.Trio)
+            {
+                ctx.Response.Headers[name] = value;
+            }
+
+            await next();
+        });
         AuthEndpoints.UseSessionGate(app, o); // CENTRAL session gate (plan server-web-2fa-totp task 03) — installed before every mapping so all routes on this host inherit it; inert while TOTP is off
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);

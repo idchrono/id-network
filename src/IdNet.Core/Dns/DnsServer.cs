@@ -263,6 +263,11 @@ public static class DnsWire
                 return false;
             }
 
+            if (r + 10 > data.Length)
+            {
+                return false; // RR header truncated (e.g. a trailing 0xC00C pointer with no fixed part) — the slice reads below would throw (spec #278; cf. the additional-section guard)
+            }
+
             var type = ReadU16(data.Slice(r, 2));
             var ttl = (int)ReadU32(data.Slice(r + 4, 4));
             var rdlen = ReadU16(data.Slice(r + 8, 2));

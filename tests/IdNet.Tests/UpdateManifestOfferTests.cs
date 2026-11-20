@@ -5,7 +5,12 @@ using IdNet.Core.Updates;
 
 namespace IdNet.Tests;
 
-/// <summary>The shared update-manifest model + client-side offer selection in IdNet.Core.Updates (plan #28 off-mesh updates task 01; per-platform selection per plan #132): the relocated wire shape still parses/serializes byte-compatibly from the client side, and UpdateOffers turns a fetched manifest.json into an offer for one platform — the newer/equal/older × platform present/missing matrix (the newest entry CARRYING THIS PLATFORM wins, the latest marker plays no part), URL building and garbage degradation. Pure strings over the real Core API, no HTTP, no disk.</summary>
+/// <summary>The shared update-manifest model + client-side offer selection in IdNet.Core.Updates (plan #28 off-mesh updates task 01; per-platform selection per plan #132): the relocated wire shape still parses/serializes byte-compatibly from the client side, and UpdateOffers turns a fetched manifest.json into an offer for one platform — the newer/equal/older × platform present/missing matrix (the newest entry CARRYING THIS PLATFORM wins, the latest marker plays no part), URL building and garbage degradation. Pure strings over the real Core API, no HTTP, no disk.
+/// <para>Spec #278 (update-fetch caps) adds the shared <see cref="BoundedRead"/>: it must abort at the cap having
+/// materialized nothing over it — an endless body proves the abort comes from the cap, never from the stream ending —
+/// and the manifest's artifact <c>Size</c> must ride the selected offer down to the download cap (desktop
+/// <c>UpdateService</c> and Android <c>ApkUpdate</c> share this selection). The end-to-end pair of these — the
+/// production fetcher against a 3 MiB body and the capped artifact stream — lives in UpdateServiceTests.</para></summary>
 public class UpdateManifestOfferTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
@@ -269,5 +274,77 @@ public class UpdateManifestOfferTests
         Assert.Contains("does not verify", UpdateOffers.VerifyOffer(UpdateSigning.Sign(manifest, Convert.FromHexString(new string('f', 64))), offer, BaseUrl, "linux-x64", null, TestManifests.PinnedHex)); // foreign key → named
         // Layer 3 — no announcement, no pin: fail closed pointing at the connection (a valid signature proves nothing without a trusted key).
         Assert.Contains("connect to your server once", UpdateOffers.VerifyOffer(signed, offer, BaseUrl, "linux-x64", null, null));
+    }
+
+    // ---- spec #278: the bounded manifest read + the artifact Size riding the offer -------------------------------
+
+    /// <summary>An endless stream of zero bytes: every read answers a full chunk, forever. Only a reader that
+    /// enforces a cap can terminate it.</summary>
+    private sealed class EndlessStream : Stream
+    {
+        public long Fed;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            var n = Math.Min(buffer.Length, 81_920); // full chunks — the reader's own buffer size
+            buffer[..n].Clear();
+            Fed += n;
+            return n;
+        }
+    }
+
+    [Fact]
+    public async Task BoundedRead_Aborts_At_The_Cap_And_Materializes_Nothing_Above_It()
+    {
+        using var body = new EndlessStream();
+        var cap = 1024 * 1024;
+
+        var ex = await Assert.ThrowsAsync<ManifestTooLargeException>(() => BoundedRead.ReadUtf8CappedAsync(body, cap));
+
+        Assert.Equal(cap, ex.CapBytes);
+        Assert.Contains("1024 KiB cap", ex.Message); // the error names the cap, as the check reports it
+        Assert.True(body.Fed <= cap + 81_920, $"the reader pulled {body.Fed} bytes — the cap must stop it within one chunk of the limit");
+    }
+
+    [Fact]
+    public async Task BoundedRead_Passes_Everything_At_Or_Under_The_Cap()
+    {
+        var text = new string('x', BoundedRead.ManifestCapBytes - 1);
+        using var body = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        Assert.Equal(text, await BoundedRead.ReadUtf8CappedAsync(body, BoundedRead.ManifestCapBytes));
+    }
+
+    [Fact]
+    public void SelectOffer_Carries_The_Manifest_Artifact_Size_Onto_The_Offer()
+    {
+        var manifest = TestManifests.Build("2099.12.31.235959", ("linux-x64", "idnet-client-linux-x64", "aa"));
+        manifest.Versions[0].Artifacts[0] = manifest.Versions[0].Artifacts[0] with { Size = 9_876_543 };
+
+        var offer = UpdateOffers.SelectOffer(manifest.ToJson(), "http://dl.test/downloads/", "linux-x64", "2026.01.01.000000");
+
+        Assert.Equal(9_876_543, offer!.Size); // spec #278: the download cap has the manifest's own number to hold it to
+    }
+
+    [Fact]
+    public void SelectOffer_Size_Defaults_To_Zero_When_The_Manifest_Omits_It()
+    {
+        var manifest = TestManifests.Build("2099.12.31.235959", ("linux-x64", "idnet-client-linux-x64", "aa"));
+        manifest.Versions[0].Artifacts[0] = manifest.Versions[0].Artifacts[0] with { Size = 0 }; // a manifest predating the field
+
+        var offer = UpdateOffers.SelectOffer(manifest.ToJson(), "http://dl.test/downloads/", "linux-x64", "2026.01.01.000000");
+
+        Assert.Equal(0, offer!.Size); // 0 = unknown → no artifact cap applies (the hash check still runs)
     }
 }

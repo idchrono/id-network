@@ -119,6 +119,16 @@ public class Socks5ServerTests
         catch (IOException) { /* reset — closed as well */ }
     }
 
+    /// <summary>The handler counts asynchronously after accept — wait for the expected global count deterministically.</summary>
+    private static async Task WaitUntilActive(Socks5Server server, int expected)
+    {
+        using var cts = new CancellationTokenSource(Io);
+        while (server.ActiveConnections != expected)
+        {
+            await Task.Delay(25, cts.Token);
+        }
+    }
+
     private static int StartTcpEchoServer(CancellationToken ct)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -325,6 +335,61 @@ public class Socks5ServerTests
         // the existing connections were untouched by the overflow
         await a1.WriteAsync(Login(User, Pass));
         Assert.Equal(new byte[] { 0x01, 0x00 }, await Read(a1, 2));
+    }
+
+    [Fact]
+    public async Task Pre_Auth_Flood_Fills_The_Global_Cap_And_Cold_Sockets_Are_Refused()
+    {
+        // spec #278: sockets that never authenticate consume the global budget AT ACCEPT — before the fix only
+        // post-auth traffic was counted, so cold sockets slipped past MaxConnections without bound.
+        await using var h = Harness.Start(Fast with { MaxConnections = 4, MaxConnectionsPerDevice = 3 });
+        using var a1 = await h.Open();
+        await Greet(a1); // a greeted dev-a pair standing in for "the authenticated devices" the cap must never disturb
+        using var a2 = await h.Open();
+        await Greet(a2);
+
+        h.Peer = new("dev-b", "phone");
+        using var f1 = await h.Open(); // never sends a byte — still fills one global slot
+        using var f2 = await h.Open();
+        await WaitUntilActive(h.Server, 4);
+
+        using var f3 = await h.Open();
+        await AssertClosed(f3); // cap reached (a1+a2+f1+f2 = 4): further sockets die at accept
+        using var f4 = await h.Open();
+        await AssertClosed(f4);
+
+        var warn = 0;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2); // the refusal is logged right after the dispose — give the loop a moment
+        while (true)
+        {
+            lock (h.Logs)
+            {
+                warn = h.Logs.Count(l => l.Level == LogLevel.Warn && l.Message.Contains("refused a new connection"));
+            }
+
+            if (warn == 2 || DateTime.UtcNow > deadline)
+            {
+                break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.Equal(2, warn); // exactly one warn line per refusal
+
+        // the greeted connections were untouched by the flood — their exchange continues
+        await a1.WriteAsync(Login(User, Pass));
+        Assert.Equal(new byte[] { 0x01, 0x00 }, await Read(a1, 2));
+
+        // and the flood never entered dev-a's per-device ledger: release one cold dev-b socket and dev-a's
+        // third connection (MaxConnectionsPerDevice = 3) gets in and logs in normally
+        f1.Dispose();
+        await WaitUntilActive(h.Server, 3);
+        h.Peer = new("dev-a", "laptop");
+        using var a3 = await h.Open();
+        await Greet(a3);
+        await a3.WriteAsync(Login(User, Pass));
+        Assert.Equal(new byte[] { 0x01, 0x00 }, await Read(a3, 2));
     }
 
     [Fact]

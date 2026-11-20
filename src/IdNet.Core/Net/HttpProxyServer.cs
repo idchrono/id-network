@@ -31,7 +31,12 @@ public sealed class HttpProxyServer : IAsyncDisposable
     private static readonly Encoding Latin1 = Encoding.Latin1; // every byte round-trips, so forwarded headers stay intact
 
     /// <summary>Header names never forwarded upstream (Proxy-Authorization carries the credentials; the rest are RFC 9110
-    /// hop-by-hop and meaningless — or dangerous — across this proxy).</summary>
+    /// hop-by-hop and meaningless — or dangerous — across this proxy). #279 audit: this list only ever touches the client
+    /// REQUEST head — response bytes, chunked codings included, ride the relay pipe frame-for-frame untouched
+    /// (<c>Chunked_Response_Rides_Back_Frame_For_Frame_Untouched</c>). A chunked request BODY still reaches upstream
+    /// byte-exact with its coding header stripped: exactly one head is parsed per connection and everything after it is
+    /// raw relay, so nothing can be smuggled through this proxy — the residue is an exotic client whose request upstream
+    /// mis-frames, never an injection point (<c>Chunked_Request_Body_Reaches_Upstream_Byte_Exact_With_Its_Coding_Header_Stripped</c>).</summary>
     private static readonly HashSet<string> StrippedHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "proxy-authorization", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade",
@@ -59,6 +64,7 @@ public sealed class HttpProxyServer : IAsyncDisposable
     private readonly ConcurrentDictionary<Socket, byte> _sockets = [];
     private readonly ConcurrentDictionary<Task, byte> _handlers = [];
     private int _active;
+    private int _preAuth; // sockets admitted at accept whose auth phase has not resolved — counted against MaxConnections with _active (spec #278)
     private int _disposed;
 
     /// <summary>Binds <paramref name="bind"/> and starts accepting (throws when the bind fails). The parameters mirror
@@ -147,6 +153,28 @@ public sealed class HttpProxyServer : IAsyncDisposable
                 continue;
             }
 
+            // Pre-auth budget (spec #278): the socket is admitted here, BEFORE the auth phase — TryAcquire alone
+            // counted only post-auth traffic, so unauthenticated sockets (a client that never finishes a request
+            // head) were unbounded while MaxConnections was promised. Admission check + increment share one lock,
+            // and the conversion into _active happens under the same lock, so _active + _preAuth never exceeds
+            // the cap: the promise is now literally "connections accepted at once".
+            var admitted = false;
+            lock (_gate)
+            {
+                if (_active + _preAuth < _options.MaxConnections)
+                {
+                    _preAuth++;
+                    admitted = true;
+                }
+            }
+
+            if (!admitted)
+            {
+                socket.Dispose(); // refused without a byte read — the accept queue must not fill with doomed handlers
+                Log(LogLevel.Warn, $"http-proxy: refused a new connection — the {_options.MaxConnections}-connection limit is reached (auth-in-flight counted)");
+                continue;
+            }
+
             var handler = Task.Run(() => HandleAsync(socket)); // off the accept loop: the gates call into the host
             _handlers.TryAdd(handler, 0);
             _ = handler.ContinueWith(t => _handlers.TryRemove(t, out _), TaskScheduler.Default);
@@ -156,6 +184,7 @@ public sealed class HttpProxyServer : IAsyncDisposable
     private async Task HandleAsync(Socket client)
     {
         _sockets.TryAdd(client, 0);
+        var holdsPreAuth = true; // the admission slot taken at accept (spec #278): TryAcquire converts it into _active under one lock, every other exit releases it in the finally below
         try
         {
             var source = ((IPEndPoint)client.RemoteEndPoint!).Address;
@@ -185,6 +214,8 @@ public sealed class HttpProxyServer : IAsyncDisposable
                 return; // over the global or per-device cap: accepted then closed, existing relays untouched
             }
 
+            holdsPreAuth = false; // the slot moved from _preAuth to _active inside TryAcquire's lock
+
             try
             {
                 await ServeAsync(client, source, peer);
@@ -197,6 +228,14 @@ public sealed class HttpProxyServer : IAsyncDisposable
         catch (Exception) { /* connection ended — cleanup below */ }
         finally
         {
+            if (holdsPreAuth)
+            {
+                lock (_gate)
+                {
+                    _preAuth--; // auth phase resolved without acquiring (dropped source, lockout, over per-device/global cap, error): the admission slot returns
+                }
+            }
+
             _sockets.TryRemove(client, out _);
             client.Dispose();
         }
@@ -563,6 +602,7 @@ public sealed class HttpProxyServer : IAsyncDisposable
 
             _perDevice[deviceId] = count + 1;
             _active++;
+            _preAuth--; // the socket converts from its admission slot to _active in this same lock — the sum never dips or overshoots (spec #278)
             return true;
         }
     }

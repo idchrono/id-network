@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-20T21:35:00+05:00 }
 sources:
+  - id: spec-279
+    resource: https://github.com/idchrono/id-network/issues/279
+    title: 'Baseline security headers — every response of both embedded web servers (server surface incl. the mesh host and the client web UI) carries X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy: same-origin; deliberately no CSP (single-file SPA bundles), edge hardening stays the reverse proxy'
   - id: spec-248
     resource: https://github.com/idchrono/id-network/issues/248
     title: 'Backups archive the whole bundle-extract tree — the data-dir archive now also excludes the root-level <data>/bundle-extract/ payload cache; the documented exclusion list names it'
@@ -160,6 +163,11 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Auth & transport
 
+- **Baseline security headers (#279):** every response on both embedded web servers — the whole server web surface
+  (API, SPA, public join/downloads, the mesh host) and the client web UI — carries `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, set by one shared `IdNet.Core.Web.SecurityHeaders`
+  trio in each server's outermost middleware; deliberately **no CSP** — both SPAs ship as single-file bundles with inline
+  scripts (an honest policy would need `unsafe-inline`), so further hardening stays the reverse proxy's job.
 
 - Plain HTTP (no TLS), bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (since
   [#236](https://github.com/idchrono/id-network/issues/236) the old flag/env moved to the `webHost` key in
@@ -187,6 +195,13 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   <session>` or, for SSE, `?session=<session>`. The raw admin token alone then answers `401` everywhere but login
   (also via `?token=`; the gate reads only the Bearer parameter and `?session=`). Any future route added under `/api/`
   inherits enforcement with no per-endpoint work.
+- The gate runs on the request that **opens** a route. One response is not request-scoped: `GET /api/events` keeps its
+  stream open indefinitely, so the session credential it authenticated with is captured at open and **revalidated on
+  every keepalive tick** (spec [#278](https://github.com/idchrono/id-network/issues/278)) — a session revoked by
+  `POST /api/security/totp/disable` or lost to TTL expiry ends its stream within one keepalive interval instead of
+  streaming to a revoked operator forever. A bare-token stream (2FA off) carries no session and revalidates nothing;
+  the per-request gate above stays the whole story for every other route. See
+  [`GET /api/events`](#get-apievents--presence-stream-sse) for the interval and the exact shape.
 - **Join endpoints are public**: `GET /join/{token}`, `GET /join/{token}/status` and `GET /join/{token}/config` take
   **no** Bearer token — the token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on
   them. They stay public regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static
@@ -1099,6 +1114,15 @@ with `status` `completed` | `failed` (`fileName` on success) and only fires whil
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
+The tick is also the **revocation checkpoint** (spec
+[#278](https://github.com/idchrono/id-network/issues/278)): a stream that rode a TOTP session captured that credential
+at open and revalidates it — side-effect-free, the TTL never slides — on **every** tick, so a session revoked by
+`POST /api/security/totp/disable` or lost to its 30-min sliding TTL since the stream opened ends the response at the
+next tick instead of streaming forever. The client sees the stream close and its `EventSource` reconnect, which the
+session gate then refuses with `401`: at most one keepalive interval of events after the revocation, never an
+indefinite feed. A bare-token stream (2FA off) has no session, so nothing is revalidated. The interval is
+`WebOptions.EventsKeepaliveMs` — **default 15000**, the pinned 15 s ping; only tests shrink it (the wire contract
+stays 15 s).
 Clients treat events as cache invalidation: on any `presence` event, refetch the clients list; on a `backup`
 event, refetch `GET /api/backups`; on a `downloads` event, refetch `GET /api/downloads` (the payloads are enough for
 a toast meanwhile). The stream is the freshness source, so its loss is now **stated, not silently absorbed** (plan #81):

@@ -215,4 +215,31 @@ public class PlainDnsClientTests
         Assert.IsType<DohClient>(fwd.ProviderTransport("https://p.test/dns-query")); // URL slots keep the DoH client
         Assert.Null(fwd.ProviderClient("192.0.2.7:5353")); // and plain slots have no DoH handle to re-pin through
     }
+
+    [Fact]
+    public async Task Udp_Answer_From_A_Foreign_Source_Endpoint_Is_Dropped()
+    {
+        // spec #278: the upstream socket stays silent; a DIFFERENT local port answers the query with a perfectly
+        // well-formed response — the source check is the transport's only origin verification, and it must drop this.
+        using var upstream = new UdpClient(AddressFamily.InterNetwork);
+        upstream.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var upstreamEp = (IPEndPoint)upstream.Client.LocalEndPoint!;
+        using var impostor = new UdpClient(AddressFamily.InterNetwork);
+        impostor.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+        var querierSeen = new TaskCompletionSource<IPEndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
+        {
+            var got = await upstream.ReceiveAsync();
+            querierSeen.TrySetResult(got.RemoteEndPoint);
+            // the upstream itself never answers — only the impostor does
+        });
+
+        using var client = new PlainDnsClient(upstreamEp, TimeSpan.FromMilliseconds(800), retries: 0, useSocketMark: false);
+        var resolve = client.ResolveAsync(Query(7, "spoof.test"), CancellationToken.None);
+        var querier = await querierSeen.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await impostor.SendAsync(Answer("192.0.2.77", 7, "spoof.test"), querier);
+
+        Assert.Null(await resolve.WaitAsync(TimeSpan.FromSeconds(5))); // the impostor's source port is not the endpoint — dropped, and the silent real upstream leaves only the deadline
+    }
 }

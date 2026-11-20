@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IdNet.Core.Updates;
+using IdNet.Server.Logging;
 
 namespace IdNet.Server.Web;
 
@@ -24,8 +25,23 @@ public sealed class DownloadsCatalog
         Latest = latest;
     }
 
-    /// <summary>Scans the downloads dir. Missing/corrupt manifest or unreadable dir → empty catalog — never throws.</summary>
+    /// <summary>Scans the downloads dir. Missing/corrupt manifest or unreadable dir → empty catalog — never throws.
+    /// Spec #278: the whole body sits under a catch-all because boot constructs the catalog OUTSIDE any try/catch —
+    /// any shape a hand-edited manifest takes must degrade to empty, never kill or boot-loop the process.</summary>
     public static DownloadsCatalog Load(string downloadsDir)
+    {
+        try
+        {
+            return LoadCore(downloadsDir);
+        }
+        catch (Exception e)
+        {
+            ServerLog.Warn($"downloads: catalog scan failed — {e.Message}; serving an empty catalog");
+            return Empty;
+        }
+    }
+
+    private static DownloadsCatalog LoadCore(string downloadsDir)
     {
         var manifest = TryReadManifest(downloadsDir);
         if (manifest is null)
@@ -34,8 +50,9 @@ public sealed class DownloadsCatalog
         }
 
         // Newest first by stamp name: stamps are lexicographically sortable, so ordinal order IS chronological.
+        // Spec #278: System.Text.Json surfaces null items and null lists silently — filter before touching the entry.
         var effective = new List<DownloadVersionEntry>();
-        foreach (var entry in manifest.Versions.OrderByDescending(v => v.Version, StringComparer.Ordinal))
+        foreach (var entry in (manifest.Versions ?? []).Where(v => v is not null).OrderByDescending(v => v!.Version, StringComparer.Ordinal))
         {
             if (!IsSafeName(entry.Version) || !Directory.Exists(Path.Combine(downloadsDir, entry.Version)))
             {
@@ -43,9 +60,9 @@ public sealed class DownloadsCatalog
             }
 
             var artifacts = new List<DownloadArtifact>();
-            foreach (var a in entry.Artifacts)
+            foreach (var a in entry.Artifacts ?? [])
             {
-                if (!IsSafeName(a.File))
+                if (a is null || !IsSafeName(a.File))
                 {
                     continue;
                 }

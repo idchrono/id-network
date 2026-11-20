@@ -82,6 +82,7 @@ public sealed class Socks5Server : IAsyncDisposable
     private readonly ConcurrentDictionary<Socket, byte> _sockets = [];
     private readonly ConcurrentDictionary<Task, byte> _handlers = [];
     private int _active;
+    private int _preAuth; // sockets admitted at accept whose auth phase has not resolved — counted against MaxConnections with _active (spec #278)
     private int _disposed;
 
     /// <summary>Binds <paramref name="bind"/> and starts accepting (throws when the bind fails).
@@ -170,6 +171,28 @@ public sealed class Socks5Server : IAsyncDisposable
                 continue;
             }
 
+            // Pre-auth budget (spec #278): the socket is admitted here, BEFORE the auth phase — TryAcquire alone
+            // counted only post-auth traffic, so unauthenticated sockets (a client that never sends a greeting)
+            // were unbounded while MaxConnections was promised. The admission check and the increment share one
+            // lock, and the conversion into _active happens under the same lock, so _active + _preAuth never
+            // exceeds the cap: the promise is now literally "connections accepted at once".
+            var admitted = false;
+            lock (_gate)
+            {
+                if (_active + _preAuth < _options.MaxConnections)
+                {
+                    _preAuth++;
+                    admitted = true;
+                }
+            }
+
+            if (!admitted)
+            {
+                socket.Dispose(); // refused without a byte read — the accept queue must not fill with doomed handlers
+                Log(LogLevel.Warn, $"socks5: refused a new connection — the {_options.MaxConnections}-connection limit is reached (auth-in-flight counted)");
+                continue;
+            }
+
             var handler = Task.Run(() => HandleAsync(socket)); // off the accept loop: the gates call into the host
             _handlers.TryAdd(handler, 0);
             _ = handler.ContinueWith(t => _handlers.TryRemove(t, out _), TaskScheduler.Default);
@@ -179,6 +202,7 @@ public sealed class Socks5Server : IAsyncDisposable
     private async Task HandleAsync(Socket client)
     {
         _sockets.TryAdd(client, 0);
+        var holdsPreAuth = true; // the admission slot taken at accept (spec #278): TryAcquire converts it into _active under one lock, every other exit releases it in the finally below
         try
         {
             var source = ((IPEndPoint)client.RemoteEndPoint!).Address;
@@ -208,6 +232,8 @@ public sealed class Socks5Server : IAsyncDisposable
                 return; // over the global or per-device cap: accepted then closed, existing relays untouched
             }
 
+            holdsPreAuth = false; // the slot moved from _preAuth to _active inside TryAcquire's lock
+
             try
             {
                 await ServeAsync(client, source, peer);
@@ -220,6 +246,14 @@ public sealed class Socks5Server : IAsyncDisposable
         catch (Exception) { /* connection ended — cleanup below */ }
         finally
         {
+            if (holdsPreAuth)
+            {
+                lock (_gate)
+                {
+                    _preAuth--; // auth phase resolved without acquiring (dropped source, lockout, over per-device/global cap, error): the admission slot returns
+                }
+            }
+
             _sockets.TryRemove(client, out _);
             client.Dispose();
         }
@@ -503,6 +537,7 @@ public sealed class Socks5Server : IAsyncDisposable
 
             _perDevice[deviceId] = count + 1;
             _active++;
+            _preAuth--; // the socket converts from its admission slot to _active in this same lock — the sum never dips or overshoots (spec #278)
             return true;
         }
     }
