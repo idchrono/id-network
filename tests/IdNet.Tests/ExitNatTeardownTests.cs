@@ -18,9 +18,11 @@ public class ExitNatTeardownCommandTests
 {
     private static readonly string[] ExpectedCommands =
     [
+        "iptables -t nat -D POSTROUTING -j IDNET",
         "iptables -t nat -D POSTROUTING -g IDNET",
         "iptables -t nat -F IDNET",
         "iptables -t nat -X IDNET",
+        "iptables -D FORWARD -j IDFWD",
         "iptables -D FORWARD -g IDFWD",
         "iptables -F IDFWD",
         "iptables -X IDFWD",

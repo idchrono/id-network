@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using IdNet.Client.App;
 using IdNet.Client.Web.Api;
+using IdNet.Core.Web; // SecurityHeaders (#279 baseline trio)
 
 namespace IdNet.Client.Web;
 
@@ -53,6 +54,17 @@ public sealed class ClientWebServer : IAsyncDisposable
 
     private void MapApi(WebOptions o)
     {
+        // #279 baseline security headers for EVERY response — ahead of every route, so auth failures and the static
+        // catch-all carry them too. The trio's values are shared with the server via SecurityHeaders; no CSP by design.
+        _app.Use(async (ctx, next) =>
+        {
+            foreach (var (name, value) in SecurityHeaders.Trio)
+            {
+                ctx.Response.Headers[name] = value;
+            }
+
+            await next();
+        });
         // Task 03 (plan android-web-ui-parity): every REST area now lives in the OS-neutral registry; the desktop adapter maps the whole
         // table verbatim, keeping the historical registration order. Only SSE stays hand-mapped here (task 04 decides its Android transport).
         _app.MapApiRoutes(o, ClientApiRegistry.All);

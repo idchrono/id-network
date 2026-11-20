@@ -1,5 +1,8 @@
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -11,7 +14,12 @@ namespace IdNet.Client;
 /// ERROR_ALREADY_EXISTS) and keeps it for its whole life; because the kernel releases handles when their process
 /// dies, there is no stale state to probe (unlike Unix socket files): a crashed owner self-heals on the next start.
 /// Cross-session hand-off (an interactive double-start against a session-0 service) is out of scope by design — both
-/// endpoints live in the per-user <c>Local\</c> namespace, which matches the per-user state dir.</summary>
+/// endpoints live in the per-user <c>Local\</c> namespace, which matches the per-user state dir.
+///
+/// #279: the pipe is created with an explicit DACL naming ONLY the creating user and <c>NT AUTHORITY\SYSTEM</c> —
+/// the default descriptor let a different-user process in the same session connect and push deep-link URLs into the
+/// running client (the Unix channel has always been 0700/0600; this restores parity).</summary>
+[SupportedOSPlatform("windows")] // kernel32 P/Invoke + PipeSecurity — created only behind OperatingSystem.IsWindows()
 public sealed class WinInstanceChannel : IInstanceChannel
 {
     /// <summary>The pipe name (resolved to <c>\\.\pipe\idnet-ctl</c> in the current session).</summary>
@@ -86,12 +94,18 @@ public sealed class WinInstanceChannel : IInstanceChannel
 
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
+        var security = CreatePipeSecurity(); // #279: DACL fixed once — the owner's identity cannot change mid-life
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                // One server instance per connection (max instances defaults to 1 here): it handles exactly one client, then the next.
-                await using var pipe = new NamedPipeServerStream(PipeName);
+                // One server instance per connection (max instances is 1): it handles exactly one client, then the next.
+                // Explicit DACL (creator + SYSTEM only) — the default descriptor was connectable by any same-session user.
+                // NamedPipeServerStreamAcl.Create is the cross-TFM door to PipeSecurity on the plain net10.0 surface
+                // (the ctor overload with a security argument is Windows-TFM-only); Windows-only at runtime, and this
+                // class is Windows-only by construction.
+                await using var pipe = NamedPipeServerStreamAcl.Create(
+                    PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None, 0, 0, security);
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 if (!ct.IsCancellationRequested)
                 {
@@ -109,6 +123,23 @@ public sealed class WinInstanceChannel : IInstanceChannel
                 await Task.Delay(100, CancellationToken.None).ConfigureAwait(false); // transient pipe failure — back off instead of hot-looping
             }
         }
+    }
+
+    /// <summary>#279: the pipe's DACL — creating user + <c>NT AUTHORITY\SYSTEM</c>, read/write + synchronize, nothing else.
+    /// An explicit ACL <em>replaces</em> the permissive default, so a same-session different-user process hits
+    /// ERROR_ACCESS_DENIED on connect while the real same-user deep-link hand-off (<see cref="SendUrl"/>) is unaffected;
+    /// SYSTEM is in so a service running the client under its own account still owns its pipe. The Unix channel's
+    /// 0700/0600 socket files are the behavioural model.</summary>
+    private static PipeSecurity CreatePipeSecurity()
+    {
+        // FILE_CREATE_PIPE_INSTANCE rides the DACL too: with an explicit descriptor the creator is access-checked
+        // against it for every new pipe instance the accept loop opens.
+        const PipeAccessRights needed = PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize | PipeAccessRights.CreateNewInstance;
+        var security = new PipeSecurity();
+        using var identity = WindowsIdentity.GetCurrent();
+        security.AddAccessRule(new PipeAccessRule(identity.User!, needed, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), needed, AccessControlType.Allow));
+        return security;
     }
 
     private async Task HandlePipeAsync(PipeStream pipe, CancellationToken ct)

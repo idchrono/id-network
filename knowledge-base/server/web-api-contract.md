@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-20T21:35:00+05:00 }
 sources:
+  - id: spec-279
+    resource: https://github.com/idchrono/id-network/issues/279
+    title: 'Baseline security headers — every response of both embedded web servers (server surface incl. the mesh host and the client web UI) carries X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy: same-origin; deliberately no CSP (single-file SPA bundles), edge hardening stays the reverse proxy'
   - id: spec-248
     resource: https://github.com/idchrono/id-network/issues/248
     title: 'Backups archive the whole bundle-extract tree — the data-dir archive now also excludes the root-level <data>/bundle-extract/ payload cache; the documented exclusion list names it'
@@ -160,6 +163,11 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Auth & transport
 
+- **Baseline security headers (#279):** every response on both embedded web servers — the whole server web surface
+  (API, SPA, public join/downloads, the mesh host) and the client web UI — carries `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, set by one shared `IdNet.Core.Web.SecurityHeaders`
+  trio in each server's outermost middleware; deliberately **no CSP** — both SPAs ship as single-file bundles with inline
+  scripts (an honest policy would need `unsafe-inline`), so further hardening stays the reverse proxy's job.
 
 - Plain HTTP (no TLS), bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (since
   [#236](https://github.com/idchrono/id-network/issues/236) the old flag/env moved to the `webHost` key in

@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:46:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-20T21:35:00+05:00 }
 sources:
+  - id: spec-279
+    resource: https://github.com/idchrono/id-network/issues/279
+    title: 'Audit C-chores on this platform — the instance pipe now carries an explicit DACL (creator + NT AUTHORITY\SYSTEM only; the default descriptor was connectable by any same-session user), and build.ps1 verifies the wintun zip against a pinned SHA-256 before unpacking (stable %TEMP% cache; a repeat build skips the download, never the verify)'
   - id: issue-241
     resource: https://github.com/idchrono/id-network/issues/241
     title: 'Shutdown completes the route/DNS/leak-guard teardown before exit — the SCM stop waits up to ClientHost.TeardownGrace (20 s, under SCM ~30 s) for teardown completion; a wedge is logged and the stop proceeds'
@@ -147,7 +150,12 @@ install script documents it; `-PurgeData` removes it).
 
 Single instance is behind one seam, `IInstanceChannel`: Unix binds a UDS (`~/.config/idnet/ctl.sock`, unchanged), Windows
 listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` liveness marker — the pipe alone can't distinguish
-"running" from "crashed mid-start", so the mutex is what makes double-start detection reliable. A second instance with an
+"running" from "crashed mid-start", so the mutex is what makes double-start detection reliable. Since
+[#279](https://github.com/idchrono/id-network/issues/279) the pipe is created with an **explicit DACL** — creating user +
+`NT AUTHORITY\SYSTEM`, read/write + synchronize, nothing else (`NamedPipeServerStreamAcl.Create`, the cross-TFM door to
+`PipeSecurity` on the plain `net10.0` surface): the default descriptor let a *different-user* process in the same session
+connect and push `idnet://` URLs into the running client, and an explicit ACL replaces it wholesale, so such a connect
+now fails with `ERROR_ACCESS_DENIED` (the Unix channel's 0700/0600 socket files are the model). A second instance with an
 `idnet://join?url=…` URL hands it to the running one and exits 0; without a URL it fails with a clear "already running".
 A deep link that finds **no** running instance never starts one — it exits 2 with "no running client instance — start it
 first", before any TUN/pipe/web-port work (shared `ClientHost`, plan #71; an explicit `--config` run is service mode, not a
@@ -237,7 +245,11 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
 - **wintun.dll comes from wintun.net**: the WireGuard/wintun GitHub repo carries tags but *no release assets* — official
   builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). build.sh stages it into
   `src/IdNet.Client.Windows/` before publish (cached, gitignored); build.ps1 places it next to the exe after publish. Only
-  the DLL is needed; the driver `.sys` installs itself through the API on first adapter creation.
+  the DLL is needed; the driver `.sys` installs itself through the API on first adapter creation. Since
+  [#279](https://github.com/idchrono/id-network/issues/279) build.ps1 verifies the zip against a **pinned SHA-256** before
+  unpacking (a mismatch aborts naming both hashes — the pin bumps together with the version; the same artifact is pinned
+  upstream by Tailscale and Firezone) and keeps the verified zip in a stable `%TEMP%` cache — a repeat build skips the
+  download, never the verify.
 
 ## Known pitfalls
 
