@@ -635,4 +635,32 @@ public class TunDnsResponderTests
 
         Assert.Equal(AnswerIp.ToString(), ReadFirstA(sink.All[0]).FirstA); // observation is a side channel — the phone's reply is what matters
     }
+
+    [Fact]
+    public void Spoofed_Transaction_Id_Never_Reaches_The_Stub()
+    {
+        // spec #278: the provider answers with a foreign transaction id — the forwarder drops the answer before any
+        // hand-off, and what the tunnel stub gets is the failure posture (SERVFAIL), never the spoofed address.
+        var sink = new Sink();
+        var handler = new ScriptedHandler(req =>
+        {
+            var body = req.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            Assert.True(DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out var rd));
+            var r = DnsWire.BuildResponse((ushort)(id ^ 0xFF), name, qtype, DnsWire.RcodeNoError, rd, 45, AnswerIp);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(r) { Headers = { ContentType = new MediaTypeHeaderValue("application/dns-message") } } };
+        });
+        using var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler);
+        using var r = Responder(sink, doh);
+
+        ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "host.example", DnsWire.TypeA)]);
+
+        var ipPacket = sink.All[0];
+        var ihl = (ipPacket[0] & 0x0f) * 4;
+        var dns = new byte[ipPacket.Length - ihl - 8];
+        Array.Copy(ipPacket, ihl + 8, dns, 0, dns.Length);
+        Assert.True(DnsWire.TryParseResponse(dns, out var replyId, out var rcode, out _, out var answers));
+        Assert.Equal(1, replyId); // the stub still gets ITS id…
+        Assert.Equal(DnsWire.RcodeServFail, rcode); // …as a failure — the spoofed answer was never served on
+        Assert.Empty(answers);
+    }
 }

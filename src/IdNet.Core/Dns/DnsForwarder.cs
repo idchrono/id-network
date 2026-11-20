@@ -154,7 +154,7 @@ public sealed class DnsForwarder : IDisposable
         var key = name.ToLowerInvariant() + "|" + qtype;
         var tcs = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var joined = _inFlight.GetOrAdd(key, tcs.Task);
-        return joined == tcs.Task ? LeadAsync(key, tcs, query, name, qtype) : JoinAsync(joined, id);
+        return joined == tcs.Task ? LeadAsync(key, tcs, query, id, name, qtype) : JoinAsync(joined, id);
     }
 
     /// <summary>The client behind a configured provider URL (null for an unknown URL). The Engine's re-pin loop
@@ -172,12 +172,12 @@ public sealed class DnsForwarder : IDisposable
         (slot?.Client as DohClient)?.UpdatePinnedAddresses(pins); // a plain slot's "pin" IS its endpoint — no-op
     }
 
-    private async Task<byte[]?> LeadAsync(string key, TaskCompletionSource<byte[]?> tcs, byte[] query, string name, ushort qtype)
+    private async Task<byte[]?> LeadAsync(string key, TaskCompletionSource<byte[]?> tcs, byte[] query, ushort id, string name, ushort qtype)
     {
         byte[]? result = null;
         try
         {
-            result = await RunProvidersAsync(query, name, qtype).ConfigureAwait(false);
+            result = await RunProvidersAsync(query, id, name, qtype).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -201,7 +201,7 @@ public sealed class DnsForwarder : IDisposable
         return copy;
     }
 
-    private async Task<byte[]?> RunProvidersAsync(byte[] query, string name, ushort qtype)
+    private async Task<byte[]?> RunProvidersAsync(byte[] query, ushort id, string name, ushort qtype)
     {
         Slot? lastFailed = null;
         var dialed = 0; // successful-failover words for the log: > 1 means earlier providers were tried first
@@ -226,6 +226,14 @@ public sealed class DnsForwarder : IDisposable
             catch (Exception)
             {
                 bytes = null; // a throwing client is a failed dial; the breaker sees it as such
+            }
+
+            // The answer must answer OUR query: same transaction id, same question name (spec #278). A mismatch — spoofed,
+            // off-path, or just the wrong reply — is a failed dial: never handed to waiters, never cached, and the join-id
+            // rewriting below never sees it. One log-once warning names the upstream so operators see exotic resolvers.
+            if (bytes is not null && !AnswersOurQuery(bytes, id, name, slot.Config.Entry))
+            {
+                bytes = null;
             }
 
             if (bytes is not null)
@@ -405,6 +413,22 @@ public sealed class DnsForwarder : IDisposable
     }
 
     private static string CacheKey(string name, ushort qtype) => name.ToLowerInvariant() + "|" + qtype;
+
+    /// <summary>The answer-integrity gate (spec #278): an upstream answer counts only when it carries our transaction id and
+    /// echoes our question name. A false answer is logged once per reason naming the upstream, then treated as a failed
+    /// dial — never handed to stub waiters and never cached under our query name.</summary>
+    private bool AnswersOurQuery(byte[] response, ushort id, string name, string entry)
+    {
+        if (DnsWire.TryParseResponse(response, out var responseId, out _, out var questionName, out _) &&
+            responseId == id &&
+            string.Equals(questionName, name, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        _diagThrottle.Log(_diag, $"dns-answer-dropped:{entry}", $"dns: answer from {entry} dropped — it did not match our query (id/question)");
+        return false;
+    }
 
 
     private bool TryAdmit(Slot slot, out bool probe)

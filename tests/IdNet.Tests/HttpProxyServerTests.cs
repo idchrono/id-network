@@ -511,6 +511,61 @@ public class HttpProxyServerTests
     }
 
     [Fact]
+    public async Task Pre_Auth_Flood_Fills_The_Global_Cap_And_Cold_Sockets_Are_Refused()
+    {
+        // spec #278: sockets that never complete a request head consume the global budget AT ACCEPT — before the
+        // fix only post-auth traffic was counted, so cold sockets slipped past MaxConnections without bound.
+        await using var h = Harness.Start(Fast with { MaxConnections = 4, MaxConnectionsPerDevice = 3 });
+        const string partial = "GET http://example.invalid/ HTTP/1.1\r\nHost: x\r\n"; // head never terminated — the connection stays in handshake, counted
+        using var a1 = await h.Open();
+        await a1.WriteAsync(Encoding.ASCII.GetBytes(partial));
+        using var a2 = await h.Open();
+        await a2.WriteAsync(Encoding.ASCII.GetBytes(partial));
+
+        h.Peer = new("dev-b", "phone");
+        using var f1 = await h.Open(); // fully cold — not one byte sent
+        using var f2 = await h.Open();
+        await WaitUntilActive(h.Server, 4);
+
+        using var f3 = await h.Open();
+        await AssertClosed(f3); // cap reached (a1+a2+f1+f2 = 4): further sockets die at accept
+        using var f4 = await h.Open();
+        await AssertClosed(f4);
+
+        var warn = 0;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2); // the refusal is logged right after the dispose — give the loop a moment
+        while (true)
+        {
+            lock (h.Logs)
+            {
+                warn = h.Logs.Count(l => l.Level == LogLevel.Warn && l.Message.Contains("refused a new connection"));
+            }
+
+            if (warn == 2 || DateTime.UtcNow > deadline)
+            {
+                break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.Equal(2, warn); // exactly one warn line per refusal
+
+        // the in-handshake connections were untouched by the flood — terminate a1's pending head, it is served
+        await a1.WriteAsync(Encoding.ASCII.GetBytes("\r\n"));
+        Assert.StartsWith("HTTP/1.1 ", await ReadHead(a1), StringComparison.Ordinal); // answered (example.invalid → an error status) — refusing new sockets never cancels established ones
+
+        // and the flood never entered dev-a's per-device ledger: release one cold dev-b socket and dev-a's
+        // third connection (MaxConnectionsPerDevice = 3) gets in and is served
+        f1.Dispose();
+        await WaitUntilActive(h.Server, 3);
+        h.Peer = new("dev-a", "laptop");
+        using var a3 = await h.Open();
+        await a3.WriteAsync(Request("GET http://example.invalid/ HTTP/1.1", "Host: x"));
+        Assert.StartsWith("HTTP/1.1 ", await ReadHead(a3), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Handshake_Deadline_Closes_A_Silent_Client()
     {
         await using var h = Harness.Start(Fast with { HandshakeTimeout = TimeSpan.FromMilliseconds(300) });

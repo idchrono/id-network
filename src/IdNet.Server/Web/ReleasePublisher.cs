@@ -492,8 +492,8 @@ public class ReleasePublisher : IDisposable
 
         // Rewrite the manifest the same way Publish does its merge — minus the deleted entry, latest untouched. Pruned-away dirs drop out too (the retained filter), so the file stays the truth of what is on disk.
         var manifest = LoadManifestOrNull() ?? new DownloadsManifest();
-        var versions = manifest.Versions
-            .Where(e => e.Version != version && surviving.Contains(e.Version))
+        var versions = (manifest.Versions ?? []) // spec #278: hostile nulls — same skip posture as Publish's merge
+            .Where(e => e is not null && e.Version != version && surviving.Contains(e.Version))
             .OrderByDescending(e => e.Version, StringComparer.Ordinal)
             .ToList();
         var rewritten = new DownloadsManifest { Latest = manifest.Latest, Versions = versions };

@@ -229,7 +229,7 @@ internal static class AuthEndpoints
 
     /// <summary>The session credential: Authorization: Bearer first, ?session= query fallback for EventSource (SSE cannot set
     /// headers — the same reason Authorized() has its ?token= fallback). The admin token is never consulted here.</summary>
-    private static string? SessionCredential(HttpContext ctx)
+    internal static string? SessionCredential(HttpContext ctx)
     {
         if (System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(ctx.Request.Headers.Authorization, out var auth)
             && string.Equals(auth.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))

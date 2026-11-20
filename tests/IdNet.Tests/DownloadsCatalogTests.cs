@@ -211,4 +211,46 @@ public class DownloadsCatalogTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Theory] // spec #278: System.Text.Json surfaces these silently — the "Load never throws" contract must eat them all
+    [InlineData("{\"latest\":null,\"versions\":[null]}")]
+    [InlineData("{\"latest\":\"x\",\"versions\":null}")]
+    [InlineData("{\"latest\":null,\"versions\":[{\"version\":\"2026.11.20.120000\",\"artifacts\":null}]}")]
+    public void Hostile_Null_Shapes_Yield_An_Empty_Catalog_And_Never_Throw(string manifestJson)
+    {
+        var dir = TempDir();
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), manifestJson);
+            Directory.CreateDirectory(Path.Combine(dir, "2026.11.20.120000")); // the on-disk dir that lets the third shape reach the artifacts loop
+
+            var catalog = DownloadsCatalog.Load(dir);
+            Assert.True(catalog.IsEmpty);
+            Assert.Null(catalog.Latest);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact] // spec #278: boot constructs the catalog outside any try/catch — a hand-edited null manifest must never kill it
+    public void Null_Shapes_Bootstrapping_The_State_Never_Throw()
+    {
+        var dir = TempDir();
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), "{\"latest\":null,\"versions\":[null]}");
+            using var state = new IdNet.Server.Web.DownloadsState(dir); // the boot shape: constructor + watcher arming, unguarded in Program.cs
+            Assert.True(state.Current.IsEmpty);
+            state.Reload(); // the timer-thread shape, called directly
+            Assert.True(state.Current.IsEmpty);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

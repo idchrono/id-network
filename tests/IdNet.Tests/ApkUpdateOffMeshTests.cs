@@ -52,6 +52,18 @@ public class ApkUpdateOffMeshTests
     }
 
     [Fact]
+    public void The_Offer_Carries_The_Manifest_Declared_Artifact_Size()
+    {
+        // spec #278: UpdateFlow's download cap holds the stream to Size + margin — selection must carry the number.
+        var json = Manifest(Newer, (Newer, [Android(Newer) with { Size = 42_000_000 }]));
+
+        var offer = ApkUpdate.SelectOfferFromManifest(json, Base, Current);
+
+        Assert.Equal(42_000_000, offer!.Size);
+        Assert.Equal(0, ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer)])), Base, Current)!.Size); // a manifest without Size → 0 = uncapped
+    }
+
+    [Fact]
     public void The_Manifest_Names_The_File_As_Published()
     {
         // Unlike an announcement (fixed name from the deploy contract), a manifest lists each release's file explicitly — selection honors it.

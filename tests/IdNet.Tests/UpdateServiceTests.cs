@@ -5,6 +5,7 @@ using IdNet.Client.Updates;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
+using IdNet.Core.Updates;
 
 namespace IdNet.Tests;
 
@@ -104,6 +105,70 @@ public class UpdateServiceTests
         {
             Assert.Contains(rid, new[] { "linux-x64", "linux-arm64", "osx-arm64", "win-x64" }); // FileNameForRid must know it
             _ = UpdateService.FileNameForRid(rid);
+        }
+    }
+
+    // ---- spec #278: bounded manifest read + sized artifact download -------------------------------------------
+
+    [Fact]
+    public async Task An_Over_Cap_Manifest_Body_Aborts_At_The_Limit_And_Errors_Naming_The_Cap()
+    {
+        // 3 MiB answering manifest.json against the 2 MiB cap — the production GET + shared bounded reader under test
+        // (no ManifestFetcher seam). Before #278 this was a silent ReadAsStringAsync of the whole body.
+        using var server = new DownloadServer(p => p == "/downloads/manifest.json" ? (200, new byte[3 * 1024 * 1024]) : (404, null));
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => server.BaseUrl };
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.Error, svc.State); // not the documented silence — an over-cap body is an invalid manifest
+        Assert.Null(svc.Update);
+        Assert.Contains("2048 KiB cap", svc.Error);
+    }
+
+    [Fact]
+    public async Task The_Landed_Offer_Carries_The_Manifest_Artifact_Size()
+    {
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));
+        var manifest = TestManifests.Build(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"));
+        manifest.Versions[0].Artifacts[0] = manifest.Versions[0].Artifacts[0] with { Size = 9_876_543 };
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(manifest.ToJson());
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
+        Assert.Equal(9_876_543, svc.Update!.Size); // Size rides the offer into DownloadAsync's cap (spec #278)
+    }
+
+    [Fact]
+    public async Task An_Artifact_Stream_Beyond_Size_Plus_Margin_Aborts_And_Discards()
+    {
+        var file = UpdateService.FileNameForRid("linux-x64");
+        var payload = new byte[BoundedRead.ArtifactMarginBytes + 64 * 1024]; // the manifest claims 7 bytes — the stream overshoots Size + 1 MiB margin by ~64 KiB
+        using var server = new DownloadServer(p => p == $"/downloads/{Newer}/{file}" ? (200, payload) : (404, null));
+        var tempDir = Path.Combine(Path.GetTempPath(), $"idnet-dlcap-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            var manifest = TestManifests.Build(Newer, ("linux-x64", file, Sha(payload)));
+            manifest.Versions[0].Artifacts[0] = manifest.Versions[0].Artifacts[0] with { Size = 7 };
+            svc.SourceProvider = () => server.BaseUrl;
+            svc.PinnedKeyProvider = () => TestManifests.PinnedHex;
+            svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(manifest)); // signed — the pinned-key layer must vouch for this source (no announcement in play)
+            await svc.CheckAsync();
+            Assert.Equal(7, svc.Update!.Size);
+
+            var staged = await svc.DownloadAsync();
+
+            Assert.Null(staged);
+            Assert.Equal(UpdateService.Status.Error, svc.State);
+            Assert.Contains("manifest-declared size", svc.Error); // the failure names the cap
+            Assert.Empty(Directory.GetFiles(tempDir));            // and leaves no partial artifact behind
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
         }
     }
 

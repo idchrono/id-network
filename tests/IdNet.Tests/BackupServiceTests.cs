@@ -516,6 +516,116 @@ public class BackupServiceTests
         }
     }
 
+    /// <summary>A service whose runs fail while <see cref="FailuresLeft"/> lasts — the backoff seam (spec #278);
+    /// once they run out the real <c>CreateCoreAsync</c> runs and fills archives.</summary>
+    private sealed class FlakyBackupService(string dataDir, Func<DateTimeOffset> clock, Func<TimeSpan, CancellationToken, Task> delay)
+        : BackupService(dataDir, clock: clock, delay: delay)
+    {
+        public volatile int FailuresLeft = int.MaxValue;
+        protected override Task<BackupInfo> CreateCoreAsync(CancellationToken ct)
+        {
+            if (FailuresLeft > 0)
+            {
+                FailuresLeft--; // consumed by this attempt — once the budget runs out, the real run fills archives
+                return Task.FromException<BackupInfo>(new IOException("simulated disk full"));
+            }
+
+            return base.CreateCoreAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task Scheduler_BacksOff_Failed_Runs_Instead_Of_Hot_Looping()
+    {
+        // Before spec #278: with no archive ever made, NextRunLocked returned `now` — every pass was due with
+        // wait zero, and a failing CreateAsync looped hot: full data-dir walks, two log lines, one SSE event each.
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var t = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc);
+        var clock = () => new DateTimeOffset(t, TimeSpan.Zero);
+        var waits = new List<TimeSpan>();
+        var svc = new FlakyBackupService(td.Path, clock, (span, ct) =>
+        {
+            lock (waits) { waits.Add(span); }
+            t = t.Add(span); // the fake clock keeps pace with the waits, exactly like the interval test above
+            return Task.Delay(10, ct);
+        });
+        svc.UpdateConfig(intervalHours: 24, keep: 10); // enabled by default — a fresh install is due at once
+
+        using var cts = new CancellationTokenSource();
+        var loop = svc.RunAsync(cts.Token);
+        try
+        {
+            await WaitUntilAsync(() => { lock (waits) { return waits.Count(w => w > TimeSpan.Zero) >= 13; } }, TimeSpan.FromSeconds(20));
+            lock (waits)
+            {
+                Assert.Equal(TimeSpan.Zero, waits[0]); // the fresh-install first attempt is untouched
+                // The recorded stream alternates: a zero wait on each due pass (the attempt itself), the backoff
+                // in between. Two consecutive zeros would be the old hot loop — the sequence pins both shapes.
+                for (var i = 1; i < waits.Count; i++)
+                {
+                    Assert.False(waits[i] == TimeSpan.Zero && waits[i - 1] == TimeSpan.Zero, "two due passes in a row — hot loop");
+                }
+                var nz = waits.Where(w => w > TimeSpan.Zero).ToList();
+                for (var k = 0; k <= 10; k++)
+                {
+                    Assert.Equal(TimeSpan.FromSeconds(60L << k), nz[k]); // doubles from the 60 s floor …
+                }
+                Assert.Equal(TimeSpan.FromHours(24), nz[11]); // … and is capped at the interval, never longer
+                Assert.Equal(TimeSpan.FromHours(24), nz[12]);
+            }
+            Assert.Empty(svc.List()); // nothing succeeded: the loop is paced by the backoff, not by a schedule entry
+        }
+        finally
+        {
+            cts.Cancel();
+            try { await loop; } catch (OperationCanceledException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Scheduler_Resumes_The_Plain_Schedule_After_The_First_Success()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var t = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc);
+        var clock = () => new DateTimeOffset(t, TimeSpan.Zero);
+        var waits = new List<TimeSpan>();
+        var svc = new FlakyBackupService(td.Path, clock, (span, ct) =>
+        {
+            lock (waits) { waits.Add(span); }
+            t = t.Add(span);
+            return Task.Delay(10, ct);
+        });
+        svc.UpdateConfig(intervalHours: 1, keep: 5);
+        svc.FailuresLeft = 3; // attempts 1..3 fail, the 4th runs the real archive
+
+        using var cts = new CancellationTokenSource();
+        var loop = svc.RunAsync(cts.Token);
+        try
+        {
+            await WaitUntilAsync(() => { lock (waits) { return waits.Count >= 7; } }, TimeSpan.FromSeconds(15));
+            lock (waits)
+            {
+                Assert.Equal(TimeSpan.FromSeconds(60), waits[1]); // the backoff is live while the list stays empty …
+                Assert.Equal(TimeSpan.FromSeconds(120), waits[3]);
+                Assert.Equal(TimeSpan.FromSeconds(240), waits[5]); // the 4th due attempt (waits[6]) runs the real archive
+            }
+
+            await WaitUntilAsync(() => svc.List().Count >= 1, TimeSpan.FromSeconds(15)); // it completed — failures cleared (the fake clock may race past the next interval, so >= not ==)
+            await WaitUntilAsync(() => { lock (waits) { return waits.Count >= 8; } }, TimeSpan.FromSeconds(15));
+            lock (waits)
+            {
+                Assert.Equal(TimeSpan.FromHours(1), waits[7]); // the plain interval schedule resumes at once
+            }
+        }
+        finally
+        {
+            cts.Cancel();
+            try { await loop; } catch (OperationCanceledException) { }
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> cond, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;

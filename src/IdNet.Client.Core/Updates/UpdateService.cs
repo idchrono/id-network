@@ -22,7 +22,7 @@ public sealed class UpdateService
     public enum Status { UpToDate, UpdateAvailable, Error }
 
     /// <summary>An offer for THIS machine: the version stamp to move to, its SHA-256 (the ONLY hash a download may be verified against — from the selected source's manifest), and where to fetch it.</summary>
-    public sealed record Available(string Version, string Sha256, string Url);
+    public sealed record Available(string Version, string Sha256, string Url, long Size = 0);
 
     private readonly object _gate = new();
     private readonly string _currentVersion;
@@ -218,7 +218,7 @@ public sealed class UpdateService
     public UpdateAnnouncement? LastAnnouncement { get { lock (_gate) { return _lastAnnouncement; } } }
 
     /// <summary>The landing core: swap in the new offer — invalidating any previously staged artifact — move "latest", raise StateChanged on a real snapshot change and kick the unattended auto-apply, all outside <c>_gate</c>.</summary>
-    private void LandOffer(string version, string sha256, string url)
+    private void LandOffer(string version, string sha256, string url, long size)
     {
         bool changed = false;
         lock (_gate)
@@ -231,7 +231,7 @@ public sealed class UpdateService
             }
 
             _status = Status.UpdateAvailable;
-            _available = new Available(version, sha256, url);
+            _available = new Available(version, sha256, url, size);
             _error = null;
             _stagedFile = null;
             AppLog.Info($"update available: v{version} (this client is v{CurrentVersion})");
@@ -271,6 +271,11 @@ public sealed class UpdateService
         try
         {
             json = await fetch($"{manifestBase}/manifest.json").ConfigureAwait(false);
+        }
+        catch (ManifestTooLargeException e) when (!ct.IsCancellationRequested)
+        {
+            RejectOffer(e.Message); // spec #278: an over-cap body is not the documented silence — it is an invalid manifest from a hostile or grossly misconfigured source, so Error names the cap
+            return;
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
@@ -327,7 +332,7 @@ public sealed class UpdateService
             return;
         }
 
-        LandOffer(offer.Version, offer.Sha256, offer.Url); // staged-file invalidation, snapshot-dedup StateChanged, auto-apply kick
+        LandOffer(offer.Version, offer.Sha256, offer.Url, offer.Size); // staged-file invalidation, snapshot-dedup StateChanged, auto-apply kick
     }
 
     /// <summary>The verification gate (spec #210) rejected the manifest — announcement contradiction, bad/absent signature, or
@@ -364,10 +369,23 @@ public sealed class UpdateService
             var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             using (res)
             {
-                return res.IsSuccessStatusCode ? await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false) : null; // 404/5xx from whatever stands at that path: no manifest, stay silent
+                if (!res.IsSuccessStatusCode)
+                {
+                    return null; // 404/5xx from whatever stands at that path: no manifest, stay silent
+                }
+
+                if (res.Content.Headers.ContentLength > BoundedRead.ManifestCapBytes)
+                {
+                    throw new ManifestTooLargeException(BoundedRead.ManifestCapBytes); // the header already admits it — do not read a single byte (spec #278)
+                }
+
+                // Spec #278: a chunk-wise bounded read, never ReadAsStringAsync — a body longer than the cap aborts at
+                // the limit instead of being materialized, so the 15 s timeout is no longer the only bound.
+                return await BoundedRead.ReadUtf8CappedAsync(
+                    await res.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), BoundedRead.ManifestCapBytes, ct).ConfigureAwait(false);
             }
         }
-        catch (Exception e) when (!ct.IsCancellationRequested)
+        catch (Exception e) when (e is not ManifestTooLargeException && !ct.IsCancellationRequested)
         {
             AppLog.Debug($"update: GET {url} failed — {WhyFailed(e)}"); // the cert rejection / handshake alert is the whole diagnostic story
             return null; // TLS/DNS/connect failure — exactly the silent case the check's contract is built around
@@ -603,12 +621,18 @@ public sealed class UpdateService
                     await using var body = stream;
                     var buffer = new byte[81_920];
                     int read; long total = 0;
+                    var artifactCap = target.Size > 0 ? target.Size + BoundedRead.ArtifactMarginBytes : (long?)null; // spec #278: the manifest's declared Size + a small margin bounds the stream — an on-path drip can no longer grow the temp file without limit before the hash check runs; Size 0 (unknown) applies no cap
                     while ((read = await body.ReadAsync(buffer.AsMemory(), budget.Token).ConfigureAwait(false)) > 0)
                     {
                         sha256.TransformBlock(buffer, 0, read, null, 0); // hash incrementally — the artifact is verified as it lands, never after the fact
                         await file.WriteAsync(buffer.AsMemory(0, read), budget.Token).ConfigureAwait(false);
                         total += read;
                         DownloadedBytes = total;
+                        if (artifactCap is { } cap && total > cap)
+                        {
+                            FailDownload($"download aborted: the artifact at {target.Url} exceeded its manifest-declared size of {target.Size:N0} bytes by more than the {BoundedRead.ArtifactMarginBytes / (1024 * 1024)} MiB margin (got {total:N0} bytes) — the rest was not read, the partial file was discarded"); // the finally deletes it
+                            return null;
+                        }
                     }
 
                     sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);

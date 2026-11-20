@@ -144,8 +144,16 @@ public sealed class PlainDnsClient : IDnsTransport
         using var socket = NewSocket(SocketType.Dgram, ProtocolType.Udp);
         await socket.SendToAsync(query, _endpoint, ct).ConfigureAwait(false);
         var buf = new byte[4096];
-        var n = await socket.ReceiveAsync(buf, ct).ConfigureAwait(false);
-        var bytes = buf[..n];
+        // the source check: an unconnected UDP socket answers from ANY source, so ReceiveFrom is the only origin check
+        // the plain transport has — an answer that did not come from the upstream endpoint is dropped (spec #278)
+        var any = new IPEndPoint(_endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+        var got = await socket.ReceiveFromAsync(buf, any, ct).ConfigureAwait(false);
+        if (got.RemoteEndPoint is not IPEndPoint source || !source.Equals(_endpoint))
+        {
+            return null; // spoofed source — never served on
+        }
+
+        var bytes = buf[..got.ReceivedBytes];
         // parseable, or a flagged-truncated header (TC answers carry records the parse may choke on — the TCP re-send below settles it)
         return bytes.Length >= 12 && (DnsWire.TryParseResponse(bytes, out _, out _, out _, out _) || Truncated(bytes)) ? bytes : null;
     }
