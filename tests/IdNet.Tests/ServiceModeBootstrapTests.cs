@@ -18,13 +18,16 @@ namespace IdNet.Tests;
 /// join link is not burned again). Reconnect on later service starts is the desired-state restore from the store, and the
 /// #148 cleanup-routing drain keeps running on EVERY service start, import or not. Real <see cref="ClientHost.RunAsync"/>
 /// service runs (web off, stop-request seam) against the ServiceStartRoutingDrainTests-style recording platform — the
-/// process-wide AppLog is why the class rides the engine-session collection.</summary>
+/// process-wide <see cref="ConfigPaths"/> override is why the class rides the engine-session collection. #279: every
+/// assertion reads the recording platform and the on-disk store — test-owned state that no parallel suite can evict —
+/// never the shared AppLog ring (a 500-line ring under load evicted even this class's own marker, and the wait then lost
+/// its deadline); the drain lands on the platform synchronously right before the skip/import branch, so waiting for it
+/// plus a grace that exits early on a WRONG dial replaces the log marker without weakening the regression guard.</summary>
 [Collection("engine-session")]
 public sealed class ServiceModeBootstrapTests : IDisposable
 {
     private const string Binary = "idnet-client-test";
     private const string Usage = "idnet-client-test  start: profiles + web UI | cleanup-routing | -h | -v";
-    private const string SkipLine = "skipping re-import";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-svc-boot-").FullName;
     private readonly string? _prevConfigDir = ConfigPaths.OverrideDirectory;
@@ -56,7 +59,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
 
     /// <summary>The issue's repro: the old profile was deleted, the store holds a DIFFERENT one, the unit still carries
     /// --config naming the deleted identity. A restart (self-update, crash, reboot) must not re-import it: profiles.json
-    /// stays byte-identical, nothing dials, the skip is logged.</summary>
+    /// stays byte-identical, nothing dials — the skip proven by state (platform + store), #279.</summary>
     [Fact]
     public async Task Restart_With_A_Non_Empty_Store_Never_Reimports_The_Deleted_Profile()
     {
@@ -65,9 +68,8 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64));
         var bytesBefore = File.ReadAllBytes(ConfigPaths.File("profiles.json"));
         var platform = new RecordingPlatform();
-        var logBefore = DateTime.UtcNow;
 
-        var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 300);
+        var code = await RunService(cfgPath, platform, () => platform.Has("cleanup-routing"), settleMs: 2000);
 
         Assert.Equal(["cleanup-routing"], platform.Calls); // the drain still runs — but NO connect for the deleted identity
         Assert.Equal(bytesBefore, File.ReadAllBytes(ConfigPaths.File("profiles.json"))); // untouched: no resurrection, no selection steal
@@ -86,9 +88,8 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         var cfgPath = WriteConfig(); // the same identity as "cfg1" (client id c1, node key a*64)
         var bytesBefore = File.ReadAllBytes(ConfigPaths.File("profiles.json"));
         var platform = new RecordingPlatform();
-        var logBefore = DateTime.UtcNow;
 
-        var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 300);
+        var code = await RunService(cfgPath, platform, () => platform.Has("cleanup-routing"), settleMs: 2000);
 
         Assert.Equal(["cleanup-routing"], platform.Calls);
         Assert.Equal(bytesBefore, File.ReadAllBytes(ConfigPaths.File("profiles.json"))); // no duplicate, no rename, active id unchanged
@@ -106,12 +107,12 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         new ConnectionStateStore().MarkConnected("p1"); // the desire from the previous process's life, found on disk at start
         var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64)); // present but no longer read
         var platform = new RecordingPlatform();
-        var logBefore = DateTime.UtcNow;
 
         var code = await RunService(cfgPath, platform, () => platform.Has("create-tun"));
 
         Assert.Equal(["cleanup-routing", "create-tun"], platform.Calls); // skip the import, drain, then the restore dials
-        Assert.True(LoggedSince(logBefore, SkipLine));
+        Assert.Single(ProfileStore.Load().Profiles); // the skip proven by state: a re-import would have added the config's
+        // "deleted-old" identity to the store BEFORE dialing — the import branch never ran (#279; was: an AppLog marker)
         var desire = new ConnectionStateStore(); // re-read the raw file: the restore kept the desire for the next start
         Assert.True(desire.ConnectOnStart);
         Assert.Equal("p1", desire.ProfileId);
@@ -149,16 +150,12 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         Network = NetworkInfo.DefaultNetworkId,
     };
 
-    /// <summary>Ring-safe "did the marker arrive since the mark": <c>AppLog</c> keeps only its last 500 lines, so an absolute
-    /// <c>LineCount</c> index stops delimiting "since then" once the ring wraps — the marker simply vanishes from the window
-    /// (schedule-dependent, and reproducible once earlier engine tests fill the ring). Timestamp comparison is immune to both
-    /// wrap and eviction of older lines.</summary>
-    private static bool LoggedSince(DateTime sinceUtc, string marker) =>
-        AppLog.Entries().Any(e => e.TimestampUtc >= sinceUtc && e.Message.Contains(marker, StringComparison.Ordinal));
-
     /// <summary>One service-mode <see cref="ClientHost.RunAsync"/> (web off, console captured): poll <paramref name="seen"/>
-    /// until the start reached the point the test asserts on (30 s deadline), settle a beat so anything WRONG the start
-    /// might still do would land, then stop through the seam and return the exit code.</summary>
+    /// until the start reached the point the test asserts on (generous deadline, #279 — the old 30 s lost under full-suite
+    /// thread-pool contention), then keep the run alive for <paramref name="settleMs"/> so anything WRONG the start might
+    /// still do would land — the grace exits the moment a dial appears, so catching the re-import regression stops costing
+    /// wall-clock, and a slow loaded start cannot smuggle a late dial past a fixed grace. Then stop through the seam and
+    /// return the exit code.</summary>
     private static async Task<int> RunService(string cfgPath, RecordingPlatform platform, Func<bool> seen, int settleMs = 0)
     {
         using var stop = new CancellationTokenSource();
@@ -173,18 +170,23 @@ public sealed class ServiceModeBootstrapTests : IDisposable
 
             // A quiet host boots a service-mode ClientHost in well under a second, but this wait lost the old 10 s budget in
             // ~1 of 3 runs even at a pristine HEAD (reproduced 2/5 isolated) — real starts stall on shared-host contention
-            // (ThreadPool/IO under parallel collections), not on product logic. 30 s stays a real deadline: a start that
-            // never reaches its marker is still a bug, just a slower-to-report one.
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            // (ThreadPool/IO under parallel collections), not on product logic. 60 s (#279): a start that never reaches its
+            // marker is still a bug, just a slower-to-report one — and the marker is now platform state that no parallel
+            // suite can evict, so a lost wait means lost start, not lost log lines.
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
             while (!seen() && DateTime.UtcNow < deadline)
             {
                 await Task.Delay(20);
             }
 
-            Assert.True(seen(), "the service start never reached the expected point within 30 s");
+            Assert.True(seen(), "the service start never reached the expected point within 60 s");
             if (settleMs > 0)
             {
-                await Task.Delay(settleMs); // a wrongful re-import/connect would show within this window
+                var settleDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(settleMs);
+                while (DateTime.UtcNow < settleDeadline && !platform.Has("create-tun"))
+                {
+                    await Task.Delay(20); // a wrongful re-import would show as this very dial — bail out the moment it lands
+                }
             }
 
             stop.Cancel();

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Coordination;
+using IdNet.Core.Web; // SecurityHeaders (#279 baseline trio)
 using IdNet.Core.Settings; // SettingsStore in WebOptions (plan sqlite-storage-and-server-dashboard task 06)
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
@@ -345,6 +346,19 @@ public sealed class WebServer : IAsyncDisposable
             });
         }
 
+        // #279 baseline security headers for EVERY response on this host: installed ahead of the session gate and every
+        // mapping, so API, SPA, public join/downloads — and the gate's 401/404 answers — all carry the trio. Both the
+        // primary and the mesh host come through MapRoutes, so one seam covers the whole server web surface; the values
+        // are shared with the client UI via SecurityHeaders. No CSP by design — see the helper's doc.
+        app.Use(async (ctx, next) =>
+        {
+            foreach (var (name, value) in SecurityHeaders.Trio)
+            {
+                ctx.Response.Headers[name] = value;
+            }
+
+            await next();
+        });
         AuthEndpoints.UseSessionGate(app, o); // CENTRAL session gate (plan server-web-2fa-totp task 03) — installed before every mapping so all routes on this host inherit it; inert while TOTP is off
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);

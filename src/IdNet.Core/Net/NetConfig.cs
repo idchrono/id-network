@@ -326,8 +326,9 @@ public static class NetConfig
     ];
 
     /// <summary>A check-then-insert jump: <c>-C</c> probe, <c>-I</c> (position 1) only when absent. Inserted, not appended
-    /// like <see cref="DnsRedirect"/>'s jumps: an exit node's <c>-g IDNET</c> in nat POSTROUTING is an unconditional goto, so
-    /// anything appended after it would never be reached.</summary>
+    /// like <see cref="DnsRedirect"/>'s jumps: the exit node's POSTROUTING jump (<c>-j IDNET</c>, #279) returns to
+    /// POSTROUTING instead of terminating it, and its rules may translate traffic the app-tunnel wants to claim first —
+    /// the position-1 hook guarantees the app-tunnel rules always evaluate before the exit chain.</summary>
     private static NetCommand Hook(string tool, string table, string chain, string rule) =>
         new(tool, $"{table}-I {chain} {rule}", Check: $"{table}-C {chain} {rule}");
 

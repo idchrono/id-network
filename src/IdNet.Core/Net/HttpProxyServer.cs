@@ -31,7 +31,12 @@ public sealed class HttpProxyServer : IAsyncDisposable
     private static readonly Encoding Latin1 = Encoding.Latin1; // every byte round-trips, so forwarded headers stay intact
 
     /// <summary>Header names never forwarded upstream (Proxy-Authorization carries the credentials; the rest are RFC 9110
-    /// hop-by-hop and meaningless — or dangerous — across this proxy).</summary>
+    /// hop-by-hop and meaningless — or dangerous — across this proxy). #279 audit: this list only ever touches the client
+    /// REQUEST head — response bytes, chunked codings included, ride the relay pipe frame-for-frame untouched
+    /// (<c>Chunked_Response_Rides_Back_Frame_For_Frame_Untouched</c>). A chunked request BODY still reaches upstream
+    /// byte-exact with its coding header stripped: exactly one head is parsed per connection and everything after it is
+    /// raw relay, so nothing can be smuggled through this proxy — the residue is an exotic client whose request upstream
+    /// mis-frames, never an injection point (<c>Chunked_Request_Body_Reaches_Upstream_Byte_Exact_With_Its_Coding_Header_Stripped</c>).</summary>
     private static readonly HashSet<string> StrippedHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "proxy-authorization", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade",
