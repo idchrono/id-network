@@ -567,4 +567,77 @@ public class DnsForwarderTests
             Assert.Equal(2, fwd.CacheHits); // a once, c once
         }
     }
+
+    // ---- answer integrity (spec #278): id / question must match the query before any hand-off or cache --------
+
+    [Fact]
+    public async Task Answer_With_Foreign_Transaction_Id_Is_Dropped_And_The_Next_Provider_Answers()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(2, clock);
+        using (fwd)
+        {
+            providers[0].Act = (q, _) => Task.FromResult(FakeProvider.Ok("198.18.0.66", q with { Id = (ushort)(q.Id ^ 0xFF) })); // right question, wrong id
+            Answer(providers[1], "192.0.2.5");
+            var answer = await fwd.ForwardAsync(Query(1, "spoof-id.test"));
+            Assert.NotNull(answer); // failover answered
+            Assert.True(DnsWire.TryParseResponse(answer!, out var id, out var rcode, out var question, out var parsed));
+            Assert.Equal(1, id);
+            Assert.Equal("spoof-id.test", question);
+            Assert.Equal(IPAddress.Parse("192.0.2.5"), Assert.Single(parsed).A); // the spoofed answer was never handed on
+        }
+    }
+
+    [Fact]
+    public async Task Answer_With_Foreign_Question_Name_Is_Dropped()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            providers[0].Act = (q, _) => Task.FromResult(FakeProvider.Ok("198.18.0.66", q with { Name = "evil.test" })); // our id, someone else's question
+            var answer = await fwd.ForwardAsync(Query(2, "poison.test"));
+            Assert.Null(answer); // never forwarded to the stub — SERVFAIL posture
+        }
+    }
+
+    [Fact]
+    public async Task Spoofed_Answer_Is_Never_Cached_The_Validated_One_Rides_Above_It()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(2, clock);
+        using (fwd)
+        {
+            providers[0].Act = (q, _) => Task.FromResult(FakeProvider.Ok("198.18.0.66", q with { Name = "evil.test" }));
+            Answer(providers[1], "192.0.2.5");
+
+            Assert.NotNull(await fwd.ForwardAsync(Query(1, "poison.test"))); // provider 0's spoof is dropped; provider 1's validated answer lands
+            Assert.Equal(0, fwd.CacheHits); // the spoof was never even looked at through the cache
+
+            var repeat = await fwd.ForwardAsync(Query(2, "poison.test")); // fresh cache hit — what a poisoning WOULD have served
+            Assert.Equal(1, fwd.CacheHits);
+            Assert.True(DnsWire.TryParseResponse(repeat!, out var id2, out _, out var question2, out var parsed2));
+            Assert.Equal(2, id2); // the join/rewrite layer stays intact over cached answers
+            Assert.Equal("poison.test", question2);
+            Assert.Equal(IPAddress.Parse("192.0.2.5"), Assert.Single(parsed2).A); // the verified answer, not the spoof
+        }
+    }
+
+    [Fact]
+    public async Task Every_Answer_Spoofed_Exhausts_The_List_And_Warns_Naming_The_Provider()
+    {
+        var clock = new FakeClock();
+        var lines = new List<string>();
+        var (fwd, providers) = Make(1, clock, d => { lock (lines) { lines.Add(d); } });
+        using (fwd)
+        {
+            providers[0].Act = (q, _) => Task.FromResult(FakeProvider.Ok("198.18.0.66", q with { Id = (ushort)(q.Id + 1) }));
+            var answer = await fwd.ForwardAsync(Query(1, "all-spoof.test"));
+            Assert.Null(answer);
+            lock (lines)
+            {
+                Assert.Contains(lines, l => l.Contains("dropped") && l.Contains("p0.test")); // one log-once line naming the upstream
+            }
+        }
+    }
 }

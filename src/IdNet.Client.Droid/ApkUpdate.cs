@@ -35,8 +35,9 @@ public static class ApkUpdate
     public const int StatusFailureAborted = 3;
 
     /// <summary>An offer for THIS app: version stamp, the SHA-256 the selected source's manifest publishes for it (the only hash a download
-    /// may be verified against) and where to fetch the APK. Mirrors UpdateService.Available on desktop.</summary>
-    public sealed record Offer(string Version, string Sha256, string Url);
+    /// may be verified against), where to fetch the APK, and — since spec #278 — the artifact's manifest-declared size in bytes
+    /// (0 = unknown → no download cap). Mirrors UpdateService.Available on desktop.</summary>
+    public sealed record Offer(string Version, string Sha256, string Url, long Size = 0);
 
     /// <summary>Maps a session result to the user-facing failure text, or null when it is not a failure (pending user action, success, the user's own
     /// cancel). The system's STATUS_MESSAGE is appended verbatim — it names the exact reason (e.g. the signing-key conflict of a differently-signed build).</summary>
@@ -66,7 +67,7 @@ public static class ApkUpdate
     public static Offer? SelectOfferFromManifest(string? manifestJson, string? manifestBaseUrl, string currentVersion)
     {
         var offer = UpdateOffers.SelectOffer(manifestJson, manifestBaseUrl, PlatformKey, currentVersion); // malformed JSON included: selection degrades to null across that whole surface
-        return offer is null ? null : new Offer(offer.Version, offer.Sha256, offer.Url);
+        return offer is null ? null : new Offer(offer.Version, offer.Sha256, offer.Url, offer.Size);
     }
 
     /// <summary>The announcement hash cross-check for an offer taken from <paramref name="sourceUrl"/> (plan #38, shared with desktop through

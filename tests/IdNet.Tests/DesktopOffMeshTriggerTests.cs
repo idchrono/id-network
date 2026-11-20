@@ -450,7 +450,7 @@ public sealed class DesktopUpdateSourceSessionTests
         else
         {
             Assert.Equal(UpdateService.Status.UpdateAvailable, sc.App.Updates.State);
-            Assert.Equal(new UpdateService.Available(Announced, AnnouncedSha, $"{ServerRoot}{Announced}/idnet-client-linux-x64"), sc.App.Updates.Update);
+            Assert.Equal(new UpdateService.Available(Announced, AnnouncedSha, $"{ServerRoot}{Announced}/idnet-client-linux-x64", Size: 7), sc.App.Updates.Update); // Size = 7: the fixed artifact size the shared TestManifests builder stamps (spec #278 carry)
 
             await sc.App.Engine.DisconnectAsync(); // the session ends…
             await ControlClient.WaitUntilAsync(() => sc.App.Engine.State == TunnelState.Idle, CancellationToken.None, 10_000);
@@ -493,7 +493,7 @@ public sealed class DesktopUpdateSourceSessionTests
         Assert.StartsWith($"http://{MeshAlias}:", root);
         AssertSettingsFile(sc, root); // the announced root is the persisted source
         Assert.Equal(UpdateService.Status.UpdateAvailable, sc.App.Updates.State); // not Error: the cross-check below agreed
-        Assert.Equal(new UpdateService.Available(Announced, sha, $"{root}{Announced}/idnet-client-linux-x64"), sc.App.Updates.Update);
+        Assert.Equal(new UpdateService.Available(Announced, sha, $"{root}{Announced}/idnet-client-linux-x64", artifact.Length), sc.App.Updates.Update); // Size carries the real publisher's declared artifact size (spec #278) — the download cap below holds the stream to it
         var announcement = sc.App.Updates.LastAnnouncement!; // the cross-check applied: same root and version as the offer, same hash
         Assert.Equal(root, announcement.BaseUrl);
         Assert.Equal(Announced, announcement.Version);

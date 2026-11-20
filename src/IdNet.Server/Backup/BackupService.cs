@@ -105,6 +105,14 @@ public class BackupService
     private readonly Action<LogLevel, string>? _log;
     private int _creating; // 0/1 single-flight gate
 
+    /// <summary>Scheduler failure backoff floor (spec #278): while scheduled runs keep failing, the next attempt waits
+    /// <c>min(interval, floor * 2^failures)</c> after the last attempt — never faster than this floor, capped at the
+    /// configured interval — instead of re-running instantly. Without it, a due pass with zero wait hot-loops full
+    /// data-dir walks (plus two log lines and one SSE event each) until the first ever backup succeeds.</summary>
+    public const int FailureBackoffFloorSeconds = 60;
+    private DateTime? _lastAttemptUtc; // scheduler state (_gate): the backoff basis
+    private int _consecutiveFailures;  // scheduler state (_gate): the first success clears it
+
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     /// <param name="dataDir">The server's data dir — the thing being backed up (backups.json lives in it).</param>
@@ -237,6 +245,7 @@ public class BackupService
             var info = await CreateCoreAsync(ct).ConfigureAwait(false);
             Log(LogLevel.Info, $"created {info.FileName} ({info.SizeBytes} bytes)");
             result = new BackupResult(true, info.FileName, null);
+            lock (_gate) { _consecutiveFailures = 0; } // any completed backup — scheduled or manual — resumes the plain interval schedule (spec #278)
             return info;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -340,8 +349,14 @@ public class BackupService
                 continue; // the clock or the config moved while waiting — recompute
             }
 
+            lock (_gate) { _lastAttemptUtc = _clock().UtcDateTime; } // the backoff basis: measured at the attempt, not at the due boundary
+
             try { await CreateAsync(ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { Log(LogLevel.Warn, $"scheduled run failed: {ex.Message}"); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log(LogLevel.Warn, $"scheduled run failed: {ex.Message}");
+                lock (_gate) { _consecutiveFailures++; } // the next due pass backs off from this attempt (spec #278)
+            }
         }
     }
 
@@ -371,16 +386,24 @@ public class BackupService
         }
     }
 
-    /// <summary>Next run = the newest archive's time + the interval; no archives yet = now.</summary>
+    /// <summary>Next run = the newest archive's time + the interval; no archives yet = now. While scheduled runs keep
+    /// failing (spec #278) the next attempt is pushed to <c>last attempt + min(interval, floor * 2^failures)</c> — the
+    /// documented "a failed run … the next interval retries" promise, but bounded: no entry has ever succeeded precisely
+    /// when no schedule exists, and the pre-backoff pass would land due again with zero wait.</summary>
     private DateTimeOffset NextRunLocked(DateTimeOffset now)
     {
-        if (_entries.Count == 0)
+        var scheduled = _entries.Count == 0
+            ? now
+            : _entries.Max(e => new DateTimeOffset(e.CreatedAtUtc, TimeSpan.Zero)).AddHours(_file.IntervalHours);
+
+        if (_consecutiveFailures > 0 && _lastAttemptUtc is { } last)
         {
-            return now;
+            var backoffSeconds = Math.Min(_file.IntervalHours * 3600.0, FailureBackoffFloorSeconds * Math.Pow(2, Math.Min(_consecutiveFailures - 1, 30)));
+            var retryAt = new DateTimeOffset(last, TimeSpan.Zero) + TimeSpan.FromSeconds(backoffSeconds);
+            return retryAt > scheduled ? retryAt : scheduled;
         }
 
-        var newest = _entries.Max(e => new DateTimeOffset(e.CreatedAtUtc, TimeSpan.Zero));
-        return newest.AddHours(_file.IntervalHours);
+        return scheduled;
     }
 
     private BackupInfo CreateNow()

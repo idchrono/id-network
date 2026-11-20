@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using IdNet.Core;
 using IdNet.Core.Protocol;
+using IdNet.Core.Updates;
 
 namespace IdNet.Client.Droid;
 
@@ -111,6 +112,11 @@ public static class UpdateFlow
         {
             json = await (ManifestFetcher ?? FetchManifestAsync)(url).ConfigureAwait(false);
         }
+        catch (ManifestTooLargeException e) // spec #278: an over-cap body is not the documented silence — it is an invalid manifest, and the error names the cap
+        {
+            RejectOffer(manifestBase, e.Message);
+            return;
+        }
         catch (Exception e) // whatever the seam or the wire threw — TLS, DNS, timeout: silence rule, never Error state from a timer-fired check
         {
             json = null;
@@ -177,9 +183,22 @@ public static class UpdateFlow
             using var handler = new SocketsHttpHandler { UseProxy = false, ConnectCallback = ConnectDirectAsync }; // managed socket + protect(): survives even if a tunnel still stands at check time
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(ManifestTimeoutSeconds) };
             using var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-            return res.IsSuccessStatusCode ? await res.Content.ReadAsStringAsync().ConfigureAwait(false) : null; // 404/5xx from whatever stands at that path: no manifest, stay silent
+            if (!res.IsSuccessStatusCode)
+            {
+                return null; // 404/5xx from whatever stands at that path: no manifest, stay silent
+            }
+
+            if (res.Content.Headers.ContentLength > BoundedRead.ManifestCapBytes)
+            {
+                throw new ManifestTooLargeException(BoundedRead.ManifestCapBytes); // the header already admits it — do not read a single byte (spec #278)
+            }
+
+            // Spec #278: the shared chunk-wise bounded reader — a body longer than the cap aborts at the limit instead of
+            // being materialized; the too-large signal propagates (the check reports it), every other failure stays silent.
+            return await BoundedRead.ReadUtf8CappedAsync(
+                await res.Content.ReadAsStreamAsync().ConfigureAwait(false), BoundedRead.ManifestCapBytes).ConfigureAwait(false);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not ManifestTooLargeException)
         {
             AppLog.Debug($"update: GET {url} failed — {e.Message}");
             return null; // TLS/DNS/connect failure — exactly the silent-UpToDate case the check's contract is built around
@@ -303,7 +322,21 @@ public static class UpdateFlow
             await using (var body = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
             await using (var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                await body.CopyToAsync(file).ConfigureAwait(false); // APKs are tens of MB — a full read into memory is not the move on a phone
+                // Spec #278: the offer's manifest-declared Size + a 1 MiB margin bounds the stream (mirror of desktop's
+                // DownloadAsync cap) — a lying drip cannot grow the APK without limit before the hash check ever runs.
+                var cap = offer.Size > 0 ? offer.Size + BoundedRead.ArtifactMarginBytes : (long?)null;
+                var buf = new byte[81_920];
+                long total = 0;
+                int n;
+                while ((n = await body.ReadAsync(buf).ConfigureAwait(false)) > 0) // APKs are tens of MB — a full read into memory is not the move on a phone
+                {
+                    await file.WriteAsync(buf.AsMemory(0, n)).ConfigureAwait(false);
+                    total += n;
+                    if (cap is { } c && total > c)
+                    {
+                        throw new InvalidDataException($"the APK at {offer.Url} exceeded its manifest-declared size of {offer.Size:N0} bytes by more than the {BoundedRead.ArtifactMarginBytes / (1024 * 1024)} MiB margin (got {total:N0} bytes) — the rest was not read"); // the outer catch discards the partial artifact
+                    }
+                }
             }
 
             bool ok;

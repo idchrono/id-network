@@ -40,8 +40,8 @@ public sealed record DownloadsManifest
     public string ToJson() => JsonSerializer.Serialize(this, Json);
 }
 
-/// <summary>An update offer selected from a downloads manifest for one client (plan #28 off-mesh updates, task 01): the release stamp to move to, the lowercase hex SHA-256 the downloaded bytes must match, and where to fetch it (<c>{downloadsUrl}/{version}/{file}</c>). Mirrors ApkUpdate.Offer — same triple desktop sees over the announcement path.</summary>
-public sealed record UpdateOffer(string Version, string Sha256, string Url);
+/// <summary>An update offer selected from a downloads manifest for one client (plan #28 off-mesh updates, task 01): the release stamp to move to, the lowercase hex SHA-256 the downloaded bytes must match, where to fetch it (<c>{downloadsUrl}/{version}/{file}</c>) and — since spec #278 — the artifact's declared size in bytes from the manifest (0 = unknown, so no size cap applies to the download). Mirrors ApkUpdate.Offer — same shape desktop sees over the announcement path.</summary>
+public sealed record UpdateOffer(string Version, string Sha256, string Url, long Size = 0);
 
 /// <summary>Pure client-side offer selection over a parsed <see cref="DownloadsManifest"/> (plan #28 off-mesh updates, task 01) — the manifest half of an off-mesh update check: no ASP.NET, no disk, no mesh session, so tests drive it with strings. The download itself stays unauthenticated; the sha256 is what makes swapped bytes detectable.</summary>
 public static class UpdateOffers
@@ -83,7 +83,7 @@ public static class UpdateOffers
         }
 
         var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}"; // trailing-slash normalization on both sides of the join — no doubled separator whatever the config looks like
-        return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url);
+        return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url, artifact.Size); // Size rides along for the spec #278 download cap — 0 when the manifest predates the field
     }
 
     /// <summary>The announcement cross-check (plan client-update-sources #38, STRICT since spec #210): returns a non-null

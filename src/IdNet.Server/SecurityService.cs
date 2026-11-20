@@ -271,6 +271,24 @@ public sealed class SecurityService : IDisposable
         }
     }
 
+    /// <summary>Side-effect-free liveness (spec #278): sweeps expired entries and looks the token up, but never slides
+    /// the TTL — an open SSE stream revalidates through this on every keepalive tick and must NOT immortalize its
+    /// session; when it ends (disable, expiry, eviction) the stream has to close. Lookup timing: same hash keys as
+    /// <see cref="ValidateSession"/>, so nothing leaks.</summary>
+    public bool TryValidateSession(string? token)
+    {
+        if (string.IsNullOrEmpty(token))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            SweepExpiredSessionsLocked(_now());
+            return _sessions.ContainsKey(TokenHash(token));
+        }
+    }
+
     // ---- per-source login lockout ---------------------------------------------------------------
 
     /// <summary>True while this source sits in its lockout period: the web layer must answer 401 without even comparing

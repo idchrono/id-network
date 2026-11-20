@@ -692,6 +692,32 @@ public class ReleasePublisherTests
         }
     }
 
+    [Theory] // spec #278: the delete rewrite must swallow the same hostile nulls the catalog does
+    [InlineData("{\"latest\":null,\"versions\":[null]}")]
+    [InlineData("{\"latest\":null,\"versions\":null}")]
+    [InlineData("{\"latest\":null,\"versions\":[{\"version\":\"2026.10.09.120100\",\"artifacts\":null}]}")]
+    public void Delete_Tolerates_Hostile_Manifest_Shapes(string poison)
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-android.apk", Content(1, 16));
+            var (publisher, _) = PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), poison); // a hand-edit between the publishes
+
+            var manifest = publisher.Delete(Stamp(2)); // rewriting without the deleted entry must not throw over the nulls
+
+            Assert.False(Directory.Exists(Path.Combine(dir, Stamp(2))));
+            Assert.NotNull(manifest);
+            var latest = DownloadsCatalog.Load(dir).Latest; // the rewritten manifest is whatever survives — never a crash
+            Assert.True(latest is null || latest.Version == Stamp(1));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     [Fact]
     public void Delete_Refuses_The_Only_Version_And_Rejects_Unknown_Ones()
     {

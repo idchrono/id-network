@@ -2,6 +2,7 @@ namespace IdNet.Server.Web;
 
 using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
+using IdNet.Server.Logging;
 
 /// <summary>Mutable catalog holder (plan release-upload-web-ui task 03): the ONE instance Program.cs resolves when
 /// downloads are enabled, shared by the public endpoint, the admin card AND the registration announcement — so the
@@ -58,7 +59,16 @@ public sealed class DownloadsState : IDisposable
         lock (_gate)
         {
             _watchDebounce?.Change(Timeout.Infinite, Timeout.Infinite);
-            _current = DownloadsCatalog.Load(_downloadsDir);
+            try
+            {
+                _current = DownloadsCatalog.Load(_downloadsDir);
+            }
+            catch (Exception e)
+            {
+                // spec #278: the FS-watcher Timer calls this on a thread-pool thread — an escaping throw takes the
+                // process down. Load is total; this is the belt: keep the last good catalog, log, keep serving.
+                ServerLog.Warn($"downloads: reload failed — {e.Message}; keeping the previous catalog");
+            }
         }
 
         Changed?.Invoke();

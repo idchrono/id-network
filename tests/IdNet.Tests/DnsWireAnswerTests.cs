@@ -138,4 +138,21 @@ public class DnsWireAnswerTests
     {
         Assert.Throws<ArgumentException>(() => DnsWire.BuildAnswerResponse([1, 2, 3], DnsWire.RcodeNoError, []));
     }
+
+    [Fact]
+    public void TryParseResponse_truncated_mid_rr_returns_false_not_throws()
+    {
+        // spec #278: a single A RR is 16 bytes (the 0xC00C pointer + 10 fixed + 4 rdata) — cutting the packet so only
+        // the pointer survives used to make the fixed-part reads throw an ArgumentException out of the parser.
+        var full = DnsWire.BuildResponse(7, "cut.test", DnsWire.TypeA, DnsWire.RcodeNoError, true, 60, IPAddress.Parse("192.0.2.9"));
+        var answerAt = full.Length - 16;
+        var cut = full[..(answerAt + 2)];
+        Assert.Equal(0xC0, cut[answerAt]);
+        Assert.Equal(0x0C, cut[answerAt + 1]);
+
+        Assert.False(DnsWire.TryParseResponse(cut, out _, out _, out _, out _));
+
+        // a cut inside the fixed RR header (but past the pointer) must answer the same way
+        Assert.False(DnsWire.TryParseResponse(full[..(answerAt + 8)], out _, out _, out _, out _));
+    }
 }
