@@ -266,6 +266,18 @@ public static class ClientHost
 
                 var profile = app.ImportConfig(cfg.ToJson());
 
+                // #277: this import consumed the one-time join token the unit/plist/service-args carried — the artifact
+                // was already created root/Admin-only; now the burned argument goes as well (best effort, never fatal).
+                try
+                {
+                    o.Platform.ScrubBootstrapArgs();
+                    AppLog.Info("one-time --config bootstrap scrub attempted (best effort — silent no-op unless the artifact carries the pair)");
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"--config scrub failed ({ex.Message}) — the artifact stays root-restricted and the token is already consumed");
+                }
+
                 var err = app.RequestConnect(profile);
                 if (err is not null)
                 {
@@ -595,10 +607,12 @@ public static class ClientHost
         try
         {
             // File.SetUnixFileMode is NOT a Windows no-op (the net10.0 File.Windows.cs throws PlatformNotSupportedException,
-            // verified against dotnet/runtime release/10.0) — WriteSecretFile's !IsWindows guard keeps the installer's
-            // ACL-restricted file untouched on Windows while Unix/Android get the 0600 creation mode.
+            // verified against dotnet/runtime release/10.0) — WriteSecretFile's !IsWindows guard keeps Unix/Android on the
+            // 0600 creation mode, and #277 re-restricts the Windows file right after the publish: the tmp+rename lands with
+            // the parent directory's inherited ACL, so without this the live web token is BUILTIN\Users-readable again.
             ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); // #211: the state dir is 0700, never umask mode
             ServiceFiles.WriteSecretFile(path, $"{url}\n{token}");
+            WindowsSecretAcl.Apply(path); // best-effort (Warn, never lose the token) — no-op true off Windows
 
             AppLog.Info($"web token persisted to {path}");
         }

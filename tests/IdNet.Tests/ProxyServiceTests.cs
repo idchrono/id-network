@@ -535,4 +535,99 @@ public class ProxyServiceTests
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
         Assert.False(File.Exists(path + ".tmp")); // deleted by the writer, never adopted
     }
+
+    // ---- the credential-shape gate (#277) ---------------------------------------------------------------------
+
+    private static string ValidSaltB64() => Convert.ToBase64String(Enumerable.Repeat((byte)5, 16).ToArray());
+
+    private static string ValidHashB64() => Convert.ToBase64String(Enumerable.Repeat((byte)7, 32).ToArray());
+
+    private static string ShapeJson(string saltB64, string hashB64, int iterations, int port) =>
+        JsonSerializer.Serialize(new
+        {
+            enabled = true,
+            port,
+            httpEnabled = false,
+            username = "proxyuser",
+            password = new { saltB64, hashB64, iterations },
+        });
+
+    /// <summary>Writes the given credential shape as proxy.json and loads a service over it (the same file the
+    /// web layer persisted, as if hand-edited while the server slept).</summary>
+    private static (ProxyService Service, Fixture Fx) LoadShape(string saltB64, string hashB64, int iterations)
+    {
+        var f = new Fixture();
+        File.WriteAllText(Path.Combine(f.Dir.Path, "proxy.json"), ShapeJson(saltB64, hashB64, iterations, FreePort()));
+        return (f.Create(), f);
+    }
+
+    [Theory]
+    [InlineData("", "empty hash decoded to zero bytes — FixedTimeEquals(empty, empty) was the fail-open (#277)")]
+    [InlineData("   ", "whitespace-only base64 decodes to empty too")]
+    public async Task Empty_Or_Blank_Hash_Turns_The_Proxy_Off_And_Never_Verifies(string hashB64, string why)
+    {
+        _ = why;
+        var (svc, f) = LoadShape(ValidSaltB64(), hashB64, FastIterations);
+        await using (f)
+        await using (svc)
+        {
+            Assert.False(svc.Config.Enabled); // proxy off at load — not a credential to verify against
+            Assert.Contains(f.Logs, l => l.Contains("credential shape invalid", StringComparison.Ordinal) && l.Contains("proxy off", StringComparison.Ordinal));
+            Assert.False(svc.VerifyCredentials("proxyuser", Password)); // username alone must never pass
+            Assert.Equal(0, svc.Pbkdf2Derivations); // and never burn CPU verifying
+        }
+    }
+
+    [Theory]
+    [InlineData("AAAAAAAA", null, "8-byte salt")]                                        // 6 bytes decoded
+    [InlineData(null, "AAAAAAAAAAAAAAAA", "16-byte hash")]                                // 6 bytes decoded
+    [InlineData("!!not base64!!", null, "non-base64 salt")]
+    public async Task Wrong_Salt_Or_Hash_Shape_Turns_The_Proxy_Off(string? saltB64, string? hashB64, string why)
+    {
+        _ = why;
+        var (svc, f) = LoadShape(saltB64 ?? ValidSaltB64(), hashB64 ?? ValidHashB64(), FastIterations);
+        await using (f)
+        await using (svc)
+        {
+            Assert.False(svc.Config.Enabled);
+            Assert.Contains(f.Logs, l => l.Contains("proxy off", StringComparison.Ordinal));
+            Assert.False(svc.VerifyCredentials("proxyuser", Password));
+        }
+    }
+
+    [Theory]
+    [InlineData(999, false)]      // below the inclusive lower bound
+    [InlineData(5_000_001, false)] // a synchronous verify would burn minutes of CPU per attempt
+    [InlineData(1_000, true)]     // inclusive bounds: the FastIterations fixtures stay verifiable
+    [InlineData(5_000_000, true)]
+    public async Task Iterations_Outside_The_Bounds_Turn_The_Proxy_Off(int iterations, bool expectEnabled)
+    {
+        var (svc, f) = LoadShape(ValidSaltB64(), ValidHashB64(), iterations);
+        await using (f)
+        await using (svc)
+        {
+            Assert.Equal(expectEnabled, svc.Config.Enabled);
+            if (!expectEnabled)
+            {
+                Assert.Contains(f.Logs, l => l.Contains("proxy off", StringComparison.Ordinal));
+                Assert.False(svc.VerifyCredentials("proxyuser", Password));
+                Assert.Equal(0, svc.Pbkdf2Derivations);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Verify_Ignores_A_Corrupt_Shape_Even_When_The_File_Only_Carries_It()
+    {
+        // The load gate already disables; this pins the depth guard: even reached directly, a corrupt shape
+        // returns false without ever starting a PBKDF2 derivation.
+        var (svc, f) = LoadShape(ValidSaltB64(), "", FastIterations);
+        await using (f)
+        await using (svc)
+        {
+            Assert.False(svc.VerifyCredentials("proxyuser", Password));
+            Assert.False(svc.VerifyCredentials("proxyuser", "any"));
+            Assert.Equal(0, svc.Pbkdf2Derivations);
+        }
+    }
 }

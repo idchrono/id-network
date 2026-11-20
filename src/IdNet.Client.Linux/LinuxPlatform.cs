@@ -727,7 +727,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             // First install.
             ServiceFiles.CopyExecutable(source, target);
             ServiceFiles.EnsureDirectory(UnitDirectory);
-            File.WriteAllText(unitPath, unitText);
+            ServiceFiles.WriteSecretFile(unitPath, unitText); // #277: born 0600 — the unit can carry the one-time --config join token until the first import scrubs it
             EnsureTunModuleLoads();
             var exitPersistError = EnsureExitNodePersistence(o.ExitNode);
             if (exitPersistError is not null)
@@ -911,6 +911,188 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             ? $"web ui : open http://127.0.0.1:{port}/ — the token is in {Path.Combine(StateDirectory, "web-token")} (upload it as ?token=)"
             : "web ui : disabled (--web off)",
     ];
+
+    /// <inheritdoc />
+    public void ScrubBootstrapArgs()
+    {
+        try
+        {
+            var executable = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+            if (executable is null)
+            {
+                return;
+            }
+
+            var self = Path.GetFullPath(executable);
+            var unitDir = UnitDirectory;
+            if (!Directory.Exists(unitDir))
+            {
+                return;
+            }
+
+            var rewrote = false;
+            foreach (var unitPath in Directory.EnumerateFiles(unitDir, "*.service"))
+            {
+                string unitText;
+                try
+                {
+                    unitText = File.ReadAllText(unitPath);
+                }
+                catch
+                {
+                    continue; // unreadable (or just deleted) — not a unit of this binary as far as we can see
+                }
+
+                if (!UnitRunsExecutable(unitText, self) || StripConfigArg(unitText) is not { } scrubbed)
+                {
+                    continue; // not this binary's unit — a custom --unit name counts too (#277) — or no --config: no churn
+                }
+
+                ServiceFiles.WriteSecretFile(unitPath, scrubbed);
+                rewrote = true;
+            }
+
+            if (rewrote)
+            {
+                RunServiceTool("systemctl", ["daemon-reload"], bestEffort: true); // the rewrite changes a file systemd caches — re-read it now (#277)
+            }
+        }
+        catch
+        {
+            // best-effort defence in depth (#277): the token is one-time with a 10-min TTL and the unit is already
+            // 0600 root — a failed scrub is never a service-start failure.
+        }
+    }
+
+    /// <summary>Drops <c>--config</c> and its value from the unit's <c>ExecStart=</c> line(s), keeping every surviving
+    /// token byte-identical (the renderer emits single-space-joined tokens it quoted per
+    /// <see cref="IdNet.Core.Install.SystemdUnit"/>, so a bare <c>--config</c> only ever appears as a bare token).
+    /// Null when no <c>ExecStart=</c> carried it.</summary>
+    internal static string? StripConfigArg(string unitText)
+    {
+        var lines = unitText.Split('\n');
+        var changed = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].StartsWith("ExecStart=", StringComparison.Ordinal) && StripConfigFromExecValue(lines[i]) is { } line)
+            {
+                lines[i] = line;
+                changed = true;
+            }
+        }
+
+        return changed ? string.Join('\n', lines) : null;
+    }
+
+    private static string? StripConfigFromExecValue(string line)
+    {
+        var tokens = SplitExecTokens(line["ExecStart=".Length..]);
+        var index = tokens.IndexOf("--config");
+        if (index < 0)
+        {
+            return null;
+        }
+
+        tokens.RemoveAt(index); // flag and value leave the unit together (#277)
+        if (index < tokens.Count)
+        {
+            tokens.RemoveAt(index);
+        }
+
+        return "ExecStart=" + string.Join(' ', tokens);
+    }
+
+    /// <summary>Splits a rendered <c>ExecStart=</c> value back into its rendered tokens: single-space separated, where
+    /// a <c>"…"</c> run may carry spaces and the renderer's <c>\x</c> escapes keep a quote from ending it. Tokens are
+    /// kept verbatim — no unescaping, no requoting.</summary>
+    private static List<string> SplitExecTokens(string value)
+    {
+        var tokens = new List<string>();
+        var start = 0;
+        var quoted = false;
+        for (var i = 0; i <= value.Length; i++)
+        {
+            var c = i < value.Length ? value[i] : ' ';
+            if (quoted)
+            {
+                if (c == '\\')
+                {
+                    i++; // an escaped char is never a delimiter or a quote
+                }
+                else if (c == '"')
+                {
+                    quoted = false;
+                }
+            }
+            else if (c == '"')
+            {
+                quoted = true;
+            }
+            else if (c == ' ')
+            {
+                if (i > start)
+                {
+                    tokens.Add(value[start..i]);
+                }
+
+                start = i + 1;
+            }
+        }
+
+        return tokens;
+    }
+
+    /// <summary>True when an <c>ExecStart=</c> of the unit runs <paramref name="executable"/>: the first token is
+    /// un-quoted (the renderer quotes per <see cref="SystemdUnit"/>) and full-path-compared ordinal — the scrub
+    /// discovers units by what they RUN, so a custom <c>--unit NAME</c> is found as well as the canonical name (#277).</summary>
+    private static bool UnitRunsExecutable(string unitText, string executable)
+    {
+        foreach (var line in unitText.Split('\n'))
+        {
+            if (!line.StartsWith("ExecStart=", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var tokens = SplitExecTokens(line["ExecStart=".Length..]);
+            if (tokens.Count > 0 && string.Equals(Path.GetFullPath(UnquoteExecToken(tokens[0])), executable, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The inverse of <see cref="SystemdUnit.QuoteArgument"/> for one token: a <c>"…"</c> run loses its quotes
+    /// and backslash escapes, and every <c>%%</c> collapses back to a single <c>%</c>.</summary>
+    private static string UnquoteExecToken(string token)
+    {
+        var quoted = token.Length >= 2 && token[0] == '"' && token[^1] == '"';
+        var from = quoted ? 1 : 0;
+        var to = quoted ? token.Length - 1 : token.Length;
+        var chars = new char[token.Length];
+        var length = 0;
+        for (var i = from; i < to; i++)
+        {
+            var c = token[i];
+            if (quoted && c == '\\' && i + 1 < to)
+            {
+                chars[length++] = token[++i]; // \" and \\ — an escape never ends the quote (cf. SplitExecTokens)
+            }
+            else if (c == '%' && i + 1 < to && token[i + 1] == '%')
+            {
+                chars[length++] = '%';
+                i++;
+            }
+            else
+            {
+                chars[length++] = c;
+            }
+        }
+
+        return new string(chars, 0, length);
+    }
 
     /// <summary>Runs one helper and returns null on success or an actionable one-line error (best effort = failures are
     /// reported as notes and never abort the install). <paramref name="timeout"/> bounds the wait explicitly — service

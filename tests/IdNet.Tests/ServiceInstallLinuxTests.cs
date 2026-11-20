@@ -123,6 +123,89 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("web ui", StringComparison.Ordinal));
     }
 
+    // ---- #277: the unit is born 0600 (it can carry the one-time join token) and the scrub drops --config + value ----
+
+    [Fact]
+    public async Task The_unit_is_born_owner_only_and_the_scrub_drops_the_one_time_config_pair()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, Join = "https://s.example.test/j/tokenish" }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(UnitFile(prefix))); // born 0600 — root reads it, nobody else
+        }
+
+        var unit = File.ReadAllText(UnitFile(prefix));
+        Assert.Contains("--config https://s.example.test/j/tokenish", unit, StringComparison.Ordinal); // present until the first import consumes it
+
+        // the scrub runs inside the installed service binary — that binary's own path is what the unit's ExecStart names (#277)
+        platform.ExecutablePathProvider = () => Target(prefix);
+        platform.ScrubBootstrapArgs(); // what the service calls after its first successful bootstrap import
+
+        unit = File.ReadAllText(UnitFile(prefix));
+        Assert.DoesNotContain("--config", unit, StringComparison.Ordinal);
+        Assert.Contains($"ExecStart={Target(prefix)} --web 8788", unit, StringComparison.Ordinal); // every surviving argument byte-identical
+        Assert.Equal(["daemon-reload", "enable", "daemon-reload"], runner.SystemctlVerbs()); // the rewrite makes systemd re-read the unit (#277)
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(UnitFile(prefix))); // the rewrite stays 0600
+        }
+
+        var scrubbed = File.ReadAllText(UnitFile(prefix));
+        var runner2 = new RecordingRunner();
+        var platform2 = Platform(runner2);
+        platform2.ExecutablePathProvider = () => Target(prefix);
+        platform2.ScrubBootstrapArgs(); // idempotent: no --config left — no rewrite, no daemon-reload churn
+        Assert.Equal(scrubbed, File.ReadAllText(UnitFile(prefix)));
+        Assert.Empty(runner2.Calls);
+    }
+
+    [Fact]
+    public async Task The_scrub_finds_a_custom_unit_by_the_binary_it_runs()
+    {
+        // --unit NAME breaks a name-derived lookup — the scrub must discover the unit by its ExecStart binary instead (#277)
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, Join = "https://s.example.test/j/tokenish", UnitOverride = "custom" }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        var customUnit = Path.Combine(_dir, "units", "custom.service");
+        Assert.True(File.Exists(customUnit));
+        Assert.Contains("--config https://s.example.test/j/tokenish", File.ReadAllText(customUnit), StringComparison.Ordinal);
+
+        var foreignUnitPath = Path.Combine(_dir, "units", "foreign.service"); // another service's unit — the scan must never touch it (#277)
+        File.WriteAllText(foreignUnitPath, "[Service]\nExecStart=/opt/other/tool --config https://foreign.example.test/j/f-token\n");
+        var foreignUnitBefore = File.ReadAllText(foreignUnitPath);
+
+        platform.ExecutablePathProvider = () => Target(prefix); // the scrub runs inside the installed service binary (#277)
+        platform.ScrubBootstrapArgs();
+
+        var unit = File.ReadAllText(customUnit);
+        Assert.DoesNotContain("--config", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("tokenish", unit, StringComparison.Ordinal); // flag AND value gone — the burned token stops sitting on disk
+        Assert.Contains($"ExecStart={Target(prefix)} --web 8788", unit, StringComparison.Ordinal); // every surviving argument byte-identical
+        Assert.Equal(["daemon-reload", "enable", "daemon-reload"], runner.SystemctlVerbs()); // the rewrite makes systemd re-read the unit (#277)
+        Assert.Equal(foreignUnitBefore, File.ReadAllText(foreignUnitPath)); // runs another binary — its --config is none of our business
+    }
+
+    [Theory] // the scrub's tokenizer mirrors the renderer: single-space joins, '"…"' runs carry spaces, \x never ends a quote
+    [InlineData("ExecStart=/usr/bin/idnet-client --config https://s.test/j/t --web 8788", "ExecStart=/usr/bin/idnet-client --web 8788")]
+    [InlineData("ExecStart=/usr/bin/idnet-client --config \"https://s.test/j?a=b c\" --web 8788", "ExecStart=/usr/bin/idnet-client --web 8788")]
+    [InlineData("ExecStart=/usr/bin/idnet-client --config \"C:\\\\Program Files\\\\join.json\" --web off", "ExecStart=/usr/bin/idnet-client --web off")]
+    [InlineData("ExecStart=/usr/bin/idnet-client --config \"a b c\" --exit-node --web 8788", "ExecStart=/usr/bin/idnet-client --exit-node --web 8788")]
+    [InlineData("ExecStart=/usr/bin/idnet-client --web 8788", null)]
+    public void The_scrub_tokenizer_keeps_surviving_tokens_byte_identical(string unitLine, string? expected)
+    {
+        Assert.Equal(expected is null ? null : expected + "\n", LinuxPlatform.StripConfigArg(unitLine + "\n"));
+    }
+
     [Fact]
     public async Task Update_stops_replaces_starts_and_never_rewrites_the_unit()
     {

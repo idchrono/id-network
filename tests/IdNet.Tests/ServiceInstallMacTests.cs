@@ -264,4 +264,67 @@ public class ServiceInstallMacTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_dir, "state")));
         Assert.False(Directory.Exists(Path.Combine(_dir, "etc-idnet")));
     }
+
+    // ---- #277: the plist is born 0600 (it can carry the one-time join token) and the scrub drops --config + value ----
+
+    [Fact]
+    public async Task The_plist_is_born_owner_only_and_the_scrub_drops_the_one_time_config_pair()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, Join = "https://s.example.test/j/tokenish" }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(PlistPath())); // born 0600 root — the join URL is inside it
+        }
+
+        var plist = File.ReadAllText(PlistPath());
+        Assert.Contains("<string>--config</string>\n        <string>https://s.example.test/j/tokenish</string>", plist, StringComparison.Ordinal);
+
+        // the scrub runs inside the installed daemon binary — that binary's own path is the plist's first ProgramArguments entry (#277)
+        platform.ExecutablePathProvider = () => Target(prefix);
+        platform.ScrubBootstrapArgs(); // what the service does after the first successful bootstrap import
+
+        plist = File.ReadAllText(PlistPath());
+        Assert.DoesNotContain("--config", plist, StringComparison.Ordinal);
+        Assert.DoesNotContain("tokenish", plist, StringComparison.Ordinal); // flag AND value gone — the burned token stops sitting on disk
+        Assert.Contains("<string>--web</string>", plist, StringComparison.Ordinal); // every sibling argument untouched
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(PlistPath())); // the rewrite stays 0600
+        }
+    }
+
+    [Fact]
+    public async Task The_scrub_finds_a_custom_label_plist_by_the_binary_it_runs()
+    {
+        // --label NAME breaks a canonical-label lookup — the scrub must discover the plist by its ProgramArguments binary (#277)
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, Join = "https://s.example.test/j/tokenish", UnitOverride = "com.example.custom" }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        var customPlist = Path.Combine(_dir, "launchd", "com.example.custom.plist");
+        Assert.True(File.Exists(customPlist));
+        Assert.Contains("<string>--config</string>\n        <string>https://s.example.test/j/tokenish</string>", File.ReadAllText(customPlist), StringComparison.Ordinal);
+
+        var foreignPlistPath = Path.Combine(_dir, "launchd", "com.example.foreign.plist"); // another daemon's plist — the scan must never touch it (#277)
+        File.WriteAllText(foreignPlistPath, "<plist><dict>\n<key>ProgramArguments</key>\n<array>\n        <string>/opt/other/tool</string>\n        <string>--config</string>\n        <string>https://foreign.example.test/j/f-token</string>\n</array>\n</dict></plist>\n");
+        var foreignPlistBefore = File.ReadAllText(foreignPlistPath);
+
+        platform.ExecutablePathProvider = () => Target(prefix); // the scrub runs inside the installed daemon binary (#277)
+        platform.ScrubBootstrapArgs();
+
+        var plist = File.ReadAllText(customPlist);
+        Assert.DoesNotContain("--config", plist, StringComparison.Ordinal);
+        Assert.DoesNotContain("tokenish", plist, StringComparison.Ordinal); // flag AND value gone — the burned token stops sitting on disk
+        Assert.Contains("<string>--web</string>", plist, StringComparison.Ordinal); // every sibling argument untouched
+        Assert.Equal(foreignPlistBefore, File.ReadAllText(foreignPlistPath)); // runs another binary — its --config is none of our business
+    }
 }

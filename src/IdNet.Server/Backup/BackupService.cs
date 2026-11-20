@@ -61,6 +61,33 @@ public class BackupService
     // nested files of those names belong to other data and stay in the archive.
     private static readonly string[] RootExcludedNames = [SecurityJsonName, "idnet.db", "idnet.db-wal", "idnet.db-shm"];
 
+    /// <summary>The data-root secret files (#277): tighten-on-read targets after a restore, and the classification
+    /// fallback when a source mode cannot be read while archiving.</summary>
+    internal static readonly string[] SecretFileNames = ["server-key.json", "clients.json", "web-token"];
+
+    internal static bool IsRootSecret(string rel) => Array.IndexOf(SecretFileNames, rel) >= 0;
+
+    private const UnixFileMode LegacyFile0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+
+    /// <summary>The real Unix mode of an entry being archived (#277 mode fidelity). Null on Windows or when reading
+    /// the mode fails — the callers classify, and the writer floors files at 0600 / defaults dirs to 0755.</summary>
+    private static UnixFileMode? ReadMode(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            return File.GetUnixFileMode(path);
+        }
+        catch
+        {
+            return null; // a mode read never fails a backup
+        }
+    }
+
     // Root-level directory NAMES never archived, with their whole subtree: <data>/tls/ holds the removed built-in TLS
     // feature's leftover keys — the ACME account key plus a private key per issued certificate. Archives are downloadable
     // through the admin api, so shipping them would put stale private keys on the operator's laptop; the directory is left
@@ -476,7 +503,7 @@ public class BackupService
             foreach (var d in directories)
             {
                 var rel = Path.GetRelativePath(root, d).Replace('\\', '/');
-                TarGz.WriteHeader(gz, rel + "/", directory: true, 0, new DateTimeOffset(File.GetLastWriteTimeUtc(d)).ToUnixTimeSeconds());
+                TarGz.WriteHeader(gz, rel + "/", directory: true, 0, new DateTimeOffset(File.GetLastWriteTimeUtc(d)).ToUnixTimeSeconds(), mode: ReadMode(d)); // #277: the real directory mode, not a fixed 0755
             }
             foreach (var f in files)
             {
@@ -484,7 +511,7 @@ public class BackupService
                 var fi = new FileInfo(f);
                 var mtime = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeSeconds();
                 using var src = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
-                TarGz.WriteFileEntry(gz, rel, fi.Length, mtime, src);
+                TarGz.WriteFileEntry(gz, rel, fi.Length, mtime, src, mode: ReadMode(f) ?? (IsRootSecret(rel) ? ServiceFiles.Secret0600 : LegacyFile0644)); // #277: mode fidelity — a 0600 secret stays 0600 through backup+restore
             }
             // end blocks: the same convention WriteTar uses (two zero blocks)
             var zeros = new byte[512];

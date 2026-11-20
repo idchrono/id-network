@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T01:40:00+05:00 }
 sources:
+  - id: spec-277
+    resource: https://github.com/idchrono/id-network/issues/277
+    title: "Full-project review 2026-11-20 A: credential files — join token in service units (born 0600, post-import scrub)"
   - id: spec-248
     resource: https://github.com/idchrono/id-network/issues/248
     title: 'The server unit sets DOTNET_BUNDLE_EXTRACT_BASE_DIR=<data>/bundle-extract — a regenerable payload cache excluded from every data-dir backup and re-extracted on the next start'
@@ -100,12 +103,21 @@ installing works on a machine where nothing is running and no config exists.
 - **Update in place** is the same command re-run: the installed binary is asked for `--version`, compared with
   `AppVersion.Compare` — equal prints `already up to date` and changes nothing, older refuses unless `--force`, newer
   stops the service, atomically replaces the bytes (`SelfInstall.ReplaceExecutable`; Windows stops the service first)
-  and starts it again. **The unit/plist/`service-args.json` is never rewritten**, so a hand-pinned `--web` /
-  `--exit-node` / `--config` survives. This is what a user gets when they re-run the `/downloads/` command.
+  and starts it again. **The unit/plist/`service-args.json` is never rewritten** — the one exception is the one-time
+  `--config` scrub below (#277) — so a hand-pinned `--web` / `--exit-node` survives. This is what a user gets when
+  they re-run the `/downloads/` command.
 - **Join** — `--join URL|FILE` goes into the service arguments on the first install only (`--config …` in the unit,
   the same pair in `service-args.json`), preserving the [#205](https://github.com/idchrono/id-network/issues/205)
-  bootstrap-only import: a later update never re-imports (or resurrects) a profile. Without it the client starts
-  config-less and the installer prints where to find the web token.
+  bootstrap-only import: a later update never re-imports (or resurrects) a profile, and the burned `--config` pair
+  does not stay in the artifact either — the first successful import scrubs it (#277, below). Without it the client
+  starts config-less and the installer prints where to find the web token.
+- **Secret artefacts** (#277) — because that pair can sit in the artifact until the first import, the unit / plist /
+  `service-args.json` are **born 0600** (Windows: a protected DACL granting SYSTEM + BUILTIN\Administrators only —
+  `WindowsSecretAcl.Apply` runs after every write of the artifact), and once the first bootstrap import consumes the
+  one-time token, `ScrubBootstrapArgs` drops the burned `--config` pair from the artifact — found by which binary it
+  runs, so a custom `--unit` / `--label` is scrubbed too — and Linux additionally runs `systemctl daemon-reload`.
+  The scrub is best-effort by contract: it never throws, and a failure inside it is a silent no-op — the artifact
+  stays 0600 and the token is single-use with a 10-minute TTL.
 - **No token in the service definition** (#211): the macOS plist and the units carry no admin code; the client
   generates and persists its own 0600 token (`/root/.config/idnet/web-token`, `C:\Program Files\idnet\web-token.txt`,
   macOS console log). `--web-token` is not an install flag.

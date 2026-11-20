@@ -652,6 +652,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                     if (!File.Exists(WebTokenPath(installDir)))
                     {
                         File.WriteAllBytes(WebTokenPath(installDir), []);
+                        WindowsSecretAcl.Apply(WebTokenPath(installDir)); // #277: a plain write inherits the dir's Users-readable ACL
                     }
 
                     CopyWintunBeside(source, installDir);
@@ -726,6 +727,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             var wintunPath = CopyWintunBeside(source, installDir);
             ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
             File.WriteAllBytes(WebTokenPath(installDir), []);
+            WindowsSecretAcl.Apply(WebTokenPath(installDir)); // #277: SYSTEM + Administrators only — a plain write inherits the dir's Users-readable ACL
             var createError = RunSc(CreateArguments(target));
             if (createError is not null)
             {
@@ -905,6 +907,44 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         }
 
         return !IsServiceRunning();
+    }
+
+    /// <inheritdoc />
+    public void ScrubBootstrapArgs()
+    {
+        try
+        {
+            var path = ServiceArgsPath(InstallDirectory);
+            if (!File.Exists(path))
+            {
+                return; // no artifact here (desktop run, or a machine never installed from)
+            }
+
+            var args = ServiceArgs.Load(path);
+            var index = Array.IndexOf(args, "--config");
+            if (index < 0)
+            {
+                return; // already scrubbed / never carried a join URL
+            }
+
+            var kept = new List<string>(args.Length - 2);
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (i == index || i == index + 1)
+                {
+                    continue; // flag and value leave the file together (#277)
+                }
+
+                kept.Add(args[i]);
+            }
+
+            ServiceArgs.Save(path, kept); // Save re-applies the SYSTEM + Administrators ACL (#277)
+        }
+        catch
+        {
+            // best-effort defence in depth (#277): the token is one-time with a 10-min TTL and the file is already
+            // ACL-restricted — a failed scrub is never a service-start failure.
+        }
     }
 
     private bool ServiceExists()

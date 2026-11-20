@@ -553,4 +553,55 @@ public class BackupServiceTests
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, BackupService.PartStreamOptions().UnixCreateMode);
         }
     }
+
+    // ---- #277: mode fidelity — the archive records what the data dir actually holds ------------------------------
+
+    /// <summary>The mode field of one member from the raw ustar headers (the <see cref="ExtractTar"/> walk, mode instead of data).</summary>
+    private static string? ModeFieldOf(byte[] tar, string name)
+    {
+        for (int off = 0; off + 512 <= tar.Length;)
+        {
+            if (tar[off] == 0)
+            {
+                break;
+            }
+
+            string Field(int o, int n) => Encoding.ASCII.GetString(tar, off + o, n).TrimEnd('\0', ' ');
+            var size = Convert.ToInt64(Field(124, 11), 8);
+            if (Field(0, 100) == name)
+            {
+                return Field(100, 6);
+            }
+
+            off += 512 + (int)((size + 511) / 512 * 512);
+        }
+
+        return null;
+    }
+
+    [Fact]
+    public async Task The_Archive_Carries_The_Real_Modes_A_0600_Secret_Stays_0600()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        if (OperatingSystem.IsWindows())
+        {
+            return; // modes do not exist there; the writer emits the historic defaults
+        }
+
+        var secret = Path.Combine(td.Path, "server-key.json");
+        File.WriteAllText(secret, """{"privateHex":"00","publicHex":"00"}""");
+        File.SetUnixFileMode(secret, UnixFileMode.UserRead | UnixFileMode.UserWrite); // BORN 0600 — the secret rule
+        File.SetUnixFileMode(Path.Combine(td.Path, "networks.json"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        var updates = Path.Combine(td.Path, "updates");
+        File.SetUnixFileMode(updates, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute); // an off-default 0750 dir
+
+        var svc = new BackupService(td.Path);
+        var info = await svc.CreateAsync();
+        var tar = TarGz.ReadGz(File.OpenRead(Path.Combine(svc.BackupDirectory, info.FileName)));
+
+        Assert.Equal("000600", ModeFieldOf(tar, "server-key.json")); // #277: never rewritten back to the fixed 0644
+        Assert.Equal("000644", ModeFieldOf(tar, "networks.json"));   // a real 0644 keeps its own bits
+        Assert.Equal("000750", ModeFieldOf(tar, "updates/"));        // the real directory mode, not a fixed default
+    }
 }

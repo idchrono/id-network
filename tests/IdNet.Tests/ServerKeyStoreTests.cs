@@ -90,4 +90,44 @@ public class ServerKeyStoreTests
 
         Assert.Contains("does not match", ex.Message);
     }
+
+    // ---- #277: tighten on read — a server key restored at 0644 never stays that way --------------------------------
+
+    [Fact]
+    public void Loading_A_Loosely_Permissioned_Server_Key_Tightens_It_To_0600()
+    {
+        using var td = new TempDataDir();
+        ServerKeyStore.LoadOrMint(td.KeyPath, out _);
+        if (OperatingSystem.IsWindows())
+        {
+            return; // modes do not exist there
+        }
+
+        File.SetUnixFileMode(td.KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead); // the repro: restore/old-copy left it 0644
+
+        ServerKeyStore.LoadOrMint(td.KeyPath, out var minted);
+
+        Assert.False(minted); // a load, not a re-mint
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(td.KeyPath));
+    }
+
+    [Fact]
+    public void KeyPair_Load_Tightens_A_Loosely_Permissioned_Key_File()
+    {
+        using var td = new TempDataDir();
+        var kp = KeyPair.Generate();
+        var path = System.IO.Path.Combine(td.Path, "identity.json");
+        kp.Save(path);
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        var back = KeyPair.Load(path); // the client identity file rides the same tighten-on-read rule (#277)
+
+        Assert.Equal(kp.Private.ToHex(), back.Private.ToHex());
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+    }
 }

@@ -120,6 +120,64 @@ public sealed class ServiceModeBootstrapTests : IDisposable
 
     // ---- helpers --------------------------------------------------------------------------------------------------
 
+    /// <summary>#277: the import that consumes the join token also scrubs the artifact that carried it — the first boot
+    /// (empty store) must hand the platform exactly one scrub; the token is one-time, a standing artifact must not keep it.</summary>
+    [Fact]
+    public async Task First_Boot_Scrubs_The_One_Time_Bootstrap_Arg_From_The_Service_Artifact()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        var cfgPath = WriteConfig();
+        var platform = new RecordingPlatform();
+
+        var code = await RunService(cfgPath, platform, () => platform.Has("create-tun"));
+
+        Assert.Equal(1, platform.ScrubCount); // once, and before the connect could have raced a restart
+        Assert.Equal(0, code);
+    }
+
+    /// <summary>#277: nothing scrubs on a skipped re-import (store authoritative) — no write, no daemon-reload churn.
+    /// (Kept apart from the corrupt-config case on purpose: that one exits 2 through the single-instance gate without
+    /// the graceful teardown, so it runs below with the documented inert-channel opt-in and a fresh empty store.)</summary>
+    [Fact]
+    public async Task Skipped_Reimport_Never_Scrubs()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        ProfileStore.Save([Stored("kept1", "kept-client", new string('c', 64))], "kept1");
+        var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64)); // present, but never read again
+        var platform = new RecordingPlatform();
+        var logBefore = DateTime.UtcNow;
+
+        var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 200);
+
+        Assert.Equal(0, code);
+        Assert.Equal(0, platform.ScrubCount); // bootstrap already done — scrubbing is the import's companion, not every start's
+    }
+
+    /// <summary>#277: a broken <c>--config</c> exits before any import consumed a token — the artifact must keep its
+    /// (still unburned) argument: the scrub belongs to the successful import, never to a failed fetch or parse.</summary>
+    [Fact]
+    public async Task Broken_Bootstrap_Config_Exits_2_And_Never_Scrubs()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        var cfgPath = Path.Combine(_dir, "svc.json");
+        File.WriteAllText(cfgPath, "not json{{{");
+        var broken = new RecordingPlatform();
+        var prevInstances = InstanceChannels.Enabled;
+        InstanceChannels.Enabled = false; // same documented opt-in the corrupt-CLI tests use: this run IS the instance
+        int brokenCode;
+        try
+        {
+            brokenCode = await RunService(cfgPath, broken, () => broken.Has("cleanup-routing"), settleMs: 400);
+        }
+        finally
+        {
+            InstanceChannels.Enabled = prevInstances;
+        }
+
+        Assert.Equal(2, brokenCode); // "bad --config" — never reached the import
+        Assert.Equal(0, broken.ScrubCount);
+    }
+
     private string WriteConfig(string clientId = "c1", string? nodeKey = null)
     {
         var path = Path.Combine(_dir, "svc.json");
@@ -213,6 +271,14 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         public string Name => "test";
         public void CleanupRouting() => Record("cleanup-routing");
         public ITun CreateTun() { Record("create-tun"); throw new PlatformNotSupportedException("a service-bootstrap test never opens a TUN"); }
+
+        private int _scrubs;
+
+        /// <summary>#277: the artifact scrub runs after the import consumed its one-time token — counted apart from the
+        /// kernel-call list so this spec's exact <see cref="Calls"/> assertions stay what they always pinned.</summary>
+        public int ScrubCount => Volatile.Read(ref _scrubs);
+
+        public void ScrubBootstrapArgs() => Interlocked.Increment(ref _scrubs);
 
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();

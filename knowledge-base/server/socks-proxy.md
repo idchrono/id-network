@@ -4,8 +4,11 @@ title: Proxy on the mesh IP (SOCKS5 + HTTP)
 description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded server node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 tags: [proxy, socks5, http-proxy, server, mesh-restricted]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:00:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T01:40:00+05:00 }
 sources:
+  - id: spec-277
+    resource: https://github.com/idchrono/id-network/issues/277
+    title: "Full-project review 2026-11-20 A: credential files — proxy password fail-open (credential-shape gate)"
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -82,6 +85,8 @@ A fresh install has no `proxy.json`; defaults apply until the first save.
 Passwords are stored as PBKDF2-SHA256 with a random 16-byte salt and a 32-byte derived key. The iteration count (default **210,000**) is persisted with the hash so a future default bump keeps old hashes verifiable. Verification uses constant-time comparison (`CryptographicOperations.FixedTimeEquals`) for both username (over SHA-256 digests) and password. A verified-credential cache holds the SHA-256 digest of the last accepted password so repeated logins skip PBKDF2; a credential change clears the cache.
 
 Minimum password length: **12 characters**. Maximum credential length: **255 UTF-8 bytes** (RFC 1929 limit; the HTTP Basic header carries base64 of the same pair, so it stays inside this bound too).
+
+A stored credential pair is attempted only when it is **complete and in range** ([#277](https://github.com/idchrono/id-network/issues/277)): `hashB64` decodes as strict base64 to exactly 32 bytes, the salt to 16 bytes, and `iterations` sits inside **[1000, 5,000,000]**. A malformed pair — an empty or whitespace-only `hashB64`, a wrong salt/hash length, an iteration count outside the range — authenticates nothing and burns no PBKDF2 CPU: the proxies come up **off** with the usual `proxy off` line, and `VerifyCredentials` re-checks the shape before the derivation, so a planted config can never spend the server's CPU on a hash that cannot verify.
 
 Credentials are required when *either* proxy is enabled — one username/password serves both protocols. The HTTP listener verifies them from `Proxy-Authorization: Basic`: a **missing** header gets a free `407 Proxy Authentication Required` challenge (browser negotiation; not counted against the lockout), while a present-but-wrong or undecodable value counts as a failed login, incurs the delay and answers another 407.
 

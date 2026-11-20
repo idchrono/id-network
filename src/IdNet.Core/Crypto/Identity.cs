@@ -27,7 +27,9 @@ public sealed record KeyPair(byte[] Private, byte[] Public)
 
     public static KeyPair Load(string path)
     {
-        var p = JsonSerializer.Deserialize<Persisted>(File.ReadAllText(path))!;
+        var text = File.ReadAllText(path);
+        ServiceFiles.TightenSecretMode(path); // #277: tighten on read (the client's token file does the same since #211) — best effort, the read stands
+        var p = JsonSerializer.Deserialize<Persisted>(text)!;
         var priv = Convert.FromHexString(p.PrivateHex);
         var pub = Convert.FromHexString(p.PublicHex);
         if (priv.Length != 32 || pub.Length != 32) // #270: an X25519 keypair or nothing — a wrong-length half would mint a NodeId from garbage

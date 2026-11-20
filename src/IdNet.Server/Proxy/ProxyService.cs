@@ -35,6 +35,10 @@ public sealed class ProxyService : IAsyncDisposable
     public const int MinPort = 1024;
     public const int MaxPort = 65535;
     private const int MaxCredentialBytes = 255; // RFC 1929: one length byte each for username and password
+    private const int SaltBytes = 16;   // the ONLY shape HashPassword produces — #277: a file that claims anything else is corrupt, never a credential
+    private const int HashBytes = 32;
+    private const int MinPbkdf2Iterations = 1_000; // inclusive: the test fixtures pin 1000 (production 210_000); a future parameter bump is a separate change (#277)
+    private const int MaxPbkdf2Iterations = 5_000_000; // the cost ceiling one SYNCHRONOUS verify may be burned for — int.MaxValue was ~207 s of CPU per attempt
     private const string FileName = "proxy.json";
     private const string ServerNodeName = "server"; // EmbeddedServerNode's device name (collision self-name: "server-<8 hex>")
     private static readonly TimeSpan OwnAddressTtl = TimeSpan.FromSeconds(30);
@@ -588,16 +592,32 @@ public sealed class ProxyService : IAsyncDisposable
             return userOk;
         }
 
+        // #277: the depth guard behind the load gate — a corrupt shape never starts a derivation (no CPU burn, no
+        // empty-vs-empty compare that said "true"), whatever path handed this file to _file.
+        if (!HasCredentialShape(stored))
+        {
+            return false;
+        }
+
         Interlocked.Increment(ref _pbkdf2Derivations);
         bool passOk;
         try
         {
             var salt = Convert.FromBase64String(stored.SaltB64);
             var expected = Convert.FromBase64String(stored.HashB64);
+
+            // #277: the depth guard behind the load gate — never reach the comparison whose empty-vs-empty case said
+            // "true" (and never hand Pbkdf2 a hand-edited dkLen/iteration count).
+            if (salt.Length != SaltBytes || expected.Length != HashBytes
+                || stored.Iterations < MinPbkdf2Iterations || stored.Iterations > MaxPbkdf2Iterations)
+            {
+                return false;
+            }
+
             var derived = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), salt, stored.Iterations, HashAlgorithmName.SHA256, expected.Length);
             passOk = CryptographicOperations.FixedTimeEquals(derived, expected);
         }
-        catch (FormatException)
+        catch (Exception ex) when (ex is FormatException or ArgumentException or ArgumentOutOfRangeException)
         {
             return false; // a hand-edited, corrupt hash never verifies
         }
@@ -715,8 +735,39 @@ public sealed class ProxyService : IAsyncDisposable
             file.HttpEnabled = false;
         }
 
+        // #277: the shape gate. An empty/whitespace hash decoded to zero bytes, Pbkdf2(dkLen=0) returned an empty span
+        // and FixedTimeEquals(empty, empty) authenticated the username ALONE; an unbounded iterations made every attempt
+        // a synchronous CPU burn. One place reasons about the shape: a corrupt one is the same "proxy off" degradation.
+        if (file.Password is not null && !HasCredentialShape(file.Password))
+        {
+            Log(LogLevel.Warn, $"[proxy] {FileName}: credential shape invalid (want {SaltBytes}-byte salt, {HashBytes}-byte hash, iterations {MinPbkdf2Iterations}..{MaxPbkdf2Iterations}) — proxy off");
+            file.Enabled = false;
+            file.HttpEnabled = false;
+        }
+
         file.AllowedDevices = NormalizeDevices(file.AllowedDevices ?? []);
         return file;
+    }
+
+    /// <summary>Whether <paramref name="stored"/> is the exact shape <see cref="HashPassword"/> writes: 16-byte salt,
+    /// 32-byte hash (base64 decodes — whitespace-only is empty, and a non-base64 is corrupt), iterations inside the
+    /// bounded range. False is never a credential: not at load, not in verify.</summary>
+    private static bool HasCredentialShape(ProxyPasswordHash stored)
+    {
+        if (stored.Iterations < MinPbkdf2Iterations || stored.Iterations > MaxPbkdf2Iterations)
+        {
+            return false;
+        }
+
+        try
+        {
+            return Convert.FromBase64String(stored.SaltB64).Length == SaltBytes
+                && Convert.FromBase64String(stored.HashB64).Length == HashBytes;
+        }
+        catch (FormatException)
+        {
+            return false; // hand-edited non-base64 is the same corrupt-file case
+        }
     }
 
     /// <summary>The shared secret writer (#211): stale tmp deleted, the file BORN 0600 on Unix (a planted 0644 tmp cannot keep its

@@ -1,5 +1,6 @@
 using System.IO;
 using IdNet.Core.Install;
+using IdNet.Server.Backup;
 
 namespace IdNet.Server.Install;
 
@@ -157,6 +158,37 @@ public sealed class RestoreCommand
             return 1;
         }
 
+        // #277: the same probe also reads member TYPES from the -tvzf listing (first char = type letter). Names alone
+        // cannot protect a root extraction: a name-safe symlink/hardlink/device member is a write primitive pointing
+        // outside the data dir, and the chown -R below would hand whatever it injects to the service tree. Placed
+        // before the dry-run branch so even --dry-run reports a hostile archive instead of previewing it.
+        ProcessResult typeListing;
+        try
+        {
+            typeListing = Process.Run("tar", ["-tvzf", o.Archive], DataMoveTimeout);
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"could not inspect '{o.Archive}': {ex.Message}");
+            return 1;
+        }
+
+        if (typeListing.ExitCode != 0)
+        {
+            stderr.WriteLine($"'{o.Archive}' is not a readable tar.gz archive.");
+            return 1;
+        }
+
+        var hostileMember = typeListing.StandardOutput
+            .Split('\n')
+            .Select(line => line.TrimEnd('\r'))
+            .FirstOrDefault(line => line.Length > 0 && !IsOrdinaryMemberListing(line));
+        if (hostileMember is not null)
+        {
+            stderr.WriteLine($"refusing to restore: the archive member '{hostileMember}' is not a plain file or directory (symlinks, hardlinks and device members are never extracted) — nothing was changed.");
+            return 1;
+        }
+
         var now = (Clock ?? (() => DateTime.Now))();
         var safetyCopy = $"{o.DataDir}.pre-restore-{now:yyyy.MM.dd-HHmmss}";
 
@@ -164,7 +196,8 @@ public sealed class RestoreCommand
         {
             stdout.WriteLine($"+ systemctl stop {unitFile}");
             stdout.WriteLine($"+ cp -a '{o.DataDir}' '{safetyCopy}' (safety copy)");
-            stdout.WriteLine($"+ mkdir -p '{o.DataDir}' && tar -xzf '{o.Archive}' -C '{o.DataDir}'");
+            stdout.WriteLine($"+ mkdir -p '{o.DataDir}' (mode 0700) && tar -xzf '{o.Archive}' -C '{o.DataDir}' --no-same-owner --no-same-permissions");
+            stdout.WriteLine($"+ chmod 600 '{o.DataDir}'/{string.Join(' ', BackupService.SecretFileNames)}");
             stdout.WriteLine($"+ chown -R <unit User=> '{o.DataDir}'");
             stdout.WriteLine($"+ systemctl start {unitFile}");
             return 0;
@@ -189,12 +222,19 @@ public sealed class RestoreCommand
             }
 
             Directory.CreateDirectory(o.DataDir);
-            var extractError = Run("tar", ["-xzf", o.Archive, "-C", o.DataDir], timeout: DataMoveTimeout);
+            EnsureDataDirMode(o.DataDir); // #277: a fresh umask-born --data dir is born 0755 — never world-readable territory
+            var extractError = Run("tar", ["-xzf", o.Archive, "-C", o.DataDir, "--no-same-owner", "--no-same-permissions"], timeout: DataMoveTimeout); // #277: the archive's owner/mode never wins against the host
             if (extractError is not null)
             {
                 stderr.WriteLine($"restore failed: {extractError} — the previous state is in '{safetyCopy}'");
                 RestartIfInstalled(unitFile, unitInstalled);
                 return 1;
+            }
+
+            EnsureDataDirMode(o.DataDir); // a "." archive member carries its own directory mode — the restore re-imposes 0700 after it (#277)
+            foreach (var note in TightenRestoredSecrets(o.DataDir))
+            {
+                stdout.WriteLine(note); // Warn-and-succeed, like the chown note (#277)
             }
 
             var user = ResolveUnitUser(unitFile) ?? "idnet";
@@ -321,6 +361,90 @@ public sealed class RestoreCommand
         }
 
         return !member.Split('/', '\\').Any(segment => segment == "..");
+    }
+
+    /// <summary>#277: one <c>tar -tvzf</c> listing line — the first character is the type/mode letter, and only a
+    /// regular file (<c>-</c>) or directory (<c>d</c>) may be extracted as root: symlink (<c>l</c>), hardlink
+    /// (<c>h</c>), character (<c>c</c>), block (<c>b</c>) and fifo (<c>p</c>) members are write or device primitives
+    /// the name check cannot see. A line carrying a printed link target (<c> -&gt; </c> for symlinks,
+    /// <c> link to </c> for hardlinks) gets that target through the containment check too — defence in depth,
+    /// though the type gate already refuses every link.</summary>
+    internal static bool IsOrdinaryMemberListing(string line)
+    {
+        if (line.Length == 0)
+        {
+            return true;
+        }
+
+        if (line[0] is not ('-' or 'd'))
+        {
+            return false;
+        }
+
+        var arrow = line.IndexOf(" -> ", StringComparison.Ordinal);
+        if (arrow >= 0)
+        {
+            return IsSafeArchiveMember(line[(arrow + " -> ".Length)..]);
+        }
+
+        var linkTo = line.IndexOf(" link to ", StringComparison.Ordinal);
+        if (linkTo >= 0)
+        {
+            return IsSafeArchiveMember(line[(linkTo + " link to ".Length)..]);
+        }
+
+        return true;
+    }
+
+    /// <summary>#277: the data dir holds nothing but credentials — 0700, whatever its umask-born or restored mode was
+    /// (a fresh <c>--data</c> dir is born 0755 otherwise). Best effort; a dir owned by someone else reports through
+    /// the chown note instead. No-op on Windows, where modes do not exist.</summary>
+    private static void EnsureDataDirMode(string dataDir)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(dataDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+        catch
+        {
+            // best effort — the loaders also tighten each secret on read
+        }
+    }
+
+    /// <summary>#277: after a restore the known secret files end 0600 no matter what the archive headers claimed
+    /// (old archives carry a fixed 0644) — a failed chmod is a note line, not a failed restore (the server tightens
+    /// every one of them again on its first load).</summary>
+    private static IEnumerable<string> TightenRestoredSecrets(string dataDir)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            yield break;
+        }
+
+        foreach (var name in BackupService.SecretFileNames)
+        {
+            var path = Path.Combine(dataDir, name);
+            string? note = null;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.SetUnixFileMode(path, ServiceFiles.Secret0600);
+                }
+            }
+            catch (Exception ex)
+            {
+                note = $"note: could not tighten {path} to 0600 ({ex.Message}) — it stays readable as restored.";
+            }
+
+            if (note is not null)
+            {
+                yield return note; // Warn-and-succeed, like the chown note (#277)
+            }
+        }
     }
 
     /// <summary>Restores ownership of the extracted data dir to the unit's user; returns a warning line when it fails

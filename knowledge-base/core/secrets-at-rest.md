@@ -5,8 +5,17 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T01:40:00+05:00 }
 sources:
+  - id: spec-277
+    resource: https://github.com/idchrono/id-network/issues/277
+    title: "Full-project review 2026-11-20 A: credential files — Windows token ACL, proxy password fail-open, 0644 restore, join token in service units"
+  - id: windows-secret-acl
+    resource: ../src/IdNet.Client.Core/App/WindowsSecretAcl.cs
+    title: "WindowsSecretAcl.Apply — protected DACL (SYSTEM + Administrators only) stripped after every Windows secret write"
+  - id: restore-command
+    resource: ../src/IdNet.Server/Install/RestoreCommand.cs
+    title: "Restore member-type preflight, --no-same-owner/--no-same-permissions extraction, 0700/0600 re-imposition after unpack"
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down — the server's --web-token argv flag is gone (env > <data>/web-token file > generated; #211 stays closed) and settings.json gains webHost/publicIpPin/trustProxy/downloadsEnabled/downloadsDir (addresses and toggles, no credentials)"
@@ -47,9 +56,9 @@ ServiceFiles.EnsureDirectory(dir, UnixFileMode.UserRead | UserWrite | UserExecut
 `WriteSecretFile` (`src/IdNet.Core/Install/ServiceFiles.cs`) deletes a stale `<path>.tmp` (never reuses a planted
 file), creates the tmp with `FileMode.CreateNew` + `UnixFileMode 0600` under `!OperatingSystem.IsWindows()`, and
 publishes with `File.Move(..., overwrite: true)` — the final path either does not exist or is already 0600, and a
-crash leaves only the 0600 tmp, never a half-published secret. Windows keeps its installer/ACL-managed files
-untouched (`File.SetUnixFileMode` throws there). `!IsWindows()` — not `IsLinux()||IsMacOS()` — is the required guard
-shape: it also covers Android and BSD, which the legacy guards skipped.
+crash leaves only the 0600 tmp, never a half-published secret. Windows has no POSIX mode to set, so the writer leaves
+its files there and the **Windows ACL layer closes the gap instead** (see below). `!IsWindows()` — not
+`IsLinux()||IsMacOS()` — is the required guard shape: it also covers Android and BSD, which the legacy guards skipped.
 
 **Users** (all through the same writer since #211): server `<data>/web-token`, `server-key.json`, `clients.json`,
 `networks.json`, `security.json`, `proxy.json`, `backups.json` and the backup part-files (`BackupService` stream
@@ -59,11 +68,25 @@ dns-forwarding migration write), `rules.json`, `port-forwards.json`, `stats.json
 `update-settings.json`, `captured-domains.json`. `ctl.sock` is chmod'd 0700 right after bind — at the umask default
 any local user could hand the running client an `idnet://` URL.
 
+# Windows: inherited ACLs stripped after every write
+
+A secret file under `C:\Program Files\idnet` is born with the directory's inherited `BUILTIN\Users:R` ACE — POSIX
+modes do not exist there, so the 0600 story has no Windows side. [#277](https://github.com/idchrono/id-network/issues/277)
+restores the invariant the retired PowerShell installer enforced with `icacls` but the C# port lost:
+`WindowsSecretAcl.Apply` (`src/IdNet.Client.Core/App/WindowsSecretAcl.cs`) sets a protected DACL
+(`D:P(A;;FA;;;SY)(A;;FA;;;BA)` — FullAccess for SYSTEM and BUILTIN\Administrators only, inherited ACEs stripped) on
+`web-token.txt` and `service-args.json` **after every write**, because the atomic tmp+rename publishes with the ACL
+inherited from the parent directory. It is best-effort by contract — never throws, and a failure is a Warn, not a
+lost token. `SetFileSecurityW` is P/Invoked from **advapi32.dll** (kernel32 only frees the converted descriptor). See
+[windows-client.md](../clients/windows-client.md).
+
 # Self-heal beats refusal
 
 An existing file from an older build is **tightened on load, never refused** — refusing to start would brick real
 installs for a mode the user did not choose. `ReadTokenFileContents` and `ProfileStore.Load` chmod a more-permissive
-file to 0600 after the read (content beats mode: a failing chmod never loses the read, and the read stands regardless).
+file to 0600 after the read (content beats mode: a failing chmod never loses the read, and the read stands
+regardless). The server's own secret loaders joined the same rule in #277: `server-key.json`, the identity keypair
+and the `web-token` file are tightened through `ServiceFiles.TightenSecretMode` after a successful read.
 
 # Secrets never ride logs or argv echoes
 
@@ -89,6 +112,16 @@ file to 0600 after the read (content beats mode: a failing chmod never loses the
   `ClientConfig.InsecureHttpMessage(host)` is handed the host, never the uri, and the CLI's matching `Warn`
   (`ClientHost.InsecureConfigFetchWarning`) takes only the flag + the url's scheme/host shape.
 - Backups still carry every credential file on purpose (the restore contract; only the server's own root exclusions apply).
+  The restore side earns that trust since #277: `TarGz` records each member's real mode (files floored at 0600,
+  setuid/high bits dropped), `idnet-server restore` extracts `--no-same-owner --no-same-permissions`, re-imposes
+  **0700 on the data dir and 0600 on the secret files** (even for a fresh `--data` and archives written by the old
+  fixed-0644 build), and refuses **symlink, hardlink and any other non-regular member** — via a `tar -tvzf` type
+  gate run before unpacking, link targets also through the containment check — so a planted archive writes or links
+  nothing outside the data dir.
+- **Malformed credentials are refused, not attempted.** The proxy's stored pair is verified only in shape
+  (strict 16-byte salt / 32-byte hash, iterations in [1000, 5·10⁶]); a malformed pair starts the proxies **off**
+  rather than authenticating with, or burning PBKDF2 CPU over, a hash that can never verify
+  ([socks-proxy.md](../server/socks-proxy.md), #277).
 
 # Android: confirm before the token burns
 
