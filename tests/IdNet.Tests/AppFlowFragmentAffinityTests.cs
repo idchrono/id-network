@@ -93,6 +93,92 @@ public sealed class AppFlowFragmentAffinityTests
     }
 
     [Fact]
+    public async Task The_Later_Fragments_Of_A_Refused_Datagram_Drop_With_Its_First()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        var selection = new EgressCollector();
+        var refused = new EgressCollector(); // the RouteRefuse sink: every packet the host answered with an RST / ICMP
+        await using var gwSel = await StartGatewayAsync(fx, selection, cts.Token);
+
+        string? AppHook(FlowKey flow) => flow.SrcPort == AppPort ? "messenger" : null; // the host names the flow's app
+        var policy = new RoutePolicy([new RouteRule("a-block", true, RouteMatchKind.App, "messenger", RouteActionKind.Block)], @default: null);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gwSel.NodeIdHex, // a permissive Default: but for the block row every fragment would ride the selection
+            PacketAppFor = AppHook,
+            RouteFor = policy.Matches,
+            RouteRefuse = refused.Record,
+        });
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+
+        foreach (var pkt in Datagram(client.OverlayIp!, id: 0x1240, srcPort: AppPort, marker: "refused"))
+        {
+            obsC.Write(pkt);
+        }
+
+        // One refusal answer — the first fragment's — then the two later fragments are silent drops (issue #286); the pump
+        // takes packets in order, so the settled counters mean all three were judged.
+        await WaitUntilAsync(() =>
+        {
+            var s = client.GetTrafficStats();
+            return s.RefusedFilterBlocked == 1 && s.DropNoExit == 2;
+        }, 10_000);
+        Assert.True(refused.Has("refused-first")); // the first fragment still gets its answer
+        Assert.False(refused.Has("refused-mid")); // a later fragment is dropped in silence — no answer a lone fragment cannot carry
+        Assert.False(refused.Has("refused-last"));
+        Assert.False(selection.Has("refused-first")); // none of the datagram reaches the exit: the leak #286 closed
+        Assert.False(selection.Has("refused-mid"));
+        Assert.False(selection.Has("refused-last"));
+        Assert.Equal(1, client.FragmentAffinityCount); // the refusal rides the affinity table like a chosen peer
+    }
+
+    [Fact]
+    public async Task A_Destination_Only_Block_Row_Answers_Every_Fragment_Alike()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        var selection = new EgressCollector();
+        var refused = new EgressCollector();
+        await using var gwSel = await StartGatewayAsync(fx, selection, cts.Token);
+
+        string? AppHook(FlowKey flow) => flow.SrcPort == AppPort ? "messenger" : null; // the app is named… yet names no row —
+        var policy = new RoutePolicy([new RouteRule("i-block", true, RouteMatchKind.Ip, "203.0.113.9/32", RouteActionKind.Block)], @default: null); // …the ip row speaks for the destination
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gwSel.NodeIdHex,
+            PacketAppFor = AppHook,
+            RouteFor = policy.Matches,
+            RouteRefuse = refused.Record,
+        });
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+
+        // An app-steered datagram refused by the DESTINATION-only row keeps the pre-#286 behaviour exactly: every fragment
+        // meets its own refusal answer, and nothing is pinned — a refusal the flow-less walk answers too needs no memory.
+        foreach (var pkt in Datagram(client.OverlayIp!, id: 0x1241, srcPort: AppPort, marker: "ipblock"))
+        {
+            obsC.Write(pkt);
+        }
+
+        await WaitUntilAsync(() => client.GetTrafficStats().RefusedFilterBlocked == 3, 10_000);
+        Assert.True(refused.Has("ipblock-first"));
+        Assert.True(refused.Has("ipblock-mid"));
+        Assert.True(refused.Has("ipblock-last"));
+        Assert.Equal(0, client.FragmentAffinityCount); // destination-only refusals never enter the table
+        Assert.False(selection.Has("ipblock-first"));
+    }
+
+    [Fact]
     public async Task The_Nodes_Affinity_Table_Stays_Bounded()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
