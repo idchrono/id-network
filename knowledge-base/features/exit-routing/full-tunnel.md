@@ -441,11 +441,14 @@ exit-node one. The exit-node data path is not touched.
   are verdicts here too. An app the host names rides the same rows: table order decides whether its own gateway row or
   a domain `block` above it speaks first. Mesh members, overlay addresses and DNS are decided as before and never
   handed to the sink. Not wired → the plain walk behind one null check.
-- **Fragments.** Only a first fragment carries the ports. When the hook routes one, `FragmentAffinity` remembers its node
+- **Fragments.** Only a first fragment carries the ports. When the hook routes one, `FragmentAffinity` remembers its VERDICT
   by (source, destination, protocol, IP identification) for 5 s (at most 1 024 datagrams, oldest evicted) and the later
-  fragments follow it while that node still advertises, so a large app datagram never splits across two exits. A local
-  verdict is remembered as `LocalGatewayId`, so its fragments go to the sink too. Only a hooked node (or one with a
-  `LocalEgress` sink) allocates the table.
+  fragments follow it, so a large app datagram never splits across two exits: a chosen node while it still advertises; a
+  local verdict remembered as `LocalGatewayId`, so its fragments go to the sink too; and an app row's `block` of the first
+  fragment remembered as `MeshNode.RefusedVerdictId` — its later fragments then drop SILENTLY, with no refusal answer of their
+  own and never riding a permissive tail (the first fragment already got the RST / ICMP; [#286](https://github.com/idchrono/id-network/issues/286)).
+  Only app-row refusals need that memory — ip/domain rows and the `Default` answer every fragment identically. Only a hooked
+  node (or one with a `LocalEgress` sink) allocates the table.
 - **DNS observation.** The observation wish, observe-only capture, the `onForwardedAnswer` recording hook and
   `DnsStatus.ObservationActive` require `RulesApply` ([domain capture mode](domain-capture-mode.md)). The RECORD gate
   reads the COMBINED wish live — an enabled domain row OR the observe flag (`RoutePolicy.ObservesDns`, #160) — and since #160 the
@@ -859,7 +862,9 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   change, the flow hook handed over only for rule-applying sessions on an `IAppFlowGateways` host, the connect note.
 - `AppFlowGatewayPickTests` / `AppFlowFragmentAffinityTests`: an app node beats a matching rule and the selection, an
   offline id leaves them in charge, the same packets without a hook
-  follow the old order, DNS and ICMP never reach the hook; fragments follow their first fragment, nothing is remembered
+  follow the old order, DNS and ICMP never reach the hook; fragments follow their first fragment's verdict — peer and
+  the #286 refused one (its later fragments drop silently, no refusal answer) — while a destination-only block row refuses
+  every fragment alike and pins nothing, nothing is remembered
   without a hook, the table stays bounded. `IpPacketTests`: `TryFlow`.
 - `RoutingSettingsTests`: a file carrying the retired `RouteMode` (any value) / `FullTunnel` keys loads as if they were
   absent and both are gone after the next save; the rest of such a file still loads (hot reload included); rows
@@ -892,7 +897,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   protocols and non-echo ICMP counted; fuzz never throws; every injected packet dst = overlay), `MacBpfFramingTests`
   (builders with hand-computed checksums, parse round-trips, malformed rejection, own-frame identity, rx records at the
   kernel-reported `bh_hdrlen`),
-   `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments, destinations never
+   `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments — local
+   follow-through and the #286 refusal drop —, destinations never
    handed to the sink, live wiring), `FullTunnelEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
    install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, flow-cache TTL and eviction).
 - Row switches & the one table (plan [#283](https://github.com/idchrono/id-network/issues/283)): `RoutingSettingsTests`

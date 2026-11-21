@@ -135,6 +135,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// macos-app-groups).</summary>
     public const string LocalGatewayId = "local";
 
+    /// <summary>The remembered verdict of a first fragment whose app row refused (<see cref="FragmentAffinity"/>, plan
+    /// one-routing-table #283's follow-up issue #286): the later fragments of that datagram are silently dropped — no peer,
+    /// no reflection, no refusal answer of their own (the first fragment already got the RST / ICMP admin-prohibited).
+    /// Like <see cref="LocalGatewayId"/> this is a verdict, not a node — never confused, node ids are hex.</summary>
+    internal const string RefusedVerdictId = "refused";
+
     private readonly KeyPair _kp;
     private readonly byte[] _serverPub; // the server's static public key (config serverPubHex): the IK responder key the control session authenticates (plan per-client-keys)
     private readonly ITun _tun;
@@ -1325,13 +1331,13 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>The pick for a full tunnel's non-DNS packet while a flow hook is wired (plan traffic-rules-app-groups, table
     /// order by plan one-routing-table #283). A whole datagram takes the ONE walk with its flow. A FIRST fragment carries the
-    /// ports too, but the fragments after it do not: when the walk steered one by its app, the node is remembered under the
-    /// datagram's reassembly key (<see cref="FragmentAffinity"/>) and a later fragment follows it while that node still
-    /// advertises — otherwise the datagram would leave through two exits and be lost. Everything else (other protocols, a
-    /// fragment no app steered) takes the flow-less walk, whose rows answer identically for every fragment while they are
-    /// destination-only (ip/domain rows, the Default). Known narrow edge: an app row's REFUSAL of a first fragment is NOT
-    /// remembered (only a chosen peer is), so with a block row and a permissive Default the later fragments of a fragmented
-    /// app-matched datagram take the tail — remembering refusals is a follow-up (plan one-routing-table #283).</summary>
+    /// ports too, but the fragments after it do not: when the walk steered one by its app, its verdict is remembered under
+    /// the datagram's reassembly key (<see cref="FragmentAffinity"/>) and the later fragments follow it — every first-fragment
+    /// verdict the app-steered walk answers (a chosen peer while it still advertises, the local reflection, a refusal) is
+    /// remembered and followed, so a datagram never leaves through two exits and a refused one never leaks past its block row
+    /// (issue #286): a remembered refusal drops the later fragments silently — the first already got the RST / ICMP
+    /// admin-prohibited. Everything else (other protocols, a fragment no app steered) takes the flow-less walk, whose rows
+    /// answer identically for every fragment while they are destination-only (ip/domain rows, the Default).</summary>
     private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip) => PickFlowExitPeer(pkt, ip, out _);
 
     private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool refused)
@@ -1356,17 +1362,39 @@ public sealed class MeshNode : IAsyncDisposable
             {
                 _fragmentAffinity?.Remember(key, peer.NodeIdHex, Environment.TickCount64); // a later fragment follows the app's node
             }
+            else if (steeredByApp && refused && RefusedByAppRow(ip))
+            {
+                _fragmentAffinity?.Remember(key, RefusedVerdictId, Environment.TickCount64); // the app row refused the first fragment: the later fragments drop with it
+            }
 
             return peer;
         }
 
         if (IpV4.TryFragment(pkt, out var tail, out var first) && !first
-            && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } nodeId && TryGetAdvertisedGateway(nodeId, out var pinned))
+            && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } nodeId)
         {
-            return pinned;
+            if (nodeId == RefusedVerdictId)
+            {
+                return null; // this datagram's first fragment was refused by its app row: a later fragment drops with it — no peer, no refusal answer (the first already got the RST / ICMP)
+            }
+
+            if (TryGetAdvertisedGateway(nodeId, out var pinned))
+            {
+                return pinned;
+            }
         }
 
         return PickExitPeer(ip, null, false, out refused);
+    }
+
+    /// <summary>Whether a refused first fragment was refused by its flow's APP row — the only refusal worth remembering under
+    /// the datagram's key: the flow-less walk (the answer the later fragments take) does not refuse this destination without
+    /// the flow. A refusal that survives without it is destination-only — an ip/domain row or the Default, which already
+    /// answer every fragment identically — so nothing needs to be remembered for it (issue #286).</summary>
+    private bool RefusedByAppRow(IPAddress ip)
+    {
+        PickExitPeer(ip, null, false, out var destinationOnly);
+        return !destinationOnly;
     }
 
     /// <summary>The pick for a full tunnel's non-DNS packet while <see cref="Options.LocalEgress"/> is wired (plan
@@ -1375,8 +1403,9 @@ public sealed class MeshNode : IAsyncDisposable
     /// table order (plan one-routing-table #283): the kernel echo leads; then the rows — first live <c>gateway</c>, a
     /// <c>local</c> row reflected, a <c>block</c> row refused — then the tail with its local verdicts. An app the host names
     /// rides the same rows: table order decides whether its own gateway row or a domain block above it speaks first. A first
-    /// fragment's app-steered verdict (node or <see cref="LocalGatewayId"/>) is remembered in <see cref="FragmentAffinity"/> so
-    /// the later fragments of the datagram follow it.</summary>
+    /// fragment's app-steered verdict — node, <see cref="LocalGatewayId"/> or refusal — is remembered in
+    /// <see cref="FragmentAffinity"/> so the later fragments of the datagram follow it; a remembered refusal drops them
+    /// silently (issue #286).</summary>
     private Peer? PickEgressPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool local, out bool refused)
     {
         local = false;
@@ -1397,6 +1426,11 @@ public sealed class MeshNode : IAsyncDisposable
                 {
                     local = true;
                     return null;
+                }
+
+                if (pinned == RefusedVerdictId)
+                {
+                    return null; // this datagram's first fragment was refused by its app row: a later fragment drops with it — no reflection, no refusal answer (the first already got the RST / ICMP)
                 }
 
                 if (TryGetAdvertisedGateway(pinned, out var node))
@@ -1423,6 +1457,10 @@ public sealed class MeshNode : IAsyncDisposable
         if (steeredByApp && IpV4.TryFragment(pkt, out var key, out _) && (local || peer is not null)) // a FIRST fragment steered by its app: the datagram follows the verdict
         {
             _fragmentAffinity?.Remember(key, local ? LocalGatewayId : peer!.NodeIdHex, Environment.TickCount64);
+        }
+        else if (steeredByApp && refused && IpV4.TryFragment(pkt, out var refusedKey, out _) && RefusedByAppRow(ip))
+        {
+            _fragmentAffinity?.Remember(refusedKey, RefusedVerdictId, Environment.TickCount64); // the app row refused the first fragment: the later fragments drop with it
         }
 
         return peer;

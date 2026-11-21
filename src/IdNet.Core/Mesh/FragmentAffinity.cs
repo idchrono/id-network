@@ -10,8 +10,10 @@ internal readonly record struct FragmentKey(uint SrcIp, uint DstIp, byte Protoco
 /// order, and a datagram split across two exits is lost. Bounded: at most <see cref="Capacity"/> datagrams, the oldest remembered one
 /// evicted first, each answered for <see cref="LifetimeMs"/> (fragments of one datagram leave back to back; this only bounds a lost
 /// tail). Allocation-free once built (a fixed ring + a pre-sized index); a node creates it only while a flow hook or a
-/// <c>LocalEgress</c> sink is wired. The stored value is a node id or <see cref="MeshNode.LocalGatewayId"/> (plan macos-app-groups: the
-/// first fragment left through this device, so the later ones are reflected too) — never confused, node ids are hex.</summary>
+/// <c>LocalEgress</c> sink is wired. The stored value is a node id or one of <see cref="MeshNode"/>'s two verdict sentinels —
+/// <see cref="MeshNode.LocalGatewayId"/> (plan macos-app-groups: the first fragment left through this device, so the later ones
+/// are reflected too) or <see cref="MeshNode.RefusedVerdictId"/> (issue #286: the app row refused the first fragment, so the
+/// later ones drop with it) — never confused, node ids are hex.</summary>
 internal sealed class FragmentAffinity
 {
     /// <summary>Datagrams remembered at most — the oldest goes first when a new one arrives.</summary>
@@ -38,8 +40,8 @@ internal sealed class FragmentAffinity
         get { lock (_gate) { return _index.Count; } }
     }
 
-    /// <summary>Remember that the datagram <paramref name="key"/> names leaves through <paramref name="nodeId"/> (its first fragment
-    /// just did). A key seen again (the identification wrapped) is remembered anew as the newest entry.</summary>
+    /// <summary>Remember what the datagram <paramref name="key"/> names does with its first fragment (a node id, or a
+    /// <see cref="MeshNode"/> verdict sentinel): a key seen again (the identification wrapped) is remembered anew as the newest entry.</summary>
     public void Remember(FragmentKey key, string nodeId, long nowMs)
     {
         lock (_gate)
@@ -61,7 +63,8 @@ internal sealed class FragmentAffinity
         }
     }
 
-    /// <summary>The node a later fragment of datagram <paramref name="key"/> follows, or null (never remembered, evicted or expired).</summary>
+    /// <summary>What a later fragment of datagram <paramref name="key"/> follows — the node its first fragment left through or a
+    /// <see cref="MeshNode"/> verdict sentinel — or null (never remembered, evicted or expired).</summary>
     public string? Lookup(FragmentKey key, long nowMs)
     {
         lock (_gate)
