@@ -205,7 +205,7 @@ internal static class RulesCommand
                 {
                     // plan exit-node-domain-capture: bulk-import the captured round of this machine's last session —
                     // the table took over the rule shape, the capture file and this bulk path did not change.
-                    if (args.Length < 3) { Console.Error.WriteLine("add-from-capture wants: add-from-capture <nodeId> [--all|--domain a,b]"); return 2; }
+                    if (args.Length < 3) { Console.Error.WriteLine("add-from-capture wants: add-from-capture <nodeId|local> [--all|--domain a,b]"); return 2; }
                     var nodeIdArg = args[2];
                     var all = false;
                     string? domainList = null;
