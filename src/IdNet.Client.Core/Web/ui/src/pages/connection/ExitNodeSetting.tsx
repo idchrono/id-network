@@ -1,7 +1,8 @@
 // The Connection card's "Exit node" setting line — since plan full-tunnel-app-domain-rules the tunnel's TARGET picker: where traffic goes
-// that neither an app group nor a domain rule (both on the Routing page's Traffic rules, plan traffic-rules-app-groups) claims. Options: "auto (first
-// available)", the mesh exit-nodes, and "this device (direct)" where the host can send traffic out its own internet — per-destination
-// routing (platform.localExit) or a per-app tunnel (platform.apps; on Android "this device" means only the selected apps use the tunnel).
+// that no row of the ONE routing table claims (the table is the Routing page's Traffic rules, plan one-routing-table #283;
+// app / domain / ip rows, first match wins). Options: "auto (first available)", the mesh exit-nodes, and "this device (direct)"
+// where the host can send traffic out its own internet — per-destination routing (platform.localExit) or a per-app tunnel
+// (platform.apps; on Android "this device" means only the selected apps use the tunnel).
 // A pick is PERSISTED first as ExitNodes.Default (PUT /api/routing { exitNodes: { default } }: null = auto, "local", a node id), then
 // live-selected (POST /api/gateway/select) when a tunnel session runs; a host that bakes the tunnel's shape at connect answers
 // "applies at the next connect" instead (the select thunk toasts that). A collapsed Hint carries
@@ -24,7 +25,7 @@ import { exitRoleActive } from "./exitRole";
 import { heroExitLine } from "./StatusHero";
 
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
-export const TITLE = "Where unmatched traffic goes — traffic no app group or domain rule claims";
+export const TITLE = "Where unmatched traffic goes — traffic no row of the routing table claims";
 
 export default function ExitNodeSetting({ part }: { part: "picker" | "status" | "control" }) {
   const { d, api, toast, selectGateway } = useClient();
@@ -61,8 +62,8 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
   const pickTarget = async (id: string) => {
     const def = id === AUTO_TARGET ? null : id;
     try {
-      await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitNodes: { default: def } }) });
-      d({ type: "routing-patch", patch: { exitDefault: def ?? "" } });
+      await api("/api/routing", { method: "PUT", body: JSON.stringify({ default: def }) }); // plan one-routing-table #283: the table's Default — the routing page's toolbar writes the same slot
+      d({ type: "routing-default-persisted", value: def ?? "" }); // written NOW: the table's folded Save must not see it as its own unsaved Default
     } catch (e) {
       toast((e as Error).message, true);
       return;
@@ -130,10 +131,10 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
         </EmptyState>
       )}
       <Hint>
-        The tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole
-        explanation lives on Routing → Traffic rules. The pick is stored and also used by the next connect; a live
-        session switches right away. On connection loss internet stays blocked (LAN only) while a tunnel exit is
-        selected — “this device” never blocks.
+        One ordered table decides: the first row that matches takes the traffic, and everything no row claims goes to the
+        target picked here — the Default of Routing → Traffic rules, the whole explanation lives there. The pick is stored
+        and also used by the next connect; a live session switches right away. On connection loss internet stays blocked
+        (LAN only) while a tunnel exit is selected — “this device” never blocks.
       </Hint>
     </>
   );

@@ -1,38 +1,48 @@
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan traffic-rules-app-groups step 4: the app routes the hosts read instead of the flat allowlist — built from the stored
-/// app groups (<see cref="AppRoutes.From"/>) — and the connect note <see cref="ClientHost"/> logs from them (apps counted per
-/// gateway, "this device" apart).</summary>
+/// <summary>Plan one-routing-table #283: the app routes the hosts read from the ONE table — built from its enabled app rows
+/// (<see cref="AppRoutes.FromRules"/>) — and the connect note <see cref="ClientHost"/> logs from them (apps counted per
+/// gateway row's node, "this device" apart).</summary>
 public sealed class AppRoutesTests
 {
+    private static RoutingSettings.RuleRecord Row(string id, string app, string action, string? node = null, bool enabled = true) =>
+        new(id, "app", app, action, node, enabled);
+
     [Fact]
-    public void Groups_Split_Into_Tunnel_Apps_With_Their_Gateway_And_This_Device_Apps()
+    public void Rows_Split_Into_Tunnel_Apps_With_Their_Node_And_This_Device_Apps()
     {
-        var routes = AppRoutes.From(
+        var routes = AppRoutes.FromRules(
         [
-            new AppGroup("Video", "gw-eu", ["org.example.video", "org.example.tv"]),
-            new AppGroup("Direct", Gateway.Local, ["org.example.maps"]),
-            new AppGroup("Apps", "", ["org.example.browser"]), // no node chosen: the Connection page target
+            Row("r1", "org.example.video", "gateway", "gw-eu"),
+            Row("r2", "org.example.tv", "gateway", "gw-eu"),
+            Row("r3", "org.example.maps", "local"),
+            Row("r4", "org.example.browser", "gateway", "gw-us"),
+            Row("r5", "org.example.blocked", "block"), // named, but neither tunnel nor "this device"
+            Row("r6", "org.example.off", "gateway", "gw-eu", enabled: false), // a switched-off row routes nothing
         ]);
 
-        Assert.Equal(["org.example.video", "org.example.tv", "org.example.browser"], routes.TunnelApps.Keys); // group order
-        Assert.Equal(["gw-eu", "gw-eu", ""], routes.TunnelApps.Values);
+        Assert.Equal(["org.example.video", "org.example.tv", "org.example.browser"], routes.TunnelApps.Keys); // row order
+        Assert.Equal(["gw-eu", "gw-eu", "gw-us"], routes.TunnelApps.Values);
         Assert.Equal(["org.example.maps"], routes.LocalApps.ToList());
+        Assert.Contains("org.example.blocked", routes.Named); // a refused app still has an identity — its row answers it
+        Assert.DoesNotContain("org.example.off", routes.Named);
         Assert.False(routes.IsEmpty);
     }
 
     [Fact]
-    public void An_App_Listed_Twice_Keeps_Its_First_Group()
+    public void An_App_Listed_Twice_Keeps_Its_First_Row()
     {
-        var routes = AppRoutes.From(
+        var routes = AppRoutes.FromRules(
         [
-            new AppGroup("Direct", Gateway.Local, ["org.example.maps"]),
-            new AppGroup("Video", "gw-eu", ["org.example.video", "org.example.maps"]),
-            new AppGroup("Other", "gw-us", ["org.example.video"]),
+            Row("r1", "org.example.maps", "local"),
+            Row("r2", "org.example.video", "gateway", "gw-eu"),
+            Row("r3", "org.example.maps", "gateway", "gw-us"), // second row for the same app: the store rejects the shape, the view keeps the first
+            Row("r4", "org.example.video", "gateway", "gw-us"),
         ]);
 
         Assert.Equal(["org.example.video"], routes.TunnelApps.Keys);
@@ -46,28 +56,30 @@ public sealed class AppRoutesTests
         Assert.True(AppRoutes.Empty.IsEmpty);
         Assert.Empty(AppRoutes.Empty.TunnelApps);
         Assert.Empty(AppRoutes.Empty.LocalApps);
-        Assert.True(AppRoutes.From([]).IsEmpty);
-        Assert.True(AppRoutes.From([new AppGroup("Empty", "gw-eu", []), new AppGroup("Direct", Gateway.Local, [])]).IsEmpty);
-        Assert.False(AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["org.example.maps"])]).IsEmpty); // "this device" apps alone are routes too
+        Assert.True(AppRoutes.FromRules([]).IsEmpty);
+        Assert.True(AppRoutes.FromRules([Row("r1", "org.example.maps", "block")]).IsEmpty); // a lone block row names an app but routes nothing
+        Assert.False(AppRoutes.FromRules([Row("r1", "org.example.maps", "local")]).IsEmpty); // "this device" apps alone are routes too
     }
 
     [Fact]
-    public void Connect_Note_Counts_The_Apps_Per_Gateway_And_This_Device_Apart()
+    public void Connect_Note_Counts_The_Apps_Per_Node_And_This_Device_Apart()
     {
-        var routes = AppRoutes.From(
+        var routes = AppRoutes.FromRules(
         [
-            new AppGroup("Apps", "", ["org.example.browser"]),
-            new AppGroup("Video", "gw-eu", ["org.example.video", "org.example.tv"]),
-            new AppGroup("Direct", Gateway.Local, ["org.example.maps", "org.example.bank"]),
-            new AppGroup("More video", "gw-eu", ["org.example.stream"]),
-            new AppGroup("Chat", "gw-us", ["org.example.chat"]),
+            Row("r1", "org.example.browser", "gateway", "gw-us"),
+            Row("r2", "org.example.video", "gateway", "gw-eu"),
+            Row("r3", "org.example.tv", "gateway", "gw-eu"),
+            Row("r4", "org.example.maps", "local"),
+            Row("r5", "org.example.bank", "local"),
+            Row("r6", "org.example.stream", "gateway", "gw-eu"),
+            Row("r7", "org.example.chat", "gateway", "gw-us"),
         ]);
 
         Assert.Equal(
-            "app groups: 1 app via the Connection page target (no node chosen), 3 apps via node gw-eu, 1 app via node gw-us · 2 apps on this device",
+            "app routes: 2 apps via node gw-us, 3 apps via node gw-eu · 2 apps on this device",
             ClientHost.AppGroupsConnectNote(routes));
-        Assert.Equal("app groups: 1 app on this device", ClientHost.AppGroupsConnectNote(AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["org.example.maps"])])));
-        Assert.Equal("app groups: 2 apps via node gw-eu", ClientHost.AppGroupsConnectNote(AppRoutes.From([new AppGroup("Video", "gw-eu", ["a", "b"])])));
-        Assert.Null(ClientHost.AppGroupsConnectNote(AppRoutes.Empty)); // mesh-only / exit-node sessions and no groups: nothing to say
+        Assert.Equal("app routes: 1 app on this device", ClientHost.AppGroupsConnectNote(AppRoutes.FromRules([Row("r1", "org.example.maps", "local")])));
+        Assert.Equal("app routes: 2 apps via node gw-eu", ClientHost.AppGroupsConnectNote(AppRoutes.FromRules([Row("r1", "a", "gateway", "gw-eu"), Row("r2", "b", "gateway", "gw-eu")])));
+        Assert.Null(ClientHost.AppGroupsConnectNote(AppRoutes.Empty)); // mesh-only / exit-node sessions and no app rows: nothing to say
     }
 }

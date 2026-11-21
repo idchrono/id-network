@@ -18,7 +18,7 @@ const STATE = {
   platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true },
   gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }],
 };
-const ROUTING = { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } };
+const ROUTING = { rules: [] };
 const PROFILES = { profiles: [{ id: "p1", name: "home", host: "h", tcpPort: 1, udpPort: 2 }], activeId: "p1" };
 
 async function boot(hash: string) {
@@ -65,7 +65,7 @@ describe("client modal footers follow the C5 contract (plan #125)", () => {
     history.replaceState(null, "", "/#/routing");
     const { view } = await renderAuthed();
     await settle();
-    act(() => (view.container.querySelector("#add-app-gw1") as HTMLButtonElement).click());
+    act(() => (view.container.querySelector("#add-rule-app") as HTMLButtonElement).click()); // opens the app-row inventory picker
     const { box, buttons } = footer("add-app modal");
     expect(buttons.map((b) => b.id)).toEqual(["add-app-close"]);
     expect(box.querySelector("p.error")).toBeNull(); // no error prop → no reserved line

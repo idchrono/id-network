@@ -49,12 +49,13 @@ public enum DiagLayer
 /// pfctl-bug incident behind a quiet pass.</summary>
 public sealed record DiagLeakGuardWanted(bool Armed, GuardPolicy? Expected, string? ArmError = null);
 
-/// <summary>The internet filter projection for <c>internet-filter</c> (plan internet-filter #161): the configured block
-/// (mode + list sizes), whether a rule-applying session runs right now (connected full tunnel — exit-node sessions
-/// forward and never apply the filter), the live reason the DOMAIN side is inert (names not observed — CIDRs still
-/// enforce), and the cumulative refusal counter. The wiring reads routing.json + the live engine + the stats store each
-/// call; null provider = host without the seam → the check reports Skip.</summary>
-public sealed record DiagInternetFilterState(bool Applying, InternetFilterMode Mode, int DomainCount, int CidrCount, string? DomainsInertReason, long RefusedFilter);
+/// <summary>The block-row projection for <c>internet-filter</c> (plan internet-filter #161, re-homed onto the ONE table by
+/// plan one-routing-table #283): how many enabled block rows the table carries (and how many of them steer by NAME — those
+/// need the DNS observation to match), whether a rule-applying session runs right now (connected full tunnel — exit-node
+/// sessions forward and never apply rows), the live reason observation is not running, and the cumulative refusal counter.
+/// The wiring reads routing.json + the live engine + the stats store each call; null provider = host without the seam →
+/// the check reports Skip.</summary>
+public sealed record DiagBlockRulesState(bool Applying, int BlockCount, int DomainBlockCount, string? DomainsInertReason, long Refused);
 
 /// <summary>The exit-role INTENT behind <c>exit-nat</c> (plan exit-node-role honesty #181): the process role flag DesktopApp
 /// carries from <c>--exit-node</c>/<c>IDNET_EXIT_NODE</c> — the machine's NAT reality (<c>ip_forward</c>, IDNET/IDFWD) is

@@ -196,37 +196,37 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("routing-empty-body", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", ""));
 
     [Fact]
-    public async Task Routing_Put_Full_Golden()
+    public async Task Routing_Put_Full_Golden() // plan one-routing-table #283: the ONE table, kinds/actions/rows in order + the default
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"localSubnets":[" 192.168.0.0/24 ",""],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"transport":"tcp","dnsMode":"dns-forwarding","dohProvider":"cloudflare","exitNodes":{"default":"","rules":[{"pattern":"*.ok.example","gateway":""}],"domainOff":["gw-off"],"apps":[{"app":"firefox","gateway":"node-a"}],"appOff":["node-a"]}}"""));
+            """{"rules":[{"kind":"ip","match":"192.168.0.0/24","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gw-a"},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block","enabled":false}],"default":"gw-def","observeDns":true,"transport":"tcp","dnsMode":"dns-forwarding","dnsProviders":["cloudflare"]}"""));
 
     [Fact]
-    public async Task Routing_Switches_Golden() // plan traffic-rules-switches + static-exit-node-groups: the section booleans + the per-gateway off-lists of both kinds
-        => await CaptureAsync("routing-switches", HttpMethod.Get, "/api/routing", async fx =>
+    public async Task Routing_Disabled_Row_Golden() // plan one-routing-table #283: a disabled row rides the table (enabled:false), never applied
+        => await CaptureAsync("routing-disabled-row", HttpMethod.Get, "/api/routing", async fx =>
         {
             var put = await fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-                """{"appRulesEnabled":false,"exitNodes":{"rules":[{"pattern":"a[.]","gateway":"gw-2"}],"domainOff":["gw-2"],"apps":[{"app":"firefox","gateway":"node-a"},{"app":"steam","gateway":"node-b"}],"appOff":["node-a"]}}""");
+                """{"rules":[{"id":"d1","kind":"domain","match":"a[.]","action":"gateway","nodeId":"gw-2","enabled":false},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"}]}""");
             Assert.Equal(HttpStatusCode.OK, put.StatusCode);
             return await fx.SendAsync(HttpMethod.Get, "/api/routing");
         });
 
     [Fact]
-    public async Task Routing_Bad_Switch_Golden()
-        => await CaptureAsync("routing-bad-switch", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"domainRulesEnabled":"off"}"""));
+    public async Task Routing_Retired_Switch_Golden() // plan one-routing-table #283: the section switches answer 400 BY NAME — rows carry their own flag now
+        => await CaptureAsync("routing-retired-switch", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"domainRulesEnabled":"off"}"""));
 
     [Fact]
-    public async Task RoutingCheck_Rules_Off_Golden() // plan traffic-rules-switches + static-exit-node-groups: a rule of a switched-off gateway never matches; the draft section switch → rulesOff
-        => await CaptureAsync("routing-check-rules-off", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
-            """{"rules":[{"pattern":"ok[.]example$","gateway":"gwOff"},{"pattern":"example$","gateway":"gwOn"}],"domainOff":["gwOff"],"domainRulesEnabled":false,"default":"gwDef","domain":"a.ok.example"}"""));
+    public async Task RoutingCheck_Disabled_Row_Golden() // plan one-routing-table #283: a disabled draft row never answers — the next match wins
+        => await CaptureAsync("routing-check-disabled-row", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
+            """{"rules":[{"id":"b1","kind":"domain","match":"ok[.]example$","action":"gateway","nodeId":"gwOff","enabled":false},{"id":"g1","kind":"domain","match":"example$","action":"gateway","nodeId":"gwOn"}],"default":"gwDef","domain":"a.ok.example"}"""));
 
     [Fact]
     public async Task RoutingCheck_Errors_And_Match_Golden()
         => await CaptureAsync("routing-check-errors-match", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
-            """{"rules":[{"pattern":"["},{"pattern":"*.ok.example","gateway":"gwA"}],"default":"gwDef","domain":"a.ok.example"}"""));
+            """{"rules":[{"kind":"domain","match":"["},{"kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gwA"}],"default":"gwDef","domain":"a.ok.example"}"""));
 
     [Fact]
     public async Task RoutingCheck_No_Domain_Golden()
-        => await CaptureAsync("routing-check-no-domain", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check", """{"rules":[{"pattern":"*"}]}"""));
+        => await CaptureAsync("routing-check-no-domain", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check", """{"rules":[{"kind":"domain","match":"*","action":"block"}]}"""));
 
     // ---- captured domains ------------------------------------------------------------------------------
 

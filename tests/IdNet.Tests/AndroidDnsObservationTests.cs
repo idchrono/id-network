@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Mesh;
 using IdNet.Core.Dns;
 using IdNet.Core.Tun;
 using Xunit;
@@ -26,22 +27,20 @@ public sealed class AndroidDnsObservationTests
     private static readonly IPAddress DohPin = IPAddress.Parse("203.0.113.53");
 
     [Fact]
-    public async Task Announced_Sink_Records_And_The_Filter_Refuses_The_Named_Ip()
+    public async Task Announced_Sink_Records_And_A_Block_Row_Refuses_The_Named_Ip()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new OneShotPlatform();
         var engine = NewEngine(platform);
-        var filter = new InternetFilterPolicy();
-        engine.InternetFilter = filter;
-        filter.Set(InternetFilterMode.Blacklist, ["^blocked\\."], []); // no CIDR list: only an observed name can refuse
+        var table = new RoutePolicy([new RouteRule("b1", true, RouteMatchKind.Domain, "^blocked\\.", RouteActionKind.Block)], null);
+        engine.ExitRouting = table; // one block row: only an observed name can refuse (plan one-routing-table #283)
         try
         {
             Assert.Null(engine.Connect(ConnectParams(fx, ClientDnsMode.DnsForwarding, ["https://dns.example/dns-query"])));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && platform.SessionIp is not null, cts.Token, 15_000);
             var sink = platform.ObservedAnswer ?? throw new InvalidOperationException("the engine announced no observation sink");
-            Assert.True(engine.DnsStatus!.ObservationActive); // the wish arms this session (AC2's engine half)…
-            Assert.Null(engine.DnsStatus.FilterInertReason);
+            Assert.True(engine.DnsStatus!.ObservationActive); // the wish arms this session (AC2's engine half) — and no other inert channel exists any more
 
             sink("blocked.example", [Observed], 60); // the on-fd responder's answer, exactly as TunDnsResponder delivers it
             await WaitUntilAsync(() => engine.DnsStatus!.MappedNames >= 1, cts.Token, 5_000);
@@ -56,8 +55,8 @@ public sealed class AndroidDnsObservationTests
             platform.Inject(Udp(platform.SessionIp!, 55002, Unlisted, 443)); // …an unlisted IP flows
             Assert.Empty(await platform.ReadQuietAsync(TimeSpan.FromMilliseconds(500), cts.Token));
 
-            // The gate reads the wish LIVE (decision 4): with the filter off the same sink call records nothing new.
-            filter.Set(InternetFilterMode.Off, [], []);
+            // The gate reads the wish LIVE (decision 4): with the block row gone the same sink call records nothing new.
+            table.Set([], null);
             var before = engine.DnsStatus!.MappedNames;
             sink("alsoblocked.example", [IPAddress.Parse("198.51.100.8")], 60);
             Assert.Equal(before, engine.DnsStatus!.MappedNames); // an inert-wish session drops answers — no re-bake needed
@@ -68,18 +67,17 @@ public sealed class AndroidDnsObservationTests
     }
 
     [Fact]
-    public async Task System_Mode_Session_Reports_Observation_Inert_For_Its_Filter()
+    public async Task System_Mode_Session_Reports_Observation_Inert_For_Its_Block_Rows()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new OneShotPlatform();
         var engine = NewEngine(platform);
-        engine.InternetFilter = new InternetFilterPolicy();
-        engine.InternetFilter.Set(InternetFilterMode.Blacklist, ["^blocked\\."], []);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("b1", true, RouteMatchKind.Domain, "^blocked\\.", RouteActionKind.Block)], null);
         try
         {
             Assert.Null(engine.Connect(ConnectParams(fx, ClientDnsMode.System))); // a system session bakes no responder — its sink never fires
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus?.FilterInertReason is { } why && why.Contains("system", StringComparison.Ordinal), cts.Token, 15_000);
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus?.ObservationInertReason is { } why && why.Contains("system", StringComparison.Ordinal), cts.Token, 15_000);
             Assert.False(engine.DnsStatus!.ObservationActive); // AC2's other half: the honest inert report…
             Assert.Equal(0, engine.DnsStatus.MappedNames); // …nothing was observed…
 

@@ -32,14 +32,13 @@ export interface ClientCtx {
   reconnect: () => Promise<boolean>;
   /** POST /api/gateway/select — accepts the "local" sentinel without a gateway check (plan local-exit-node). */
   selectGateway: (nodeIdHex: string | null) => Promise<void>;
-  /** The whole-draft save of the Traffic rules sub-tab's Save bar (plan traffic-rules-app-groups): domain groups + rules, plus the app groups only
-   *  when they changed, in ONE PUT /api/routing + a re-fetch for minted ids. A changed app group without a gateway on a host that
-   *  picks a node per app is refused before any request (toast). true = saved. */
+  /** The routing table's whole-draft save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing
+   *  + a re-fetch for minted ids, validated atomically — a 400 writes nothing and keeps the draft. true = saved. */
   saveTrafficRules: () => Promise<boolean>;
-  /** Captured domains → rules: `groupName` must name an existing, SAVED group (it implies its own gateway); otherwise a toast,
-   *  nothing appended. Persists ADD-ONLY (plan 71-silent-state-traps): the PUT carries the saved snapshot + the new rules —
-   *  pending draft edits are neither sent nor lost. */
-  addSelectedToRules: (target: { gateway: string }) => Promise<void>;
+  /** Captured domains → routing rows: each picked name becomes an enabled `domain → gateway` row for the target node,
+   *  added to the editor AND persisted ADD-ONLY (plan 71-silent-state-traps): the PUT carries the saved snapshot + the new
+   *  rows — pending draft edits are neither sent nor lost. */
+  addSelectedToRules: (target: { nodeId: string }) => Promise<void>;
   /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
   togglePeerAccess: (nodeId: string) => Promise<void>;
   /** Clipboard write through @idnet/ui's copyText (clipboard API + execCommand fallback) + toast. `what` names a bulky

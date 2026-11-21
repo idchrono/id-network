@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 
 /// <summary>Plan manage-running-client task 01 — the <c>-h</c> command table of <see cref="CliUsage"/> is honest:
 /// every dispatched command is listed with its real subverbs and required flags (<c>port-forwards list|add|remove</c>,
-/// <c>exit-rules add</c> names its static section by positional <c>&lt;nodeId&gt;</c> (no <c>--group</c> — plan static-exit-node-groups), access-rules documents the <c>*</c> wildcard and its outranking),
+/// the one <c>rules</c> table owns routing.json (plan one-routing-table #283), access-rules documents the <c>*</c> wildcard and its outranking),
 /// removed route modes are gone, the new one-shot session commands appear with the status-echo vs doctor-suite
 /// distinction, token acquisition reads flag/env/token-file, and the Linux-only <c>run</c> row is toggled per
 /// platform. The pinned table is then printed for real through <see cref="ClientHost.RunAsync"/> with the
@@ -34,14 +34,17 @@ public class CliUsageTests
     }
 
     [Fact]
-    public void Usage_Shows_The_Static_Section_On_Every_ExitRules_Add()
+    public void Usage_Shows_The_One_Rules_Table()
     {
-        // Plan static-exit-node-groups: the positional nodeId IS the section — the table shows no --group anywhere.
-        var block = Block("exit-rules");
+        // Plan one-routing-table #283: ONE command owns the file — the old exit-rules/internet-filter rows are gone.
+        var block = Block("rules");
 
-        Assert.Contains("add <nodeId> --pattern '…'", block);
-        Assert.Contains("add-from-capture <nodeId> [--all|--domain a,b]", block);
-        Assert.DoesNotContain("--group", block);
+        Assert.Contains("add <app|domain|ip> <match> <local|block|gateway[:nodeId]> [--before ruleId]", block);
+        Assert.Contains("move <ruleId> up|down|before <targetId>", block);
+        Assert.Contains("test [--app id] [--domain name] [--ip addr]", block);
+        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", block);
+        Assert.DoesNotContain("exit-rules", Usage);
+        Assert.DoesNotContain("internet-filter", Usage);
     }
 
     [Fact]

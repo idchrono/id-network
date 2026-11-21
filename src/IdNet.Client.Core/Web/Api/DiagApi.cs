@@ -191,15 +191,16 @@ internal static class DiagApi
             // (connected full tunnel — exit-node sessions forward and never apply it), the live domain-inert reason the engine
             // already computed, and the cumulative refusal counter. The filter exists on every platform (Android CIDR-only),
             // so unlike the guard seam this one is never null on a wired desktop.
-            InternetFilterProvider = () =>
+            BlockRulesProvider = () =>
             {
-                var st = app.Routing.InternetFilterState;
-                return new DiagInternetFilterState(
+                // Plan one-routing-table #283: the doctor's refusal section reads the table's block rows (domain-kind
+                // blocks want observation like the old domain list did, every other block row is an immediate one).
+                var blocks = app.Routing.Rules.Where(r => r.IsEnabled && r.Action == "block").ToList();
+                return new DiagBlockRulesState(
                     Applying: engine.State == TunnelState.Connected && !engine.ExitNode,
-                    st.Mode,
-                    st.Domains.Count,
-                    st.Cidrs.Count,
-                    engine.DnsStatus?.FilterInertReason,
+                    blocks.Count,
+                    blocks.Count(r => r.Kind == "domain"),
+                    engine.DnsStatus?.ObservationInertReason,
                     app.Stats.Snapshot().Session?.Drops.RefusedFilter ?? 0);
             },
             // plan exit-node-role honesty #181: the INTENT is the process role (the same truth /api/state.exitNode reports —

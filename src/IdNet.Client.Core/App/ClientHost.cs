@@ -82,10 +82,8 @@ public static class ClientHost
                 case "connect": return await ConnectCommand.RunAsync(args, o.Binary);
                 case "disconnect": return await DisconnectCommand.RunAsync(args, o.Binary);
                 case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
-                // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
-                case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
-                // Internet filter (plan internet-filter #161): edits the internetFilter block of the same file — verdicts flip on the next packet.
-                case "internet-filter": return InternetFilterCommand.Run(args, o.Binary);
+                // The one routing table (plan one-routing-table #283): edits the shared routing file — a running instance hot-reloads it; verdicts flip on the next packet.
+                case "rules": return RulesCommand.Run(args, o.Binary);
                 // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
                 case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
@@ -456,8 +454,8 @@ public static class ClientHost
         app.Engine.SessionStarted += _ => LogAppGroupsConnectNote(app); // right after the engine's "connect: profile …" line
     }
 
-    /// <summary>The connect note (plan traffic-rules-app-groups): how the app groups route the session that just started — nothing
-    /// for a session without app routes (exit node, no groups). Runs inside the engine's connect, so it never throws.</summary>
+    /// <summary>The connect note (plan one-routing-table #283): how the ONE table's app rows route the session that just
+    /// started — nothing for a session without app routes (exit node, no app rows). Runs inside the engine's connect, so it never throws.</summary>
     internal static void LogAppGroupsConnectNote(DesktopApp app)
     {
         try
@@ -469,12 +467,12 @@ public static class ClientHost
         }
         catch (Exception ex)
         {
-            AppLog.Debug($"app groups: connect note skipped ({ex.Message})");
+            AppLog.Debug($"app routes: connect note skipped ({ex.Message})");
         }
     }
 
-    /// <summary>The connect note's text: the tunnel apps counted per gateway — an exit node, or none chosen (the Connection page
-    /// target) — in group order, then the "this device" apps counted separately; null when <paramref name="routes"/> is empty.</summary>
+    /// <summary>The connect note's text: the tunnel apps counted per gateway row's node — in row order, the first row per app
+    /// winning — then the "this device" apps counted separately; null when <paramref name="routes"/> is empty.</summary>
     internal static string? AppGroupsConnectNote(AppRoutes routes)
     {
         if (routes.IsEmpty)
@@ -487,7 +485,7 @@ public static class ClientHost
             .GroupBy(gateway => gateway, StringComparer.Ordinal)
             .Select(g => $"{Apps(g.Count())} via {(g.Key.Length == 0 ? "the Connection page target (no node chosen)" : $"node {g.Key}")}"));
         var local = routes.LocalApps.Count > 0 ? $"{Apps(routes.LocalApps.Count)} on this device" : "";
-        return "app groups: " + string.Join(" · ", new[] { tunnel, local }.Where(part => part.Length > 0));
+        return "app routes: " + string.Join(" · ", new[] { tunnel, local }.Where(part => part.Length > 0));
     }
 
     /// <summary>What the web-setup block must do with <see cref="ClientHostOptions.TokenFile"/> (pure + tested

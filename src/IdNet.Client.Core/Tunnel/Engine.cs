@@ -55,7 +55,7 @@ public sealed record ConnectParams(
     // sites and every non-macOS host keep today's bases and carve-outs.
     bool AppMode = false)
 {
-    /// <summary>Whether this session applies the per-domain exit rules (plan full-tunnel-app-domain-rules:
+    /// <summary>Whether this session applies the routing table (plan full-tunnel-app-domain-rules:
     /// every full-tunnel session does), never for an exit-node session (it ignores stored routing exactly as before).
     /// Gates the rule hooks handed to the MeshNode, DNS observation, the LOCAL-default base, the local-exit router and the "local" pick.</summary>
     internal bool RulesApply => !ExitNode;
@@ -106,19 +106,14 @@ public sealed class Engine
         public IPAddress? DnsBindAddress;
         public bool DnsBindReuse;
 
-        /// <summary>Why this session's per-domain exit rules cannot match (plan windows-exit-rules-dns-observation): the
-        /// reason the once-per-apply "exit-rules inert" line quoted, stashed so <see cref="DnsStatus"/> carries the same
+        /// <summary>Why this session's domain rows cannot match (plan windows-exit-rules-dns-observation): the
+        /// reason the once-per-apply "routing rules inert" line quoted, stashed so <see cref="DnsStatus"/> carries the same
         /// words to the API/UI. Null while observation runs, and null whenever no rule asked for it (a zone-only resolver
         /// is then the intended state, not a fault). <see cref="DnsInertLogged"/> is the once-per-apply guard: an apply
         /// that degrades and re-runs the matrix, or retries a redirection install three times, still says it exactly once.</summary>
         public string? DnsInertReason;
         public bool DnsInertLogged;
 
-        /// <summary>Why this session's internet-filter DOMAIN rules cannot match (plan internet-filter #161): the domain side
-        /// wants exactly the DNS observation <see cref="DnsInertReason"/> describes, so the stash rides the same pattern —
-        /// while it is set, the IP/CIDR side still judges every packet; only the names are blind.</summary>
-        public string? FilterInertReason;
-        public bool FilterInertLogged;
 
         // Client DNS egress (plan dns-two-mode-unification, widened by dns-doh-failover-cache): the EFFECTIVE mode (starts
         // as the profile's, degrades to System for this session only when NO provider survives pre-resolution, the resolver
@@ -248,8 +243,7 @@ public sealed class Engine
     /// reconnect. Nullable so engine instances without a desktop app keep working.</summary>
     public PortForwardStore? Forwards { get; set; }
 
-    private ExitRoutingPolicy? _exitRouting;
-    private InternetFilterPolicy? _internetFilter; // plan internet-filter #161 — same shared-policy pattern as _exitRouting
+    private RoutePolicy? _exitRouting;
 
     /// <summary>Where each session mirrors its capture registry for one-shot CLI readers (plan exit-node-domain-capture).
     /// Null = the client state directory default; tests point it at a temp file so the suite never touches real config.</summary>
@@ -293,11 +287,11 @@ public sealed class Engine
 
     internal static readonly TimeSpan ProviderResolveTimeout = TimeSpan.FromSeconds(5);
 
-    /// <summary>The per-domain exit-node routing policy (plan exit-node-domain-rules): shared with every session this
-    /// engine starts — the TUN path reads it on every packet, so a hot reload takes effect without reconnect. A change
-    /// that crosses the "rules present" boundary also re-applies the live session's DNS plumbing (DoH resolver +
-    /// system-DNS redirection) in place.</summary>
-    public ExitRoutingPolicy? ExitRouting
+    /// <summary>The one compiled routing table (plan one-routing-table #283, was per-domain exit-node routing):
+    /// shared with every session this engine starts — the TUN path reads it on every packet, so a hot reload takes
+    /// effect without reconnect. A change that crosses the observation boundary also re-applies the live session's
+    /// DNS plumbing (DoH resolver + system-DNS redirection) in place.</summary>
+    public RoutePolicy? ExitRouting
     {
         get => Volatile.Read(ref _exitRouting);
         set
@@ -311,46 +305,6 @@ public sealed class Engine
             try { old?.Changed -= OnExitRoutingChanged; } catch { /* never subscribed */ }
             try { value?.Changed += OnExitRoutingChanged; } catch { /* the policy object is ours to trust */ }
         }
-    }
-
-    /// <summary>The internet filter policy (plan internet-filter #161): the rule-applying session's pick path reads it per
-    /// packet through the wired verdict hook, so a hot reload takes effect on the NEXT packet without reconnect. A change
-    /// crossing the "domain list wants observation" boundary re-applies the live session's DNS plumbing in place, exactly
-    /// like an exit-routing change; an exit-node session never wires the hooks, so its copy simply sits idle.</summary>
-    public InternetFilterPolicy? InternetFilter
-    {
-        get => Volatile.Read(ref _internetFilter);
-        set
-        {
-            var old = Interlocked.Exchange(ref _internetFilter, value);
-            if (ReferenceEquals(old, value))
-            {
-                return;
-            }
-
-            try { old?.Changed -= OnInternetFilterChanged; } catch { /* never subscribed */ }
-            try { value?.Changed += OnInternetFilterChanged; } catch { /* the policy object is ours to trust */ }
-        }
-    }
-
-    /// <summary>A live edit of the filter settings landed (hot reload): the pick path needs no help — the verdict closure
-    /// reads the shared policy every packet — but the domain list's observation wish can install/remove the DoH resolver
-    /// plumbing, so re-apply it in place and let the UI re-read the status.</summary>
-    private void OnInternetFilterChanged()
-    {
-        Session? s;
-        lock (_gate)
-        {
-            s = _session;
-        }
-
-        if (s is null || s.TornDown || !s.Params.RulesApply)
-        {
-            return; // idle, a teardown owns this session, or an exit-node session ignores the filter entirely
-        }
-
-        AppLog.Info("internet filter: settings changed mid-session — re-applying local DNS plumbing");
-        _ = Task.Run(() => { try { EnsureLocalDns(s); FireStateChanged(); } catch (Exception e) { AppLog.Warn($"internet filter: could not re-apply the DNS plumbing: {e.Message}"); } });
     }
 
     /// <summary>A live edit of the exit-node settings landed (hot reload): re-apply this session's DNS plumbing so a
@@ -425,16 +379,23 @@ public sealed class Engine
     /// API answers it as a success with <c>appliesAtNextConnect</c>, not as an error.</summary>
     public const string AppliesAtNextConnect = "this exit target applies at the next connect — reconnect to switch";
 
-    /// <summary>Test seam (plan route-mode-selector): whether the live session handed the per-domain rule hooks
-    /// (<c>GatewayCandidatesFor</c> / <c>RuleGatewaysFor</c>) to its MeshNode — every full-tunnel session does (plan full-tunnel-app-domain-rules).</summary>
+    /// <summary>Test seam (plan route-mode-selector): whether the live session handed the routing table's pick hook
+    /// (<c>RouteFor</c>, plan one-routing-table #283) to its MeshNode — every full-tunnel session does (plan full-tunnel-app-domain-rules).</summary>
     internal bool RuleHooksWired => _session?.RuleHooks ?? false;
 
-    /// <summary>The per-flow app-gateway hook a session hands to its MeshNode (plan traffic-rules-app-groups): the platform's
-    /// <see cref="IAppFlowGateways.GatewayFor"/>, only for a rule-applying session (<see cref="ConnectParams.RulesApply"/> — every
-    /// full-tunnel one) on a host that can tell a flow's app. Null otherwise — exit-node sessions and hosts without
-    /// app identity keep the unchanged pick order at the cost of one null check per packet.</summary>
+    /// <summary>The kernel-slot echo a session hands to its MeshNode (plan one-routing-table #283): the platform's
+    /// <see cref="IAppFlowGateways.GatewayFor"/> — the node the KERNEL already routed a flow to, the Linux SNAT port slot —
+    /// for a rule-applying session (<see cref="ConnectParams.RulesApply"/> — every full-tunnel one) on a host that routes
+    /// apps in the kernel. It leads the ONE table's walk as the already-made decision. Null otherwise — exit-node sessions
+    /// and hosts without kernel routing keep the plain table walk at the cost of one null check per packet.</summary>
     internal static Func<FlowKey, string?>? FlowGatewayHookFor(ConnectParams p, IClientPlatform platform) =>
         p.RulesApply && platform is IAppFlowGateways g ? g.GatewayFor : null;
+
+    /// <summary>The one-routing-table #283 app-identity hook: the host's flow→app answer (<see cref="IAppFlowIdentities.AppFor"/>,
+    /// Android / macOS) for a rule-applying session; null elsewhere. The app rides every <see cref="RouteQuery"/> and the
+    /// table's own app rows decide what it does.</summary>
+    internal static Func<FlowKey, string?>? FlowAppHookFor(ConnectParams p, IClientPlatform platform) =>
+        p.RulesApply && platform is IAppFlowIdentities a ? a.AppFor : null;
 
     /// <summary>The data-plane transport actually in use by the live session ("udp" | "tcp", plan tcp-data-transport);
     /// null while idle. Differs from <see cref="RequestedTransport"/> exactly when TCP fell back to UDP.</summary>
@@ -527,7 +488,7 @@ public sealed class Engine
 
     /// <summary>Live DNS-observation status for verification (plan exit-node-domain-rules): whether the local resolver is
     /// a DoH one, whether system DNS was actually redirected through it, how many answers have flowed in so far, what
-    /// names were observed most recently, and whether all of that adds up to observation the exit rules can actually use
+    /// names were observed most recently, and whether all of that adds up to observation the routing rules can actually use
     /// (<see cref="DnsObservationStatus.ObservationActive"/>). Null when idle or no resolver runs.</summary>
     public sealed record DnsObservationStatus(
         int Port, string Mode, bool RedirectInstalled,
@@ -540,15 +501,11 @@ public sealed class Engine
         string DnsMode = ClientDnsModes.System, IReadOnlyList<string>? DnsProviders = null, IReadOnlyList<IReadOnlyList<string>>? DnsPinned = null, DohStats? DoH = null,
         // Observation health (plan windows-exit-rules-dns-observation): whether resolved names are actually reaching the
         // per-domain exit rules, and — when they are not while rules want them — the very reason the one-per-apply
-        // "exit-rules inert" log line quoted. Both optional + defaulted, so the wire shape only ever grows.
+        // "routing rules inert" log line quoted. Both optional + defaulted, so the wire shape only ever grows.
         bool ObservationActive = false, string? ObservationInertReason = null,
         // Cache/breaker counters (plan dns-doh-failover-cache): forwarder-level hits and the per-provider forward counts
         // aligned index-for-index with DnsProviders; null outside a forwarding session (the frame only ever grows).
         long? CacheHits = null, long? StaleHits = null, IReadOnlyList<long>? ProviderForwards = null,
-        // Internet filter (plan internet-filter #161): why this session's filter DOMAIN rules cannot match (their names
-        // are not observed) — null whenever the domain list is empty, wants nothing, or observation runs. The CIDR side
-        // keeps enforcing while it is set; it rides the same 1 Hz frame.
-        string? FilterInertReason = null,
         // Plan #171: receive-loop faults the resolver swallowed (non-zero alongside a live session = the loop kept
         // listening through socket errors it used to die on) — the diagnostic report's first tell for a dead resolver.
         long? ReceiveErrors = null,
@@ -589,14 +546,13 @@ public sealed class Engine
                 DnsPinned: !s.DnsMode.IsForwarding() ? [] : (s.DohProviders ?? []).Select(ps => (IReadOnlyList<string>)ps.Pins.Select(ip => ip.ToString()).ToList()).ToList(),
                 DoH: s.DnsKind == ResolverKind.Doh ? s.Forwarder?.Stats : null,
                 // A DoH resolver behind a LIVE redirection IS observation; a zone-only resolver (nothing to forward to) or
-                // a missing redirection is not. The reason is the one this apply's "exit-rules inert" line quoted — null
+                // a missing redirection is not. The reason is the one this apply's "routing rules inert" line quoted — null
                 // when no rule asked to observe, so a deliberately zone-only session reports no fault.
                 ObservationActive: s.Params.RulesApply && s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled, // plan route-mode-selector: only a full-tunnel session's DoH resolver records (plan full-tunnel-app-domain-rules)
                 ObservationInertReason: s.DnsInertReason,
                 CacheHits: s.Forwarder?.CacheHits, StaleHits: s.Forwarder?.StaleHits,
                 // plan dns-doh-failover-cache: cache + per-provider counters ride the same 1 Hz frame — no new endpoint
                 ProviderForwards: s.Forwarder?.ProviderForwards.Select(pf => pf.Forwards).ToList(),
-                FilterInertReason: s.FilterInertReason, // plan internet-filter #161
                 ReceiveErrors: c.ReceiveErrors,
                 BindAddress: (s.DnsBindAddress ?? System.Net.IPAddress.Loopback).ToString()); // plan #171 — what the redirection must point at
         }
@@ -731,7 +687,7 @@ public sealed class Engine
 
         // Plan macos-app-groups: in app mode the router below only tracks the effective default (no carve-outs, no base switch) — the
         // flip changes the node's default verdict, nothing else.
-        // Plan rules-override-gateway-pick: the pick is the fallback for traffic NO rule matches — matched domains follow their rule whatever is selected (MeshNode's RuleGatewaysFor + the router's per-IP routes); a real pick replaces the policy default, "local" and auto-pick leave it in charge. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
+        // Plan rules-override-gateway-pick: the pick is the fallback for traffic NO rule matches — matched rows steer their traffic whatever is selected (MeshNode's ONE walk + the router's per-IP routes); a real pick replaces the policy default, "local" and auto-pick leave it in charge. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
         s.Node.SetPreferredGateway(nodeIdHex, notifyServer: !isLocal);
         AppLog.Info(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
         if (s.LocalExit is { } le)
@@ -900,7 +856,7 @@ public sealed class Engine
         var domains = new IpDomainMap();
         void RecordObservedAnswer(string name, IReadOnlyList<IPAddress> ips, int ttlSeconds)
         {
-            if (p.RulesApply && (ExitRouting is { WantsObservation: true } || InternetFilter is { WantsObservation: true }))
+            if (p.RulesApply && ExitRouting is { ObservesDns: true }) // plan one-routing-table #283: one wish — the flag OR an enabled domain row (the policy combines them)
             {
                 domains.Record(name, ips, ttlSeconds);
             }
@@ -925,22 +881,35 @@ public sealed class Engine
             // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
             var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
-            // Only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the rule hooks to the node — an exit-node one keeps the plain selection pick order.
-            Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = p.RulesApply && ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
-            // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
-            Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = p.RulesApply && ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
-            // Plan traffic-rules-app-groups: an app group's own exit node outranks the matched rules — asked per flow, before them.
-            var flowGatewayFor = FlowGatewayHookFor(p, _platform);
-            // Plan internet-filter #161: a rule-applying session answers for its internet-bound destinations — the verdict
-            // closure reads the SHARED policy per packet (a hot reload takes effect without reconnect) against this
-            // session's own IP→domain map; a blocked packet is answered actively through the EgressRefusal sink written
-            // back into this TUN. The session's DNS egress (DoH pins + plain forwarder endpoints) is auto-exempt: the
-            // filter must never kill its own name resolution. An exit-node session (RulesApply false) wires nothing.
-            var filter = p.RulesApply ? InternetFilter : null;
-            Func<IPAddress, bool>? filterVerdict = filter is { } fp
-                ? ip => fp.VerdictFor(ip, domains.DomainsFor(ip)) == FilterVerdict.Block && !DnsForwarderExempt(ip)
-                : null;
-            Action<ReadOnlySpan<byte>>? filterRefuse = filterVerdict is not null
+            // Only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the ONE table to
+            // the node — an exit-node one keeps the plain selection pick order. Plan one-routing-table #283: ONE hook — the
+            // node walks the rows with its own liveness check and its own tail; this session's IP→domain map (hot reloads and
+            // reconnects read the SHARED policy live) and, where the host can name it, the flow's app ride every query, so the
+            // table's own order decides an app's traffic.
+            // Block rows refuse through the channel plan internet-filter #161 opened; the session's DNS egress (DoH pins +
+            // plain forwarder endpoints) stays auto-exempt — a refusal must never kill its own name resolution. An exit-node
+            // session (RulesApply false) wires nothing.
+            var table = p.RulesApply ? ExitRouting : null;
+            Func<RouteQuery, IReadOnlyList<RouteDecision>>? routeFor = table is { } tp
+                ? q =>
+                {
+                    var rows = tp.Matches(q);
+                    if (rows.Count == 0 || q.Destination is not { } dip || !DnsForwarderExempt(dip))
+                    {
+                        return rows; // the common packet: the rows verbatim, zero allocation
+                    }
+
+                    return [.. rows.Where(d => d.Kind != RouteActionKind.Block)]; // our own DNS egress: block rows do not speak for it
+                }
+            : null;
+            Func<RouteDecision>? routeDefault = table is { } dp ? dp.DefaultAsDecision : null;
+            // AC6: the block Default answers in the node's tail, past this closure — hand it the same exemption so a
+            // Default=block session still resolves its own names (the rows above keep dropping block rows themselves).
+            Func<IPAddress, bool>? routeDefaultExempt = routeDefault is not null ? DnsForwarderExempt : null;
+            Func<IPAddress, IReadOnlyCollection<string>?>? domainsFor = p.RulesApply ? ip => domains.DomainsFor(ip) : null;
+            var packetAppFor = FlowAppHookFor(p, _platform); // hosts naming the flow's app (Android uid, macOS owner) — the rows decide what it does
+            var kernelRouteFor = FlowGatewayHookFor(p, _platform); // hosts that routed in the kernel (Linux SNAT slots) — the echo leads the walk
+            Action<ReadOnlySpan<byte>>? routeRefuse = routeFor is not null
                 ? pkt => EgressRefusal.ReplyTo(pkt, refusal => tun.Write(refusal))
                 : null;
             // No DnsServers: the session's local resolver handles mesh names + foreign lookups per the chosen mode
@@ -959,15 +928,17 @@ public sealed class Engine
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
                 ProtectSocket: _platform.SocketProtector, // Android: VpnService.protect keeps idnet's own sockets out of its tunnel route; null everywhere else (identical to the pre-platform-hook behavior)
-                GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
-                RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = plain selection pick order
+                RouteFor: routeFor, // the ONE ordered table (plan one-routing-table #283); null = no policy — plain pick order
+                RouteDefault: routeDefault, // the policy default for the node's tail; null = auto
+                RouteDefaultExempt: routeDefaultExempt, // the session's DNS egress is exempt from a block Default — the same predicate the rows closure drops block rows with
+                DomainsFor: domainsFor, // this session's capture registry feeding the queries
                 Transport: p.Transport, // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
                 Direct: p.Direct, // plan lan-direct #178: same-subnet direct path on|off for this session
                 DirectoryCachePath: p.DirectoryCachePath, // plan lan-direct #178: the outage directory cache file
                 DirectEndpointsChanged: directRoutes is { } routes ? (peer, ips) => routes.SetEndpoints(peer, ips) : null, // plan lan-direct #178: active direct endpoints -> platform escape routes
-                FlowGatewayFor: flowGatewayFor, // the flow's app gateway beats the rules; null = no app identity on this host / not a rule-applying session
-                FilterVerdictFor: filterVerdict, // plan internet-filter #161: after the app step, before the rules; null = filter off for this session
-                FilterRefuse: filterRefuse, // active refusal (TCP RST / ICMP admin-prohibited) injected into this TUN
+                PacketAppFor: packetAppFor, // the flow's app id (Android uid / macOS owner lookups); null = no app identity on this host
+                KernelRouteFor: kernelRouteFor, // Linux: the node the kernel slot already gave this flow; null elsewhere
+                RouteRefuse: routeRefuse, // active refusal (TCP RST / ICMP admin-prohibited) injected into this TUN for a refused row
                 OnBeforeControlReconnect: ct =>
                 {
                     // #177: carve the control path out of our own routes BEFORE every re-dial — a desktop full tunnel whose
@@ -998,7 +969,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = routeFor is not null, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
                     ExitNat = null; // #181: a new session supersedes the last one's exit-NAT outcome (a full-tunnel session carries none)
                 }
@@ -1209,8 +1180,7 @@ public sealed class Engine
     {
         lock (_dnsGate)
         {
-            s.DnsInertLogged = false; // the "exit-rules inert" line is once per APPLY: a degrade re-runs the matrix below, and a redirection install retries in place
-            s.FilterInertLogged = false; // plan internet-filter #161: same once-per-apply discipline for the filter's inert line
+            s.DnsInertLogged = false; // the "routing rules inert" line is once per APPLY: a degrade re-runs the matrix below, and a redirection install retries in place
             for (var pass = 0; pass < 2; pass++) // a degrade-to-system re-runs the matrix once with the session's new mode
             {
                 if (!EnsureLocalDnsLocked(s))
@@ -1243,12 +1213,12 @@ public sealed class Engine
         // nothing redirected), while the routing wish still feeds the inert diagnosis below.
         // Observation (and with it observe-only capture and the inert diagnosis) belongs to rule-applying
         // sessions only — plan full-tunnel-app-domain-rules: every full-tunnel session; RulesApply excludes the exit-node one.
-        var wished = s.Params.RulesApply && (ExitRouting is { WantsObservation: true } || InternetFilter is { WantsObservation: true }); // plan internet-filter #161: a non-empty filter domain list wants observation too — a CIDR-only list does NOT turn it on
+        var wished = s.Params.RulesApply && ExitRouting is { ObservesDns: true }; // plan one-routing-table #283: the flag OR an enabled domain row
         var systemMode = s.DnsMode == ClientDnsMode.System;
         var observe = wished && !systemMode;
         var useDoh = s.Params.RulesApply && s.DnsMode.IsForwarding() && s.DohProviders is { Count: > 0 } && s.DnsRoutingReady;
         var kind = useDoh ? ResolverKind.Doh : ResolverKind.ZoneOnly;
-        var observeOnly = observe && ExitRouting is { RuleCount: 0 } && InternetFilter is not { WantsObservation: true }; // capture mode: recording names, none of them steers anything yet — and filter domains steer as soon as they exist
+        var observeOnly = observe && (ExitRouting is not { } op || (!op.Plan().HasDomainRows && !op.Plan().HasAppRows)); // capture mode: recording names, none of them steers anything yet (plan one-routing-table #283)
         var wantRedirect = kind != ResolverKind.ZoneOnly;
         // Plan windows-exit-rules-dns-observation (step 5): rules that can never match must not be silent. "Inert" = the
         // policy WISHES observation for ≥1 rule, yet this apply ends without a resolver that observes anything — zone-only
@@ -1258,27 +1228,18 @@ public sealed class Engine
         // Gated on DnsRoutingReady exactly like the doh kind above: until routing is up the resolver's shape is
         // provisional, and a provisional shape must not cry "inert" — the apply right after routing exists (still within
         // the same connect) is the one that decides.
-        var rulesInert = wished && s.DnsRoutingReady && ExitRouting is { RuleCount: > 0 };
+        var rulesInert = wished && s.DnsRoutingReady && (ExitRouting?.Plan().HasDomainRows ?? false); // plan one-routing-table #283: domain rows are what DNS observation steers
         // Zone-only while rules want observation means either the user chose 'system' (nothing is forwarded by design) or
         // the doh session degraded (the bind and install failures are discovered further down).
         var inertReason = !rulesInert ? null
             : systemMode ? SystemModeInertReason
             : null;
 
-        // Plan internet-filter #161: the filter's DOMAIN rules want exactly the observation the exit rules want — while it
-        // does not run this session ('system' mode by choice, or a resolver that could not be built), the domain side is
-        // inert the same way and says so through DnsStatus; the IP/CIDR rules keep judging every packet regardless.
-        var filterInert = s.Params.RulesApply && s.DnsRoutingReady && InternetFilter is { WantsObservation: true } && !observe;
-        var filterInertReason = !filterInert ? null
-            : systemMode ? SystemModeInertReason
-            : "the local DoH resolver is not running";
-
         var resolverMatches = s.Dns is not null && s.DnsKind == kind;
         if (resolverMatches && !(wantRedirect && !s.DnsRedirectInstalled))
         {
             // The steady state counts as an apply too: a rule that keeps not matching keeps being explained, once per apply.
             NoteObservationInert(s, rulesInert, inertReason);
-            NoteFilterInert(s, filterInertReason);
             return false; // nothing to do — except a redirection that still needs installing or retrying after an earlier failure
         }
 
@@ -1336,7 +1297,7 @@ public sealed class Engine
                     try
                     {
                         dns = new DnsServer(directory, dnsPort, m => AppLog.Debug($"[dns] {m}"), DnsServer.ForwardMode.Doh, forwarder: forwarder, bind: dnsBind,
-                            onForwardedAnswer: (name, ips, ttl) => { if (s.Params.RulesApply && (ExitRouting is { WantsObservation: true } || InternetFilter is { WantsObservation: true })) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips. Plan internet-filter #161 follow-up (#160 task 03): the wish is the COMBINED one — the resolver is armed for the filter's domain list too, and its answers must be recorded even with zero exit rules
+                            onForwardedAnswer: (name, ips, ttl) => { if (s.Params.RulesApply && ExitRouting is { ObservesDns: true }) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips. Plan internet-filter #161 follow-up (#160 task 03): the wish is the COMBINED one — the resolver is armed for the filter's domain list too, and its answers must be recorded even with zero exit rules
                     }
                     catch { forwarder.Dispose(); throw; } // a failed bind must not leak the forwarder (the server owns it only once constructed)
                 }
@@ -1424,7 +1385,6 @@ public sealed class Engine
         }
 
         NoteObservationInert(s, rulesInert, inertReason);
-        NoteFilterInert(s, s.Dns is null || s.DnsKind == ResolverKind.ZoneOnly ? filterInertReason : null);
         return false;
     }
 
@@ -1445,25 +1405,10 @@ public sealed class Engine
         }
 
         s.DnsInertLogged = true;
-        AppLog.Warn($"exit-rules inert: DNS observation not running ({why}) — per-domain rules cannot match");
+        AppLog.Warn($"routing rules inert: DNS observation not running ({why}) — per-domain rows cannot match");
     }
 
-    /// <summary>Records one apply's internet-filter inert verdict (plan internet-filter #161): the filter's domain rules
-    /// want the DNS observation this apply could not provide — stashed for <see cref="DnsStatus"/> and said once per apply,
-    /// like <see cref="NoteObservationInert"/>. A null reason (observation live, list empty or CIDR-only) clears the stash.</summary>
-    private static void NoteFilterInert(Session s, string? reason)
-    {
-        s.FilterInertReason = reason;
-        if (s.FilterInertReason is not { } why || s.FilterInertLogged)
-        {
-            return;
-        }
-
-        s.FilterInertLogged = true;
-        AppLog.Warn($"internet filter: domain rules inert ({why}) — IP/CIDR rules still apply");
-    }
-
-    /// <summary>Auto-exemption for the internet filter (plan internet-filter #161): the session's own DNS egress — the
+    /// <summary>Auto-exemption for block rows (channel of plan internet-filter #161): the session's own DNS egress — the
     /// pinned DoH addresses via the route table UNIONED with the plain forwarder endpoints (<see cref="DohProviderAddresses"/>,
     /// read live so re-pins follow) — is never refused, whatever the list says: a whitelist that killed the machine's own
     /// name resolution would isolate it harder than the list ever intended.</summary>

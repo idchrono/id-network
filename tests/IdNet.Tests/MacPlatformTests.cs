@@ -5,6 +5,7 @@ using IdNet.Client.App;
 using IdNet.Client.Mac;
 using IdNet.Client.Platform;
 using IdNet.Client.Updates;
+using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
@@ -226,30 +227,30 @@ public class MacPlatformTests
     }
 
     [Fact]
-    public void Gateway_For_A_Non_Tcp_Udp_Flow_Asks_No_Owner()
+    public void App_For_A_Non_Tcp_Udp_Flow_Asks_No_Owner()
     {
         var sysctlReads = 0;
         var platform = new MacPlatform { SocketOwner = new MacSocketOwner(readSysctl: _ => { sysctlReads++; return []; }, nowMs: () => 0) };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Work", "abcd", ["com.google.Chrome"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("work", "app", "com.google.Chrome", "gateway", "abcd")]);
 
-        Assert.Null(platform.GatewayFor(new FlowKey(Icmp, Overlay, 0, Remote, 0)));
+        Assert.Null(platform.AppFor(new FlowKey(Icmp, Overlay, 0, Remote, 0)));
         Assert.Equal(0, sysctlReads);
     }
 
     [Fact]
-    public void Gateway_For_Without_App_Routes_Asks_No_Owner()
+    public void App_For_Without_App_Routes_Asks_No_Owner()
     {
         var sysctlReads = 0;
         var platform = new MacPlatform { SocketOwner = new MacSocketOwner(readSysctl: _ => { sysctlReads++; return []; }, nowMs: () => 0) };
 
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // not wired = AppRoutes.Empty
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // not wired = AppRoutes.Empty
         platform.AppRoutesProvider = () => AppRoutes.Empty;
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_124, Remote, 443)));
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_124, Remote, 443)));
         Assert.Equal(0, sysctlReads);
     }
 
     [Fact]
-    public void Gateway_For_Pins_The_Owning_Apps_Flow_To_Its_Groups_Node()
+    public void App_For_Names_The_Owning_App_The_Table_Decides_What_It_Does()
     {
         var blob = new MacSocketOwnerTests.PcbBlob().Socket(Overlay, 50_123, Remote, 443, lastPid: 812, ePid: 0, tcp: true).Build();
         var platform = new MacPlatform
@@ -260,26 +261,26 @@ public class MacPlatformTests
                 executableOf: pid => pid == 812 ? "/Applications/Google Chrome.app/Contents/Frameworks/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper" : null,
                 bundleIdOf: bundle => bundle == "/Applications/Google Chrome.app" ? "com.google.Chrome" : null),
         };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Work", "abcd", ["com.google.Chrome"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("work", "app", "com.google.Chrome", "gateway", "abcd")]);
 
-        Assert.Equal("abcd", platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // helper inside the bundle → the app's group
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_999, Remote, 443)));          // no socket → no opinion
+        Assert.Equal("com.google.Chrome", platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // helper inside the bundle → the app's id (the row on it says what it does)
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_999, Remote, 443)));                       // no socket → no identity
     }
 
     [Fact]
-    public void Gateway_For_Answers_Null_When_The_Owner_Lookup_Fails()
+    public void App_For_Answers_Null_When_The_Owner_Lookup_Fails()
     {
         var platform = new MacPlatform { SocketOwner = new MacSocketOwner(readSysctl: _ => throw new IOException("sysctlbyname failed"), nowMs: () => 0) };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Work", "abcd", ["/usr/bin/curl"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("work", "app", "/usr/bin/curl", "gateway", "abcd")]);
 
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // never throws into the packet path
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // never throws into the packet path
     }
 
     [Fact]
     public void Host_Wiring_Publishes_The_Inventory_And_The_App_Group_Capabilities()
     {
         var platform = new MacPlatform();
-        var app = new DesktopApp(TempPath(), statsPath: TempPath(), accessRulesPath: TempPath(), platform: platform, updateSettingsPath: TempPath());
+        var app = new DesktopApp(TempPath(), statsPath: TempPath(), accessRulesPath: TempPath(), routingPath: TempPath(), platform: platform, updateSettingsPath: TempPath()); // a temp routing.json — the real ~/.config/idnet must stay untouched
 
         Assert.True(platform.CurrentAppRoutes().IsEmpty); // not wired yet
         ClientHost.WireAppSplitTunnel(app, platform);
@@ -291,7 +292,7 @@ public class MacPlatformTests
         Assert.True(state.GetProperty("appPaths").GetBoolean());
         Assert.False(state.GetProperty("appLocal").GetBoolean());
         Assert.Equal(MacPlatform.AppLocalPendingReason, state.GetProperty("appLocalReason").GetString());
-        Assert.Null(app.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["com.google.Chrome"])]));
+        Assert.Null(app.Routing.MergeRules([new RoutingSettings.RuleRecord("a1", "app", "com.google.Chrome", "gateway", "gw-1")], setDefault: false, defaultRaw: null));
         Assert.Equal(["com.google.Chrome"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
@@ -316,7 +317,7 @@ public class MacPlatformTests
         var platform = RelayingPlatform(starts);
 
         var mapsFlow = new FlowKey(Tcp, Overlay, 50_123, Remote, 443);
-        Assert.Null(platform.GatewayFor(mapsFlow)); // before the relay: a "this device" app has no answer
+        Assert.Equal("com.apple.Maps", platform.AppFor(mapsFlow)); // identity needs no relay: the NAME rides every query; the reflection verdict is the engine's LocalEgress wiring, not the resolver's word
         Assert.Null(platform.Relay);
 
         platform.InstallAppDirect(AppRouting);
@@ -324,7 +325,7 @@ public class MacPlatformTests
         var relay = Assert.IsType<MacLocalRelay>(platform.Relay);
         Assert.Equal(["relay on en0"], starts); // the WAN of the server escape route; no pf rule is installed — the relay terminates, nothing is redirected
         Assert.True(platform.AppDirectInstalled);
-        Assert.Equal(Gateway.Local, platform.GatewayFor(mapsFlow)); // the flow resolver now reports "this device"
+        Assert.Equal("com.apple.Maps", platform.AppFor(mapsFlow)); // identity is stable across the install — the local row + the wired sink now reflect its packets
 
         platform.InstallAppDirect(AppRouting with { OverlayIp = IPAddress.Parse("100.64.0.9") }); // overlay reassigned: re-install
 
@@ -348,7 +349,7 @@ public class MacPlatformTests
 
         Assert.Equal(1, removes);
         Assert.False(platform.AppDirectInstalled);
-        Assert.Null(platform.GatewayFor(mapsFlow)); // back to no opinion — never "local" without the relay
+        Assert.Equal("com.apple.Maps", platform.AppFor(mapsFlow)); // identity survives — packets simply leave by the tail while no sink is wired
         Assert.Null(platform.Relay);
         Assert.Equal(RelayAction.Dropped, relay.Handle(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10))); // disposed: a racing Reflect drops, never throws
         platform.Reflect(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10)); // no relay any more: dropped quietly
@@ -380,7 +381,7 @@ public class MacPlatformTests
         Assert.Contains("/dev/bpf0", ex.Message); // rethrown as is
         Assert.Null(platform.Relay); // nothing half-started behind
         Assert.False(platform.AppDirectInstalled);
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443)));
+        Assert.Equal("com.apple.Maps", platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // identity is independent of the failed relay — with no sink wired, its local row simply carries no verdict
         platform.RemoveAppDirect(); // the engine's follow-up after a failed install: never throws
     }
 
@@ -554,7 +555,7 @@ public class MacPlatformTests
             AppDirectRemover = remove ?? (() => { }),
             PfConfReader = pfConf,
         };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["com.apple.Maps"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("direct", "app", "com.apple.Maps", "local")]);
         return platform;
     }
 

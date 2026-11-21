@@ -8,7 +8,7 @@ import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
 import { downloadBlob, isNativeMode } from "../../transport";
-import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, domainSectionIds, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
+import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
 import { routingInertHint } from "../connection/routingInert";
 
 const ruledBadge = <Badge title="a rule with exactly this pattern is already in the table above">ruled</Badge>;
@@ -32,8 +32,7 @@ export default function CaptureTable() {
       gateways: x.st.gateways,
       platform: x.st.platform,
       observeDns: x.observeDns,
-      exitRules: x.exitRules, // the "ruled" badge + the target sections — an edit re-renders this table, a stats frame does not
-      domainOff: x.domainOff, // plan static-exit-node-groups: an off-listed gateway keeps its section here too
+      rules: x.rules, // the "ruled" badge + the target nodes (plan one-routing-table #283) — an edit re-renders this table, a stats frame does not
       capturedDomains: x.capturedDomains,
       captureSelected: x.captureSelected,
       captureGroupSelected: x.captureGroupSelected,
@@ -57,7 +56,8 @@ export default function CaptureTable() {
   // Domain rules table shows), every one of them always exists, so the pick can only go stale against the live advertisement: an
   // offline-kept pick stays selectable, a plain "" (nothing picked yet) falls back to the first section, like the old uncontrolled
   // select auto-showed its first option.
-  const sections = useMemo(() => domainSectionIds(s.gateways, s.exitRules, s.domainOff), [s.gateways, s.exitRules, s.domainOff]);
+  // plan one-routing-table #283: every new captured name becomes a `domain → gateway` row for the picked node — the target list is the gateway peers.
+  const sections = useMemo(() => (s.gateways || []).map((g) => g.nodeId), [s.gateways]);
   useEffect(() => {
     if (!capTarget || !sections.includes(capTarget)) setCapTarget(sections[0] ?? "");
   }, [capTarget, sections]);
@@ -81,7 +81,7 @@ export default function CaptureTable() {
   );
 
   const fams = useMemo(() => sortVisibleFamilies(visibleFamilies(s.capturedDomains, filter), sort), [s.capturedDomains, filter, sort]);
-  const ruled = useMemo(() => rulePatternSet(s.exitRules), [s.exitRules]);
+  const ruled = useMemo(() => rulePatternSet(s.rules), [s.rules]);
   const allShownSelected = fams.length > 0 && fams.every(({ fam }) => s.captureGroupSelected[fam.key]);
 
   // The export of the CURRENT filter of the captured list (plan #74 approach 7): one line per member
@@ -228,9 +228,8 @@ export default function CaptureTable() {
           <option value="last">last seen ↓</option>
           <option value="count">count ↓</option>
         </Select>
-        {/* one option per static exit-node section (plan static-exit-node-groups) — the picked gateway applies to every new rule,
-            exactly like the Domain rules table's sections; there is nothing to create first */}
-        <Select id="capture-target" aria-label="target exit node for the new rules" title="the exit node the new rules route through" value={capTarget} onChange={(e) => setCapTarget(e.target.value)}>
+        {/* one option per exit node — the picked node is where every new domain row sends (plan one-routing-table #283); there is nothing to create first */}
+        <Select id="capture-target" aria-label="target exit node for the new rows" title="the exit node the new rows route through" value={capTarget} onChange={(e) => setCapTarget(e.target.value)}>
           {sections.map((id) => (
             <option key={id} value={id}>
               {gatewayLabel(id, gateways)}
@@ -243,10 +242,10 @@ export default function CaptureTable() {
         <Button
           id="capture-add"
           variant="primary"
-          disabled={inert || !capTarget} // it writes + saves rules — inert on a host without per-destination routing
-          onClick={() => void addSelectedToRules({ gateway: capTarget })}
+          disabled={inert || !capTarget} // it writes + saves rows — inert on a host without per-destination routing
+          onClick={() => void addSelectedToRules({ nodeId: capTarget })}
         >
-          add selected to rules
+          add selected to the table
         </Button>
       </GridToolbar>
 
@@ -287,10 +286,10 @@ export default function CaptureTable() {
         <code>(?:^|\.)google\.com$</code> that routes the whole family — the domain and EVERY subdomain, including
         ones not captured yet; a checked <strong>member</strong> row becomes a narrow rule <code>(?:^|\.)domain$</code>{" "}
         for just that name and its own subdomains, never a parent. The header box selects all shown families only;
-        members stay individual picks. "add selected" inserts them into the chosen group in the table above (its exit-node
-        applies to every new rule) and saves through the normal path (applies live without reconnect).
+        members stay individual picks. "add selected to the table" turns the pick into enabled domain rows for the chosen exit
+        node and saves them straight away (they apply live without reconnect).
         The list is machine-local only (<code>~/.config/idnet/captured-domains.json</code>, 0600 — also read by{" "}
-        <code>exit-rules add-from-capture</code>) and starts fresh on every connect.
+        <code>rules add-from-capture</code>) and starts fresh on every connect.
       </Hint>
     </Section>
   );

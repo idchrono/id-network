@@ -45,12 +45,12 @@ namespace IdNet.Client.Droid;
 /// <summary>The Android OS layer of <see cref="Engine"/>: everything kernel-shaped goes through one
 /// <c>VpnService.Builder.Establish()</c> per interface generation, wrapped in <see cref="DeferredTun"/> +
 /// <see cref="TunSelfTest"/>, with sockets exempted via <c>VpnService.Protect</c>. On Android 10+ also the per-flow app gateway
-/// (<see cref="IAppFlowGateways"/>, plan traffic-rules-app-groups): which app group's exit node a new flow's app is pinned to.
+/// (<see cref="IAppFlowIdentities"/>, plan traffic-rules-app-groups under plan one-routing-table #283): which APP a new flow belongs to — the one table decides what it does.
 /// Plan android-leak-guard (#126): also the platform half of the leak guard (<see cref="ILeakGuard"/>) — while the connect
 /// desire stands a BLOCKING tunnel always owns the default route: the live session interface while it lasts, a minimal
 /// black-hole stub in between sessions, so a handover, a dead tunnel or an exhausted budget never hands the phone a plain
 /// physical route (the desktop block translated to VpnService mechanics — no firewall, no root).</summary>
-public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGuard
+public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeakGuard
 {
     private readonly object _gate = new();
     private readonly AppFlowGatewayResolver? _flowGateways; // plan traffic-rules-app-groups step 6.4: Android 10+ only (the owner lookup is API 29) — null = no flow has an app opinion
@@ -78,7 +78,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
     /// <summary>A platform built without a service is fully usable until a connect actually reaches Establish —
     /// AppHost constructs it at first activity start; IdNetVpnService.Attach()es before every RequestConnect. On Android 10+ it also
-    /// builds the per-flow app gateway resolver (<see cref="GatewayFor"/>, plan traffic-rules-app-groups step 6.4).</summary>
+    /// builds the per-flow app resolver (<see cref="AppFor"/>, plan traffic-rules-app-groups step 6.4 under plan one-routing-table #283).</summary>
     public AndroidPlatform(VpnService? service = null)
     {
         _service = service;
@@ -162,10 +162,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
     /// every NEW flow — so a group's node change reaches new flows at once while open ones keep theirs. Null = no app routed.</summary>
     public Func<AppRoutes>? AppRoutesProvider { get; set; }
 
-    /// <summary>The exit node a tunnelled flow's app is pinned to. Android 10+ asks the system which app owns a NEW flow
+    /// <summary>The app a tunnelled flow belongs to. Android 10+ asks the system which app owns a NEW flow
     /// (<see cref="AppFlowGatewayResolver"/> holds all the logic and the per-flow cache); Android 8–9 have no owner lookup, so this
-    /// answers null at once there (<see cref="AppExitNodesUnsupported"/> says why) and the usual exit pick decides.</summary>
-    public string? GatewayFor(FlowKey flow) => _flowGateways?.GatewayFor(flow);
+    /// answers null at once there (<see cref="AppExitNodesUnsupported"/> says why) and the usual exit pick decides. Plan
+    /// one-routing-table #283: the ANSWER is the app — the table's own app rows decide whose node its traffic takes.</summary>
+    public string? AppFor(FlowKey flow) => _flowGateways?.AppFor(flow);
 
     /// <summary>The uid owning the socket of <paramref name="flow"/>: <c>ConnectivityManager.getConnectionOwnerUid</c>, which answers the
     /// active tunnel app for connections on its own interface — local = the TUN packet's source (this session's tunnel address), remote = its

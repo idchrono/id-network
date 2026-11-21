@@ -18,8 +18,8 @@ namespace IdNet.Tests;
 /// tests pin what remains: zero-rules-without-observe leaves the kernel untouched, an observe-only wish with zero rules
 /// stays zone-only and quiet (the intended state, not a fault), and the observe-only wish never changes gateway selection.
 /// Also covers the inert diagnostics (plan windows-exit-rules-dns-observation): observation not running without a wish
-/// never logs "exit-rules inert".</summary>
-[Collection("engine-session")] // AppLog is process-wide and this class COUNTS its lines (NewLines diffs) — every Engine-constructing test class shares the collection so no concurrent engine can log "exit-rules inert" into a count window
+/// never logs "routing rules inert".</summary>
+[Collection("engine-session")] // AppLog is process-wide and this class COUNTS its lines (NewLines diffs) — every Engine-constructing test class shares the collection so no concurrent engine can log "routing rules inert" into a count window
 public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
 {
     // One class on purpose: xunit serializes methods of a single test class, and these share Engine.LocalDnsPort.
@@ -121,7 +121,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
                 Assert.Equal(0, platform.Count("dns-redirect"));          // and the kernel-facing call never happened at all
                 Assert.False(engine.DnsStatus.ObservationActive);         // plan windows-exit-rules-dns-observation: nothing observes…
                 Assert.Null(engine.DnsStatus.ObservationInertReason);     // …but that is no fault — no rule asked for observation…
-                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("exit-rules inert")); // …so the log stays quiet about it
+                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("routing rules inert")); // …so the log stays quiet about it
 
                 await engine.DisconnectAsync();
             }
@@ -151,7 +151,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
             try
             {
                 engine.ExitRouting = settings.Policy;
-                Assert.Equal(0, settings.Policy.RuleCount);
+                Assert.False(settings.Policy.Plan().HasDomainRows); // plan one-routing-table #283: zero rules steering by name — only the seed LAN row stands, and it is not a domain row
                 var (cfg, _) = fx.Mint(name: "capture-client");
                 Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null))); // plan full-tunnel-app-domain-rules: observe-only capture runs in every full-tunnel session
 
@@ -159,7 +159,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
                 Assert.False(engine.DnsStatus!.ObservationActive);       // inactive, but…
                 Assert.Null(engine.DnsStatus.ObservationInertReason);    // …not a fault: no rule wanted observation
                 Assert.Equal(0, platform.Count("dns-redirect"));         // zone-only is never redirected to
-                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("exit-rules inert"));
+                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("routing rules inert"));
 
                 await engine.DisconnectAsync();
             }
@@ -199,9 +199,8 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         var (gw1, _, col1) = await StartGatewayAsync(fx, cts.Token); // the default exit…
         var (gw2, _, col2) = await StartGatewayAsync(fx, cts.Token); // …and a second one that must receive NOTHING here
 
-        var policy = new ExitRoutingPolicy();
-        policy.Set(gw1.NodeIdHex, [], wantsObservation: true);      // observe-only + the persisted default — the realistic fresh-machine state
-        Assert.True(policy.WantsObservation);                        // it WISHES observation…
+        var policy = new RoutePolicy([], gw1.NodeIdHex, observeDns: true); // observe-only + the persisted default — the realistic fresh-machine state
+        Assert.True(policy.ObservesDns);                             // it WISHES observation…
         Assert.Equal(0, policy.RuleCount);                           // …while expressing no per-destination opinion at all
 
         var domains = new IpDomainMap();                             // nothing observed yet (capture records history; with zero rules there is nothing to match)
@@ -209,7 +208,9 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shape — byte-identical to today's zero-rule wiring
+            RouteFor = policy.Matches,                               // the Engine's closure shape — byte-identical to today's zero-rule wiring
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
         });
 
         await client.StartAsync(cts.Token);

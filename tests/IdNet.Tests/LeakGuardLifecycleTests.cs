@@ -39,7 +39,7 @@ public sealed class LeakGuardLifecycleTests
             Platform = new GuardPlatform();
             if (defaultExitBeforeStart is not null)
             {
-                File.WriteAllText(Path.Combine(Dir, "routing.json"), "{\"ExitNodes\":{\"Default\":\"" + defaultExitBeforeStart + "\"}}"); // the target stands at start: no changed event ever fires (the #172 press-reconcile pin)
+                File.WriteAllText(Path.Combine(Dir, "routing.json"), "{\"Default\":\"" + defaultExitBeforeStart + "\"}"); // plan one-routing-table #283: the flat file — "Default" sits at the top // the target stands at start: no changed event ever fires (the #172 press-reconcile pin)
             }
 
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
@@ -153,7 +153,7 @@ public sealed class LeakGuardLifecycleTests
     public void This_Device_Target_Never_Arms()
     {
         using var fx = new Fixture();
-        Assert.Null(fx.App.Routing.SetDefaultExitNode(Gateway.Local)); // the unmatched-traffic target IS the local device
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // the unmatched-traffic target IS the local device
         var p = fx.AddDeadProfile("local", FreeLoopbackPort());
 
         Assert.Null(fx.App.RequestConnect(p));
@@ -281,18 +281,18 @@ public sealed class LeakGuardLifecycleTests
         Assert.Null(fx.App.RequestConnect(p));
         Assert.Equal(1, fx.Platform.Installs);
 
-        Assert.Null(fx.App.Routing.SetDefaultExitNode(Gateway.Local)); // "this device" while the block stands (the engine fires the real event on a live switch; this drives the same seam)
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // "this device" while the block stands (the engine fires the real event on a live switch; this drives the same seam)
         fx.App.ReevaluateLeakGuard();
         Assert.Equal(1, fx.Platform.Removes);
         Assert.False(fx.LeakGuardFlag());
 
-        Assert.Null(fx.App.Routing.SetDefaultExitNode(null)); // back to the tunnel target — while IDLE the guard does not sneak back on…
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: null)); // back to the tunnel target — while IDLE the guard does not sneak back on…
         fx.App.ReevaluateLeakGuard();
         Assert.Equal(1, fx.Platform.Installs);
 
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles first — the press must find it idle (the other tests in this class follow the same discipline)
         Assert.Null(fx.App.RequestConnect(p)); // …the next press arms again (AC: back under a dial re-arms)
         Assert.Equal(2, fx.Platform.Installs);
-        await Task.CompletedTask;
     }
 
     // ---- plan leak-guard-yields-this-device #172: convergence on the "this device" intent -------------------------
@@ -308,7 +308,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(1, fx.Platform.Installs);
         Assert.True(fx.LeakGuardFlag());
 
-        Assert.Null(fx.App.Routing.SetDefaultExitNode(Gateway.Local)); // the picker's persist half, nothing else
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // the picker's persist half, nothing else
         Assert.Equal(1, fx.Platform.Removes);                          // …lifted by the changed event itself…
         Assert.False(fx.LeakGuardFlag());                              // …and /api/state tells the truth
     }
@@ -343,7 +343,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(1, fx.Platform.Installs);
 
         var path = Path.Combine(fx.Dir, "routing.json");
-        File.WriteAllText(path + ".tmp", "{\"ExitNodes\":{\"Default\":\"local\"}}");
+        File.WriteAllText(path + ".tmp", """{"Default":"local"}""");
         File.Move(path + ".tmp", path, overwrite: true); // atomic rewrite like any editor / the CLI
 
         await ControlClient.WaitUntilAsync(() => fx.Platform.Removes >= 1, CancellationToken.None, 10_000); // watcher debounce is 150 ms — the wait is conditional, no sleeps

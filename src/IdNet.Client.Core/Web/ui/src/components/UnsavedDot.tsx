@@ -1,16 +1,15 @@
-// The Traffic tab's "unsaved changes" dot: rendered inside the nav button while the traffic rules working set — app groups, domain
-// groups and rules, the Traffic rules sub-tab's one Save (plan traffic-rules-app-groups) — differs from the last save (isTrafficDirty),
-// or while the card-local Local subnets / DNS drafts differ from the stored truth (plan #74 — a reload silently lost
-// them). The dot's aria-label names exactly what is dirty. This component is also the ONE place a beforeunload guard is registered
-// — on the combined predicate isAnyRoutingDraftDirty, so a reload warns for every draft including the DNS card's — and only while
+// The Traffic tab's "unsaved changes" dot: rendered inside the nav button while the routing table draft — the rows the
+// Traffic sub-tab's one Save writes (plan one-routing-table #283) — differs from the last save (isTrafficDirty). The dot's
+// aria-label names exactly what is dirty. This component is also the ONE place a beforeunload guard is registered — on
+// the combined predicate isAnyRoutingDraftDirty, so a reload warns for every draft including the DNS card's — and only while
 // dirty, so a clean page never triggers the browser's leave prompt. Its own subscriber, so the shell doesn't re-render on edits.
 import { useEffect } from "react";
 import { shallowEqual, useStore } from "../store";
 import { isAnyRoutingDraftDirty, isTrafficDirty } from "../utils";
 
 export default function UnsavedDot() {
-  const { traffic, subnets, anyDirty } = useStore(
-    (x) => ({ traffic: isTrafficDirty(x), subnets: x.draftDirty.localSubnets, anyDirty: isAnyRoutingDraftDirty(x) }),
+  const { traffic, anyDirty } = useStore(
+    (x) => ({ traffic: isTrafficDirty(x), anyDirty: isAnyRoutingDraftDirty(x) }),
     shallowEqual,
   );
 
@@ -24,8 +23,8 @@ export default function UnsavedDot() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [anyDirty]);
 
-  const what = [traffic && "traffic rules", subnets && "local subnets"].filter(Boolean).join(", ");
-  return what ? (
+  const what = traffic ? "traffic rules" : "";
+  return what !== "" ? (
     <span className="dirty-dot" role="img" aria-label={`unsaved ${what}`} title={`unsaved ${what} — save or discard them on Traffic`}>
       •
     </span>

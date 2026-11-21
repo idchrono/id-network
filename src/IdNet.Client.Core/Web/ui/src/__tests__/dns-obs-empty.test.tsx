@@ -34,8 +34,8 @@ it("idle: the DNS tab explains that observation starts with a session instead of
 });
 
 it("a live dns slice replaces the empty state with dot / head / counters / recent", async () => {
-  // a saved rule in an on group — the applied-rule state the engine observes for, so the live frame reads as observing
-  const routing = { localSubnets: [], exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] } };
+  // a saved, ENABLED domain row — the state the engine observes for (observedRowCount), so the live frame reads as observing
+  const routing = { rules: [{ id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true }] };
   const { c, es } = await openDnsTab({ "/api/routing": routing });
   const atUtc = new Date(Date.now() - 4000).toISOString();
   act(() =>

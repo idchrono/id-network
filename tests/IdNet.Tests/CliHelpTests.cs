@@ -135,15 +135,15 @@ public class CliHelpTests : IDisposable
     [Theory]
     [InlineData("-h")]
     [InlineData("--help")]
-    public void ExitRules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
+    public void Rules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
     {
         var path = TempPath($"er-{flag}.json");
 
-        var (output, error, code) = RunCli(() => ExitRulesCommand.Run(["exit-rules", flag], Binary, path));
+        var (output, error, code) = RunCli(() => RulesCommand.Run(["rules", flag], Binary, path));
 
         Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} exit-rules list | add <nodeId>", output);
-        Assert.Contains("add-from-capture <nodeId> [--all|--domain a,b]", output); // every subverb is named — no --group anymore (plan static-exit-node-groups)
+        Assert.Contains($"usage: {Binary} rules list", output);
+        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", output); // every subverb is named — one command for the whole table (plan one-routing-table #283)
         Assert.DoesNotContain("--group", output);
         Assert.DoesNotContain("domain rules:", output); // a bare list prints state — none did
         Assert.Equal("", error);
@@ -169,7 +169,7 @@ public class CliHelpTests : IDisposable
     // ---- AC 2: the idempotent add-from-capture no-op counts the domains with no stray '$' -------------------------
 
     [Fact]
-    public void ExitRules_AddFromCapture_Idempotent_Rerun_Counts_Domains_Without_A_Dollar_Sign()
+    public void Rules_AddFromCapture_Idempotent_Rerun_Counts_Domains_Without_A_Dollar_Sign()
     {
         // The capture file lives at CapturedDomainsFile.DefaultPath — redirected through the Android seam
         // (ConfigPaths.OverrideDirectory), the ConfigPathsTests save/restore pattern, so the real config dir is untouched.
@@ -184,12 +184,12 @@ public class CliHelpTests : IDisposable
             ]);
 
             var routing = TempPath("routing-add-from-capture.json");
-            var (firstOut, _, firstCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--all"], Binary, routing)); // the positional nodeId IS the static section (plan static-exit-node-groups)
+            var (firstOut, _, firstCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, routing)); // the positional nodeId is the gateway the rows name
             Assert.Equal(0, firstCode);
             Assert.Contains("+2 rule(s)", firstOut); // both captured domains became rules
             Assert.Contains("for gateway gw-1", firstOut);
 
-            var (secondOut, _, secondCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--all"], Binary, routing));
+            var (secondOut, _, secondCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, routing));
             Assert.Equal(0, secondCode); // an idempotent no-op re-run is still success
             var line = Assert.Single(secondOut.Split('\n'), l => l.StartsWith("nothing to add", StringComparison.Ordinal));
             Assert.Contains("all 2 selected domain(s)", line); // the count reads as a count…

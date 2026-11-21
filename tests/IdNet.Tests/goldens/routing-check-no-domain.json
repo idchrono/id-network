@@ -9,7 +9,6 @@
         "index": 0,
         "message": "bad regex '*': Invalid pattern '*' at offset 1. Quantifier '*' following nothing."
       }
-    ],
-    "filterErrors": []
+    ]
   }
 }

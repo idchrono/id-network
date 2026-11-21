@@ -95,7 +95,7 @@ function HeroSpark() {
 }
 
 function HeroRoute({ error }: { error?: boolean }) {
-  const s = useStore((x) => ({ st: x.st, gateways: x.st.gateways || [], rules: x.exitRules, apps: x.apps }), shallowEqual);
+  const s = useStore((x) => ({ st: x.st, gateways: x.st.gateways || [], rules: x.rules }), shallowEqual);
   const st = s.st;
   if (error) {
     return <div className="hero-bottom"><RouteChain id="hero-exit" nodes={[{ label: "This device" }, { label: "LAN only", detail: "internet blocked by the leak guard", tone: "warn" }]} /><DiagButton /></div>;
@@ -116,7 +116,7 @@ function HeroRoute({ error }: { error?: boolean }) {
       : { label: s.gateways[0]?.name || "auto", detail: `auto · ${s.gateways[0]?.overlayIp || "first available"}` };
   const nodes: RouteNode[] = [
     { label: "This device", detail: st.overlayIp || undefined },
-    { label: "Apps & domains", detail: `${s.apps.length} apps · ${s.rules.length} rules` },
+    { label: "Routing table", detail: s.rules.filter((r) => r.enabled).length ? `${s.rules.filter((r) => r.enabled).length} rows apply` : "no rows — Default only" },
     { label: "Exit node", detail: `${target.label}${target.detail ? ` · ${target.detail}` : ""}`, tone: "accent", dot: true },
     { label: "Internet" },
   ];
@@ -140,7 +140,7 @@ function DiagButton() {
 
 export default function ConnectionHero() {
   const { api, toast, doConnect } = useClient();
-  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, connectError: x.connectError, filterMode: x.internetFilter.mode }), shallowEqual);
+  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, connectError: x.connectError, exitDefault: x.exitDefault }), shallowEqual);
   const [busy, setBusy] = useState(false);
   const up = s.st.state === "connected";
   const connecting = s.st.state === "connecting";
@@ -159,10 +159,10 @@ export default function ConnectionHero() {
   const profileName = up ? liveName || sel?.name : sel?.name;
   const server = sel ? `${sel.host}:${sel.tcpPort}` : "import a config to get started";
   const guardBlocked = !!s.st.leakGuard && !up;
-  // Plan internet-filter #161: with the SAVED methodology All the live session really does refuse every internet
-  // destination — the hero says what the user feels (the leak-guard status-line pattern, the felt truth over the raw
-  // engine line). Only mode all, only while connected; an unsaved card draft never shows here.
-  const filterAll = up && s.filterMode === "all";
+  // Plan one-routing-table #283 (inheriting internet-filter #161's felt-truth pattern): with the SAVED Default set to
+  // block, the live session really does refuse every unmatched internet destination — the hero says what the user feels
+  // (the leak-guard status-line pattern). Only a saved Default, only while connected; an unsaved draft never shows here.
+  const filterAll = up && s.exitDefault === "block";
   const facts = guardBlocked
     ? "connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore"
     : filterAll

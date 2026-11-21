@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using IdNet.Client;
 using IdNet.Client.Platform;
+using IdNet.Core.Mesh;
 
 namespace IdNet.Client.Tunnel;
 
@@ -18,7 +19,7 @@ namespace IdNet.Client.Tunnel;
 public sealed class LocalExitRouter : IDisposable
 {
     private readonly IClientPlatform _platform;
-    private readonly Func<ExitRoutingPolicy?> _policyProvider; // the shared policy, read live (hot reloads included)
+    private readonly Func<RoutePolicy?> _policyProvider; // the shared compiled table, read live (hot reloads included)
     private readonly IpDomainMap? _map;                        // null = no observation this session — nothing to route per-destination
     private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick)
     private readonly Action<string> _diag;
@@ -40,7 +41,7 @@ public sealed class LocalExitRouter : IDisposable
     /// (<see cref="IsLocalDefault"/>, what the API reports as the active gateway): it never calls <c>Install/RemoveGlobalTunnelDefault</c>,
     /// <c>AddDirectRoute</c> or <c>AddTunnelRoute</c>. <paramref name="initialLocalMode"/> is then the effective
     /// default at connect, not the base. False = the routing router above, unchanged.</param>
-    public LocalExitRouter(IClientPlatform platform, Func<ExitRoutingPolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
+    public LocalExitRouter(IClientPlatform platform, Func<RoutePolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
         Func<IPAddress, bool>? excluded = null, string? missingDefault = null, bool noCarveOuts = false)
     {
         _noCarveOuts = noCarveOuts;
@@ -123,7 +124,7 @@ public sealed class LocalExitRouter : IDisposable
                     continue; // another owner's route (plan client-dns-modes) — leave it alone
                 }
 
-                var firstRule = policy?.FirstRuleMatch(map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
+                var firstRule = FirstRuleGateway(policy, map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
                 if (firstRule is null)
                 {
                     continue; // no rule opinion → follows the mode default: tunnel in TUN-mode, direct in LOCAL-mode. Nothing to install either way.
@@ -254,5 +255,32 @@ public sealed class LocalExitRouter : IDisposable
     private static void DeleteStateFile(string path)
     {
         try { if (File.Exists(path)) { File.Delete(path); } } catch { /* best effort */ }
+    }
+
+    /// <summary>The gateway of the FIRST row matching any of these domains (file order), or null when no row matches —
+    /// the intent read that decides which IPs are carved out of / into the tunnel (plan local-exit-node, table form by
+    /// plan one-routing-table #283). Unlike the candidate list this never consults the default; a block row answers
+    /// nothing here (refusals are the packet path's business, not the kernel route pass's).</summary>
+    private static string? FirstRuleGateway(RoutePolicy? policy, IReadOnlyCollection<string>? domains)
+    {
+        if (policy is null || domains is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        foreach (var d in policy.Matches(new RouteQuery { Domains = domains }))
+        {
+            if (d.Kind == RouteActionKind.Gateway && d.NodeId is { } id)
+            {
+                return id;
+            }
+
+            if (d.Kind == RouteActionKind.Local)
+            {
+                return Gateway.Local;
+            }
+        }
+
+        return null;
     }
 }

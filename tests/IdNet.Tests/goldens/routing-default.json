@@ -4,11 +4,16 @@
   "status": 200,
   "contentType": "application/json; charset=utf-8",
   "body": {
-    "localSubnets": [
-      "192.168.1.0/24"
+    "rules": [
+      {
+        "id": "@id@",
+        "kind": "ip",
+        "match": "192.168.1.0/24",
+        "action": "local",
+        "nodeId": null,
+        "enabled": true
+      }
     ],
-    "appRulesEnabled": true,
-    "domainRulesEnabled": true,
     "observeDns": false,
     "transport": "udp",
     "dnsMode": "system",
@@ -17,17 +22,6 @@
       "google",
       "adguard"
     ],
-    "systemDns": [],
-    "exitNodes": {
-      "rules": [],
-      "apps": [],
-      "domainOff": [],
-      "appOff": []
-    },
-    "internetFilter": {
-      "mode": "off",
-      "domains": [],
-      "cidrs": []
-    }
+    "systemDns": []
   }
 }

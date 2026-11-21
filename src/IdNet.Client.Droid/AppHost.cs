@@ -73,7 +73,7 @@ public static class AppHost
         // ConfigureInterface, so it sees the session being connected.
         platform.VpnMembershipProvider = () => AppVpnMembership.For(app.AppsOnlyVpn, app.SessionAppRoutes());
         // Plan traffic-rules-app-groups step 6.4: on Android 10+ the platform names the exit node of a new flow's app group (owner uid →
-        // package → group, AndroidPlatform.GatewayFor); it reads the live session's routes on every new flow, so a group's node change
+        // package → row, AndroidPlatform.AppFor); it reads the live table rows on every new flow, so a row change
         // reaches new flows at once while open ones keep theirs.
         platform.AppRoutesProvider = () => app.SessionAppRoutes();
         // APK pre-download escapes the full tunnel like the control link (no server escape route on Android — protect()).

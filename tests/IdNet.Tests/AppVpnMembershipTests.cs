@@ -1,4 +1,5 @@
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using Xunit;
 
@@ -10,22 +11,23 @@ namespace IdNet.Tests;
 /// <c>AddDisallowedApplication</c>.</summary>
 public sealed class AppVpnMembershipTests
 {
-    private static readonly AppRoutes Mixed = AppRoutes.From(
+    private static readonly AppRoutes Mixed = AppRoutes.FromRules(
     [
-        new AppGroup("Video", "gw-eu", ["org.example.video"]),
-        new AppGroup("Apps", "", ["org.example.browser"]), // no node chosen: still a tunnel app
-        new AppGroup("Direct", Gateway.Local, ["org.example.maps", "org.example.bank"]),
+        new RoutingSettings.RuleRecord("r1", "app", "org.example.video", "gateway", "gw-eu"),
+        new RoutingSettings.RuleRecord("r2", "app", "org.example.browser", "gateway", "gw-us"), // in the ONE table every gateway row names its node
+        new RoutingSettings.RuleRecord("r3", "app", "org.example.maps", "local"),
+        new RoutingSettings.RuleRecord("r4", "app", "org.example.bank", "local"),
     ]);
 
-    private static readonly AppRoutes TunnelOnly = AppRoutes.From([new AppGroup("Video", "gw-eu", ["org.example.video"])]);
-    private static readonly AppRoutes LocalOnly = AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["org.example.maps"])]);
+    private static readonly AppRoutes TunnelOnly = AppRoutes.FromRules([new RoutingSettings.RuleRecord("r1", "app", "org.example.video", "gateway", "gw-eu")]);
+    private static readonly AppRoutes LocalOnly = AppRoutes.FromRules([new RoutingSettings.RuleRecord("r1", "app", "org.example.maps", "local")]);
 
     [Fact]
     public void An_Apps_Only_Vpn_Allows_Exactly_The_Tunnel_Apps()
     {
         var (allowed, disallowed) = AppVpnMembership.For(appsOnlyVpn: true, Mixed);
 
-        Assert.Equal(["org.example.video", "org.example.browser"], allowed); // a node or not chosen — both use the tunnel
+        Assert.Equal(["org.example.video", "org.example.browser"], allowed); // every gateway row names its node — both use the tunnel
         Assert.Null(disallowed); // the "this device" apps stay outside simply by not being allowed
     }
 

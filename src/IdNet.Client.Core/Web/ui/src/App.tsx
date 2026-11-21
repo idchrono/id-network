@@ -23,15 +23,12 @@ import { isNativeMode, openEventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
   AccessRule,
-  AppAssignment,
   CapturedDomain,
-  ExitRule,
-  InternetFilterBlock,
-  InternetFilterMode,
   PageName,
   PeerInfo,
   PortForward,
   ProfileListResponse,
+  Rule,
   RoutingResponse,
   StateFrame,
   StatsFrame,
@@ -40,20 +37,12 @@ import type {
 import {
   ALL_NODES,
   LOCAL_EXIT,
-  appendRulesBySection,
   capturedFamilies,
-  activeAppSections,
-  appsEdited,
-  appOffEdited,
-  canonicalizeRules,
-  domainOffEdited,
-  domainSectionIds,
   isAnyRoutingDraftDirty,
-  isAppsPartDirty,
   nextUid,
+  normalizeRules,
   peerDefaultAction,
   trafficSavedMessage,
-  wireApps,
   wireRules,
   RECONNECT_REASON_LABEL,
   reconnectReasons,
@@ -78,40 +67,24 @@ const NAV: NavBarItem[] = [
 // capture add-only merge — both must read a freshly fetched doc exactly the same way for the snapshot and the dirty comparison to agree.
 // `gateways` is the live state frame's advertisement — it fixes the section order; the off-lists count as naming their gateway too,
 // so a switched-off section never loses its header (and its way back on) while its rules or assignments are still stored.
-// Plan internet-filter #161: normalize the GET /api/routing internetFilter block into the store shape — an unknown or
-// missing mode reads as "off" (the tolerance routing.json itself applies), list items are kept as trimmed strings,
-// non-strings dropped. The Internet filter card splits the two classified halves back into ONE entry list.
-const FILTER_MODES: InternetFilterMode[] = ["off", "all", "whitelist", "blacklist"];
-const filterList = (v: string[] | null | undefined): string[] =>
-  (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "");
+// Plan one-routing-table #283: the GET rows are whitelisted on read — a row of an unknown kind or action (a file
+// written by a future build) is dropped rather than rendered with a blank editor control, exactly like the tolerant
+// reads of every other routing key.
+const RULE_KINDS = ["app", "domain", "ip"] as const;
+const RULE_ACTIONS = ["gateway", "local", "block"] as const;
 
-function internetFilterFrom(wire: RoutingResponse["internetFilter"]): InternetFilterBlock {
-  const mode = wire && typeof wire.mode === "string" && FILTER_MODES.includes(wire.mode as InternetFilterMode) ? (wire.mode as InternetFilterMode) : "off";
-  return { mode, domains: filterList(wire?.domains), cidrs: filterList(wire?.cidrs) };
-}
-
-function routingSettingsFrom(data: RoutingResponse, gateways?: { nodeId: string }[] | null): RoutingSettings {
-  const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ id: r.id || "", pattern: r.pattern, gateway: r.gateway, uid: nextUid() })); // uid is client-only — stripped again on save
-  const domainOff = [...((data.exitNodes && data.exitNodes.domainOff) || [])];
-  const appOff = [...((data.exitNodes && data.exitNodes.appOff) || [])];
-  const rulesCanonical = canonicalizeRules(rules, domainSectionIds(gateways, rules, domainOff)); // display order == match priority
-  // plan traffic-rules-app-groups: the flat assignments are the app part's truth; [] when none; gateway "" = not chosen (follows the Connection page target)
-  const apps: AppAssignment[] = ((data.exitNodes && data.exitNodes.apps) || []).map((a) => ({ app: a.app, gateway: a.gateway || "", uid: nextUid() }));
+function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
+  const rules: Rule[] = (data.rules || [])
+    .filter((r) => r && (RULE_KINDS as readonly string[]).includes(r.kind) && (RULE_ACTIONS as readonly string[]).includes(r.action))
+    .map((r) => ({ uid: nextUid(), id: r.id || "", kind: r.kind, match: r.match || "", action: r.action, nodeId: r.nodeId ?? null, enabled: r.enabled !== false })); // uid is client-only — stripped again on save
   return {
-    localSubnets: data.localSubnets || [],
     observeDns: data.observeDns === true,
     dnsMode: data.dnsMode || "system",
     dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
     systemDns: Array.isArray(data.systemDns) ? data.systemDns.filter((x): x is SystemDnsServer => !!x && typeof x.address === "string" && typeof x.source === "string") : [], // plan system-dns #167: read-only display — a missing/garbage key reads as "not detected"
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
-    exitDefault: (data.exitNodes && data.exitNodes.default) || "",
-    exitRules: rulesCanonical,
-    apps,
-    domainOff,
-    appOff,
-    appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches
-    domainRulesEnabled: data.domainRulesEnabled !== false,
-    internetFilter: internetFilterFrom(data.internetFilter), // plan internet-filter #161: absent block = off with empty lists
+    exitDefault: data.default || "", // plan one-routing-table #283: the table's Default — absent / null reads as auto
+    rules: normalizeRules(rules), // a foreign-shaped file still renders with local rows leading, the law the editor keeps
   };
 }
 
@@ -158,7 +131,7 @@ export default function App() {
   const refreshRoutingSettings = useCallback(async () => {
     try {
       const data = await api<RoutingResponse>("/api/routing");
-      d({ type: "routing-settings", settings: routingSettingsFrom(data, getState().st.gateways) });
+      d({ type: "routing-settings", settings: routingSettingsFrom(data) });
     } catch {
       /* idle / unreachable: keep what we have */
     }
@@ -241,44 +214,25 @@ export default function App() {
     [api, toast],
   );
 
-  // The Traffic rules sub-tab's WHOLE-DRAFT save (plan static-exit-node-groups: its single Save bar — domain rules, app assignments,
-  // both off-lists and the two section switches in ONE PUT /api/routing, validated atomically server-side: a 400 caused by any part
-  // writes nothing). Since plan 71-silent-state-traps the Capture section's "add selected to rules" has its own add-only path (see
-  // addSelectedToRules) — only this bar persists the draft. The PUT is built slot by slot: rules always (they are what this tab IS),
-  // apps / domainOff / appOff ONLY when that slot differs from the snapshot — an untouched slot stays absent, which RoutingApi keeps
-  // server-side, so a rules-only save never re-validates app assignments the user did not touch. Plan traffic-rules-switches: each
-  // section switch (appRulesEnabled / domainRulesEnabled, top level) rides along only when it differs from the snapshot (absent = keep).
-  // The toast reads the effective views (activeAppSections) before and after.
+  // The Traffic table's WHOLE-DRAFT save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing,
+  // validated atomically server-side (a 400 caused by any row writes nothing). The Default rides this same PUT — present
+  // only when the toolbar's select moved (AC4); the Connection page's picker still writes its pick immediately, and that
+  // write merges into the draft via `routing-default-persisted` so it never reads as unsaved drift here. Re-fetch so new
+  // rows carry their minted ids and the snapshot becomes the server truth.
   const saveTrafficRules = useCallback(
     async (): Promise<boolean> => {
       const st = getState();
-      const editedApps = appsEdited(st);
-      // A host that picks a node per app refuses an app without a gateway (the server's 400) — say so before sending anything.
-      const unchosen = editedApps && st.st.platform?.appExitNodes === true ? st.apps.find((a) => !a.gateway) : undefined;
-      if (unchosen) {
-        toast(`app “${unchosen.app.trim()}” needs an exit node or this device — open its section and add it there, then save`, true);
-        return false;
-      }
-      const exitNodes: { rules: ReturnType<typeof wireRules>; apps?: ReturnType<typeof wireApps>; domainOff?: string[]; appOff?: string[] } = { rules: wireRules(st.exitRules) }; // explicit wire shapes in table order — the client-only uids are never sent
-      if (editedApps) exitNodes.apps = wireApps(st.apps);
-      if (domainOffEdited(st)) exitNodes.domainOff = st.domainOff;
-      if (appOffEdited(st)) exitNodes.appOff = st.appOff;
-      const body: { exitNodes: typeof exitNodes; appRulesEnabled?: boolean; domainRulesEnabled?: boolean } = { exitNodes };
-      if (st.appRulesEnabled !== (st.exitSaved.appRulesEnabled !== false)) body.appRulesEnabled = st.appRulesEnabled;
-      if (st.domainRulesEnabled !== (st.exitSaved.domainRulesEnabled !== false)) body.domainRulesEnabled = st.domainRulesEnabled;
+      // AC4 (plan one-routing-table #283): Save is ONE PUT /api/routing — `default` is present only when the select moved,
+      // so an untouched Default keeps the wire shape of the old rows-only save.
+      const body: { rules: unknown; default?: string | null } = { rules: wireRules(st.rules) };
+      if ((st.exitDefault ?? "") !== (st.exitSaved.default ?? "")) body.default = st.exitDefault === "" ? null : st.exitDefault;
       try {
-        // No `default` (absent = kept) and no master switch — the unmatched-traffic target is written by
-        // the Connection page's picker only, so nothing on this tab can leak into it through this save.
-        await api("/api/routing", {
-          method: "PUT",
-          body: JSON.stringify(body),
-        });
-        const sentAppSections = isAppsPartDirty(st) ? activeAppSections(st) : null; // the app part (assignments, off-list or switch) changed — the toast speaks of it
-        toast(trafficSavedMessage({ platform: st.st.platform, exitDefault: st.exitDefault, savedAppSections: activeAppSections(st.exitSaved), sentAppSections }));
+        await api("/api/routing", { method: "PUT", body: JSON.stringify(body) });
+        toast(trafficSavedMessage(st.st.platform));
         await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids (and the snapshot becomes the server truth)
         return true;
       } catch (e) {
-        toast((e as Error).message, true); // the drafts stay as they are — nothing was written
+        toast((e as Error).message, true); // the draft stays as it is — nothing was written
         return false;
       }
     },
@@ -286,12 +240,12 @@ export default function App() {
   );
 
   const addSelectedToRules = useCallback(
-    async (target: { gateway: string }) => {
-      // The target is a STATIC section (plan static-exit-node-groups): the picked gateway names where the new rules route, and the
-      // section exists for every gateway whether or not it has rules yet — nothing to create, nothing to resolve.
+    async (target: { nodeId: string }) => {
+      // The picked node is where the new DOMAIN rows send (plan one-routing-table #283): every captured name becomes an
+      // enabled `domain → gateway` row appended at the table's end — the editor can reorder or re-action it from there.
       const st0 = getState();
-      const gateway = target.gateway.trim();
-      if (!gateway) { toast("pick the exit node the new rules should route through", true); return; }
+      const nodeId = target.nodeId.trim();
+      if (!nodeId) { toast("pick the exit node the new rows should route through", true); return; }
       const families = capturedFamilies(st0.capturedDomains).filter((fam) => st0.captureGroupSelected[fam.key]); // everything selected, not just what the current filter shows
       const chosen = st0.capturedDomains.filter((dd) => st0.captureSelected[dd.domain]);
       if (families.length + chosen.length === 0) {
@@ -299,18 +253,18 @@ export default function App() {
         return;
       }
 
-      const existing = new Set(st0.exitRules.map((r) => r.pattern));
+      const existing = new Set(st0.rules.filter((r) => r.kind === "domain" && r.action === "gateway" && r.nodeId === nodeId).map((r) => r.match));
       const familyKeys = new Set(families.map((fam) => fam.key));
       let added = 0;
       let skipped = 0;
-      const toAdd: ExitRule[] = [];
+      const toAdd: Rule[] = [];
       const add = (pattern: string) => {
         // every pattern comes from the ONE shared generator — exactly what lands in routing.json
         if (existing.has(pattern)) {
           skipped++; // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
           return;
         }
-        toAdd.push({ uid: nextUid(), id: "", pattern, gateway }); // end of its section block — table order stays == match priority
+        toAdd.push({ uid: nextUid(), id: "", kind: "domain", match: pattern, action: "gateway", nodeId, enabled: true }); // the flow rows' end — table order stays == match priority
         existing.add(pattern);
         added++;
       };
@@ -321,15 +275,13 @@ export default function App() {
         return;
       }
 
-      d({ type: "add-rules", rules: toAdd }); // the rows are now in the EXISTING editor…
+      d({ type: "rules-add", rules: toAdd }); // the rows are now in the EXISTING editor…
       // …and persisted ADD-ONLY (plan 71-silent-state-traps): the PUT is built from the SAVED snapshot plus the new
-      // patterns — never from the pending draft, so an edited app assignment or switch can no longer ride along. apps, both
-      // off-lists and the section switches stay absent, which RoutingApi keeps server-side (the same wire half as the draft
-      // save, minus the draft).
-      const sections = domainSectionIds(st0.st.gateways, st0.exitSaved.rules, st0.exitSaved.domainOff);
-      const wire = wireRules(appendRulesBySection(st0.exitSaved.rules, sections, toAdd));
+      // rows — never from the pending draft, so an unsaved row edit can no longer ride along. The Default stays absent,
+      // which RoutingApi keeps server-side (the same wire half as the draft save, minus the draft).
+      const wire = wireRules(normalizeRules([...st0.exitSaved.rules, ...toAdd]));
       try {
-        await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitNodes: { rules: wire } }) }); // hot-applied without reconnect
+        await api("/api/routing", { method: "PUT", body: JSON.stringify({ rules: wire }) }); // hot-applied without reconnect
       } catch (e) {
         toast((e as Error).message, true); // nothing was written: the selection stays for a retry, the rows stay an unsaved draft edit
         return;
@@ -337,8 +289,8 @@ export default function App() {
       // The added rows are rules now: re-read the server truth so they carry their minted ids (the same re-fetch the draft
       // save does), merged into the snapshot WITHOUT wiping the still-dirty draft — the plain refreshRoutingSettings would.
       try {
-        const saved = routingSettingsFrom(await api<RoutingResponse>("/api/routing"), getState().st.gateways);
-        d({ type: "add-rules-saved", exitSaved: { rules: saved.exitRules, apps: saved.apps, domainOff: saved.domainOff, appOff: saved.appOff, appRulesEnabled: saved.appRulesEnabled, domainRulesEnabled: saved.domainRulesEnabled } });
+        const saved = routingSettingsFrom(await api<RoutingResponse>("/api/routing"));
+        d({ type: "rules-add-saved", exitSaved: { rules: saved.rules, default: saved.exitDefault } });
       } catch {
         /* keep what we have: the rows stay an unsaved draft edit — the next save or refresh re-keys them */
       }

@@ -1,17 +1,15 @@
 // Plan phase 3 — when settings take effect: the reconnect-banner reasons (pendingReconnect + the derived mode mismatch),
-// the Traffic rules dirty tracking (isTrafficDirty / discard-exit-edits / nav dot / beforeunload — plan static-exit-node-groups: the
-// static-section app assignments and rules share ONE Save bar), the reconnect thunk, and one ApplyBadge of the right kind on every persisted setting.
+// the rules TABLE dirty tracking (isTrafficDirty / discard-exit-edits / nav dot / beforeunload — plan one-routing-table #283:
+// the one table shares ONE Save bar), the reconnect thunk, and one ApplyBadge of the right kind on every persisted setting.
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiFn, ApiOptions } from "../api";
 import { runReconnect } from "../reconnect";
 import { createStore, initStore, reducer, type Store } from "../store";
-import type { AppAssignment, ExitRule, StateFrame } from "../types";
-import { isTrafficDirty, reconnectReasons } from "../utils";
+import type { StateFrame } from "../types";
+import { reconnectReasons } from "../utils";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
-const rule = (uid: string, pattern: string, gateway = "gw1", id = "id-" + pattern): ExitRule => ({ uid, id, pattern, gateway });
-const asg = (uid: string, app: string, gateway: string): AppAssignment => ({ uid, app, gateway });
 const connected: StateFrame = { state: "connected", status: "connected", peers: [] };
 const idle: StateFrame = { state: "idle", status: "idle", peers: [] };
 
@@ -24,9 +22,9 @@ beforeEach(() => localStorage.clear());
 describe("pendingReconnect", () => {
   it("a next-connect save adds its reason only while connected, once", () => {
     let s = reducer(store({ st: connected }), { type: "reconnect-pending", reason: "dns" });
-    s = reducer(s, { type: "reconnect-pending", reason: "subnets" });
+    s = reducer(s, { type: "reconnect-pending", reason: "transport" });
     s = reducer(s, { type: "reconnect-pending", reason: "dns" });
-    expect(s.pendingReconnect).toEqual(["dns", "subnets"]);
+    expect(s.pendingReconnect).toEqual(["dns", "transport"]); // plan one-routing-table #283: "subnets" retired with the LAN list
     const idleS = store({ st: idle });
     expect(reducer(idleS, { type: "reconnect-pending", reason: "dns" })).toBe(idleS); // the next connect applies it anyway
   });
@@ -40,73 +38,10 @@ describe("pendingReconnect", () => {
   });
 
   it("reconnectReasons lists the stored reasons in a fixed order and is empty unless connected", () => {
-    const base = { st: connected, pendingReconnect: ["subnets" as const] };
-    expect(reconnectReasons(base)).toEqual(["subnets"]);
+    const base = { st: connected, pendingReconnect: ["dns" as const] };
+    expect(reconnectReasons(base)).toEqual(["dns"]);
     expect(reconnectReasons({ ...base, st: idle })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
-  });
-});
-
-describe("traffic rules dirty tracking", () => {
-  const savedRules = [rule("u1", "a", "gw1"), rule("u2", "b", "gw2"), rule("u3", "c", "local")];
-  const savedApps = [asg("a1", "firefox", "gw1"), asg("a2", "chromium", "gw1")];
-  const clean = (): Store =>
-    reducer(store(), {
-      type: "routing-settings",
-      settings: { ...store(), exitRules: savedRules, apps: savedApps, domainOff: [], appOff: [] },
-    });
-
-  it("routing-settings snapshots exitSaved (app assignments + off-lists included) — a fresh fetch is clean", () => {
-    const s = clean();
-    expect(s.exitSaved).toEqual({ rules: savedRules, apps: savedApps, domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true }); // plan traffic-rules-switches: the section switches are snapshotted too
-    expect(isTrafficDirty(s)).toBe(false);
-  });
-
-  it("app edits are dirty too — one Save covers app assignments, domain rules and both off-lists", () => {
-    const s = clean();
-    expect(isTrafficDirty(reducer(s, { type: "add-app", gateway: "gw1", app: "vlc" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "remove-app", gateway: "gw1", app: "firefox" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "add-app", gateway: "gw2", app: "firefox" }))).toBe(false); // a no-op: firefox already has a section — nothing changed
-    expect(isTrafficDirty(reducer(s, { type: "set-app-off", gateway: "gw1", on: false }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "set-domain-off", gateway: "gw2", on: false }))).toBe(true);
-    // removing then re-adding the same app restores a clean state: assignments compare as a set
-    expect(isTrafficDirty(reducer(reducer(s, { type: "remove-app", gateway: "gw1", app: "firefox" }), { type: "add-app", gateway: "gw1", app: "firefox" }))).toBe(false);
-  });
-
-  it("uid-only differences are not dirty", () => {
-    const s = clean();
-    const reUid = { ...s, exitRules: s.exitRules.map((r) => ({ ...r, uid: r.uid + "x" })), apps: s.apps.map((a) => ({ ...a, uid: a.uid + "x" })) };
-    expect(isTrafficDirty(reUid)).toBe(false);
-  });
-
-  it("pattern, gateway and rule-order changes are dirty", () => {
-    const s = clean();
-    expect(isTrafficDirty(reducer(s, { type: "update-exit-rule", uid: "u3", patch: { pattern: "c2" } }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "update-exit-rule", uid: "u3", patch: { gateway: "gw9" } }))).toBe(true); // moving a rule to another section
-    expect(isTrafficDirty({ ...s, exitRules: [s.exitRules[1], s.exitRules[0], s.exitRules[2]] })).toBe(true); // rule order == match priority
-    expect(isTrafficDirty(reducer(s, { type: "add-rule", gateway: "gw1", pattern: "new" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "delete-exit-rule", uid: "u1" }))).toBe(true);
-  });
-
-  it("discard-exit-edits restores the snapshot (assignments and off-lists included) and leaves other fields and routingRev untouched", () => {
-    const s0 = clean();
-    let s = reducer(s0, { type: "update-exit-rule", uid: "u1", patch: { pattern: "changed" } });
-    s = reducer(s, { type: "remove-app", gateway: "gw1", app: "firefox" });
-    s = reducer(s, { type: "add-app", gateway: "local", app: "mpv" });
-    s = reducer(s, { type: "set-domain-off", gateway: "gw1", on: false });
-    s = reducer(s, { type: "routing-patch", patch: { localSubnets: ["10.0.0.0/8"], observeDns: true } });
-    s = { ...s, captureSelected: { "x.com": true } };
-    const before = s;
-    const after = reducer(s, { type: "discard-exit-edits" });
-    expect(isTrafficDirty(after)).toBe(false);
-    expect(after.exitRules.map((r) => r.pattern)).toEqual(["a", "b", "c"]);
-    expect(after.apps.map((a) => [a.app, a.gateway])).toEqual([["firefox", "gw1"], ["chromium", "gw1"]]);
-    expect(after.domainOff).toEqual([]);
-    expect(after.routingRev).toBe(before.routingRev);
-    const { exitRules: _r, apps: _a, domainOff: _d, appOff: _o, ...rest } = after;
-    const { exitRules: _r0, apps: _a0, domainOff: _d0, appOff: _o0, ...restBefore } = before;
-    void [_r, _a, _d, _o, _r0, _a0, _d0, _o0];
-    expect(rest).toEqual(restBefore); // every other field (drafts, flags, capture selection, snapshot) unchanged
   });
 });
 
@@ -164,8 +99,11 @@ describe("runReconnect", () => {
 // ---- against the real App wiring -------------------------------------------------------------------------------
 
 const ROUTING = {
-  localSubnets: [],
-  exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }, { id: "r2", pattern: "b\\.com", gateway: "gw2" }], apps: [{ app: "firefox", gateway: "gw1" }], domainOff: [], appOff: [] },
+  rules: [
+    { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
+    { id: "r2", kind: "domain", match: "b\\.com", action: "gateway", nodeId: "gw2", enabled: true },
+    { id: "a1", kind: "app", match: "firefox", action: "gateway", nodeId: "gw1", enabled: true },
+  ],
 };
 
 describe("in the app", () => {
@@ -184,11 +122,9 @@ describe("in the app", () => {
     const badgesIn = (el: Element | null | undefined) => [...(el?.querySelectorAll(".apply-badge") ?? [])].map((b) => b.getAttribute("data-apply"));
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
     expect(badgesIn(c.querySelector("#page-dns"))).toEqual(["next-connect"]); // DNS page head
-    expect(badgesIn(c.querySelector("#save-local-subnets")?.closest("section"))).toEqual(["next-connect"]); // Local subnets
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
-    expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the Traffic rules sub-tab's one Save bar (plan traffic-rules-app-groups; the App rules section adds its ONE badge per host only where it is active — plan #74, pinned per platform fixture in app-rules-badge.test.tsx)
-    expect(badgesIn(c.querySelector("#domain-rules-enabled")?.closest(".toggle-line"))).toEqual(["live"]); // the Domain rules section switch (plan traffic-rules-switches) — live once saved
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(5); // nothing else carries one (the auto-update toggle is gone in #144; the Routing mode badge is gone with the mode)
+    expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the one table's single Save bar (plan one-routing-table #283)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(3); // nothing else carries one (the Local subnets card and the section switches retired with it)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -255,7 +191,7 @@ describe("in the app", () => {
   it("the banner's Reconnect disconnects, waits for the drop and connects", async () => {
     const { view, es } = await renderAuthed();
     const c = view.container;
-    act(() => (c.querySelector("#save-local-subnets") as HTMLButtonElement).click());
+    act(() => (c.querySelector("#save-dns") as HTMLButtonElement).click()); // a next-connect setting on the DNS page (the Local subnets card is gone — plan one-routing-table #283)
     await settle();
     act(() => (c.querySelector("#reconnect-now") as HTMLButtonElement).click());
     await settle();
@@ -276,8 +212,8 @@ describe("in the app", () => {
     expect(dot()).toBeNull();
     expect(unloadPrevented()).toBe(false);
 
-    const pattern = () => c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!;
-    act(() => (c.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click()); // unfold the frankfurt section — member rows are hidden by default, and the DOM below assumes they exist
+    const pattern = () => c.querySelector<HTMLInputElement>("#routing-table .rr-match")!; // the one table's rows are never folded
+    expect(pattern().value).toBe("a\\.com"); // sanity: the first flow row
 
     fireEvent.change(pattern(), { target: { value: "x\\.com" } });
     expect(dot()?.getAttribute("aria-label")).toBe("unsaved traffic rules");
@@ -286,7 +222,7 @@ describe("in the app", () => {
 
     act(() => (c.querySelector("#discard-traffic-rules") as HTMLButtonElement).click());
     await settle();
-    expect(document.querySelector("#confirm-message")?.textContent).toContain("app rules and the domain rules — every on/off switch, app and rule"); // the confirm speaks of the whole sub-tab (plan traffic-rules-switches: the switches too)
+    expect(document.querySelector("#confirm-message")?.textContent).toContain("Every row — added, edited, moved, switched"); // the confirm speaks of the whole table (plan one-routing-table #283)
     act(() => (document.querySelector("#confirm-ok") as HTMLButtonElement).click()); // the confirm dialog
     await settle();
     expect(pattern().value).toBe("a\\.com");

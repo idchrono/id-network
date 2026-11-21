@@ -4,7 +4,7 @@
 //   npm run dev:demo -- --port 5199 --strictPort     (any vite CLI args pass through)
 //   IDNET_UI_DEMO_PLATFORM=android9 npm run dev:demo  (the host to pretend to be — fixtures.ts DEMO_PLATFORMS; default linux)
 //   IDNET_UI_DEMO_PROFILES=none npm run dev:demo      (a fresh install: no profile imported yet, idle — plan import-only-profiles #20)
-//   IDNET_UI_DEMO_FILTER=off|all|whitelist|blacklist|inert npm run dev:demo (the Internet filter seed — fixtures.ts, plan internet-filter #161; default whitelist)
+//   IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist npm run dev:demo (the routing table seed — fixtures.ts, plan one-routing-table #283; default blacklist)
 //   IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
@@ -15,19 +15,19 @@
 // /api/* from demo/fixtures.ts and streams /api/events: one `state` frame, then `stats` at 1 Hz; every 5 s a
 // heartbeat entry lands in the log store, where the Logs page's follow poll (GET /api/logs) picks it up — no SSE `log` frame (plan #42).
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
-// copy that resets on restart. The app rules (plans traffic-rules-app-groups + static-exit-node-groups) follow RoutingApi: GET /api/apps answers only on a
-// platform with an app list, PUT exitNodes.apps replaces (absent keeps) after the same validation;
-// plan macos-app-groups: a "local" assignment where platform.appLocal is false and a path id without platform.appPaths are 400s too.
-// Plan traffic-rules-switches: GET always answers appRulesEnabled / domainRulesEnabled as booleans (missing = on); PUT takes the section
-// switches as optional booleans (absent / null keeps, another type is a 400 that writes nothing); switched-off sections are the
-// domainOff / appOff gateway lists; the check skips rules under gateways listed in domainOff and answers rulesOff:true when the body
-// switches Domain rules off. Plan internet-filter #161: the check mirrors the internetFilter draft validation into filterErrors, and
-// PUT validates the block with RoutingApi's wording (the android host's filterDomains-lock 400 branch is still emulated —
-// since #160 no demo platform carries the lock, the card's lock state is pinned in vitest).
+// copy that resets on restart. GET /api/apps answers only on a platform with an app list.
+// Plan one-routing-table #283: PUT /api/routing speaks the table — {rules?, default?, observeDns?, transport?, dnsMode?,
+// dnsProviders?} with the per-key tri-state (absent keeps); the rows are validated with RoutingApi's and RoutingSettings'
+// own wording (kind/action/match shape, the ip-row law, the direct-before-flow order, one row per app, the
+// Default-local×block law, the platform's app rows) and a bad table is a 400 that writes nothing; new rows get ids.
+// The retired slots — exitNodes, internetFilter, localSubnets, the two section switches, groups, appGroups — answer 400
+// BY NAME naming their replacement, like RoutingApi. POST /api/routing/check answers {errors:[{index,message}],
+// match:{rowIndex,action,nodeId}|null} for the body's draft table: the first enabled row matching the test query
+// (domain regex / ip CIDR / app id, in table order), or the Default answer when none does.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PlatformInfo, PortForward, Profile, WireAppAssignment, WireExitRule } from "../src/types";
+import type { AccessRule, PlatformInfo, PortForward, Profile, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -94,102 +94,124 @@ function pagedLogs(q: URLSearchParams, logs: DemoLogEntry[]): Reply {
   return [200, { entries: page, ...(more && { truncated: true }), ...(more && newest && { nextCursor: btoa(`n:${offset + page.length}`) }) }];
 }
 
-// POST /api/routing/check — validate each pattern as a JS regex and report the first rule matching the test domain (rules under a gateway
-// the body lists in domainOff are validated but never match; domainRulesEnabled:false adds rulesOff — plans traffic-rules-switches +
-// static-exit-node-groups).
-// Plan internet-filter #161: a body carrying internetFilter gets the save path's validation mirrored with RoutingApi's own
-// wording — the check stops at the first bad entry per array (usable flips), messages prefixed domain #N / cidr #N — and
-// answers filterErrors [{field, index, message}] next to the rule errors.
-interface FilterDraft {
-  mode?: string | null;
-  domains?: string[] | null;
-  cidrs?: string[] | null;
-}
-const FILTER_MODES = ["off", "all", "whitelist", "blacklist"];
+// POST /api/routing/check (plan one-routing-table #283) — a dry run against the table carried in the BODY:
+// every row is validated (errors [{index, message}], the store's own wording), then the first ENABLED row that
+// matches the query wins it — domain rows regex-test `domain`, ip rows CIDR-match `ip`, app rows compare `app` —
+// in table order. No row hit ⇒ match carries the Default answer ({rowIndex: null, action: "auto" | "local" |
+// "block" | "gateway", nodeId}).
 const CIDR_SHAPE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/;
 
-function filterErrorsOf(draft: FilterDraft): { field: string; index?: number; message: string }[] {
-  const out: { field: string; index?: number; message: string }[] = [];
-  const mode = String(draft.mode ?? "").trim();
-  if (mode && !FILTER_MODES.includes(mode)) out.push({ field: "mode", message: `unknown internet-filter mode '${mode}' — use all, whitelist, blacklist or off` });
-  let usable = true;
-  const domains = (draft.domains ?? []).map((v) => String(v ?? "").trim());
-  for (let i = 0; i < domains.length && usable; i++) {
-    const p = domains[i];
-    if (p === "") {
-      usable = false;
-      out.push({ field: "domains", index: i, message: "domain #" + (i + 1) + ": the pattern must not be empty" });
-    } else if (p.length > 512) {
-      usable = false;
-      out.push({ field: "domains", index: i, message: `domain #${i + 1}: the pattern is longer than 512 characters` });
-    } else {
+function ipToInt(v: string): number | null {
+  const m = v.trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m || !m.slice(1, 5).every((o) => Number(o) <= 255)) return null;
+  return (((+m[1]! << 24) | (+m[2]! << 16) | (+m[3]! << 8) | +m[4]!) >>> 0);
+}
+
+function rowMatches(r: WireRule, q: { app: string; domain: string; ip: number | null }): boolean {
+  if (r.enabled === false) return false;
+  if (r.kind === "domain" && q.domain !== "") {
+    try {
+      return new RegExp(r.match, "i").test(q.domain);
+    } catch {
+      return false; // a bad row never matches — it reports through errors instead
+    }
+  }
+  if (r.kind === "app" && q.app !== "") return r.match.trim().toLowerCase() === q.app.trim().toLowerCase();
+  if (r.kind === "ip" && q.ip !== null) {
+    const m = CIDR_SHAPE.exec(r.match.trim());
+    if (!m) return false;
+    const base = ipToInt(m.slice(1, 5).join("."));
+    const bits = Number(m[5]);
+    if (base === null || bits > 32) return false;
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return (base & mask) === (q.ip & mask);
+  }
+  return false;
+}
+
+// The save-path validation mirrored with RoutingApi's and RoutingSettings' wording — first error wins, like the server.
+// null = the table saves.
+function tableError(rules: WireRule[], def: string, platform: PlatformInfo | null | undefined): string | null {
+  const seen = new Set<string>();
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i] as Partial<WireRule> | undefined;
+    const kind = String(r?.kind ?? "").trim();
+    const action = String(r?.action ?? "").trim();
+    const match = String(r?.match ?? "").trim();
+    const nodeId = String(r?.nodeId ?? "").trim();
+    if (!["app", "domain", "ip"].includes(kind)) return `rule #${i + 1}: kind must be app, domain or ip — “${kind}” is not one`;
+    if (!["gateway", "local", "block"].includes(action)) return `rule #${i + 1}: action must be gateway, local or block — “${action}” is not one`;
+    if (match === "") return `rule #${i + 1}: the match must not be empty`;
+    if (kind === "ip" && action === "gateway") return `rule #${i + 1}: an ip row cannot send traffic to a gateway — ip rows go local or block`;
+    if (action === "gateway" && nodeId === "") return `rule #${i + 1}: a gateway row must name a node id`;
+    if (action !== "gateway" && nodeId !== "") return `rule #${i + 1}: only a gateway row carries a node id`;
+    if (kind === "domain") {
       try {
-        new RegExp(p, "i");
+        new RegExp(match, "i");
       } catch (e) {
-        usable = false;
-        out.push({ field: "domains", index: i, message: `domain #${i + 1}: bad regex '${p}': ${(e as Error).message}` });
+        return `rule #${i + 1}: “${match}” is not a valid regex — ${(e as Error).message}`;
       }
     }
-  }
-  const cidrs = (draft.cidrs ?? []).map((v) => String(v ?? "").trim());
-  for (let i = 0; i < cidrs.length && usable; i++) {
-    const m = CIDR_SHAPE.exec(cidrs[i]);
-    const octetsOk = m !== null && m.slice(1, 5).every((o) => Number(o) <= 255) && Number(m[5]) <= 32;
-    if (!octetsOk) {
-      usable = false;
-      out.push({ field: "cidrs", index: i, message: `cidr #${i + 1}: '${cidrs[i]}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'` });
+    if (kind === "ip") {
+      const m = CIDR_SHAPE.exec(match);
+      if (!m || !m.slice(1, 5).every((o) => Number(o) <= 255) || Number(m[5]) > 32) return `rule #${i + 1}: “${match}” is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'`;
+    }
+    if (kind === "app") {
+      if (match.startsWith("/") && platform?.appPaths !== true) return `rule #${i + 1}: app “${match}”: paths are not supported on this platform`;
+      if (action === "local" && platform?.appLocal === false) return `rule #${i + 1}: “this device” is not available on ${platform.name ?? "this platform"} for app rules — ${platform.appLocalReason ?? ""}`;
+      if (action === "block" && platform?.appExitNodes !== true) return `rule #${i + 1}: this host cannot carry per-app flow identity — and a “block” row for an app needs exactly that flow identity`;
+      const key = match.toLowerCase();
+      if (seen.has(key)) return `rule #${i + 1}: app “${match}” is already assigned — one row per app`;
+      seen.add(key);
     }
   }
-  return out;
+  const firstFlow = rules.findIndex((r) => r.action !== "local");
+  const lastLocal = rules.map((r) => r.action).lastIndexOf("local");
+  if (firstFlow >= 0 && lastLocal > firstFlow)
+    return `rule #${lastLocal + 1}: a “local” row must come before every flow row (the first flow row is #${firstFlow + 1}) — “off the tunnel” is applied by the OS before any of this runs`;
+  if (def === "local" && rules.some((r) => r.enabled !== false && r.action === "block"))
+    return "a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out";
+  return null;
+}
+
+function defaultAnswer(def: string): { rowIndex: null; action: string; nodeId: string | null } {
+  if (def === "local") return { rowIndex: null, action: "local", nodeId: null };
+  if (def === "block") return { rowIndex: null, action: "block", nodeId: null };
+  if (def) return { rowIndex: null, action: "gateway", nodeId: def };
+  return { rowIndex: null, action: "auto", nodeId: null };
 }
 
 function routingCheck(s: DemoState, b: Body): Reply {
-  const rules = (b.rules as { pattern: string; gateway: string }[] | undefined) ?? [];
-  const off = new Set(((b.domainOff as string[] | undefined) ?? []).map((g) => String(g).trim()).filter(Boolean));
-  const rulesOff = b.domainRulesEnabled === false ? { rulesOff: true } : {};
-  const filterErrors = b.internetFilter ? filterErrorsOf(b.internetFilter as FilterDraft) : [];
+  void s;
+  const rules = (Array.isArray(b.rules) ? b.rules : []) as WireRule[];
   const errors: { index: number; message: string }[] = [];
-  const res = rules.map((r, index) => {
-    try {
-      return new RegExp(r.pattern, "i");
-    } catch (e) {
-      errors.push({ index, message: `rule #${index + 1}: ${(e as Error).message}` });
-      return null;
+  rules.forEach((r, index) => {
+    const kind = String(r?.kind ?? "").trim();
+    const match = String(r?.match ?? "").trim();
+    if (kind === "domain" && match !== "") {
+      try {
+        new RegExp(match, "i");
+      } catch (e) {
+        errors.push({ index, message: `rule #${index + 1}: “${match}” is not a valid regex — ${(e as Error).message}` });
+      }
     }
   });
-  const domain = typeof b.domain === "string" ? b.domain : "";
-  if (!domain) return [200, { errors, filterErrors, ...rulesOff }];
-  const hit = res.findIndex((re, i) => !off.has((rules[i].gateway ?? "").trim()) && re?.test(domain));
-  const fallback = (b.default as string | undefined) ?? s.st.activeGateway ?? null;
-  return [200, { errors, filterErrors, match: { ruleIndex: hit < 0 ? null : hit, gateway: hit < 0 ? fallback : rules[hit].gateway, candidates: (s.st.gateways ?? []).map((g) => g.nodeId) }, ...rulesOff }];
+  const app = typeof b.app === "string" ? b.app.trim() : "";
+  const domain = typeof b.domain === "string" ? b.domain.trim() : "";
+  const askedIp = typeof b.ip === "string" ? b.ip.trim() : "";
+  const ip = askedIp === "" ? null : ipToInt(askedIp);
+  if (app === "" && domain === "" && askedIp === "") return [200, { errors, match: null }];
+  const hit = rules.findIndex((r) => rowMatches(r, { app, domain, ip }));
+  const def = typeof b.default === "string" ? b.default.trim() : "";
+  const match = hit < 0 ? defaultAnswer(def) : { rowIndex: hit, action: rules[hit]!.action, nodeId: rules[hit]!.nodeId ?? null };
+  return [200, { errors, match }];
 }
 
-// GET /api/routing as RoutingApi answers it since plan traffic-rules-switches: the section switches are always booleans (a stored
-// missing key = on); the off-lists are returned as stored.
+// GET /api/routing as RoutingApi answers it (plan one-routing-table #283): `default` is written only when set —
+// auto reads back as the key absent.
 function routingView(r: DemoState["routing"]): DemoState["routing"] {
-  return { ...r, appRulesEnabled: r.appRulesEnabled !== false, domainRulesEnabled: r.domainRulesEnabled !== false };
-}
-
-// PUT exitNodes.apps — RoutingSettings' app validation mirrored with the server's words (one gateway per app; a gateway on a host
-// that picks a node per app; at most 8 distinct nodes) plus RoutingApi's host checks (plans macos-app-groups + static-exit-node-groups:
-// "this device" where the host refuses it, path ids where it has none). null = valid.
-function appsError(apps: WireAppAssignment[], platform: PlatformInfo | null | undefined): string | null {
-  const requireGateway = platform?.appExitNodes === true;
-  const owners = new Map<string, string>();
-  const nodes = new Set<string>();
-  for (const a of apps) {
-    const app = String(a.app ?? "").trim();
-    const gateway = String(a.gateway ?? "").trim();
-    if (gateway === "local" && platform?.appLocal === false)
-      return `“this device” is not available on ${platform.name ?? "this platform"} for app rules — ${platform.appLocalReason ?? ""}`;
-    if (app.startsWith("/") && platform?.appPaths !== true) return `app “${app}”: paths are not supported on this platform`;
-    const first = owners.get(app);
-    if (first !== undefined && first !== gateway) return `app “${app}” is assigned to two gateways: “${first}” and “${gateway}”`;
-    owners.set(app, gateway);
-    if (requireGateway && !gateway) return `app “${app}” needs an exit node or this device — this host picks a node per app, so there is no follow-the-target section`;
-    if (gateway && gateway !== "local") nodes.add(gateway);
-  }
-  return nodes.size > 8 ? `app assignments can use at most 8 different exit nodes (found ${nodes.size})` : null;
+  const { default: d, ...rest } = r;
+  return d ? { ...rest, default: d } : rest;
 }
 
 let seq = 100;
@@ -256,40 +278,28 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "GET /api/routing":
       return [200, routingView(s.routing)];
     case "PUT /api/routing": {
-      const en = b.exitNodes as { apps?: WireAppAssignment[] | null; domainOff?: string[] | null; appOff?: string[] | null } | undefined;
-      const apps = en?.apps;
-      if (apps !== undefined && apps !== null && !Array.isArray(apps)) return [400, { error: "exitNodes.apps must be an array" }];
-      const appErr = apps ? appsError(apps, s.st.platform) : null;
-      if (appErr) return [400, { error: appErr }];
-      for (const key of ["domainOff", "appOff"] as const) {
-        const v = en?.[key];
-        if (v !== undefined && v !== null && (!Array.isArray(v) || v.some((x) => typeof x !== "string"))) return [400, { error: `exitNodes.${key} must be an array of gateway ids` }];
+      // The retired slots answer BY NAME naming their replacement — RoutingApi's exact wording (plan one-routing-table #283).
+      if ("localSubnets" in b) return [400, { error: "localSubnets is retired — an “ip → local” row in the rules table is the LAN bypass now" }];
+      if ("exitNodes" in b) return [400, { error: "exitNodes is retired — the rules table (rows + default) is the routing policy now" }];
+      if ("internetFilter" in b) return [400, { error: "internetFilter is retired — a “block” row in the rules table is the refusal now" }];
+      if ("appRulesEnabled" in b || "domainRulesEnabled" in b) return [400, { error: "the section switches are retired — each rules row carries its own enabled flag" }];
+      if ("groups" in b) return [400, { error: "groups are retired — rows are ordered and name their gateway directly" }];
+      if ("appGroups" in b) return [400, { error: "appGroups is retired — an “app” row in the rules table is the app assignment now" }];
+      if ("dohProvider" in b) return [400, { error: "dohProvider is retired — send dnsProviders instead (a one-element chain resets it to one provider)" }];
+      if ("dohProviders" in b) return [400, { error: "dohProviders is retired — send dnsProviders (the chain kept its meaning, only the name moved)" }];
+      // `rules` present → wholesale replace after validation; `default` present sets (null / "" clears to auto) — per-key tri-state like RoutingApi.
+      if (b.rules !== undefined && b.rules !== null && !Array.isArray(b.rules)) return [400, { error: "rules must be an array of {id?, kind, match, action, nodeId?} rows" }];
+      const rules = Array.isArray(b.rules) ? (b.rules as WireRule[]) : null;
+      const def = "default" in b ? String((b as { default?: unknown }).default ?? "").trim() : null;
+      if (rules !== null) {
+        const err = tableError(rules, def ?? s.routing.default ?? "", s.st.platform);
+        if (err) return [400, { error: err }];
       }
-      // plan traffic-rules-switches: the section switches are optional booleans — absent / null keeps, any other type writes nothing
-      for (const key of ["appRulesEnabled", "domainRulesEnabled"] as const) {
-        if (b[key] === null) delete b[key];
-        else if (key in b && typeof b[key] !== "boolean") return [400, { error: `${key} must be true or false` }];
-      }
-      // plan internet-filter #161: a present internetFilter key replaces the whole block (RoutingApi's tri-state); null
-      // keeps like an absent one. Mode + per-entry validation mirror RoutingApi's exact 400 wording, and a platform
-      // without DNS-name visibility refuses a request that would carry domain entries (generic since #160 — Android
-      // observes too, the branch survives for any future lock-carrying platform).
-      if (b.internetFilter === null) delete b.internetFilter;
-      if (b.internetFilter !== undefined) {
-        if (typeof b.internetFilter !== "object" || Array.isArray(b.internetFilter)) return [400, { error: "internetFilter must be an object of mode, domains and cidrs" }];
-        const draft = b.internetFilter as FilterDraft;
-        const fmode = draft.mode === undefined || draft.mode === null ? "" : String(draft.mode).trim();
-        if (fmode && !FILTER_MODES.includes(fmode)) return [400, { error: `unknown internet-filter mode '${fmode}' — use all, whitelist, blacklist or off` }];
-        const ferr = filterErrorsOf(draft);
-        if (ferr.length > 0) return [400, { error: ferr[0]!.message }];
-        const fdomains = (draft.domains ?? []).map((v) => String(v ?? "").trim()).filter((v) => v !== "");
-        if (fdomains.length > 0 && s.st.platform?.filterDomains === false)
-          return [400, { error: `domain filtering is not available on ${s.st.platform.name ?? "this platform"} — ${(s.st.platform.filterDomainsReason ?? "").trim()}` }];
-      }
-      // per-key like RoutingApi: the exit block merges (an absent default/rules/apps/domainOff/appOff keeps the stored one)
-      const next = { ...s.routing, ...b, exitNodes: b.exitNodes ? { ...s.routing.exitNodes, ...(b.exitNodes as object) } : s.routing.exitNodes };
-      const rules = (next.exitNodes?.rules ?? []) as WireExitRule[];
-      if (next.exitNodes) next.exitNodes = { ...next.exitNodes, rules: rules.map((r) => ({ ...r, id: r.id || mint("r") })) }; // new rows get ids, like the store
+      const next = {
+        ...s.routing,
+        ...(rules !== null ? { rules: rules.map((r) => ({ ...r, id: String(r.id ?? "").trim() || mint("r") })) } : {}), // new rows get minted ids, like the store
+        ...(def !== null ? { default: def } : {}),
+      };
       s.routing = next;
       return [200, routingView(s.routing)];
     }

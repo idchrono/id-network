@@ -1,6 +1,7 @@
 // Shared jsdom fakes for the App-level tests: a fetch that answers /api/* from a canned table (method-agnostic — a PUT
 // gets the same body as the GET, which is all the UI reads back) and an EventSource whose frames the test pushes. POST
-// /api/routing/check answers its canned row plus rulesOff:true when the body switches Domain rules off (plan traffic-rules-switches).
+// /api/routing/check answers its canned row when the test table overrides one, else it mirrors the endpoint over the
+// BODY's draft (first enabled row matching domain/ip/app wins; no row → the Default answer) — plan one-routing-table #283.
 // Exact-table lookup wins first; unmatched GET /api/logs?<filters> requests are answered FROM the seeded entries of
 // LOG_SEED_KEY by a small mirror of task-04's contract (levels/q/qnot/ci/re/from/to/sort/limit + offset-encoded cursor
 // → {entries[, truncated][, nextCursor]}), so Search-console paging can be tested without a real server. The legacy
@@ -27,7 +28,7 @@ export const RESPONSES: Record<string, unknown> = {
   "/api/profiles": { profiles: [{ id: "p1", name: "home", host: "h", tcpPort: 1, udpPort: 2 }], activeId: "p1" },
   "/api/logs": { lines: "first\nsecond" },
   "/api/stats": { rxBps: 0, txBps: 0, ping: null }, // the control-link RTT (plan client-web-ui-server-ping) — null while idle / before the first pong
-  "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [] } },
+  "/api/routing": { rules: [], observeDns: false },
   "/api/access-rules": { rules: [] },
   "/api/domains": { domains: [] },
   "/api/update": {},
@@ -191,11 +192,11 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
       }
     }
     if (path === "/api/routing/check") {
-      // plan traffic-rules-switches: RoutingApi answers rulesOff:true when the body's Domain rules switch is off (the match is still
-      // computed); plan static-exit-node-groups adds `domainOff` — rules of those gateways are skipped from the match, still validated
-      const req = JSON.parse(String(_init?.body ?? "{}")) as { domainRulesEnabled?: boolean };
-      const canned = (table[path] ?? {}) as Record<string, unknown>;
-      return { status: 200, ok: true, statusText: "OK", json: async () => (req.domainRulesEnabled === false ? { ...canned, rulesOff: true } : canned) };
+      // plan one-routing-table #283: a test's canned row wins; otherwise the endpoint is mirrored over the body's draft table
+      const req = JSON.parse(String(_init?.body ?? "{}")) as { rules?: { kind: string; match: string; action: string; nodeId: string | null; enabled?: boolean }[]; default?: string; app?: string; domain?: string; ip?: string };
+      const canned = table[path];
+      if (canned !== undefined) return { status: 200, ok: true, statusText: "OK", json: async () => canned };
+      return { status: 200, ok: true, statusText: "OK", json: async () => checkAnswer(req) };
     }
     return { status: 200, ok: true, statusText: "OK", json: async () => table[path] ?? {} };
   });
@@ -226,22 +227,77 @@ function renameProfile(table: Record<string, unknown>, id: string, raw: BodyInit
   return { status: 200, ok: true, statusText: "OK", json: async () => ({ profile: renamed }) };
 }
 
-/** Makes PUT /api/routing stateful the way RoutingApi merges it (plan traffic-rules-app-groups' save → re-fetch round trip): top-level
- *  keys replace, `exitNodes` merges PER KEY (a present key replaces, an absent one keeps — so a save without `apps` keeps the stored
- *  assignments, plan static-exit-node-groups), and the next GET reads back what was saved — with the section switches filled in as
- *  booleans and the apps / domainOff / appOff arrays always present (plan traffic-rules-switches, see readBack). Everything else still
- *  answers from the stubServer table. Returns a getter for the stored routing document. Install it AFTER stubServer (it wraps the
- *  table-backed implementation). */
+// POST /api/routing/check over the body's draft, mirroring the endpoint (plan one-routing-table #283): the first
+// ENABLED row matching the query wins (domain rows regex, ip rows CIDR, app rows exact id, table order); no row
+// answers the Default ({rowIndex: null, action, nodeId}); nothing asked answers match:null.
+interface CheckRow {
+  kind: string;
+  match: string;
+  action: string;
+  nodeId: string | null;
+  enabled?: boolean;
+}
+function checkAnswer(req: { rules?: CheckRow[]; default?: string; app?: string; domain?: string; ip?: string }): { errors: unknown[]; match: unknown } {
+  const rows = req.rules ?? [];
+  const dom = (req.domain ?? "").trim();
+  const app = (req.app ?? "").trim();
+  const ipRaw = (req.ip ?? "").trim();
+  const hit = rows.findIndex((r) => {
+    if (r.enabled === false) return false;
+    if (r.kind === "domain" && dom !== "") {
+      try {
+        return new RegExp(r.match, "i").test(dom);
+      } catch {
+        return false;
+      }
+    }
+    if (r.kind === "app" && app !== "") return r.match.trim().toLowerCase() === app.toLowerCase();
+    if (r.kind === "ip" && ipRaw !== "" && r.match.trim().toLowerCase() === ipRaw.toLowerCase()) return true; // exact form only — the fake keeps it simple
+    return false;
+  });
+  const def = (req.default ?? "").trim();
+  const match =
+    hit >= 0
+      ? { rowIndex: hit, action: rows[hit]!.action, nodeId: rows[hit]!.nodeId ?? null }
+      : dom !== "" || ipRaw !== "" || app !== ""
+        ? def === "local" || def === "block"
+          ? { rowIndex: null, action: def, nodeId: null }
+          : def
+            ? { rowIndex: null, action: "gateway", nodeId: def }
+            : { rowIndex: null, action: "auto", nodeId: null }
+        : null;
+  return { errors: [], match };
+}
+
+/** Makes PUT /api/routing stateful the way RoutingApi merges it (plan one-routing-table #283): `rules` present replaces
+ *  the whole table (rows with an empty id get a minted one, like the store), `default` present sets — null / "" clears
+ *  to auto —, any other present non-null key replaces its slot; absent and null keep. The retired slots answer 400 BY
+ *  NAME, the next GET reads back the doc with `default` written only when set. Install it AFTER stubServer (it wraps
+ *  the table-backed implementation). Returns a getter for the stored routing document. */
 export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, initial: Record<string, unknown>): () => Record<string, unknown> {
   const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   let current = clone(initial);
+  let minted = 0;
   const passthrough = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path !== "/api/routing") return passthrough(path, init);
     if (init?.method === "PUT") {
-      const { exitNodes, ...rest } = JSON.parse(String(init.body)) as Record<string, unknown>;
-      for (const k of Object.keys(rest)) if (rest[k] === null) delete rest[k]; // plan traffic-rules-switches: a null section switch keeps, like absent
-      current = { ...current, ...rest, ...(exitNodes ? { exitNodes: { ...(current.exitNodes as object | undefined), ...(exitNodes as object) } } : {}) };
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const retired = (body as Record<string, unknown>).exitNodes !== undefined ? "exitNodes" : (body as Record<string, unknown>).internetFilter !== undefined ? "internetFilter" : (body as Record<string, unknown>).localSubnets !== undefined ? "localSubnets" : (body as Record<string, unknown>).appRulesEnabled !== undefined || (body as Record<string, unknown>).domainRulesEnabled !== undefined ? "switches" : (body as Record<string, unknown>).groups !== undefined ? "groups" : (body as Record<string, unknown>).appGroups !== undefined ? "appGroups" : null;
+      if (retired) {
+        const msg: Record<string, string> = {
+          exitNodes: "exitNodes is retired — the rules table (rows + default) is the routing policy now",
+          internetFilter: "internetFilter is retired — a “block” row in the rules table is the refusal now",
+          localSubnets: "localSubnets is retired — an “ip → local” row in the rules table is the LAN bypass now",
+          switches: "the section switches are retired — each rules row carries its own enabled flag",
+          groups: "groups are retired — rows are ordered and name their gateway directly",
+          appGroups: "appGroups is retired — an “app” row in the rules table is the app assignment now",
+        };
+        return { status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: msg[retired] }) };
+      }
+      if ("rules" in body && body.rules !== null) current.rules = (body.rules as { id?: string }[]).map((r) => ({ ...r, id: r.id || `m${++minted}` }));
+      if ("default" in body) current.default = String(body.default ?? "").trim();
+      for (const k of Object.keys(body)) if (k !== "rules" && k !== "default" && body[k] !== null && body[k] !== undefined) current[k] = body[k];
     }
     const body = readBack(clone(current));
     return { status: 200, ok: true, statusText: "OK", json: async () => body };
@@ -249,17 +305,11 @@ export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, ini
   return () => current;
 }
 
-// GET /api/routing as RoutingApi answers it since plan static-exit-node-groups: both section switches are always booleans (a missing
-// key = on), and inside exitNodes the `apps` / `domainOff` / `appOff` arrays are always present ([] when nothing was stored).
+// GET /api/routing as RoutingApi answers it (plan one-routing-table #283): the table is always present, `default` is
+// written only when set — auto reads back as the key absent.
 function readBack(doc: Record<string, unknown>): Record<string, unknown> {
-  const on = (v: unknown) => v !== false;
-  const en = doc.exitNodes as Record<string, unknown> | null | undefined;
-  return {
-    ...doc,
-    appRulesEnabled: on(doc.appRulesEnabled),
-    domainRulesEnabled: on(doc.domainRulesEnabled),
-    ...(en ? { exitNodes: { apps: [], domainOff: [], appOff: [], ...en } } : {}),
-  };
+  const { default: d, ...rest } = doc;
+  return { rules: [], ...rest, ...(d ? { default: d } : {}) };
 }
 
 export const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));

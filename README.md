@@ -32,8 +32,8 @@ Android.
 - **Internet exit on a host you choose.** Any Linux or macOS member can opt in as the network's exit node
   (`--exit-node`), so a laptop on hotel Wi-Fi sends its traffic through your own host. The server itself is not an
   exit: it never forwards or NATs, and with no exit advertised, full-tunnel members keep their traffic inside the mesh.
-- **Traffic rules.** Per-app groups and per-domain rules decide which exit each connection uses, or whether it goes
-  straight out this device's own connection; a **Mesh only** mode joins the network without touching anything else.
+- **Traffic rules.** One ordered rules table — `app`, `domain` and `ip` rows sending matching traffic to an exit node,
+  straight out this device's own connection, or refusing it; first match wins, and the **Default** catches the rest.
 - **Reach the LAN behind a member.** A gateway can advertise its physical subnets, so the rest of the network reaches
   the printers, cameras and appliances behind it.
 - **Client-side DNS.** Each client answers the `<name>.default.idnet` zone itself and, per machine, either leaves
@@ -192,10 +192,12 @@ ping 100.64.0.7                 # or by overlay IP, always
 idnet-client-linux peers        # every member's name, IP and status
 ```
 
-- **Routing mode** (per machine): **Full tunnel** (default) sends internet traffic through the exit chosen by your
-  traffic rules; **Mesh only** joins the network and leaves the rest of the host alone. See
-  [route modes](knowledge-base/features/exit-routing/route-modes.md).
-- **Exit nodes**: the server's built-in exit carries unmatched traffic; add more with
+- **Traffic rules** (per machine): one ordered rules table — `app`, `domain` and `ip` rows sending matching traffic to
+  an exit node, straight out this device's own connection, or refusing it; first match wins, and the **Default**
+  catches everything else. Every connection is a full tunnel. See
+  [full tunnel](knowledge-base/features/exit-routing/full-tunnel.md) and
+  [routing settings](knowledge-base/features/exit-routing/routing-settings.md).
+- **Exit nodes**: gateways carry what the table leaves unmatched (the server itself is not an exit); add more with
   `idnet-client-linux --config <link> --exit-node` on a Linux (or macOS) host you trust, and steer apps or domains to
   them. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md).
 - **DNS**: `system` (default) touches nothing — reach peers by IP; `dns-forwarding` makes `*.idnet` names resolve

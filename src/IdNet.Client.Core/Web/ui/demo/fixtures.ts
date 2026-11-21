@@ -1,18 +1,16 @@
 // Deterministic demo data for the client SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 40+ char
-// names, 28 peers (online/offline/blocked), 14 exit rules in the static per-gateway sections (one offline gateway switched off), 6 app assignments (one under that off gateway),
+// names, 28 peers (online/offline/blocked), a routing table whose rows span the gateways (one row under an offline gateway), a disabled app row,
 // captured-domain families, a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
-// Plan internet-filter #161: `IDNET_UI_DEMO_FILTER=off|all|whitelist|blacklist|inert` seeds the Internet filter into the
-// routing fixture (default: whitelist — the card and the hero line render the list states; "inert" is whitelist with
-// the engine's DNS-mode-'system' inert reasons in the stats frame). Since #160 the Android hosts observe DNS too
-// (the on-fd responder feeds the IP→domain map), so no demo host carries the filterDomains lock anymore.
+// Plan one-routing-table #283: `IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist` seeds the one ordered table into the
+// routing fixture (default: blacklist — the empty posture, a table of steer/block rows, and the block-by-Default
+// whitelist shape with its allow rows). The row ORDER follows the store's law: direct rows lead.
 import type {
   AccessRule,
   AppEntry,
   CapturedDomain,
   DropEntry,
-  InternetFilterBlock,
   PeerInfo,
   PlatformInfo,
   PortForward,
@@ -23,7 +21,7 @@ import type {
   TempItem,
   TempReport,
   UpdateResponse,
-  WireAppAssignment,
+  WireRule,
 } from "../src/types";
 
 export interface DemoLogEntry {
@@ -44,7 +42,7 @@ export interface DemoState {
   update: UpdateResponse;
   logs: DemoLogEntry[];
   temp: TempReport; // GET /api/temp — the Diagnostics → Storage inventory; POST clean zeroes it (spec #237 S3)
-  filterDemo: DemoFilterState; // the IDNET_UI_DEMO_FILTER switch the routing seed was built from (statsFrame reads it for the inert dns block)
+  tableDemo: DemoTableState; // the IDNET_UI_DEMO_TABLE switch the routing seed was built from (statsFrame reads the saved table for the refusal counter)
 }
 
 // The hosts the demo can pretend to be (`IDNET_UI_DEMO_PLATFORM=<key> npm run dev:demo`, default linux) — the Traffic rules sub-tab's
@@ -84,24 +82,15 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
   windows: { name: "Windows", localExit: true, appExitNodes: false },
 };
 
-// The Internet filter seeds per IDNET_UI_DEMO_FILTER state (plan internet-filter #161): the methodology states the card
-// walks, on the same awkward-but-plausible lists. "inert" is whitelist with the domain side inert for the session —
-// statsFrame then carries the engine's own inert reasons (DNS mode 'system'), exactly what Engine quotes.
-export type DemoFilterState = "off" | "all" | "whitelist" | "blacklist" | "inert";
-const FILTER_DOMAINS = ["(?:^|\\.)example\\.com$", "(?:^|\\.)news\\.example\\.net$"];
-const FILTER_CIDRS = ["203.0.113.0/24", "198.51.100.7/32"];
-const FILTER_SEEDS: Record<DemoFilterState, InternetFilterBlock> = {
-  off: { mode: "off", domains: [], cidrs: [] },
-  all: { mode: "all", domains: [], cidrs: [] },
-  whitelist: { mode: "whitelist", domains: FILTER_DOMAINS, cidrs: FILTER_CIDRS },
-  blacklist: { mode: "blacklist", domains: FILTER_DOMAINS, cidrs: FILTER_CIDRS },
-  inert: { mode: "whitelist", domains: FILTER_DOMAINS, cidrs: FILTER_CIDRS },
-};
-const FILTER_INERT_REASON = "DNS mode 'system' — this machine's lookups are not forwarded or observed"; // Engine.SystemModeInertReason verbatim
+// The routing-table seeds per IDNET_UI_DEMO_TABLE state (plan one-routing-table #283): the three postures the demo
+// walks — "empty" (no rows, everything leaves through the Default), "blacklist" (the working default: DIRECT rows
+// leading, per-gateway domain rows, block rows, a disabled app row) and "whitelist" (Default block with the allowed
+// names as gateway rows — the saved shape the hero's "internet blocked" line rides on).
+export type DemoTableState = "empty" | "blacklist" | "whitelist";
 
-const demoFilter = (): DemoFilterState => {
-  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_FILTER : undefined;
-  return k === "off" || k === "all" || k === "whitelist" || k === "blacklist" || k === "inert" ? k : "whitelist";
+const demoTable = (): DemoTableState => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_TABLE : undefined;
+  return k === "empty" || k === "whitelist" ? k : "blacklist";
 };
 
 // The exit-role switch (`IDNET_UI_DEMO_EXITNODE=1 npm run dev:demo`, plan exit-node-role honesty #181): the state frame
@@ -309,7 +298,7 @@ function makeLogs(peers: PeerInfo[]): DemoLogEntry[] {
       message = `dns: upstream https://cloudflare-dns.com/dns-query slow (${800 + i} ms) for assets-eu-west-1-production.static.example-content-delivery-network-provider.net`;
     } else if (i % 6 === 0) {
       level = "debug";
-      message = `exit-rules: ${p.dnsName} matched no rule, default gateway kept`;
+      message = `routing table: ${p.dnsName} matched no row, the default carries it`;
     } else if (i % 4 === 0) {
       message = `captured domain rr${i % 9}---sn-4g5e6nzz.googlevideo.com → ${PEER_NAMES[0]}`;
     }
@@ -327,28 +316,50 @@ export function createDemoState(platformKey = "linux"): DemoState {
   const platform = DEMO_PLATFORMS[platformKey] ?? DEMO_PLATFORMS.linux;
   const android = platform.name === "Android";
   const macos = platform.name === "macOS";
-  const filterKey = demoFilter();
+  const tableKey = demoTable();
   const inventory = android ? ANDROID_APPS : macos ? MAC_APPS : LINUX_APPS;
   const app = (i: number) => inventory[i].package;
-  // Plan static-exit-node-groups: rules and app assignments live in the STATIC per-exit-node sections — each member
-  // simply names its gateway ("local" = this device, "" = the follow-the-target bucket, only where a node per app
-  // cannot be picked). id(14) is a gateway the mesh still remembers but that is offline: its sections stay stored,
-  // switched off through domainOff / appOff — the dimmed, editable tail the editors fold open on demand.
-  const assign = (gateway: string, ...idx: number[]): WireAppAssignment[] => idx.map((i) => ({ app: app(i), gateway }));
-  const appAssignments: WireAppAssignment[] = [
-    ...assign(id(0), 0, 1), // everything that should look like the Frankfurt office
-    // macOS cannot send an app out this device yet (appLocal false) — CLI tools by path through a node instead
-    ...(macos ? [{ app: "/usr/local/bin/tool", gateway: id(8) }, { app: "/opt/homebrew/bin/yt-dlp", gateway: id(8) }, ...assign(id(8), 3)] : [...assign("local", 3)]),
-    // android9 cannot pick a node per app — its app rides the Connection page target (the "" bucket)
-    ...(platform.appExitNodes === true ? assign(id(0), 2) : [{ app: app(2), gateway: "" }]),
-    ...assign(id(14), 4), // under the switched-off gateway — kept, not applied
+  // Plan one-routing-table #283: ONE ordered table, the store's law kept in the seed — every direct (`local`) row
+  // leads the flow rows. id(14) is a gateway the mesh still remembers but that is offline: its rows stay stored, dimmed.
+  const directRows: WireRule[] = [
+    { id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+    { id: "d2", kind: "ip", match: "10.20.0.0/16", action: "local", nodeId: null, enabled: true },
+    { id: "d3", kind: "domain", match: pat("local-media-server.example"), action: "local", nodeId: null, enabled: true },
   ];
-  const rules = [
-    ...["netflix.com", "nflxvideo.net", "youtube.com", "googlevideo.com", "disneyplus.com", "primevideo.com"].map((d) => [d, id(0)] as const),
-    ...["intranet.example-company-infrastructure.net", "atlassian.net", "slack.com", "zoom.us"].map((d) => [d, id(8)] as const),
-    ...["pkobp.pl", "gov.pl", "mbank.pl"].map((d) => [d, id(14)] as const),
-    ...["local-media-server.example"].map((d) => [d, "local"] as const),
-  ].map(([d, gw], i) => ({ id: "r" + (i + 1), pattern: pat(d), gateway: gw }));
+  const streamRows = ["netflix.com", "nflxvideo.net", "youtube.com", "googlevideo.com", "disneyplus.com", "primevideo.com"].map(
+    (d, i) => ({ id: "f" + (i + 1), kind: "domain" as const, match: pat(d), action: "gateway" as const, nodeId: id(0), enabled: true }),
+  );
+  const workRows = ["intranet.example-company-infrastructure.net", "atlassian.net", "slack.com", "zoom.us"].map(
+    (d, i) => ({ id: "g" + (i + 1), kind: "domain" as const, match: pat(d), action: "gateway" as const, nodeId: id(8), enabled: true }),
+  );
+  const offlineRows = ["pkobp.pl", "gov.pl", "mbank.pl"].map(
+    (d, i) => ({ id: "o" + (i + 1), kind: "domain" as const, match: pat(d), action: "gateway" as const, nodeId: id(14), enabled: true }),
+  );
+  // app rows only where the host carries per-flow app identity (macOS by bundle id, CLI tools by path; android9 and
+  // cgroup-v1 hosts have none — the table renders without them, like the platform does)
+  const appRows: WireRule[] = platform.appExitNodes === true && platform.apps
+    ? macos
+      ? [
+          { id: "a1", kind: "app", match: "com.google.Chrome", action: "gateway", nodeId: id(0), enabled: true },
+          { id: "a2", kind: "app", match: "/opt/homebrew/bin/yt-dlp", action: "gateway", nodeId: id(8), enabled: false },
+        ]
+      : [
+          { id: "a1", kind: "app", match: app(0), action: "gateway", nodeId: id(0), enabled: true },
+          { id: "a2", kind: "app", match: app(2), action: "gateway", nodeId: id(8), enabled: false },
+        ]
+    : [];
+  const rules: WireRule[] =
+    tableKey === "empty"
+      ? []
+      : tableKey === "whitelist"
+        ? [
+            ...directRows,
+            { id: "w1", kind: "domain", match: pat("intranet.example-company-infrastructure.net"), action: "gateway", nodeId: id(0), enabled: true },
+            { id: "w2", kind: "domain", match: pat("atlassian.net"), action: "gateway", nodeId: id(0), enabled: true },
+            { id: "w3", kind: "domain", match: pat("zoom.us"), action: "gateway", nodeId: id(8), enabled: true },
+            ...appRows.slice(0, 1),
+          ]
+        : [...directRows, ...streamRows, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...appRows];
 
   return {
     st: {
@@ -374,16 +385,13 @@ export function createDemoState(platformKey = "linux"): DemoState {
     ],
     activeId: "p-home",
     routing: {
-      localSubnets: ["192.168.1.0/24", "10.20.0.0/16"],
-      appRulesEnabled: true, // plan traffic-rules-switches: both section switches on (id(14)'s sections are off via the lists below)
-      domainRulesEnabled: true,
+      rules,
+      default: tableKey === "whitelist" ? "block" : "", // the whitelist posture refuses everything unmatched; auto (= absent on the wire) otherwise
       observeDns: true,
       dnsMode: "dns-forwarding",
       dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
       systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the DNS page's detected row renders in demo
       transport: "udp",
-      exitNodes: { default: id(0), rules, apps: appAssignments, domainOff: [id(14)], appOff: [id(14)] },
-      internetFilter: { ...FILTER_SEEDS[filterKey] }, // plan internet-filter #161 — always present, like the real GET
     },
     apps: inventory,
     accessRules: [
@@ -404,7 +412,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
     update: demoUpdate(),
     logs: makeLogs(peers),
     temp: demoTemp(),
-    filterDemo: filterKey,
+    tableDemo: tableKey,
   };
 }
 
@@ -420,11 +428,10 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
   const rxBps = live ? Math.round(1_800_000 + 1_500_000 * Math.sin(t / 5)) : 0;
   const txBps = live ? Math.round(220_000 + 180_000 * Math.cos(t / 7)) : 0;
   const up = 4 * 3600 + 17 * 60 + t;
-  // Plan internet-filter #161: refusals grow only while the filter judges — mode picks the base and the cadence, so the
-  // card counter is deterministic per demo state (off: nothing refused).
-  const filterMode = s.routing.internetFilter?.mode;
-  const refusedFilter = filterMode === "all" ? 4_812 + t : filterMode === "whitelist" || filterMode === "blacklist" ? 486 + Math.floor(t / 4) : 0;
-  const filterInert = s.filterDemo === "inert";
+  // Plan one-routing-table #283: refusals grow only while block rows judge — the Default-block posture refuses at the
+  // widest cadence, any block row at the narrower one, an empty table refuses nothing. Deterministic per demo state.
+  const blocked = (s.routing.rules ?? []).filter((r) => r.enabled !== false && r.action === "block").length;
+  const refusedFilter = s.routing.default === "block" ? 4_812 + t : blocked > 0 ? 486 + Math.floor(t / 4) : 0;
   return {
     rxBps,
     txBps,
@@ -451,18 +458,14 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       capturedDomainCount: s.domains.length,
       upstreams: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       recent: s.domains.slice(0, 8).map((d, i) => ({ domain: d.domain, firstIp: `142.250.${74 + i}.${(i * 37) % 255}`, atUtc: d.lastSeenUtc })),
-      // The "inert" filter demo walks the engine's system-mode truth: nothing is forwarded or observed, so BOTH the
-      // exit-rules and the internet-filter domain notes carry the same reason.
-      dnsMode: filterInert ? "system" : "dns-forwarding",
+      dnsMode: "dns-forwarding",
       dnsProviders: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       dnsPinned: [["1.1.1.1", "1.0.0.1"], ["8.8.8.8", "8.8.4.4"]],
       cacheHits: 15_882,
       staleHits: 3,
       providerForwards: [2_299, 34], // the second provider exists because the first one failed 34 times (plan dns-doh-failover-cache)
       doH: { errorCount: 2, lastErrorMessage: "HTTP 503 from https://cloudflare-dns.com/dns-query (retry-after 2 s)", lastErrorAtUtc: ago(5400) },
-      observationActive: !filterInert,
-      observationInertReason: filterInert ? FILTER_INERT_REASON : undefined,
-      filterInertReason: filterInert ? FILTER_INERT_REASON : undefined,
+      observationActive: true,
     },
     ping: live ? { lastMs: 38 + (t % 9), avgMs: 41, jitterMs: 3.2, atUtc: new Date().toISOString() } : null,
     // The exit-node RTT (plan exit-node-ping #190): an exit-role PROCESS has no exit to measure — no frame, no tile.

@@ -90,7 +90,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
     public async Task Local_Target_Start_Drains_Guard_Debris_Before_Anything_Else()
     {
         ConfigPaths.OverrideDirectory = _dir;
-        File.WriteAllText(Path.Combine(_dir, "routing.json"), "{\"ExitNodes\":{\"Default\":\"local\"}}"); // the target STOOD local — as in the user's repro
+        File.WriteAllText(Path.Combine(_dir, "routing.json"), """{"Default":"local"}"""); // plan one-routing-table #283: the flat top-level "Default" // the target STOOD local — as in the user's repro
 
         var platform = new GuardRecordingPlatform();
         using var stop = new CancellationTokenSource();

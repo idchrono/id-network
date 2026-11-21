@@ -1,10 +1,10 @@
-// The Routing page's rule/group/observation/capture controls act in every non-exit-node session (full tunnel is the only shape) —
-// they are inert only on a host without per-destination routing (Android: platform.localExit === false), which explains itself with
-// its own reason. Returns the dim hint, or null = active.
+// The one routing table (plan one-routing-table #283) stays EDITABLE everywhere — the engine applies it in full only on a host
+// with per-destination routing; on one without (Android: platform.localExit === false) domain and ip rows are kept but not
+// applied (its app rows still steer the apps-only tunnel). Returns the dim page-level hint, or null = fully applied.
 export function routingInertHint(platform?: { name?: string | null; localExit?: boolean; localExitReason?: string | null } | null): string | null {
   if (platform?.localExit === false) {
     const why = platform.localExitReason?.trim();
-    return `domain rules are not available on ${platform.name || "this device"}${why ? ` — ${why}` : ""}; rules are kept, not applied`;
+    return `domain and ip rows are not applied on ${platform.name || "this device"}${why ? ` — ${why}` : ""}; they are kept for the next capable session, app rows still steer the tunnel`;
   }
   return null;
 }

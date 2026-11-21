@@ -40,7 +40,7 @@ namespace IdNet.Client.Mac;
 /// </list>
 /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
 /// LaunchDaemon.</summary>
-public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IAppLocalEgress, IClientDiagnostics, ILeakGuard
+public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIdentities, IAppLocalEgress, IClientDiagnostics, ILeakGuard
 {
     // Per-destination local-exit routing (plan local-exit-node): the session context live mode switches need, captured while it is still resolvable.
     private IPAddress? _physicalGw;  // resolved BEFORE any /1 split exists — afterwards every lookup answers with the utun itself
@@ -302,12 +302,13 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     }
 
     /// <inheritdoc />
-    /// <remarks>Plan macos-app-groups: the flow's owner pid from the kernel's PCB list (<see cref="MacSocketOwner.OwnerPid"/>), its app
-    /// id (<see cref="MacSocketOwner.AppsOf"/>: bundle id or real executable path), then the app group's node — all inside the shared
-    /// <see cref="AppFlowGatewayResolver"/> (per-flow cache, owner TTL <see cref="OwnerTtlMs"/>, no lookup at all while no group names a
-    /// node). Never throws into the packet path: the resolver turns a failing sysctl or an unknown PCB layout into null + at most one
-    /// warning per minute.</remarks>
-    public string? GatewayFor(FlowKey flow) => FlowGateways.GatewayFor(flow);
+    /// <remarks>Plan macos-app-groups under plan one-routing-table #283: the flow's owner pid from the kernel's PCB list
+    /// (<see cref="MacSocketOwner.OwnerPid"/>) and its app id (<see cref="MacSocketOwner.AppsOf"/>: bundle id or real executable
+    /// path), inside the shared <see cref="AppFlowGatewayResolver"/> (per-flow cache, owner TTL <see cref="OwnerTtlMs"/>, no lookup
+    /// at all while no table row names an app) — the ANSWER is the app; what it does (whose node, out this device, refused) is the
+    /// table's. Never throws into the packet path: the resolver turns a failing sysctl or an unknown PCB layout into null + at most
+    /// one warning per minute.</remarks>
+    public string? AppFor(FlowKey flow) => FlowGateways.AppFor(flow);
 
     private AppFlowGatewayResolver NewFlowGatewayResolver()
     {
@@ -316,7 +317,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     }
 
     /// <summary>The flow resolver, built on demand (cheap: nothing touches the PCB list before the first lookup). Every caller gets the
-    /// ONE published instance — so a <see cref="AppFlowGatewayResolver.ReportLocal"/> flip can never land on a losing racer's copy.</summary>
+    /// ONE published instance — so the caches never split across racer copies.</summary>
     internal AppFlowGatewayResolver FlowGateways => LazyInitializer.EnsureInitialized(ref _flowGateways, NewFlowGatewayResolver);
 
     // ---- "this device" for app groups: the local relay (plan macos-app-groups, phase 2 — gated off by AppLocalUnsupported) ----
@@ -374,8 +375,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
             Volatile.Write(ref _relay, started); // the engine thread is the only writer (install / remove)
         }
 
-        _appDirectInstalled = true;
-        FlowGateways.ReportLocal = true; // only now: a "local" answer before the relay exists would be dropped
+        _appDirectInstalled = true; // plan one-routing-table #283: "local" verdicts arrive through the table now — the engine wires this sink (Reflect) as the session's LocalEgress only once this install succeeded, so no verdict can outrun the relay
     }
 
     /// <inheritdoc />
@@ -386,7 +386,6 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// old relay, whose <see cref="MacLocalRelay.Handle"/> answers <see cref="RelayAction.Dropped"/> once disposed.</remarks>
     public void RemoveAppDirect()
     {
-        try { FlowGateways.ReportLocal = false; } catch { /* best effort by contract */ } // first: no new flow is relayed while the block goes
         _appDirectInstalled = false;
         try { (AppDirectRemover ?? PfAppDirect.Remove)(); } catch { /* best effort by contract — cleanup-routing covers a leftover */ }
         try { Interlocked.Exchange(ref _relay, null)?.Dispose(); } catch { /* best effort by contract */ }

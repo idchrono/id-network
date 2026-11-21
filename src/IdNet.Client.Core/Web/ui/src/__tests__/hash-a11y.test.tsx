@@ -262,22 +262,26 @@ describe("hash routing", () => {
     expect(visiblePage(root)).toEqual(["page-connection"]);
   });
 
-  it("an old #/routing/apps link opens Traffic rules, rewritten IN PLACE to the bare #/routing (and fetches /api/apps on a capable host)", async () => {
-    const fetchMock = stubServer({
+  it("an old #/routing/apps link opens Traffic rules, rewritten IN PLACE to the bare #/routing (plan one-routing-table #283)", async () => {
+    stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true } },
-      "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [], apps: [{ app: "firefox.desktop", gateway: "local" }], domainOff: [], appOff: [] } },
+      "/api/routing": { rules: [{ id: "a1", kind: "app", match: "firefox.desktop", action: "local", nodeId: null, enabled: true }] },
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
     });
     history.replaceState(null, "", "/#/routing/apps");
     const entries = history.length;
     const { view } = await renderAuthed();
+    await settle();
     expect(location.hash).toBe("#/routing"); // the canonical form of the Traffic rules view…
     expect(history.length).toBe(entries); // …replaced, not pushed: no dead Back step onto the same view
     const rules = view.container.querySelector('[data-routing-panel="rules"]')!;
     expect(rules.classList.contains("hidden")).toBe(false);
-    act(() => (rules.querySelector("#app-section-local button[aria-expanded]") as HTMLButtonElement).click());
-    await waitFor(() => expect(rules.querySelector('#app-groups [data-app="firefox.desktop"]')!.textContent).toContain("Firefox"));
-    expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/apps")).toHaveLength(1);
+    // the retired Apps sub-tab is now just a row of the one table — the app row sits in the pinned Direct band, the modal it
+    // came from fetches /api/apps lazily, so the inventory stays un-fetched until the picker opens
+    const match = Array.from(rules.querySelectorAll(".rr-match") as NodeListOf<HTMLInputElement>).find((i) => i.value === "firefox.desktop");
+    expect(match).not.toBeUndefined();
+    expect(match!.closest("[id^='rule-row-']")).not.toBeNull();
+    expect(view.container.querySelector("#rules-direct")).not.toBeNull();
   });
 
 });
@@ -292,23 +296,23 @@ describe("accessibility sweep", () => {
     stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true, appPaths: true } }, // apps: true → the app groups editor and its modals join the sweep; appPaths (plan macos-app-groups) → the add-app modal's "add by path" input too
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }, { label: "VLC", package: "vlc.desktop" }] },
-      "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [{ id: "r1", pattern: "a.com", gateway: "gw1" }], apps: [{ app: "firefox.desktop", gateway: "gw1" }], domainOff: [], appOff: [] } },
+      "/api/routing": { rules: [{ id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true }, { id: "r1", kind: "domain", match: "a.com", action: "gateway", nodeId: "gw1", enabled: true }, { id: "r2", kind: "app", match: "firefox.desktop", action: "gateway", nodeId: "gw1", enabled: true }] },
       "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
       "/api/stats": { rxBps: 0, txBps: 0, drops: [{ atUtc: "2026-01-01T00:00:00Z", reason: "r", linkUptimeSec: 1, reconnectAttempt: 1 }] },
     });
     const { view } = await renderAuthed();
     const root = view.container;
-    act(() => nav(root, "routing").click()); // Traffic rules is the default sub-tab — its first show fetches the inventory for the add-app modal
+    act(() => nav(root, "routing").click()); // Traffic rules is the default sub-tab; plan one-routing-table #283: every row is a live control set
     await settle();
-    // sanity: the dynamic rows exist, so their controls are part of the sweep — member rows are folded by default now, unfold G and the app
-    // group first
-    act(() => (root.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
-    act(() => (root.querySelector("#app-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
-    expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(1);
-    expect(root.querySelectorAll("#app-groups [data-app]").length).toBe(1);
-    expect(root.querySelectorAll("#app-groups .er-gname").length).toBe(2); // the static sections: "this device (direct)" + gw1
+    // sanity: the dynamic rows exist, so their controls are part of the sweep — the Direct pair renders pinned, the flow rows after it
+    expect(root.querySelectorAll("#routing-table .rr-match").length).toBe(3);
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
+    // …and the app-row inventory picker (modal, with the appPaths "add by path" input) joins the sweep too
+    await act(async () => (root.querySelector("#add-rule-app") as HTMLButtonElement).click());
+    await settle();
+    expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
 
     // profile management moved to #/profiles; the dialogs opened from the page heads are swept there.
     act(() => nav(root, "profiles").click());

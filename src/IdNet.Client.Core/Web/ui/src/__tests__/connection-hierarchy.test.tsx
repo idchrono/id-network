@@ -33,8 +33,8 @@ describe("Connection page hierarchy (plan #146)", () => {
     expect(settings.querySelector("#gateway-select")).not.toBeNull();
     expect(settings.querySelector("#transport-select")).not.toBeNull();
     // the exit-node line speaks without the retired mode name (#165): help tooltip on the row, tunnel wording in the Hint
-    expect([...settings.querySelectorAll<HTMLElement>("[title]")].map((e) => e.title)).toContain("Where unmatched traffic goes — traffic no app group or domain rule claims");
-    expect(settings.textContent).toContain("The tunnel decides in a fixed order");
+    expect([...settings.querySelectorAll<HTMLElement>("[title]")].map((e) => e.title)).toContain("Where unmatched traffic goes — traffic no row of the routing table claims");
+    expect(settings.textContent).toContain("One ordered table decides");
     expect(page.querySelector("#hero-connect-error")).toBeNull();
   });
 
