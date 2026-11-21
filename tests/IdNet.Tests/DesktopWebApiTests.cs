@@ -1062,6 +1062,58 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("node-a", row.GetProperty("nodeId").GetString());
     }
 
+    // ---- /api/routing: the app→block gate (plan refuse-app-block-on-linux #285) --------------------------------------
+
+    private const string KernelSplitBlockReason = IdNet.Client.Linux.LinuxPlatform.KernelSplitBlockReason; // the AC5 wording pin: the test asserts THE platform's sentence, not a copy
+
+    [Fact]
+    public async Task Routing_App_Block_On_A_Kernel_Split_Host_Is_400_Naming_The_Reason()
+    {
+        // AC1/#285: the Linux cgroup-v2 shape — per-app exit nodes work, the data path names no flow — refuses the row nothing
+        // could enforce at save, naming the dedicated AppBlockUnsupported reason (AC5 wording pin); the destination-only block
+        // rows need no app identity and keep saving.
+        await using var gated = new PlatformWeb(new AppNodesPlatform(null, appBlockUnsupported: () => KernelSplitBlockReason));
+
+        var put = await gated.PutRoutingAsync("""{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"}]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
+        Assert.Equal($"rule #1: {KernelSplitBlockReason}", await ErrorAsync(put));
+
+        var ok = await gated.PutRoutingAsync("""{"rules":[{"id":"i1","kind":"ip","match":"9.9.9.9/32","action":"block"},{"id":"d1","kind":"domain","match":"^bad[.]","action":"block"}]}""");
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode); // AC1: ip/domain refusals are unaffected
+
+        var routing = await gated.GetJsonAsync("/api/routing");
+        Assert.Equal(KernelSplitBlockReason, routing.GetProperty("appBlockReason").GetString()); // AC3: the reason rides the table's own surface
+    }
+
+    [Fact]
+    public async Task Routing_App_Block_Keeps_Accepted_Where_Flows_Are_Named_Per_Flow()
+    {
+        // AC2/#285 split pin: the block gate is DEDICATED — a host with per-app exit nodes off (Android 8–9's exit-node answer)
+        // but a per-flow owner lookup that a refusal can aim at (Android's AppBlockUnsupported null) keeps ACCEPTING app→block;
+        // the same draft row that the kernel-split host above was 400ed for saves here.
+        await using var split = new PlatformWeb(new AppNodesPlatform("choosing an exit node per app needs Android 10 or newer", appBlockUnsupported: () => null));
+
+        var put = await split.PutRoutingAsync("""{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"}]}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await split.GetJsonAsync("/api/routing")).GetProperty("appBlockReason").ValueKind);
+    }
+
+    [Fact]
+    public async Task Routing_Check_Answers_The_Block_Refusal_For_The_Draft()
+    {
+        // AC4/#285: the dry run never shows the editor an app→block draft the save would 400 — the reason rides that row's error,
+        // and the domain block row in the same draft stays clean.
+        await using var gated = new PlatformWeb(new AppNodesPlatform(null, appBlockUnsupported: () => KernelSplitBlockReason));
+
+        var check = await gated.CheckRoutingAsync("""{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"},{"id":"d1","kind":"domain","match":"^bad[.]","action":"block"}]}""");
+        var err = Assert.Single(check.GetProperty("errors").EnumerateArray());
+        Assert.Equal(0, err.GetProperty("index").GetInt32());
+        Assert.Equal(KernelSplitBlockReason, err.GetProperty("message").GetString());
+
+        var clean = await gated.CheckRoutingAsync("""{"rules":[{"id":"d1","kind":"domain","match":"^bad[.]","action":"block"}]}""");
+        Assert.Equal(0, clean.GetProperty("errors").GetArrayLength());
+    }
+
     [Fact]
     public async Task Routing_App_Path_Ids_Are_Normalized_Like_Links_And_Targets()
     {
@@ -1194,6 +1246,14 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         public Task<HttpResponseMessage> PutRoutingAsync(string rawBody) => SendAsync(HttpMethod.Put, "/api/routing", rawBody);
 
+        public async Task<JsonElement> CheckRoutingAsync(string rawBody)
+        {
+            var res = await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            return doc.RootElement.Clone();
+        }
+
         public async Task<JsonElement> GetJsonAsync(string path)
         {
             using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, path)).Content.ReadAsStringAsync());
@@ -1211,14 +1271,18 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     /// <summary>A platform that only answers the per-app capabilities — exit node per app (plan traffic-rules-app-groups); "this
-    /// device", path ids and the app-id normalizer (plan macos-app-groups, default = the interface defaults); the system-DNS
-    /// detection answer (plan system-dns #167, default = the interface default "cannot know"); nothing here connects, so
-    /// every kernel-touching member refuses.</summary>
+    /// device", path ids and the app-id normalizer (plan macos-app-groups, default = the interface defaults); the dedicated block
+    /// gate (plan refuse-app-block-on-linux #285 — when the callback is not given the interface default mirrors the exit-node gate,
+    /// the callback says what the block gate answers on its own); the system-DNS detection answer (plan system-dns #167, default =
+    /// the interface default "cannot know"); nothing here connects, so every kernel-touching member refuses.</summary>
     private sealed class AppNodesPlatform(string? appExitNodesUnsupported, string? appLocalUnsupported = null, bool appPaths = false,
-        Func<string, (string? Id, string? Error)>? normalizeAppId = null, IReadOnlyList<SystemDnsServer>? systemDns = null) : IClientPlatform
+        Func<string, (string? Id, string? Error)>? normalizeAppId = null, IReadOnlyList<SystemDnsServer>? systemDns = null,
+        Func<string?>? appBlockUnsupported = null) : IClientPlatform
     {
         public string Name => "app-nodes";
         public string? AppExitNodesUnsupported => appExitNodesUnsupported;
+        public string? AppBlockUnsupported => appBlockUnsupported is not null ? appBlockUnsupported()
+            : AppExitNodesUnsupported is { } noFlow ? $"{noFlow} — and a “block” row for an app needs exactly that flow identity" : null; // mirrors the interface default verbatim (plan refuse-app-block-on-linux #285) — the callback answers the gate on its own
         public string? AppLocalUnsupported => appLocalUnsupported;
         public bool AppPaths => appPaths;
         public (string? Id, string? Error) NormalizeAppId(string id) => normalizeAppId?.Invoke(id) ?? (id, null);
@@ -1351,7 +1415,9 @@ public class DesktopWebApiTests : IAsyncLifetime
     public async Task Routing_Check_Reports_A_Double_Assigned_App_At_Its_Second_Row()
     {
         // One row per app is a SAVE law; the dry run answers it too, so the editor never learns it only on Save (plan one-routing-table #283).
-        var draft = """{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"},{"id":"a2","kind":"app","match":"firefox","action":"block"}]}""";
+        // (Rows steer to a node, not refuse: this host's dedicated block gate (plan refuse-app-block-on-linux #285) would add its own
+        // error per row and hide the law under proof — the block refusal has a proof of its own below.)
+        var draft = """{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"gw-1"},{"id":"a2","kind":"app","match":"firefox","action":"gateway","nodeId":"gw-1"}]}""";
         var root = await CheckAsync(draft);
         var err = Assert.Single(root.GetProperty("errors").EnumerateArray());
         Assert.Equal(1, err.GetProperty("index").GetInt32());

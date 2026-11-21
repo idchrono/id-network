@@ -24,7 +24,7 @@ internal static class RulesCommand
                them before the flow rules). Edits hot-reload into a running instance — no reconnect.
         """;
 
-    public static int Run(string[] args, string binary, string? routingPath = null) // routingPath: tests redirect; null = the default shared file
+    public static int Run(string[] args, string binary, string? appBlockReason = null, string? routingPath = null) // appBlockReason: this platform's block gate (plan refuse-app-block-on-linux #285) — while set, `add app … block` fails naming it without touching the store; routingPath: tests redirect; null = the default shared file
     {
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(Usage.Replace("{binary}", binary)); return 0; }
         if (args.Length < 2) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
@@ -67,6 +67,8 @@ internal static class RulesCommand
 
                     if (RoutingSettings.ParseKind(kind) is null) { Console.Error.WriteLine($"kind must be app, domain or ip — “{kind}” is not one"); return 2; }
                     if (kind == "gateway") { Console.Error.WriteLine("kind must be app, domain or ip — “gateway” is an action, not a kind"); return 2; }
+
+                    if (kind == "app" && action == "block" && appBlockReason is { Length: > 0 }) { Console.Error.WriteLine($"error: {appBlockReason}"); return 1; } // plan refuse-app-block-on-linux #285: the store never sees a row this host cannot enforce — the same reason the API answers 400 (add-from-capture only ever creates domain rows, so it needs no gate)
 
                     var rows = store.Rules.ToList();
                     var row = new RoutingSettings.RuleRecord(Guid.NewGuid().ToString("N"), kind, match, action, nodeId);

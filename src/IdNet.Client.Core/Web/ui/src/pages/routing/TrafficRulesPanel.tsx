@@ -68,6 +68,7 @@ function RuleRow({
   error,
   gateways,
   localOk,
+  appBlockReason,
   onBrowseApp,
 }: {
   rule: Rule;
@@ -76,6 +77,7 @@ function RuleRow({
   error?: string;
   gateways: { nodeId: string; name?: string | null }[] | null | undefined;
   localOk: boolean;
+  appBlockReason: string | null; // plan refuse-app-block-on-linux #285: this host's block gate reason — the app row's block option is disabled with it as the hint
   onBrowseApp?: (uid: string) => void;
 }) {
   const { d } = useClient();
@@ -138,9 +140,14 @@ function RuleRow({
         value={rule.action}
         onChange={(e) => d({ type: "rule-update", uid: rule.uid, patch: { action: e.target.value as RuleAction } })}
       >
-        {actionsFor(rule.kind, localOk, rule.action).map((a) => (
-          <option key={a} value={a}>{RULE_ACTION_LABEL[a]}</option>
-        ))}
+        {actionsFor(rule.kind, localOk, rule.action).map((a) => {
+          const blockGated = a === "block" && rule.kind === "app" && !!appBlockReason; // plan refuse-app-block-on-linux #285: the editor never offers what the save 400s — the option stays visible, disabled, naming why (a stored block row from a host that allowed it keeps rendering, selected)
+          return (
+            <option key={a} value={a} disabled={blockGated || undefined} title={blockGated ? appBlockReason : undefined}>
+              {RULE_ACTION_LABEL[a]}
+            </option>
+          );
+        })}
       </Select>
       {rule.action === "gateway" && (
         <Select
@@ -219,6 +226,7 @@ export default function TrafficRulesPanel() {
       exitDefault: x.exitDefault,
       platform: x.st.platform,
       gateways: x.st.gateways,
+      appBlockReason: x.appBlockReason,
     }),
     shallowEqual,
   );
@@ -304,12 +312,12 @@ export default function TrafficRulesPanel() {
         {direct.length > 0 && (
           <RuleGroup id="rules-direct" title="Direct" meta={<span className="dim small">applied to the destination before the tunnel</span>} enabled expanded>
             {direct.map((r, i) => (
-              <RuleRow key={r.uid} rule={r} index={i} total={direct.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
+              <RuleRow key={r.uid} rule={r} index={i} total={direct.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
             ))}
           </RuleGroup>
         )}
         {flow.map((r, i) => (
-          <RuleRow key={r.uid} rule={r} index={i} total={flow.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
+          <RuleRow key={r.uid} rule={r} index={i} total={flow.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
         ))}
         {s.rules.length === 0 && (
           <EmptyState id="rules-empty">

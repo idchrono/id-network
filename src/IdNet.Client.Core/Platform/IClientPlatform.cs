@@ -184,6 +184,17 @@ public interface IClientPlatform
     /// macOS and test fakes select no apps at all. Mirrored to <c>/api/state.platform.appExitNodes</c> / <c>appExitNodesReason</c>.</summary>
     string? AppExitNodesUnsupported => "choosing an exit node per app is not available on this platform";
 
+    /// <summary>Why this host cannot ENFORCE an <c>app → block</c> row, or null when it can (plan refuse-app-block-on-linux #285). A
+    /// refusal needs the per-flow app identity to aim at: a host that names every flow (Android's owner-uid lookup, the desktop
+    /// socket-owner resolvers) answers null; a host whose data path marks flows without ever naming them (Linux's cgroup-v2 kernel
+    /// split — SNAT slots, no flow identity, no drop slot) names why. Default: the <see cref="AppExitNodesUnsupported"/> answer with
+    /// the block-specific tail — a platform that cannot carry an app to its exit node cannot carry a refusal to it either. While it
+    /// is set <c>PUT /api/routing</c> and <c>POST /api/routing/check</c> refuse the row and <c>GET /api/routing</c> mirrors it as
+    /// <c>appBlockReason</c> (the SPA disables the action with the reason as hint).</summary>
+    string? AppBlockUnsupported => AppExitNodesUnsupported is { } noFlowIdentity
+        ? $"{noFlowIdentity} — and a “block” row for an app needs exactly that flow identity"
+        : null;
+
     /// <summary>Why an app group cannot send its apps directly out "this device" (<c>local</c>) on this host, or null when it can
     /// (plan macos-app-groups). Default null — Linux (cgroup v2: the group's apps never enter the TUN) and Android (excluded from the
     /// tunnel) are unchanged; macOS phase 1 names what is missing. A host whose app list works mirrors it to

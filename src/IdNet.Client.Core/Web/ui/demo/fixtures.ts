@@ -392,6 +392,20 @@ export function createDemoState(platformKey = "linux"): DemoState {
       dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
       systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the DNS page's detected row renders in demo
       transport: "udp",
+      // plan refuse-app-block-on-linux #285: every demo host answers GET /api/routing's `appBlockReason` with exactly what its real
+      // platform gate answers — Linux cgroup-v2 names the kernel split, cgroup v1/hybrid keeps its no-app-list gate reason, Android 8–9
+      // and Windows ride the interface default (the host's no-app-exit-node reason + the block tail); Android 10+ and macOS accept the
+      // row (null — the android/macos hosts above). The rules editor shows the block option disabled with this reason (the state
+      // switch changes the platform).
+      appBlockReason: platformKey === "linux-v1"
+        ? "per-app tunnel selection needs the unified cgroup v2 hierarchy (/sys/fs/cgroup/cgroup.controllers is missing — cgroup v1/hybrid host)"
+        : platformKey === "android9"
+          ? "choosing an exit node per app needs Android 10 or newer — and a “block” row for an app needs exactly that flow identity"
+          : platformKey === "windows"
+            ? "choosing an exit node per app is not available on this platform — and a “block” row for an app needs exactly that flow identity"
+            : platform.name === "Linux"
+              ? "the kernel split carries no per-flow identity, so an app “block” row cannot be enforced here"
+              : null,
     },
     apps: inventory,
     accessRules: [

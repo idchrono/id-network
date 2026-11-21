@@ -139,7 +139,7 @@ public class CliHelpTests : IDisposable
     {
         var path = TempPath($"er-{flag}.json");
 
-        var (output, error, code) = RunCli(() => RulesCommand.Run(["rules", flag], Binary, path));
+        var (output, error, code) = RunCli(() => RulesCommand.Run(["rules", flag], Binary, null, path));
 
         Assert.Equal(0, code);
         Assert.Contains($"usage: {Binary} rules list", output);
@@ -184,12 +184,12 @@ public class CliHelpTests : IDisposable
             ]);
 
             var routing = TempPath("routing-add-from-capture.json");
-            var (firstOut, _, firstCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, routing)); // the positional nodeId is the gateway the rows name
+            var (firstOut, _, firstCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing)); // the positional nodeId is the gateway the rows name
             Assert.Equal(0, firstCode);
             Assert.Contains("+2 rule(s)", firstOut); // both captured domains became rules
             Assert.Contains("for gateway gw-1", firstOut);
 
-            var (secondOut, _, secondCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, routing));
+            var (secondOut, _, secondCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing));
             Assert.Equal(0, secondCode); // an idempotent no-op re-run is still success
             var line = Assert.Single(secondOut.Split('\n'), l => l.StartsWith("nothing to add", StringComparison.Ordinal));
             Assert.Contains("all 2 selected domain(s)", line); // the count reads as a count…

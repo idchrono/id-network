@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:25:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T20:40:00+05:00 }
   - id: issue-165
     resource: https://github.com/idchrono/id-network/issues/165
     title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
@@ -278,16 +278,18 @@ A platform that can do only part of the order applies that part:
 
 - **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Every `app → gateway`
   row names its node (an empty gateway is a 400 on save, a dropped row with a Warn on load); `local` is the other app
-  target; `block` is accepted today but **inert** on this host — the kernel split names no flow and has no drop slot
-  for a refusal, so enforcing it (or refusing the row at save) is the follow-up
-  [#285](https://github.com/idchrono/id-network/issues/285). There is no follow-target row spelling — unmatched
+  target; `block` is **refused at save** by the dedicated gate `IClientPlatform.AppBlockUnsupported` — on this host
+  `LinuxPlatform.KernelSplitBlockReason` ("the kernel split carries no per-flow identity, so an app “block” row cannot be
+  enforced here"), because the kernel split names no flow and has no drop slot for a refusal
+  ([#285](https://github.com/idchrono/id-network/issues/285)). There is no follow-target row spelling — unmatched
   apps ride the Default.
 - **Linux (cgroup v1), Windows**: no app list, so `app` rows are unavailable (`appsReason` on cgroup v1, else
-  "app selection is not available on this device"; an `app → block` row additionally answers 400 — `AppExitNodesUnsupported`
-  — since a block row needs the flow identity this host lacks) and the session applies the domain/ip rows + the target.
+  "app selection is not available on this device"; an `app → block` row additionally answers 400 — `AppBlockUnsupported`,
+  which on cgroup v1 keeps the no-app-list gate reason verbatim) and the session applies the domain/ip rows + the target.
   On Windows the target decides the base — target "this device" → LOCAL base, auto/node → TUN base with direct carve-outs.
   The interface default of `AppExitNodesUnsupported` ("choosing an exit node per app is not available on this platform")
-  covers Windows and test fakes.
+  covers Windows and test fakes; the default of `AppBlockUnsupported` mirrors it with the block tail ("… — and a
+  “block” row for an app needs exactly that flow identity").
 - **macOS** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)): `MacPlatform` is an `IAppSplitTunnel` + `IAppFlowIdentities` + `IAppLocalEgress`;
   `AppExitNodesUnsupported` is null, `AppPaths` true, and `AppLocalUnsupported` = `AppLocalPendingReason` ("this device for
   app groups on macOS is awaiting verification on macOS 26" — the string kept verbatim, plan #119 did not rename it"). So
@@ -311,7 +313,8 @@ A platform that can do only part of the order applies that part:
   the `gateway`/`block` rows ride it; with no tunnel app named at all the Default of `"local"` still warns and connects
   as a plain full tunnel, exactly as before the change). Android 10+ (API 29) names each
   new flow (`ConnectivityManager.getConnectionOwnerUid`), so its app rows decide what that flow's row says — including
-  a block row answering it; Android 8–9 lack that call — `app → block` is refused there (400 quoting `AppExitNodesUnsupported` — "…and a "block" row for an app needs exactly
+  a block row answering it; Android 8–9 lack that call — `app → block` is refused there (400 by the block gate `AppBlockUnsupported`,
+  whose interface default rides the 8–9 `AppExitNodesUnsupported` reason — quoting "…and a "block" row for an app needs exactly
   that flow identity")
   and no flow is ever pinned to a row's node, every tunnel app following the Default. The destination `block` rows
   refuse inside `MeshNode` and work on every version the tunnel runs on. The leak-guard and target warnings print in

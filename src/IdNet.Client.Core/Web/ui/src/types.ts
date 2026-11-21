@@ -262,6 +262,10 @@ export interface RoutingResponse {
   // it, PUT never reads it; the `system` alias itself travels inside dnsProviders). Missing key reads as [].
   systemDns?: SystemDnsServer[] | null;
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
+  // plan refuse-app-block-on-linux #285: why this host REFUSES an `app → block` row at save (the platform's block gate — on Linux
+  // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display like systemDns: GET carries it, PUT
+  // never sends it; the rules editor disables the block action for app rows with it as the hint.
+  appBlockReason?: string | null;
 }
 
 // Diagnostics ("doctor", plan diagnostics-doctor-page). POST /api/diag/run and GET /api/diag/last answer with a full

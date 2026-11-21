@@ -146,11 +146,17 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             : $"per-app tunnel selection needs the unified cgroup v2 hierarchy ({cgroupControllersPath} is missing — cgroup v1/hybrid host)";
 
     /// <summary>Plan traffic-rules-app-groups: an app group can name its own exit node wherever apps can be selected at all (cgroup v2 —
-    /// the group's node rides the SNAT port-range slot of its cgroup mark); otherwise the same reason as <see cref="AppSplitUnsupported"/>.
-    /// Known gap (plan one-routing-table #283): this gate answers per-app EXIT NODES only — an app→block row passes it here, yet the
-    /// kernel split names no flow and has no drop slot, so such rows are accepted but not enforced on this host; enforcement or a
-    /// save-time refusal is the known follow-up.</summary>
+    /// the group's node rides the SNAT port-range slot of its cgroup mark); otherwise the same reason as <see cref="AppSplitUnsupported"/>.</summary>
     public string? AppExitNodesUnsupported => AppSplitUnsupported;
+
+    /// <summary>The reason kept by the #285 refusal's wording pin — the cgroup-v2 answer of <see cref="AppBlockUnsupported"/>.</summary>
+    internal const string KernelSplitBlockReason = "the kernel split carries no per-flow identity, so an app “block” row cannot be enforced here";
+
+    /// <summary>Plan refuse-app-block-on-linux #285: on a cgroup-v2 host the kernel split marks flows for its SNAT slots but names NO
+    /// flow and has no drop slot, so an <c>app → block</c> row could never be enforced — the save gate refuses it with this reason.
+    /// A cgroup v1/hybrid host keeps the no-app-list gate: the row answers with the <see cref="AppSplitUnsupported"/> reason itself,
+    /// exactly the gate that refused it before #285.</summary>
+    public string? AppBlockUnsupported => AppSplitUnsupported ?? KernelSplitBlockReason;
 
     /// <inheritdoc />
     public IAppInventory Inventory => _inventory ??= new LinuxDesktopAppInventory();
