@@ -113,18 +113,18 @@ public sealed class DesktopApp
 
     /// <summary>The app routes the platform applies right now (plan traffic-rules-app-groups) — what both hosts read (Linux
     /// <see cref="IAppSplitTunnel.AppRoutesProvider"/>, Android's tunnel membership through <see cref="AppVpnMembership"/>):
-    /// the routes of the stored app groups while the LIVE session is no exit node (plan full-tunnel-app-domain-rules: every
+    /// the app rows of the one table while the LIVE session is no exit node (plan full-tunnel-app-domain-rules: every
     /// desktop connection is full tunnel and the apps apply inside it), otherwise <see cref="AppRoutes.Empty"/> — an exit-node
-    /// session ignores apps. Plan traffic-rules-switches: only the ACTIVE groups (<see cref="RoutingSettings.ActiveAppGroups"/> —
-    /// App rules on, group on) count, so the apps of a switched-off group route as if they were in no group; the existing live /
-    /// next-connect timing is unchanged.</summary>
+    /// session ignores apps. Plan one-routing-table #283: only ENABLED rows count (the per-row switch replaced the group
+    /// switches), so a disabled app row routes its app as if it were in no group; the existing live / next-connect timing
+    /// is unchanged.</summary>
     public AppRoutes SessionAppRoutes() =>
-        SessionAppRoutes(Engine.ExitNode, Routing.ActiveAppGroups);
+        SessionAppRoutes(Engine.ExitNode, Routing.Rules);
 
-    /// <summary>Pure half of <see cref="SessionAppRoutes()"/>: the routes of <paramref name="appGroups"/> when the live session is
+    /// <summary>Pure half of <see cref="SessionAppRoutes()"/>: the app rows of <paramref name="rules"/> when the live session is
     /// no exit node (<paramref name="exitNode"/>, false while idle), otherwise <see cref="AppRoutes.Empty"/>.</summary>
-    internal static AppRoutes SessionAppRoutes(bool exitNode, IReadOnlyList<AppGroup> appGroups) =>
-        !exitNode ? AppRoutes.From(appGroups) : AppRoutes.Empty;
+    internal static AppRoutes SessionAppRoutes(bool exitNode, IReadOnlyList<RoutingSettings.RuleRecord> rules) =>
+        !exitNode ? AppRoutes.FromRules(rules) : AppRoutes.Empty;
 
     /// <summary>Whether the LIVE session runs a per-app tunnel (plan full-tunnel-app-domain-rules): on a platform without
     /// per-destination routing (Android) a full-tunnel session whose unmatched-traffic target is this device (<c>local</c>) can
@@ -166,8 +166,7 @@ public sealed class DesktopApp
         AccessRules = new AccessRuleStore(accessRulesPath);
         PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
-        Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules): hot reloads reach the live session, incl. DNS-plumbing re-apply
-        Engine.InternetFilter = Routing.FilterPolicy; // plan internet-filter #161: one shared policy — hot reloads change verdicts on the next packet, no reconnect
+        Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules, the ONE table since one-routing-table #283): hot reloads reach the live session, incl. DNS-plumbing re-apply — block rows ride the same object's verdict
         Engine.Forwards = PortForwards; // plan port-forwarding: one shared store — the relay reads the rules live at every apply, so mid-session edits reach it without reconnect
 
         Engine.StateChanged += () => StateChanged?.Invoke();
@@ -615,8 +614,8 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets,
-            // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
+            ExitNode: ExitNode, LocalSubnets: Routing.Policy.Plan().DirectCidrs, // plan one-routing-table #283: the LEADING local rows are the kernel carve-outs
+                                                                                 // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
             DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
                                                                                // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
             Transport: TransportOverride ?? Routing.Transport,
@@ -637,12 +636,12 @@ public sealed class DesktopApp
         return err;
     }
 
-    /// <summary>Whether a connect starting NOW runs a per-app tunnel (plan full-tunnel-app-domain-rules, see <see cref="AppsOnlyVpn"/>):
-    /// a full-tunnel, non-exit-node session on a platform without per-destination routing whose unmatched-traffic target is
-    /// this device and where an app group uses the tunnel (plan traffic-rules-app-groups: <see cref="RoutingSettings.ActiveTunnelApps"/>
-    /// non-empty — plan traffic-rules-switches: switched-off groups don't count).</summary>
+    /// <summary>Whether a connect starting NOW runs a per-app tunnel (plan full-tunnel-app-domain-rules under plan
+    /// one-routing-table #283 AC11 — the Android <c>Plan()</c> apps-only-membership criterion, see <see cref="AppsOnlyVpn"/>): a full-tunnel, non-exit-node session on a platform
+    /// without per-destination routing whose unmatched-traffic target is this device and where the table's plan sends at
+    /// least one app through the tunnel (a disabled row is no app — the plan reads the APPLIED rows).</summary>
     internal bool ConnectAppsOnlyVpn() =>
-        !ExitNode && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.ActiveTunnelApps.Count > 0;
+        !ExitNode && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.Policy.Plan().TunnelApps.Count > 0;
 
     /// <summary>Whether a connect starting NOW runs app mode (plan macos-app-groups, <see cref="ConnectParams.AppMode"/>): a full-tunnel,
     /// non-exit-node session on a platform that reflects direct verdicts (<see cref="IAppLocalEgress"/>) and allows "this device" for
@@ -651,13 +650,13 @@ public sealed class DesktopApp
     /// LOCAL / TUN base with carve-outs; entering or leaving app mode applies at the next connect.</summary>
     internal bool ConnectAppMode() =>
         !ExitNode && Engine.Platform is IAppLocalEgress && Engine.Platform.AppLocalUnsupported is null
-        && !AppRoutes.From(Routing.ActiveAppGroups).IsEmpty;
+        && !AppRoutes.FromRules(Routing.Rules).IsEmpty;
 
     /// <summary>The platform cannot route per destination (<see cref="IClientPlatform.LocalExitUnsupported"/>) and the effective
     /// unmatched-traffic target is this device: the stored <c>ExitNodes.Default</c> is <c>local</c> (missing = auto; the desktop
     /// connect never passes a preferred exit node, so the stored default IS the effective target).</summary>
     private bool UnmatchedGoesDirectWithoutPerDestinationRouting() =>
-        Engine.Platform.LocalExitUnsupported is not null && Routing.DefaultExitNodeId == Gateway.Local;
+        Engine.Platform.LocalExitUnsupported is not null && Routing.Default == Gateway.Local;
 
     // ---- leak guard (plan leak-guard-desktop) ---------------------------------------------------------------------
     // The OS-persistent block on the host's internet egress while the tunnel is the intended path: armed at the Connect
@@ -684,7 +683,7 @@ public sealed class DesktopApp
             return false;
         }
 
-        return Routing.DefaultExitNodeId != Gateway.Local;
+        return Routing.Default != Gateway.Local;
     }
 
     /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
@@ -856,7 +855,7 @@ public sealed class DesktopApp
         }
 
         var lan = DirectlyConnectedCidrs();
-        foreach (var subnet in Routing.LocalSubnets)
+        foreach (var subnet in Routing.Policy.Plan().DirectCidrs) // plan one-routing-table #283: the local rows join the directly-connected prefixes the guard must never block
         {
             if (!lan.Contains(subnet))
             {

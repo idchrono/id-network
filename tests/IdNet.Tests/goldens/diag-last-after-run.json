@@ -22,9 +22,9 @@
           {
             "id": "internet-filter",
             "layer": "leakGuard",
-            "title": "Internet filter enforces as configured",
+            "title": "Routing block rows enforce as configured",
             "status": "skip",
-            "detail": "no internet filter configured — traffic reaches the internet freely",
+            "detail": "no block rows configured — traffic reaches the internet freely",
             "durationMs": -1
           }
         ]

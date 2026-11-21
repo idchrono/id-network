@@ -20,10 +20,10 @@ namespace IdNet.Client.Linux;
 /// <c>/dev/net/tun</c>, <c>ip</c> addressing and full-tunnel policy routing, iptables MASQUERADE for the exit-node
 /// role. Everything here needs root or CAP_NET_ADMIN — exactly what the binary already required. No behavioural
 /// change: each member forwards to the helper the engine used to call directly. Also the per-app tunnel capability
-/// (<see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel) on hosts with the unified cgroup v2 hierarchy: app groups that
-/// route any app add app mode to either base (plan full-tunnel-app-domain-rules; app groups by plan traffic-rules-app-groups): a
+/// (<see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel) on hosts with the unified cgroup v2 hierarchy: enabled
+/// <c>app</c> rows of the ONE table (plan one-routing-table #283) that route any app add app mode to either base (plan full-tunnel-app-domain-rules): a
 /// tunnel app's cgroup-marked traffic enters the tunnel by the app rule at prio 97, ahead of the direct domain carve-outs (98),
-/// SNATed into its group node's port slot — which the engine reads back per flow (<see cref="IAppFlowGateways"/>); a "this device"
+/// SNATed into its gateway row's node port slot — which the engine reads back per flow (<see cref="IAppFlowGateways"/>); a "this device"
 /// app's leaves physically by the local rule at 98; the base (TUN catch-all at 100,
 /// or the LOCAL base) decides for everything else — no routed app keeps every step as before. The provider answers non-empty in
 /// every full-tunnel session. And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
@@ -146,7 +146,10 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             : $"per-app tunnel selection needs the unified cgroup v2 hierarchy ({cgroupControllersPath} is missing — cgroup v1/hybrid host)";
 
     /// <summary>Plan traffic-rules-app-groups: an app group can name its own exit node wherever apps can be selected at all (cgroup v2 —
-    /// the group's node rides the SNAT port-range slot of its cgroup mark); otherwise the same reason as <see cref="AppSplitUnsupported"/>.</summary>
+    /// the group's node rides the SNAT port-range slot of its cgroup mark); otherwise the same reason as <see cref="AppSplitUnsupported"/>.
+    /// Known gap (plan one-routing-table #283): this gate answers per-app EXIT NODES only — an app→block row passes it here, yet the
+    /// kernel split names no flow and has no drop slot, so such rows are accepted but not enforced on this host; enforcement or a
+    /// save-time refusal is the known follow-up.</summary>
     public string? AppExitNodesUnsupported => AppSplitUnsupported;
 
     /// <inheritdoc />

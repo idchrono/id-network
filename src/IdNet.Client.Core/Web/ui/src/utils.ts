@@ -1,6 +1,6 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
 import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
-import type { AccessRule, AppAssignment, CapturedDomain, ExitRule, PeerInfo, PlatformInfo, StateFrame, WireAppAssignment, WireExitRule } from "./types";
+import type { AccessRule, CapturedDomain, PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not a mesh node
@@ -64,6 +64,7 @@ export const LOCAL_OPTION_LABEL = "this device (direct)"; // the LOCAL_EXIT sent
 // The words for an unmatched-traffic target: AUTO_OPTION_LABEL, LOCAL_OPTION_LABEL for the local sentinel, else the node's label.
 export function unmatchedTargetLabel(id: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
   if (id === AUTO_TARGET) return AUTO_OPTION_LABEL;
+  if (id === "block") return "block — refuse"; // the table's Default block (plan one-routing-table #283)
   return id === LOCAL_EXIT ? LOCAL_OPTION_LABEL : gatewayLabel(id, gateways);
 }
 
@@ -117,332 +118,129 @@ export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: 
   return g ? (g.name || String(nodeId).slice(0, 8)) : String(nodeId).slice(0, 12) + "…"; // unknown id: short form
 }
 
-// ---- static per-exit-node sections (plan static-exit-node-groups) ------------------------------------------
-// The groups are gone: a rule and an app assignment each name their gateway directly, and the gateway IS the section.
-// Sections render in a FIXED order: the gateway peers (state.gateways order) → "this device" (local) → the
-// follow-the-target bucket (apps only, and only where the host cannot pick a node per app) → the gateways a stored rule /
-// assignment / off-list still names but that no advertisement carries (offline tail, sorted by id, rendered dimmed).
+// ---- the routing table (plan one-routing-table #283) -----------------------------------------------------
+// One ordered table replaces app assignments, the internet filter, domain rules, the target and the LAN list.
+// The client draft mirrors the server's laws so what you edit is what the PUT will send: local rows lead the
+// flow rows (they are applied by the OS before the tunnel), an ip row never sends to a node (its actions are
+// local and block — the gateway action is not in this cut).
 
-// The bucket of app assignments that follow the Connection page target instead of a chosen node: the empty gateway. It renders
-// as its own section on hosts that cannot pick a node per app (platform.appExitNodes !== true) and is meaningful in appOff only there.
-export const FOLLOW_TARGET = "";
-export const FOLLOW_TARGET_LABEL = "follow the Connection page target";
-
-// Words for a section head: the follow-target bucket, else gatewayLabel (which knows the local sentinel and shortens unknown ids).
-export function sectionLabel(id: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
-  return id === FOLLOW_TARGET ? FOLLOW_TARGET_LABEL : gatewayLabel(id, gateways);
+// A stable client-side identity for id-minting merges (the capture add-only save): what a row IS, minus its id.
+export function ruleKey(r: Pick<Rule, "kind" | "match" | "action" | "nodeId">): string {
+  return `${r.kind}\u0000${r.match.trim()}\u0000${r.action}\u0000${r.nodeId ?? ""}`;
 }
 
-function staticSectionIds(gateways: { nodeId: string }[] | null | undefined, named: Iterable<string>, followTarget: boolean): string[] {
-  const ids = (gateways || []).map((g) => g.nodeId).filter((id) => id && id !== LOCAL_EXIT && id !== FOLLOW_TARGET);
-  if (!ids.includes(LOCAL_EXIT)) ids.push(LOCAL_EXIT);
-  if (followTarget) ids.push(FOLLOW_TARGET);
-  const known = new Set(ids);
-  const tail = [...new Set([...named].map((id) => String(id ?? "").trim()))].filter((id) => !known.has(id)).sort(); // an offline node keeps its section — dimmed, after the live ones
-  return [...ids, ...tail];
+// Where the Direct group ends: the length of the leading run of `local` rows.
+export function localEnd(rules: readonly Rule[]): number {
+  let i = 0;
+  while (i < rules.length && rules[i].action === "local") i++;
+  return i;
 }
 
-// The Domain rules sections: gateway peers + local + the offline tail named by stored rules or the domainOff list. Rules never
-// follow the target, so a rule naming "" (a hand edit) lands in the sorted tail too.
-export function domainSectionIds(gateways: { nodeId: string }[] | null | undefined, rules: readonly { gateway: string }[], domainOff: readonly string[] = []): string[] {
-  return staticSectionIds(gateways, [...rules.map((r) => r.gateway), ...domainOff], false);
+// The store's order law as a pure function (the server 400s the same shape): local rows first, each group keeping
+// its relative order. Only called when a mutation could cross the boundary — plain edits and in-group moves stay as-is.
+export function normalizeRules(rules: readonly Rule[]): Rule[] {
+  const direct = rules.filter((r) => r.action === "local");
+  if (direct.length === 0 || direct.length === rules.length) return [...rules];
+  return [...direct, ...rules.filter((r) => r.action !== "local")];
 }
 
-// The App rules sections: the same order plus the follow-the-target bucket — rendered when the host cannot pick a node per app
-// (followTarget) OR when a stored assignment / the appOff list still names it (a hand edit stays editable).
-export function appSectionIds(
-  gateways: { nodeId: string }[] | null | undefined,
-  apps: readonly { gateway: string }[],
-  appOff: readonly string[] = [],
-  followTarget: boolean,
-): string[] {
-  const named = [...apps.map((a) => a.gateway), ...appOff];
-  const ids = staticSectionIds(gateways, named, followTarget || named.some((g) => String(g ?? "").trim() === FOLLOW_TARGET));
-  return ids;
-}
+export const RULE_KIND_LABEL: Record<Rule["kind"], string> = { app: "app", domain: "domain", ip: "ip" };
+export const RULE_ACTION_LABEL: Record<Rule["action"], string> = { gateway: "exit node", local: "this device", block: "block" };
 
-const rankOf = (sections: readonly string[]) => (gateway: string): number => {
-  const i = sections.indexOf(gateway);
-  return i < 0 ? sections.length : i; // a gateway the caller did not list (arriving mid-edit) sorts last, stably
-};
-
-// Canonical layout: every section's members form ONE contiguous block, sections in `sections` order — the table top-to-bottom IS the
-// match priority for rules. A hand-edited file may interleave; normalize in memory on load, and a save writes back exactly this order.
-export function canonicalizeRules(rules: ExitRule[], sections: readonly string[]): ExitRule[] {
-  const rank = rankOf(sections);
-  const out = rules.map((r) => ({ ...r }));
-  out.sort((a, b) => rank(a.gateway) - rank(b.gateway)); // stable — file order is kept within each section
-  return out;
-}
-
-// New members land at the END of their section's block — before any LATER section's first row, so table order stays == match priority.
-// Returns a NEW array (the store dispatches it).
-function appendBySection<T extends { gateway: string }>(existing: readonly T[], sections: readonly string[], toAdd: T[]): T[] {
-  const rank = rankOf(sections);
-  const out = existing.map((x) => ({ ...x }));
-  for (const item of toAdd) {
-    const r = rank(item.gateway);
-    const pos = out.findIndex((x) => rank(x.gateway) > r); // first row of a LATER section — insert before it
-    out.splice(pos < 0 ? out.length : pos, 0, item);
-  }
-  return out;
-}
-
-export const appendRulesBySection = (existing: ExitRule[], sections: readonly string[], toAdd: ExitRule[]): ExitRule[] => appendBySection(existing, sections, toAdd);
-
-// App assignments use the same insertion — sections keep their canonical order, apps in file order within one.
-export const appendAppsBySection = (existing: AppAssignment[], sections: readonly string[], toAdd: AppAssignment[]): AppAssignment[] => appendBySection(existing, sections, toAdd);
-
-// The app assignments as the server takes them (PUT exitNodes.apps): each entry trimmed, empties dropped, an app assigned twice keeps
-// its FIRST section (the editor never lets it happen — a hand-edit guard), the client uid never sent.
-export function wireApps(apps: readonly AppAssignment[]): WireAppAssignment[] {
-  const seen = new Set<string>();
-  const out: WireAppAssignment[] = [];
-  for (const a of apps) {
-    const app = a.app.trim();
-    if (!app || seen.has(app)) continue;
-    seen.add(app);
-    out.push({ app, gateway: a.gateway });
-  }
-  return out;
-}
-
-// The apps that use the tunnel — RoutingSettings.TunnelApps mirrored: the members of every section whose gateway is not "this device"
-// (follow-target included), in section order, each once.
-export function tunnelApps(sections: readonly { gateway: string; apps: readonly string[] }[]): string[] {
-  const out: string[] = [];
-  for (const g of sections) if (g.gateway !== LOCAL_EXIT) for (const app of g.apps) if (!out.includes(app)) out.push(app);
-  return out;
-}
-
-// The dim line under a switched-off Traffic rules section (#app-rules-off / #domain-rules-off, plan traffic-rules-switches): the section's
-// rules / assignments stay stored and editable, nothing of it applies until it is switched on and saved.
-export const SECTION_OFF_NOTE = "off — kept, not applied; switch on and save to apply";
-
-// The app assignments that APPLY (plan static-exit-node-groups — RoutingSettings.ActiveAppGroups mirrored): the App rules section on,
-// an off gateway's section dropped. Takes either the draft (the Store: apps + appOff + appRulesEnabled) or the saved snapshot (exitSaved,
-// whose flag may be absent = on), and folds the flat pairs into per-gateway sections. Every "any app in any section" phrasing goes
-// through it — the toast and the Android per-app-vpn note.
-export interface AppSectionView {
-  gateway: string;
-  apps: string[];
-}
-
-export function activeAppSections(s: { apps: readonly AppAssignment[] | readonly WireAppAssignment[]; appOff?: readonly string[]; appRulesEnabled?: boolean }): AppSectionView[] {
-  if (s.appRulesEnabled === false) return [];
-  const off = new Set(s.appOff || []);
-  const out: AppSectionView[] = [];
-  const at = new Map<string, AppSectionView>();
-  for (const a of s.apps) {
-    if (off.has(a.gateway)) continue;
-    let sec = at.get(a.gateway);
-    if (!sec) {
-      sec = { gateway: a.gateway, apps: [] };
-      at.set(a.gateway, sec);
-      out.push(sec);
-    }
-    if (a.app && !sec.apps.includes(a.app)) sec.apps.push(a.app);
-  }
-  return out;
-}
-
-// The rules as the server sees them, in table order (== match priority, see canonicalizeRules): patterns trimmed, each rule writing the
-// gateway it shows — the static section it belongs to (plan static-exit-node-groups); the client uid never sent.
-export function wireRules(rules: readonly ExitRule[]): WireExitRule[] {
-  return rules.map((r) => ({ id: r.id || "", pattern: r.pattern.trim(), gateway: r.gateway }));
-}
-
-// A rule's identity as the SAVED document knows it: the pattern trimmed (a regex — case is significant, only whitespace is not)
-// plus its gateway. The capture add-only save keys the re-fetched rules with it, so the draft rows it just persisted take their server-minted ids.
-export function exitRuleKey(r: Pick<ExitRule, "pattern" | "gateway">): string {
-  return `${r.pattern.trim()}\u0000${r.gateway}`;
-}
-
-// A gateway off-list in wire shape: trimmed, deduped, order kept (the "" follow-target entry is meaningful).
-export function wireOffList(off: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const g of off) {
-    const id = String(g ?? "").trim();
-    if (!seen.has(id)) {
-      seen.add(id);
-      out.push(id);
-    }
-  }
-  return out;
+// The rows as the server sees them, in table order (== match priority): match trimmed, nodeId only for gateway rows;
+// `enabled` is sent only when false (the server's shape). The client uid is never sent.
+export function wireRules(rules: readonly Rule[]): WireRule[] {
+  return rules.map((r) => ({
+    id: r.id || "",
+    kind: r.kind,
+    match: r.match.trim(),
+    action: r.action,
+    nodeId: r.action === "gateway" ? r.nodeId : null,
+    enabled: r.enabled,
+  }));
 }
 
 // ---- dry-run check (POST /api/routing/check) -------------------------------------------------
-// Plan static-exit-node-groups: each rule names its gateway, `domainOff` lists the draft's switched-off gateways (the server never
-// matches their rules, still validates them), and `domainRulesEnabled: false` while the draft's Domain rules switch is off (the answer then says rulesOff).
-export interface RoutingCheckBody {
-  rules: { pattern: string; gateway: string }[];
-  domainOff?: string[];
-  domainRulesEnabled?: false;
-  default?: string;
-  domain?: string;
-}
+// The draft table + the draft Default asked about one query — the store's Save bar and the toolbar's test box
+// share the shape. default is omitted while auto; app/domain/ip compose (the editor sends domain and/or ip).
 
-export interface RoutingCheckMatch {
-  ruleIndex: number | null; // index into the request's rules; null = no rule matched
-  gateway: string | null;
-  candidates: string[];
-}
+export type { RoutingCheckReq, RoutingCheckMatch };
 
-export interface RoutingCheckResponse {
-  errors?: { index: number; message: string }[] | null;
-  match?: RoutingCheckMatch | null;
-  rulesOff?: boolean | null; // plan traffic-rules-switches: the body switched Domain rules off — the match is computed anyway, the UI says "not applied"
-}
-
-// The check body for the editor's working set: the effective {pattern, gateway} list in table order (the save mapping), the draft's
-// off-listed gateways and the Domain rules switch (plan traffic-rules-switches — the switch only when off, so an all-on draft keeps the old body shape).
 export function routingCheckBody(
-  s: Pick<Store, "exitRules" | "domainOff" | "exitDefault"> & { activeGateway?: string | null; domainRulesEnabled?: boolean },
-  domain = "",
-): RoutingCheckBody {
-  const body: RoutingCheckBody = { rules: wireRules(s.exitRules).map((r) => ({ pattern: r.pattern, gateway: r.gateway })) };
-  const off = wireOffList(s.domainOff || []);
-  if (off.length) body.domainOff = off;
-  if (s.domainRulesEnabled === false) body.domainRulesEnabled = false;
-  const def = s.activeGateway || s.exitDefault;
-  if (def) body.default = def;
-  if (domain.trim()) body.domain = domain.trim();
+  s: Pick<Store, "rules" | "exitDefault">,
+  q: { app?: string; domain?: string; ip?: string },
+): RoutingCheckReq {
+  const body: RoutingCheckReq = { rules: wireRules(s.rules) };
+  if (s.exitDefault) body.default = s.exitDefault;
+  if (q.app?.trim()) body.app = q.app.trim();
+  if (q.domain?.trim()) body.domain = q.domain.trim();
+  if (q.ip?.trim()) body.ip = q.ip.trim();
   return body;
 }
 
-// The "test domain" result line: which rule (1-based, like the server's "rule #N" messages) wins and where it sends the
-// name, or the fallback — the default when one is set, else the engine's auto-pick.
+// The test result line: which row (1-based, like the server's "row #N" messages) wins and where it sends the query,
+// or the fall-through — the Default's own label, else the engine's auto-pick.
 export function checkResultLine(
   match: RoutingCheckMatch,
-  def: string,
+  exitDefault: string,
   gateways: { nodeId: string; name?: string | null }[] | null | undefined,
 ): string {
-  if (match.ruleIndex != null) {
-    return `rule #${match.ruleIndex + 1} → ${match.gateway ? gatewayLabel(match.gateway, gateways) : "?"}`;
+  if (match.rowIndex != null) {
+    const where = match.action === "gateway" ? (match.nodeId ? gatewayLabel(match.nodeId, gateways) : "?") : match.action === "local" ? LOCAL_OPTION_LABEL : match.action === "block" ? "blocked" : match.action;
+    return `row #${match.rowIndex + 1} → ${where}`;
   }
-  return def ? `no rule → default ${gatewayLabel(def, gateways)}` : `no rule → ${AUTO_OPTION_LABEL}`;
+  return `no row → ${unmatchedTargetLabel(exitDefault, gateways)}`;
 }
 
 // ---- apply semantics -------------------------------------------------------------------------
 
-// Is the Traffic rules working set different from the last saved snapshot (plan static-exit-node-groups: rules, app assignments,
-// both off-lists AND the two section switches — one Save covers all of it)? Client uids never count (a discard or a re-fetch mints
-// fresh ones); rules compare by id + pattern + gateway + ORDER (table order is match priority), app assignments as a SET of
-// "gateway\u0000app" pairs (section and content count, the order apps were added in means nothing), the off-lists as sets of gateway ids.
-// Memoized on the references plus the two switch values, so the 1 Hz stats frame (which leaves them alone) costs one pointer comparison.
-type TrafficDirtyInput = Pick<Store, "exitRules" | "apps" | "domainOff" | "appOff" | "exitSaved" | "appRulesEnabled" | "domainRulesEnabled">;
-let dirtyMemo: { rules: ExitRule[]; apps: AppAssignment[]; domainOff: string[]; appOff: string[]; saved: Store["exitSaved"]; appOn: boolean; domainOn: boolean; v: boolean } | null = null;
+// Is the table's working set different from the last saved snapshot? Client uids never count (a discard or a
+// re-fetch mints fresh ones); rows compare by id + kind + match + action + nodeId + enabled + ORDER (table order
+// IS match priority). Memoized on the two references, so the 1 Hz stats frame costs one pointer comparison.
+type TrafficDirtyInput = Pick<Store, "rules" | "exitDefault" | "exitSaved">;
+let dirtyMemo: { rules: Rule[]; def: string; saved: Store["exitSaved"]; v: boolean } | null = null;
 
-const sameSortedSet = (a: readonly string[], b: readonly string[]): boolean => {
-  if (a.length === b.length && a.every((x, i) => x === b[i])) return true; // the common fast path: equal order
-  const sb = new Set(b);
-  const sa = new Set(a);
-  return sa.size === sb.size && [...sa].every((x) => sb.has(x));
-};
+const sameRules = (a: readonly Rule[], b: readonly Rule[]): boolean =>
+  a.length === b.length &&
+  a.every((r, i) => r.id === b[i].id && r.kind === b[i].kind && r.match === b[i].match && r.action === b[i].action && (r.nodeId ?? "") === (b[i].nodeId ?? "") && r.enabled === b[i].enabled);
 
-const appKeys = (apps: readonly { gateway: string; app: string }[]): string[] => apps.map((a) => `${a.gateway}\u0000${a.app.trim()}`).sort();
-const offKeys = (off: readonly string[]): string[] => [...new Set(off.map((g) => String(g ?? "").trim()))].sort();
-
-const sameRules = (a: readonly ExitRule[], b: readonly ExitRule[]): boolean =>
-  a.length === b.length && a.every((r, i) => r.id === b[i].id && r.pattern === b[i].pattern && r.gateway === b[i].gateway);
-
+// The folded Save of plan one-routing-table #283: the Default select belongs to the working set — a moved select dirties
+// the bar, Discard reverts it, and Save carries `default` only when it differs from the snapshot.
 export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   const m = dirtyMemo;
-  if (
-    m && m.rules === s.exitRules && m.apps === s.apps && m.domainOff === s.domainOff && m.appOff === s.appOff && m.saved === s.exitSaved &&
-    m.appOn === s.appRulesEnabled && m.domainOn === s.domainRulesEnabled
-  ) return m.v;
-  const v =
-    !sameRules(s.exitRules, s.exitSaved.rules) || appsEdited(s) || domainOffEdited(s) || appOffEdited(s) ||
-    s.appRulesEnabled !== (s.exitSaved.appRulesEnabled !== false) || s.domainRulesEnabled !== (s.exitSaved.domainRulesEnabled !== false);
-  dirtyMemo = { rules: s.exitRules, apps: s.apps, domainOff: s.domainOff, appOff: s.appOff, saved: s.exitSaved, appOn: s.appRulesEnabled, domainOn: s.domainRulesEnabled, v };
+  if (m && m.rules === s.rules && m.def === s.exitDefault && m.saved === s.exitSaved) return m.v;
+  const v = !sameRules(s.rules, s.exitSaved.rules) || (s.exitDefault ?? "") !== (s.exitSaved.default ?? "");
+  dirtyMemo = { rules: s.rules, def: s.exitDefault, saved: s.exitSaved, v };
   return v;
 }
 
-// The app part alone (the assignments OR the App rules switch — plan traffic-rules-switches): decides whether the save's toast speaks of
-// app rules. `appsEdited` / `appOffEdited` decide whether the PUT's apps / appOff slots ride along — a domain-rules save never
-// re-validates (or rewrites) app assignments the user did not touch.
-export function appsEdited(s: Pick<Store, "apps" | "exitSaved">): boolean {
-  return !sameSortedSet(appKeys(s.apps), appKeys(s.exitSaved.apps));
-}
-
-export function appOffEdited(s: Pick<Store, "appOff" | "exitSaved">): boolean {
-  return !sameSortedSet(offKeys(s.appOff), offKeys(s.exitSaved.appOff));
-}
-
-export function domainOffEdited(s: Pick<Store, "domainOff" | "exitSaved">): boolean {
-  return !sameSortedSet(offKeys(s.domainOff), offKeys(s.exitSaved.domainOff));
-}
-
-export function isAppsPartDirty(s: Pick<Store, "apps" | "appOff" | "exitSaved" | "appRulesEnabled">): boolean {
-  return appsEdited(s) || appOffEdited(s) || s.appRulesEnabled !== (s.exitSaved.appRulesEnabled !== false);
-}
-
-// The honest unsaved guard (plan #74): the Traffic rules working set OR any of the two card-local text drafts the
-// cards track in store.draftDirty (Local subnets / DNS) differs from the stored truth. A reload
-// silently loses all three — the nav dots and the one beforeunload registration (UnsavedDot) key off this.
+// The honest unsaved guard (plan #74): the table working set OR the one card-local text draft the DNS card tracks
+// in store.draftDirty differs from the stored truth. A reload silently loses both — the nav dots and the one
+// beforeunload registration (UnsavedDot) key off this.
 export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
-  const { localSubnets, dns } = s.draftDirty;
-  return isTrafficDirty(s) || localSubnets || dns;
+  return isTrafficDirty(s) || s.draftDirty.dns;
 }
 
-// Is a CIDR text draft (the Local subnets card) a change from the stored list? Parsed exactly as the card's
-// save parses it — same values in any spacing/order of commas is the same save body, so it is not dirty.
-export function cidrDraftDirty(draft: string, stored: readonly string[]): boolean {
-  return draft.split(",").map((x) => x.trim()).filter(Boolean).join(",") !== stored.join(",");
+// The SAVED rows the engine observes DNS names for (plan one-routing-table #283: observation is DERIVED — a live
+// session only runs the capture while an enabled domain row exists). Feeds the DNS-observation panel's count.
+export function observedRowCount(saved: { rules: readonly Rule[] }): number {
+  return saved.rules.filter((r) => r.enabled && r.kind === "domain").length;
 }
 
-// The SAVED domain rules that apply (plan static-exit-node-groups — RoutingSettings.AppliedRules mirrored): none while the saved Domain
-// rules switch is off, else the rules whose gateway is not on the off-list. Feeds the DNS-observation panel's "active rules" count —
-// the engine observes for applied rules, not for kept ones.
-export function appliedRuleCount(saved: { rules: readonly ExitRule[]; domainOff?: readonly string[]; domainRulesEnabled?: boolean }): number {
-  if (saved.domainRulesEnabled === false) return 0;
-  const off = new Set(saved.domainOff || []);
-  return saved.rules.filter((r) => !off.has(r.gateway)).length;
+// The ONE toast after a table save (plan one-routing-table #283). Rows apply to the live session at once — except
+// on a host without per-destination routing (localExit false: Android, Windows without WFP), where the table rides
+// the NEXT connect (Android bakes the apps-only tunnel at Establish).
+export function trafficSavedMessage(platform?: PlatformInfo | null): string {
+  return platform?.localExit === false ? "routing table saved — applies at the next connect" : "routing table saved — rows apply live";
 }
 
-// The ONE toast after a Traffic rules save (plan traffic-rules-app-groups; plan traffic-rules-switches: the app part speaks of "app rules",
-// the section's name). Domain rules apply to the live session at once — except on
-// a host without per-destination routing (localExit false: Android, Windows without WFP), where they are kept, not applied. The app
-// part — said only when it was sent (`sentAppSections`) — keeps the old Apps panel's per-OS words: a per-app tunnel (apps, no per-destination
-// routing: Android) bakes which apps are inside at connect, while an app's node switch reaches new connections at once where the host
-// picks nodes per app (Android 10+), and "this device" as the target with no tunnel app left means the next connect reaches only the
-// mesh — said from the SAVED snapshot BEFORE this save. Plan traffic-rules-switches + static-exit-node-groups:
-// both lists are the EFFECTIVE views (activeAppSections — section on AND its gateway not off-listed), so switching App rules or a
-// gateway off reads as removing its apps; `sentAppSections` is null when the app part (assignments, off-list and switch) was not touched.
-export function trafficSavedMessage(o: {
-  platform?: PlatformInfo | null;
-  exitDefault: string;
-  savedAppSections: readonly { gateway: string; apps: readonly string[] }[];
-  sentAppSections: readonly { gateway: string; apps: readonly string[] }[] | null;
-}): string {
-  const p = o.platform;
-  const head = p?.localExit === false ? "traffic rules saved" : "traffic rules saved — rules apply live";
-  const sent = o.sentAppSections;
-  if (!sent) return head;
-  let apps: string;
-  if (p?.apps === true && p.localExit !== true) {
-    if (unmatchedTarget(o.exitDefault) === LOCAL_EXIT && tunnelApps(sent).length === 0) apps = "no app uses the tunnel — the next connect sends every connection through the mesh";
-    else apps = "app rules apply at the next connect" + (p.appExitNodes === true ? " (an app's exit-node switch changes new connections live)" : "");
-  } else {
-    const before = o.savedAppSections.some((g) => g.apps.length > 0);
-    const after = sent.some((g) => g.apps.length > 0);
-    if (before && after) apps = "app rules: new connections switch within a few seconds (open ones stay where they are)";
-    else if (after) apps = "app rules turn on at the next connect";
-    else if (before) apps = "app rules turn off at the next connect";
-    else return head; // no app in any section before or after (a section switched off and on…) — nothing changes for any connection
-  }
-  return `${head}; ${apps}`;
-}
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", transport: "transport" };
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", transport: "transport" };
-
-// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets / transport saved mid-session).
+// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / transport saved mid-session).
 // Empty unless connected: an idle client applies everything at its next connect anyway.
 export function reconnectReasons(s: Pick<Store, "st" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
-  return (["dns", "subnets", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
+  return (["dns", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
 }
 
 // ---- access rules ---------------------------------------------------------------------------
@@ -699,8 +497,8 @@ export function visibleFamilies(domains: CapturedDomain[], filter: string): { fa
 // "ruled": an exact pattern match against the working set — exactly what the capture flow writes (fam.pattern /
 // suggestedPattern), so it is cheap and needs no regex evaluation in JS. A hand-written regex that happens to cover the
 // name does not count (regex-equivalent coverage is out of scope).
-export function rulePatternSet(rules: Pick<ExitRule, "pattern">[]): Set<string> {
-  return new Set(rules.map((r) => r.pattern.trim()).filter(Boolean));
+export function rulePatternSet(rules: Pick<Rule, "kind" | "match">[]): Set<string> {
+  return new Set(rules.filter((r) => r.kind === "domain").map((r) => r.match.trim()).filter(Boolean));
 }
 
 export const isRuled = (pattern: string, ruled: Set<string>): boolean => !!pattern && ruled.has(pattern);
@@ -765,8 +563,8 @@ export function dnsObsView(
     color = "var(--warn)"; // the plumbing half that can silently fail: forwarding up, but nothing is being sent to it
     head = "resolver forwards, but system DNS is NOT redirected through it — check the log for the IDNETDNS install step";
   } else if (d.observationInertReason) {
-    color = "var(--warn)"; // rules are active but nothing is being observed (plan windows-exit-rules-dns-observation) — the engine's own words, so this panel and the log agree
-    head = `exit-rules inert — ${d.observationInertReason}`;
+    color = "var(--warn)"; // domain rows are active but nothing is being observed (plan windows-exit-rules-dns-observation) — the engine's own words, so this panel and the log agree
+    head = `routing rules inert — ${d.observationInertReason}`;
   } else if (observeDns) {
     color = "var(--warn)"; // capture was asked for but the resolver never went forwarding — usually no readable upstreams on this machine
     head = `observe-only capture is ON, but the local resolver is not forwarding yet (zone-only :${d.port}) — check the log`;

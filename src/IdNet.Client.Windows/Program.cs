@@ -33,7 +33,7 @@ const string Usage = """
          add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
                                             hot-reloads this file automatically
          remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
-       idnet-client-win exit-rules …              manage per-domain exit-node routing (%LOCALAPPDATA%\idnet\routing.json):
+       idnet-client-win rules …                manage the ONE ordered routing table (%LOCALAPPDATA%\idnet\routing.json):
          list                             show the domain rules switch, the default, groups + rules (switched-off ones marked "(off)"); a running instance hot-reloads this file automatically
          on|off                           switch the domain rules on/off (off keeps every group and rule, not applied); a running client in full tunnel applies it live — enable|disable are aliases
          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
@@ -59,7 +59,7 @@ const string Usage = """
       -v, --version      print the version and exit
       -h, --help         show this help
 
-    Not available on Windows yet (the web UI says so too): --exit-node — NATting the overlay range needs a WFP callout driver, deferred to v2; run the exit node on a Linux or macOS member. Everything else is at parity with them: every connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this client's own traffic to the server on the physical interface and LAN-bypass subnets from routing.json staying out; per-domain exit rules work too — while they are active, the default-route-owning network interface's DNS servers point at this machine's local resolver (restored exactly when done).
+    Not available on Windows yet (the web UI says so too): --exit-node — NATting the overlay range needs a WFP callout driver, deferred to v2; run the exit node on a Linux or macOS member. Everything else is at parity with them: every connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this client's own traffic to the server on the physical interface and the table's local rows staying out; the routing table's domain rows work too — while they are active, the default-route-owning network interface's DNS servers point at this machine's local resolver (restored exactly when done).
 
     Needs elevation (creates/opens the Wintun adapter, edits routes): run from an administrator terminal, or install
     it as a service (`install-service`). State lives under %LOCALAPPDATA%\idnet\.

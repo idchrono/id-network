@@ -1,6 +1,7 @@
 using System.Net;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
 using Xunit;
 
@@ -71,8 +72,9 @@ public sealed class LocalExitRouterTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
-    private static ExitRoutingPolicy Policy(string? def, params (string Pattern, string Gw)[] rules) =>
-        new(def, rules.Select(r => new ExitNodeRule(Guid.NewGuid().ToString("N"), r.Pattern, r.Gw)));
+    private static RoutePolicy Policy(string? def, params (string Pattern, string Gw)[] rules) =>
+        new(rules.Select(r => new RouteRule(Guid.NewGuid().ToString("N"), true, RouteMatchKind.Domain, r.Pattern,
+            r.Gw == Gateway.Local ? RouteActionKind.Local : RouteActionKind.Gateway, r.Gw == Gateway.Local ? null : r.Gw)).ToList(), def);
 
     // ---- mode selection + per-destination carving ---------------------------------------------------------
 

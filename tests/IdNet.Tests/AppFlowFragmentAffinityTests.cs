@@ -35,14 +35,16 @@ public sealed class AppFlowFragmentAffinityTests
         await using var gwSel = await StartGatewayAsync(fx, selection, cts.Token);
         await using var gwApp = await StartGatewayAsync(fx, appNode, cts.Token);
 
-        string? Hook(FlowKey flow) => flow.SrcPort == AppPort ? gwApp.NodeIdHex : null; // what Linux reads back from the SNAT slot
+        string? AppHook(FlowKey flow) => flow.SrcPort == AppPort ? "messenger" : null; // the host names the flow's app
+        var policy = new RoutePolicy([new RouteRule("a-app", true, RouteMatchKind.App, "messenger", RouteActionKind.Gateway, gwApp.NodeIdHex)], @default: null);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
             PreferredGatewayNodeId = gwSel.NodeIdHex,
-            FlowGatewayFor = withHook ? Hook : null,
+            PacketAppFor = withHook ? AppHook : null,
+            RouteFor = withHook ? policy.Matches : null,
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
@@ -98,7 +100,12 @@ public sealed class AppFlowFragmentAffinityTests
         await using var gwApp = await StartGatewayAsync(fx, new EgressCollector(), cts.Token);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, FlowGatewayFor = _ => gwApp.NodeIdHex });
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PacketAppFor = _ => "any",
+            RouteFor = q => [new RouteDecision(RouteActionKind.Gateway, gwApp.NodeIdHex, 0)],
+        });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000); // the hook's node must be an advertised gateway to be picked
 

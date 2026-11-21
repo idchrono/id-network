@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
-using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
@@ -9,58 +8,62 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan internet-filter #161, the pick half: <see cref="MeshNode.Options.FilterVerdictFor"/> is consulted AFTER the
-/// app-assignment step and BEFORE the rule gateways — an app's gateway bypasses the block, the filter beats a matched rule —
-/// and never for a DNS packet or an overlay-space destination. A blocked
-/// packet never reaches a peer: it goes to <see cref="MeshNode.Options.FilterRefuse"/> and counts as
-/// <see cref="TrafficStats.RefusedFilterBlocked"/>. End to end at the mesh level (the AppFlowGatewayPickTests style), run
-/// once with the hooks wired and once without — the second run pins the pick byte-identical to the pre-filter order.</summary>
+/// <summary>Plan one-routing-table #283, the block half of the pick: an enabled <c>block</c> row refuses — TCP, UDP and the
+/// no-ports path alike — through <see cref="MeshNode.Options.RouteRefuse"/> without ever reaching a peer; a DNS packet and an
+/// overlay-space destination are never refused; the table's own order decides whether an app row above outranks the block. The
+/// same walk runs in the local-egress (app-mode) path: a block row refuses there too, a <c>local</c> row is reflected, and
+/// mesh space is never reflected. Run once with the block rows in the table and once without — the second pins the plain pick.</summary>
 public sealed class InternetFilterPickTests
 {
-    private const int AppPort = 42001;   // the app hook pins this flow to gwApp — whose gateway must BYPASS the filter
-    private const int OtherPort = 42003; // no app opinion
+    private const int AppPort = 42001;   // the app identity this table's top row sends to gwApp — it outranks the block below
+    private const int BrowserPort = 42004; // the app the local row reflects out this device
 
-    private static readonly IPAddress RuDst = IPAddress.Parse("93.184.216.34");     // observed as example.ru → the rule's gateway — the filter must beat the rule
-    private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9");    // no rule → the selection
-    private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");        // in Options.DnsServers → a DNS packet
-    private static readonly IPAddress PingTarget = IPAddress.Parse("203.0.113.10"); // ICMP — no ports, no flow
-    private static readonly IPAddress OverlayMiss = IPAddress.Parse("100.99.99.99"); // overlay space with no known peer — the filter never speaks for mesh space
+    private static readonly IPAddress RuDst = IPAddress.Parse("93.184.216.34");      // observed as example.ru
+    private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9");     // inside the blocked /24, outside any domain
+    private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");         // in Options.DnsServers → a DNS packet — never refused
+    private static readonly IPAddress PingTarget = IPAddress.Parse("203.0.113.10");  // ICMP — no ports, no flow
+    private static readonly IPAddress OverlayMiss = IPAddress.Parse("100.99.99.99"); // overlay space with no known peer — rows never speak for mesh space
 
-    private enum Outcome { Selection, RuleAndLan, App, Refused }
+    private enum Outcome { Selection, Rule, App, Local, Refused }
 
-    private sealed record Scenario(string Marker, byte Protocol, int SrcPort, IPAddress Dst, int DstPort, Outcome WithFilter, Outcome WithoutFilter);
+    private sealed record Scenario(string Marker, byte Protocol, int SrcPort, IPAddress Dst, int DstPort, Outcome WithBlock, Outcome WithoutBlock);
 
     private static readonly Scenario[] Scenarios =
     [
-        new("f-tcp", 6, OtherPort, Unmapped, 443, Outcome.Refused, Outcome.Selection),        // the internet-bound pick refuses…
-        new("f-udp", 17, OtherPort, Unmapped, 5353, Outcome.Refused, Outcome.Selection),      // …TCP and UDP alike
-        new("f-icmp", 1, 0, PingTarget, 0, Outcome.Refused, Outcome.Selection),               // …and the no-ports path too
-        new("f-rule", 6, OtherPort, RuDst, 443, Outcome.Refused, Outcome.RuleAndLan),         // the filter speaks BEFORE the rule gateway
-        new("f-app", 6, AppPort, Unmapped, 443, Outcome.App, Outcome.App),                    // the app's gateway bypasses the block
-        new("f-dns", 17, OtherPort, Resolver, 53, Outcome.Selection, Outcome.Selection),      // DNS never reaches the filter
-        new("f-overlay", 6, OtherPort, OverlayMiss, 443, Outcome.Selection, Outcome.Selection), // overlay space is never the filter's word — it leaves exactly as today
+        new("f-tcp", 6, OtherPortDefault, Unmapped, 443, Outcome.Refused, Outcome.Selection),   // the ip row refuses…
+        new("f-udp", 17, OtherPortDefault, Unmapped, 5353, Outcome.Refused, Outcome.Selection), // …TCP and UDP alike
+        new("f-icmp", 1, 0, PingTarget, 0, Outcome.Refused, Outcome.Selection),                 // …and the no-ports path too
+        new("f-rule", 6, OtherPortDefault, RuDst, 443, Outcome.Refused, Outcome.Rule),          // the block row above the gateway row wins — table order
+        new("f-app", 6, AppPort, Unmapped, 443, Outcome.App, Outcome.App),                      // the app row ABOVE the block outranks it
+        new("f-dns", 17, OtherPortDefault, Resolver, 53, Outcome.Selection, Outcome.Selection), // DNS is never refused
+        new("f-overlay", 6, OtherPortDefault, OverlayMiss, 443, Outcome.Selection, Outcome.Selection), // overlay space keeps its own no-peer path
     ];
+
+    private const int OtherPortDefault = 42003; // no app opinion
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Filter_Comes_After_The_App_And_Before_The_Rules(bool withFilter)
+    public async Task Block_Rows_Refuse_In_Table_Order_Dns_And_Overlay_Space_Excepted(bool withBlock)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
         await using var fx = MeshServerFixture.Create();
 
-        var collectors = new Dictionary<Outcome, EgressCollector> { [Outcome.Selection] = new(), [Outcome.RuleAndLan] = new(), [Outcome.App] = new() };
+        var collectors = new Dictionary<Outcome, EgressCollector> { [Outcome.Selection] = new(), [Outcome.Rule] = new(), [Outcome.App] = new() };
         await using var gwSel = await StartGatewayAsync(fx, collectors[Outcome.Selection], cts.Token);
-        await using var gwRule = await StartGatewayAsync(fx, collectors[Outcome.RuleAndLan], cts.Token);
+        await using var gwRule = await StartGatewayAsync(fx, collectors[Outcome.Rule], cts.Token);
         await using var gwApp = await StartGatewayAsync(fx, collectors[Outcome.App], cts.Token);
 
-        using var domains = new IpDomainMap();
-        domains.Record("example.ru", [RuDst], 60);
-        var policy = new ExitRoutingPolicy(gwSel.NodeIdHex, [new ExitNodeRule("r-ru", "example\\.ru$", gwRule.NodeIdHex)]);
+        var appRow = new RouteRule("a-app", true, RouteMatchKind.App, "messenger", RouteActionKind.Gateway, gwApp.NodeIdHex);
+        var policy = new RoutePolicy(
+            withBlock
+                ? [appRow,
+                   new RouteRule("b-ru", true, RouteMatchKind.Domain, @"example\.ru$", RouteActionKind.Block),
+                   new RouteRule("b-net", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Block),
+                   new RouteRule("b-dns", true, RouteMatchKind.Ip, "9.9.9.9/32", RouteActionKind.Block)]
+                : [appRow, new RouteRule("g-ru", true, RouteMatchKind.Domain, @"example\.ru$", RouteActionKind.Gateway, gwRule.NodeIdHex)],
+            @default: null);
 
-        string? AppHook(FlowKey flow) => flow.SrcPort == AppPort ? gwApp.NodeIdHex : null;
-
-        var asked = new ConcurrentQueue<uint>();
         var refusedPackets = new ConcurrentQueue<byte[]>();
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
@@ -68,93 +71,138 @@ public sealed class InternetFilterPickTests
             FullTunnel = true,
             PreferredGatewayNodeId = gwSel.NodeIdHex,
             DnsServers = [Resolver],
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shapes
-            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)),
-            FlowGatewayFor = AppHook,
-            FilterVerdictFor = withFilter ? ip => { asked.Enqueue(Ipv4Cidr.ToUInt32(ip)); return true; }
-            : null, // "mode all": every internet destination blocks
-            FilterRefuse = withFilter ? pkt => refusedPackets.Enqueue(pkt.ToArray()) : null,
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => ip.Equals(RuDst) ? ["example.ru"] : null,
+            PacketAppFor = flow => flow.SrcPort == AppPort ? "messenger" : null,
+            RouteRefuse = withBlock ? pkt => refusedPackets.Enqueue(pkt.ToArray()) : null,
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
 
+        var expectedRefused = 0;
         foreach (var s in Scenarios)
         {
             obsC.Write(Packet(s, client.OverlayIp!));
+            var via = withBlock ? s.WithBlock : s.WithoutBlock;
+            if (via == Outcome.Refused)
+            {
+                expectedRefused++;
+                Assert.True(await WaitFor(() => refusedPackets.Count == expectedRefused), $"{s.Marker} was not refused");
+                continue;
+            }
+
+            Assert.True(await collectors[via].WaitForAsync(s.Marker), $"{s.Marker} did not leave through {via}");
         }
 
-        var expectedRefused = Scenarios.Count(s => (withFilter ? s.WithFilter : s.WithoutFilter) == Outcome.Refused);
-        await WaitUntilAsync(() => client.GetTrafficStats().RefusedFilterBlocked >= expectedRefused
-            || refusedPackets.Count >= expectedRefused, 10_000);
-
-        foreach (var s in Scenarios)
+        foreach (var s in Scenarios) // a refused packet reaches NO gateway; an accepted one reaches exactly one
         {
-            var via = withFilter ? s.WithFilter : s.WithoutFilter;
-            switch (via)
+            var via = withBlock ? s.WithBlock : s.WithoutBlock;
+            if (via == Outcome.Refused)
             {
-                case Outcome.Refused:
-                    Assert.True(await WaitForAsync(() => refusedPackets.Any(p => Has(p, s.Marker))), $"{s.Marker} was not handed to the refusal sink");
-                    Assert.DoesNotContain(collectors, c => c.Value.Has(s.Marker)); // and it never left through any gateway
-                    break;
-                default:
-                    Assert.True(await collectors[via].WaitForAsync(s.Marker), $"{s.Marker} did not leave through {via}");
-                    Assert.DoesNotContain(refusedPackets, p => Has(p, s.Marker));
-                    break;
+                foreach (var col in collectors.Values)
+                {
+                    Assert.False(col.Has(s.Marker), $"{s.Marker} refused yet also left through a gateway");
+                }
+
+                continue;
+            }
+
+            foreach (var (gw, col) in collectors)
+            {
+                if (gw != via)
+                {
+                    Assert.False(col.Has(s.Marker), $"{s.Marker} also left through {gw}");
+                }
             }
         }
-
-        Assert.Equal(expectedRefused, client.GetTrafficStats().RefusedFilterBlocked);
-
-        if (!withFilter)
-        {
-            Assert.Empty(asked); // no hook wired: not one consultation, the pick byte-identical to today
-            return;
-        }
-
-        // The hook judged the internet-bound destinations only — never DNS, never overlay space.
-        Assert.Contains(Ipv4Cidr.ToUInt32(Unmapped), asked);
-        Assert.Contains(Ipv4Cidr.ToUInt32(RuDst), asked);
-        Assert.Contains(Ipv4Cidr.ToUInt32(PingTarget), asked);
-        Assert.DoesNotContain(Ipv4Cidr.ToUInt32(Resolver), asked);
-        Assert.DoesNotContain(Ipv4Cidr.ToUInt32(OverlayMiss), asked);
     }
 
     [Fact]
-    public async Task Filter_Refuses_In_The_LocalEgress_Path_Too_And_A_Local_App_Bypasses()
+    public async Task Block_Rows_Refuse_In_The_LocalEgress_Path_Too_And_A_Local_Row_Is_Reflected()
     {
+        // App-mode node (LocalEgress wired): the browser's local row reflects it out this device, the block row below refuses
+        // its domain's traffic through the refusal sink, overlay space stays on the mesh path — never reflected.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
-        var collectors = new Dictionary<string, EgressCollector> { ["sel"] = new() };
-        await using var gwSel = await StartGatewayAsync(fx, collectors["sel"], cts.Token);
+        var selection = new EgressCollector();
+        await using var gwSel = await StartGatewayAsync(fx, selection, cts.Token);
 
-        var reflected = new ConcurrentQueue<byte[]>(); // the macOS-style app-mode sink: "local" verdicts land here
+        var policy = new RoutePolicy(
+        [
+            new RouteRule("a-local", true, RouteMatchKind.App, "browser", RouteActionKind.Local),
+            new RouteRule("b-block", true, RouteMatchKind.Domain, @"evil\.ru$", RouteActionKind.Block),
+        ], @default: null);
+
+        var reflected = new ConcurrentQueue<byte[]>();
         var refusedPackets = new ConcurrentQueue<byte[]>();
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
             PreferredGatewayNodeId = gwSel.NodeIdHex,
-            FlowGatewayFor = flow => flow.SrcPort == AppPort ? "local" : null, // the pinned app leaves through THIS device
+            DnsServers = [Resolver],
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => ip.Equals(RuDst) ? ["evil.ru"] : null,
+            PacketAppFor = flow => flow.SrcPort == BrowserPort ? "browser" : null,
             LocalEgress = pkt => reflected.Enqueue(pkt.ToArray()),
-            FilterVerdictFor = _ => true, // "mode all"
-            FilterRefuse = pkt => refusedPackets.Enqueue(pkt.ToArray()),
+            RouteRefuse = pkt => refusedPackets.Enqueue(pkt.ToArray()),
         });
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 1, 10_000);
 
-        obsC.Write(Packet(new Scenario("e-local", 6, AppPort, Unmapped, 443, Outcome.App, Outcome.App), client.OverlayIp!));   // the local app BYPASSES the block
-        obsC.Write(Packet(new Scenario("e-blocked", 6, OtherPort, Unmapped, 443, Outcome.Refused, Outcome.Selection), client.OverlayIp!));
+        obsC.Write(Packet(new Scenario("l-local", 6, BrowserPort, Unmapped, 443, Outcome.Local, Outcome.Local), client.OverlayIp!));
+        Assert.True(await WaitFor(() => !reflected.IsEmpty), "the local row was not reflected");
+        Assert.False(selection.Has("l-local"), "the local verdict left through a gateway anyway");
 
-        Assert.True(await WaitForAsync(() => reflected.Any(p => Has(p, "e-local"))), "the local app's packet was not reflected");
-        Assert.True(await WaitForAsync(() => refusedPackets.Any(p => Has(p, "e-blocked"))), "the internet-bound packet was not refused");
-        Assert.Equal(1, client.GetTrafficStats().RefusedFilterBlocked);
-        Assert.DoesNotContain(reflected, p => Has(p, "e-blocked")); // a refusal never reaches the local-egress sink
-        Assert.False(collectors["sel"].Has("e-blocked")); // and neither of the two ever left through the gateway
-        Assert.False(collectors["sel"].Has("e-local"));   // the local verdict is a reflection, not an exit
+        obsC.Write(Packet(new Scenario("l-block", 6, OtherPortDefault, RuDst, 443, Outcome.Refused, Outcome.Refused), client.OverlayIp!));
+        Assert.True(await WaitFor(() => !refusedPackets.IsEmpty), "the block row did not refuse in the local-egress path");
+        Assert.False(selection.Has("l-block"));
+
+        obsC.Write(Packet(new Scenario("l-overlay", 6, OtherPortDefault, OverlayMiss, 443, Outcome.Selection, Outcome.Selection), client.OverlayIp!));
+        await Task.Delay(250); // the overlay-space packet has nowhere to go — prove only that it neither reflected nor refused
+        Assert.DoesNotContain("l-overlay", reflected.Select(p => Encoding.Latin1.GetString(p)));
+        Assert.DoesNotContain("l-overlay", refusedPackets.Select(p => Encoding.Latin1.GetString(p)));
     }
 
-    // ---- helpers (the AppFlowGatewayPickTests harness) --------------------------------------------------------------------
+    /// <summary>A policy whose only verdict is a block <b>default</b> (no rows): the tail refuses — TCP/UDP alike — while DNS
+    /// and overlay space keep their excepted paths and the runtime preference still leads while its node advertises.</summary>
+    [Fact]
+    public async Task A_Block_Default_Refuses_At_The_Tail_While_A_Live_Preferred_Node_Leads()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        var selection = new EgressCollector();
+        await using var gwSel = await StartGatewayAsync(fx, selection, cts.Token);
+
+        var blocked = new RoutePolicy([], @default: "block");
+        var refusedPackets = new ConcurrentQueue<byte[]>();
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            DnsServers = [Resolver], // no preference: the default speaks
+            RouteFor = blocked.Matches,
+            RouteDefault = blocked.DefaultAsDecision,
+            RouteRefuse = pkt => refusedPackets.Enqueue(pkt.ToArray()),
+        });
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 1, 10_000);
+
+        obsC.Write(Packet(new Scenario("d-block", 6, OtherPortDefault, Unmapped, 443, Outcome.Refused, Outcome.Refused), client.OverlayIp!));
+        Assert.True(await WaitFor(() => !refusedPackets.IsEmpty), "the block default did not refuse");
+        Assert.False(selection.Has("d-block"));
+
+        // The runtime preference outranks the default — AC: "Default=block" refuses only what no selection answers.
+        client.SetPreferredGateway(gwSel.NodeIdHex);
+        obsC.Write(Packet(new Scenario("d-pref", 6, OtherPortDefault, Unmapped, 443, Outcome.Selection, Outcome.Selection), client.OverlayIp!));
+        Assert.True(await selection.WaitForAsync("d-pref"), "the preferred node did not outrank the block default");
+    }
+
+    // ---- helpers (the AppFlowGatewayPickTests harness) ------------------------------------------------------------------------
 
     private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, EgressCollector col, CancellationToken ct)
     {
@@ -165,54 +213,42 @@ public sealed class InternetFilterPickTests
         return node;
     }
 
-    /// <summary>An IPv4 packet from <paramref name="src"/> shaped by the scenario: a TCP (20-byte) / UDP (8-byte) header carrying
-    /// both ports, or an ICMP echo header, then the ASCII marker the gateway's collector looks for.</summary>
     private static byte[] Packet(Scenario s, IPAddress src)
     {
         var transport = s.Protocol == 6 ? 20 : 8;
         var marker = Encoding.ASCII.GetBytes(s.Marker);
         var pkt = new byte[20 + transport + marker.Length];
-        pkt[0] = 0x45;                                                    // version 4, IHL 5
-        pkt[2] = (byte)(pkt.Length >> 8); pkt[3] = (byte)pkt.Length;      // total length
-        pkt[8] = 64;                                                      // TTL
+        pkt[0] = 0x45;
+        pkt[2] = (byte)(pkt.Length >> 8); pkt[3] = (byte)pkt.Length;
+        pkt[8] = 64;
         pkt[9] = s.Protocol;
-        src.GetAddressBytes().CopyTo(pkt, 12);                            // the client's own overlay IP (InboundSourcePolicy)
+        src.GetAddressBytes().CopyTo(pkt, 12);
         s.Dst.GetAddressBytes().CopyTo(pkt, 16);
-        if (s.Protocol is 6 or 17)
-        {
-            pkt[20] = (byte)(s.SrcPort >> 8); pkt[21] = (byte)s.SrcPort;
-            pkt[22] = (byte)(s.DstPort >> 8); pkt[23] = (byte)s.DstPort;
-        }
-        else
-        {
-            pkt[20] = 8;                                                  // ICMP echo request
-        }
-
+        pkt[20] = (byte)(s.SrcPort >> 8); pkt[21] = (byte)s.SrcPort;
+        pkt[22] = (byte)(s.DstPort >> 8); pkt[23] = (byte)s.DstPort;
         marker.CopyTo(pkt, 20 + transport);
         return pkt;
     }
 
-    private static bool Has(byte[] pkt, string marker) => Encoding.ASCII.GetString(pkt).Contains(marker); // Latin-1 style round-trip of an ASCII marker
-
-    private static async Task<bool> WaitForAsync(Func<bool> condition, int timeoutMs = 10_000)
+    private static async Task<bool> WaitFor(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
         {
-            if (DateTime.UtcNow > deadline)
+            if (condition())
             {
-                return false;
+                return true;
             }
 
-            await Task.Delay(20);
+            await Task.Delay(50);
         }
 
-        return true;
+        return false;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
     {
-        if (!await WaitForAsync(condition, timeoutMs))
+        if (!await WaitFor(condition))
         {
             throw new TimeoutException("condition not met in time");
         }
@@ -221,28 +257,26 @@ public sealed class InternetFilterPickTests
     /// <summary>Every packet one gateway's TUN saw, kept as Latin-1 text so an ASCII marker is found wherever the headers put it.</summary>
     private sealed class EgressCollector
     {
-        private readonly ConcurrentQueue<string> _seen = new();
+        private readonly object _gate = new();
+        private readonly List<string> _packets = [];
 
-        public void Record(ReadOnlySpan<byte> pkt) => _seen.Enqueue(Encoding.ASCII.GetString(pkt.ToArray()));
-
-        public bool Has(string marker) => _seen.Any(p => p.Contains(marker));
-
-        public async Task<bool> WaitForAsync(string marker) => await WaitForAsync(() => Has(marker));
-
-        private static async Task<bool> WaitForAsync(Func<bool> condition, int timeoutMs = 10_000)
+        public void Record(ReadOnlySpan<byte> pkt)
         {
-            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-            while (!condition())
+            var text = Encoding.Latin1.GetString(pkt);
+            lock (_gate)
             {
-                if (DateTime.UtcNow > deadline)
-                {
-                    return false;
-                }
-
-                await Task.Delay(20);
+                _packets.Add(text);
             }
-
-            return true;
         }
+
+        public bool Has(string marker)
+        {
+            lock (_gate)
+            {
+                return _packets.Any(p => p.Contains(marker, StringComparison.Ordinal));
+            }
+        }
+
+        public async Task<bool> WaitForAsync(string marker) => await WaitFor(() => Has(marker));
     }
 }

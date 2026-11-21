@@ -136,10 +136,11 @@ public interface IClientPlatform
     /// <summary>Why this platform cannot do per-destination local-exit routing (dynamic bypass/into-tunnel routes), or null when it can.</summary>
     string? LocalExitUnsupported { get; }
 
-    /// <summary>Why this host cannot judge the internet filter's DOMAIN rules (plan internet-filter #161): the platform's tunnel
+    /// <summary>Why this host cannot see the names the routing table's domain rows steer by (plan internet-filter #161 read through plan one-routing-table #283): the platform's tunnel
     /// has no DNS visibility to map IPs back to names, so only the IP/CIDR part can be enforced there. Default null — the desktop
-    /// hosts observe names through the session resolver; Android names the reason, <c>PUT /api/routing</c> refuses a filter
-    /// request carrying domain entries while it is set, and it mirrors to <c>/api/state.platform.filterDomainsReason</c>.</summary>
+    /// hosts observe names through the session resolver. While it is set the reason mirrors to <c>/api/state.platform.filterDomainsReason</c>
+    /// only: the retired filter request is gone, and <c>PUT /api/routing</c> answers no 400 from this flag — its platform-side refusals
+    /// are the app-row ones (block/local/path).</summary>
     string? FilterDomainsUnsupported => null;
 
     /// <summary>The LOCAL-default session base: a full tunnel MINUS the global default-via-tunnel — everything exits directly,

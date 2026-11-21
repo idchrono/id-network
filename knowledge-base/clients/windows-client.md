@@ -141,7 +141,7 @@ redirecting resolver binds loopback `:53` — through a fallback chain (`WinReso
 coexistence → a `127.0.0.54..58` marker alias added via netsh, never the dnscache stub's `127.0.0.53`), and the adapters point
 at whatever address the chain actually holds. Kernel-mode redirection (WFP callout) stays deliberately out of scope; a
 failed install degrades the session to `system` (log line). When ≥1 exit rule is active but observation could not come
-up, the log says so plainly (`exit-rules inert: …`) and `/api/state` + the Routing page carry the reason.
+up, the log says so plainly (`routing rules inert: …`) and `/api/state` + the Routing page carry the reason.
 
 ## Configuration storage & single instance
 

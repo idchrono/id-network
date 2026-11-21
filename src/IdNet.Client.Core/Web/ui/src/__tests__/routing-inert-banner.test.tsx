@@ -1,7 +1,7 @@
 // Plan #74 (Routing dedupe + hierarchy flip) against the real App wiring and store: the inert reason shows ONCE on the Routing page —
-// the page-level #routing-inert banner — while every gated control keeps disabling itself locally. Pinned here: a host without
-// per-destination routing has exactly one inert line across all three (always-mounted) routingSub panels, with zero
-// #app-groups-inert / #exit-rules-inert / #capture-inert / #dns-obs-inert copies, and a capable host shows none of them; the sub-tab
+// the page-level #routing-inert banner. Pinned here: a host without per-destination routing has exactly one inert line across
+// both (always-mounted) routingSub panels, with zero #app-groups-inert / #exit-rules-inert / #dns-obs-inert copies (the retired
+// per-section hints), and a capable host shows none of them; the sub-tab
 // Section renders ABOVE the collapsed Local subnets card.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +15,7 @@ afterEach(() => {
 const GATEWAYS = [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }];
 const PLATFORM_ALL = { name: "Linux", apps: true, localExit: true };
 const ANDROID = { name: "Android", apps: true, localExit: false, localExitReason: "VpnService routes are fixed at connect" };
-const ANDROID_WHY = "domain rules are not available on Android — VpnService routes are fixed at connect; rules are kept, not applied";
+const ANDROID_WHY = "domain and ip rows are not applied on Android — VpnService routes are fixed at connect; they are kept for the next capable session, app rows still steer the tunnel";
 const OLD_IDS = ["#app-groups-inert", "#exit-rules-inert", "#dns-obs-inert"];
 
 const connected = (extra: Record<string, unknown> = {}) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM_ALL, gateways: GATEWAYS, ...extra });
@@ -59,12 +59,12 @@ describe("Routing page: one inert banner (plan #74)", () => {
     expect(OLD_IDS.filter((id) => page.querySelector(id))).toEqual([]);
   });
 
-  it("the sub-tab Section renders above the collapsed Local subnets card", async () => {
-    const c = await openRouting(connected({ exitNode: true }));
+  it("the traffic policy strip renders above the sub-tab strip (plan one-routing-table #283)", async () => {
+    const c = await openRouting(connected());
     const page = c.querySelector("#page-routing")!;
+    const strip = page.querySelector(".ui-summary-strip")!;
     const subtabs = c.querySelector("#subtab-rules")!.closest("section")!;
-    const cards = [...page.querySelectorAll("details")].filter((d) => d.querySelector("#save-local-subnets"));
-    expect(cards).toHaveLength(1); // Local subnets is the only CIDR card
-    for (const card of cards) expect(subtabs.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(strip.compareDocumentPosition(subtabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // strip first, editor below
+    expect(page.textContent).toContain("by block rows"); // the Refused tile speaks the block-row law
   });
 });

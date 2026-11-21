@@ -28,7 +28,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs NoiseIK.cs Elligator2.cs
                  SessionKeys.cs SessionCipher.cs DatagramPlane.cs ReplayWindow.cs Tai64N.cs   # client ↔ server session layer (core/PROTOCOL.md)
   Dns/           DnsServer.cs DnsForwarder.cs DnsForwarderGrammar.cs DohClient.cs PlainDnsClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs   # zone resolver + mixed DoH/plain forwarder stack + the Android in-tunnel responder
-  Mesh/          MeshNode.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # FlowKey/FragmentAffinity: the per-flow app-gateway hook; InboundSourcePolicy: inbound source-IP anti-spoofing
+  Mesh/          MeshNode.cs RoutePolicy.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # RoutePolicy: the ONE compiled routing table (plan #283); FlowKey/FragmentAffinity: the per-flow app-identity hooks; InboundSourcePolicy: inbound source-IP anti-spoofing
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
                  PfAnchor.cs PfLeakGuard.cs DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs PfAppDirect.cs   # macOS runtime pf anchors (leak guard / DNS rdr / exit NAT share PfAnchor: com.apple/000.idnet*) + system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT + the cleanup-only macOS app-direct pf marker pair
                  Socks5Server.cs Socks5DestinationFilter.cs HttpProxyServer.cs   # mesh-IP proxies hosted by the server (server/socks-proxy.md)
@@ -58,14 +58,14 @@ src/IdNet.Client.Core/           # everything the desktop clients share
                  ClientSettings.cs ServiceArgs.cs ShutdownGuard.cs StartupLogLevel.cs
                  StartupWarnings.cs VersionInfo.cs   # start-time capability/exposure lines (stderr, once) + the --version --verbose environment block (plan #73)
                  HostCapabilities.cs AppVpnMembership.cs AppFlowGatewayResolver.cs   # app inventory / app routes / IAppFlowGateways / IAppLocalEgress seams + the pure Android tunnel membership and the owner lookup (Android uid, macOS pid)
-  Cli/           CliOptions.cs CliOutput.cs CliUsage.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs PortForwardsCommand.cs DiagCommand.cs
+  Cli/           CliOptions.cs CliOutput.cs CliUsage.cs PeersCommand.cs AccessRulesCommand.cs RulesCommand.cs PortForwardsCommand.cs DiagCommand.cs
                  OneShotClient.cs StatusCommand.cs ConnectCommand.cs DisconnectCommand.cs   # shared running-instance plumbing + the status/connect/disconnect one-shots (plan #73)
   Diagnostics/   DiagModels.cs IDiagCheck.cs DiagContext.cs DiagRunner.cs DiagSuite.cs Checks/   # layered doctor checks (features/observability/diagnostics-doctor.md)
   Platform/      IClientPlatform.cs IClientDiagnostics.cs    # the OS seam: TUN, routing, system DNS, exit-node role (+ read-only doctor probes on Linux/Mac/Win)
   Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs PortForwardStore.cs RoutingSettings.cs
                  CapturedDomainsFile.cs UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
-  Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
-                 LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat
+  Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs EgressRefusal.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
+                 LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161)
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
   Maintenance/   TempFilesService.cs   # the client's declared debris classes (downloaded updates, exe replace siblings, state-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S3)
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)

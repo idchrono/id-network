@@ -4,7 +4,8 @@ using IdNet.Client.App;
 namespace IdNet.Client.Linux;
 
 /// <summary>One visible application entry as <see cref="LinuxDesktopAppInventory"/> resolved it: the desktop-id (the identity stored
-/// in <c>RoutingSettings.AppGroups</c> and matched against systemd app scopes), the unlocalized <c>Name</c>, the raw <c>Exec</c>
+/// in an <c>app</c> row of the ONE routing table (<c>RoutingSettings.Rules</c>, plan one-routing-table #283) and matched
+/// against systemd app scopes), the unlocalized <c>Name</c>, the raw <c>Exec</c>
 /// line (field codes NOT stripped — the <c>run</c> helper does that) and the file it came from.</summary>
 public sealed record LinuxDesktopEntry(string DesktopId, string Label, string? Exec, string FilePath);
 

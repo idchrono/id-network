@@ -30,6 +30,9 @@ public sealed class FullTunnelEngineTests
 
     // ---- engine: full tunnel, target auto / node (TUN-default) ------------------------------------------------------------
 
+    static RoutingSettings.RuleRecord Row(string id, string kind, string match, string action, string? node = null, bool? enabled = null) =>
+        new(id, kind, match, action, node, enabled);
+
     [Theory]
     [InlineData(null)]     // a missing default is auto — no longer "this device"
     [InlineData("gw-eu")]  // a node target keeps the RU/EU steering: TUN-default, "local" rules carve their domains OUT
@@ -39,14 +42,14 @@ public sealed class FullTunnelEngineTests
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile());
-        var policy = new ExitRoutingPolicy(target, [new ExitNodeRule("r1", "^direct\\.", Gateway.Local)]);
+        var policy = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local)], target);
         engine.ExitRouting = policy;
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
-            Assert.True(engine.RuleHooksWired);                    // GatewayCandidatesFor / RuleGatewaysFor on the node
+            Assert.True(engine.RuleHooksWired);                    // RouteFor — the table's pick hook — on the node
             Assert.Equal(1, platform.Count("setup-full-tunnel"));  // unmatched traffic enters the tunnel…
             Assert.Equal(0, platform.Count("setup-local-exit-base"));
             Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);
@@ -61,7 +64,7 @@ public sealed class FullTunnelEngineTests
 
             // A policy hot reload re-applies for a full-tunnel session.
             var before = CountLog(ReapplyLine);
-            policy.Set(target, [new ExitNodeRule("r1", "^direct\\.", Gateway.Local), new ExitNodeRule("r2", "^video\\.", "gw-video")], wantsObservation: true);
+            policy.Set([new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local), new RouteRule("r2", true, RouteMatchKind.Domain, "^video\\.", RouteActionKind.Gateway, "gw-video")], target, observeDns: true);
             await WaitUntilAsync(() => CountLog(ReapplyLine) > before, cts.Token);
 
             // "this device" is accepted live: the router flips to the LOCAL-default base.
@@ -109,7 +112,7 @@ public sealed class FullTunnelEngineTests
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], Gateway.Local);
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
@@ -168,7 +171,7 @@ public sealed class FullTunnelEngineTests
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform { LocalExitReason = "no per-destination routing here" };
         var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new ExitRoutingPolicy(null, []); // auto target: every app in the tunnel
+        engine.ExitRouting = new RoutePolicy([], null); // auto target: every app in the tunnel
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.System));
@@ -191,8 +194,8 @@ public sealed class FullTunnelEngineTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var app = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
-        Assert.Null(app.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["org.example.browser"])]));
-        Assert.Null(app.App.Routing.SetExitNodes(Gateway.Local, []));
+        Assert.Null(app.App.Routing.MergeRules([Row("g1", "app", "org.example.browser", "gateway", "gw-auto")], setDefault: false, defaultRaw: null));
+        Assert.Null(app.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local));
 
         Assert.True(app.App.ConnectAppsOnlyVpn());
         Assert.False(app.App.AppsOnlyVpn); // idle: no session carries the flag yet
@@ -214,7 +217,7 @@ public sealed class FullTunnelEngineTests
 
         // "this device" again is the same side; a stored switch to auto + auto-pick crosses the boundary → next connect.
         Assert.Null(app.App.Engine.SelectGateway(Gateway.Local));
-        Assert.Null(app.App.Routing.SetExitNodes(null, []));
+        Assert.Null(app.App.Routing.MergeRules(null, setDefault: true, defaultRaw: null));
         Assert.Equal(Engine.AppliesAtNextConnect, app.App.Engine.SelectGateway(null));
         Assert.True(app.App.AppsOnlyVpn); // the live session keeps its shape
         await app.App.Engine.DisconnectAsync();
@@ -227,7 +230,7 @@ public sealed class FullTunnelEngineTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var app = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
-        Assert.Null(app.App.Routing.SetExitNodes(Gateway.Local, [])); // no apps selected — nothing to honour "this device" per app
+        Assert.Null(app.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // no app rows — nothing to honour "this device" per app
 
         Assert.False(app.App.ConnectAppsOnlyVpn());
 
@@ -244,15 +247,15 @@ public sealed class FullTunnelEngineTests
     public void Exit_Nodes_And_Platforms_With_Local_Exit_Never_Run_A_Per_App_Vpn()
     {
         using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
-        Assert.Null(android.App.Routing.SetExitNodes(Gateway.Local, []));
-        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["org.example.browser"])]));
+        Assert.Null(android.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local));
+        Assert.Null(android.App.Routing.MergeRules([Row("g1", "app", "org.example.browser", "gateway", "gw-auto")], setDefault: false, defaultRaw: null));
         android.App.ExitNode = true; // an exit node ignores apps/domains exactly as before
         Assert.False(android.App.ConnectAppsOnlyVpn());
-        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, []));
+        Assert.Null(android.App.Routing.MergeRules([], setDefault: false, defaultRaw: null));
         Assert.False(android.App.ConnectAppsOnlyVpn());
 
         using var desktop = new AppFixture(new RecordingPlatform()); // per-destination routing: "this device" is the LOCAL base, whatever the list
-        Assert.Null(desktop.App.Routing.SetExitNodes(Gateway.Local, []));
+        Assert.Null(desktop.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local));
         Assert.False(desktop.App.ConnectAppsOnlyVpn());
     }
 
@@ -261,19 +264,17 @@ public sealed class FullTunnelEngineTests
     {
         // Plan traffic-rules-app-groups: only groups that use the tunnel count — "this device" apps go direct anyway,
         // so a direct-only list keeps the plain full-tunnel fallback; a tunnel app honours the target per app.
-        AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
-        AppGroup video = new("Video", "gw-eu", ["org.example.video"]);
         using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
-        Assert.Null(android.App.Routing.MergeExitBlock(true, Gateway.Local, [], [], [direct]));
+        Assert.Null(android.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local")], setDefault: true, defaultRaw: Gateway.Local));
         Assert.False(android.App.ConnectAppsOnlyVpn());
 
-        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video]));
+        Assert.Null(android.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local"), Row("v1", "app", "org.example.video", "gateway", "gw-eu")], setDefault: false, defaultRaw: null));
         Assert.True(android.App.ConnectAppsOnlyVpn()); // only the tunnel app enters the tunnel; the "this device" app goes direct with the rest
 
-        using var desktop = new AppFixture(new RecordingPlatform()); // per-destination routing: "this device" is the LOCAL base, whatever the groups
-        Assert.Null(desktop.App.Routing.MergeExitBlock(true, Gateway.Local, [], [], [direct]));
+        using var desktop = new AppFixture(new RecordingPlatform()); // per-destination routing: "this device" is the LOCAL base, whatever the rows
+        Assert.Null(desktop.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local")], setDefault: true, defaultRaw: Gateway.Local));
         Assert.False(desktop.App.ConnectAppsOnlyVpn());
-        Assert.Null(desktop.App.Routing.MergeExitBlock(false, null, null, null, [direct, video]));
+        Assert.Null(desktop.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local"), Row("v1", "app", "org.example.video", "gateway", "gw-eu")], setDefault: false, defaultRaw: null));
         Assert.False(desktop.App.ConnectAppsOnlyVpn());
     }
 
@@ -282,29 +283,27 @@ public sealed class FullTunnelEngineTests
     {
         // Plan traffic-rules-switches + static-exit-node-groups: an app section on the off-list, or every section while the App rules
         // switch is off, behaves as if there were no assignments — ConnectAppsOnlyVpn / SessionAppRoutes read the ACTIVE view.
-        AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
-        AppGroup video = new("Video", "gw-eu", ["org.example.video"]);
         using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
-        Assert.Null(android.App.Routing.MergeExitBlock(true, Gateway.Local, [], [], [direct, video]));
+        Assert.Null(android.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local"), Row("v1", "app", "org.example.video", "gateway", "gw-eu")], setDefault: true, defaultRaw: Gateway.Local));
         Assert.True(android.App.ConnectAppsOnlyVpn());
-        Assert.Equal(["org.example.video"], android.App.SessionAppRoutes().TunnelApps.Keys); // idle: the stored groups answer
+        Assert.Equal(["org.example.video"], android.App.SessionAppRoutes().TunnelApps.Keys); // idle: the stored rows answer
 
-        // The tunnel gateway's section off: only "this device" apps remain — no tunnel app, so no per-app tunnel.
-        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video], ["gw-eu"]));
+        // The tunnel row disabled: only the "this device" row remains — no tunnel row, so no per-app tunnel.
+        Assert.Null(android.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local"), Row("v1", "app", "org.example.video", "gateway", "gw-eu", enabled: false)], setDefault: false, defaultRaw: null));
         Assert.False(android.App.ConnectAppsOnlyVpn());
         Assert.Empty(android.App.SessionAppRoutes().TunnelApps);
         Assert.Equal(["org.example.maps"], android.App.SessionAppRoutes().LocalApps.ToList());
 
-        // Every gateway on, the App rules switch off: as if there were no app assignments at all.
-        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video], [], appRulesEnabled: false));
+        // Both rows off: as if there were no app assignments at all.
+        Assert.Null(android.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local", enabled: false), Row("v1", "app", "org.example.video", "gateway", "gw-eu", enabled: false)], setDefault: false, defaultRaw: null));
         Assert.False(android.App.ConnectAppsOnlyVpn());
         Assert.True(android.App.SessionAppRoutes().IsEmpty);
         var membership = AppVpnMembership.For(android.App.AppsOnlyVpn, android.App.SessionAppRoutes());
         Assert.Null(membership.Allowed);    // every app in the tunnel…
-        Assert.Null(membership.Disallowed); // …the "this device" group no longer carves its app out
-        Assert.Equal(2, android.App.Routing.AppGroups.Count); // the stored sections are untouched
+        Assert.Null(membership.Disallowed); // …the "this device" row no longer carves its app out
+        Assert.Equal(2, android.App.Routing.Rules.Count); // the rows are kept, just off
 
-        Assert.Null(android.App.Routing.SetAppRulesEnabled(true)); // re-enabling restores them
+        Assert.Null(android.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local"), Row("v1", "app", "org.example.video", "gateway", "gw-eu")], setDefault: false, defaultRaw: null)); // re-enabling restores them
         Assert.True(android.App.ConnectAppsOnlyVpn());
     }
 
@@ -317,15 +316,14 @@ public sealed class FullTunnelEngineTests
         await using var fx = MeshServerFixture.Create();
         using var app = new AppFixture(new RecordingPlatform());
         app.App.Apps = new FakeInventory();
-        Assert.Null(app.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["org.example.browser"])]));
+        Assert.Null(app.App.Routing.MergeRules([Row("g1", "app", "org.example.browser", "gateway", "gw-auto")], setDefault: false, defaultRaw: null));
         Assert.Equal(["org.example.browser"], app.App.SessionAppRoutes().TunnelApps.Keys); // idle: the stored groups answer (the pre-session connect note)
         var profile = app.AddProfile(fx);
 
         // A session: app-group edits land live (the scope watcher re-reads these routes every ≤ 5 s).
         Assert.Null(app.App.RequestConnect(profile));
         await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
-        Assert.Null(app.App.Routing.MergeExitBlock(false, null, null, null,
-            [new AppGroup("Web", "gw-eu", ["org.example.browser", "org.example.chat"]), new AppGroup("Direct", Gateway.Local, ["org.example.maps"])]));
+        Assert.Null(app.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local"), Row("w1", "app", "org.example.browser", "gateway", "gw-eu"), Row("w2", "app", "org.example.chat", "gateway", "gw-eu")], setDefault: false, defaultRaw: null));
         var routes = app.App.SessionAppRoutes();
         Assert.Equal(["org.example.browser", "org.example.chat"], routes.TunnelApps.Keys);
         Assert.Equal("gw-eu", routes.TunnelApps["org.example.chat"]);
@@ -337,24 +335,25 @@ public sealed class FullTunnelEngineTests
     [Fact]
     public void Session_App_Routes_Pure_Decision_Builds_The_Groups_Routes_Except_For_Exit_Nodes()
     {
-        IReadOnlyList<AppGroup> groups =
+        IReadOnlyList<RoutingSettings.RuleRecord> rows =
         [
-            new AppGroup("Video", "gw-eu", ["org.example.video"]),
-            new AppGroup("Apps", "", ["org.example.browser", "org.example.chat"]), // no node chosen: the Connection page target
-            new AppGroup("Direct", Gateway.Local, ["org.example.maps"]),
+            Row("d1", "app", "org.example.maps", "local"), // local rows lead — the kernel carves them before the flow rows
+            Row("v1", "app", "org.example.video", "gateway", "gw-eu"),
+            Row("a1", "app", "org.example.browser", "gateway", "gw-def"), // one row per app id — the table has no groups
+            Row("a2", "app", "org.example.chat", "gateway", "gw-def"),
         ];
 
-        // No exit-node session: the tunnel apps with their gateway (group order), the "this device" apps apart.
-        var full = DesktopApp.SessionAppRoutes(false, groups);
+        // No exit-node session: the tunnel apps with their gateway (file order), the "this device" apps apart.
+        var full = DesktopApp.SessionAppRoutes(false, rows);
         Assert.Equal(["org.example.video", "org.example.browser", "org.example.chat"], full.TunnelApps.Keys);
         Assert.Equal("gw-eu", full.TunnelApps["org.example.video"]);
-        Assert.Equal("", full.TunnelApps["org.example.browser"]);
-        Assert.Equal("", full.TunnelApps["org.example.chat"]);
+        Assert.Equal("gw-def", full.TunnelApps["org.example.browser"]);
+        Assert.Equal("gw-def", full.TunnelApps["org.example.chat"]);
         Assert.Equal(["org.example.maps"], full.LocalApps.ToList());
         Assert.False(full.IsEmpty);
 
-        // An exit-node session ignores apps; with no app groups there are no routes.
-        Assert.True(DesktopApp.SessionAppRoutes(true, groups).IsEmpty);
+        // An exit-node session ignores apps; with no app rows there are no routes.
+        Assert.True(DesktopApp.SessionAppRoutes(true, rows).IsEmpty);
         Assert.True(DesktopApp.SessionAppRoutes(false, []).IsEmpty);
     }
 
@@ -367,17 +366,18 @@ public sealed class FullTunnelEngineTests
         using var app = new AppFixture(platform);
         ClientHost.WireAppSplitTunnel(app.App, platform); // what a Linux cgroup v2 host runs at start-up
         Assert.Same(platform.Inventory, app.App.Apps);
-        Assert.Null(app.App.Routing.MergeExitBlock(false, null, null, null,
+        Assert.Null(app.App.Routing.MergeRules(
         [
-            new AppGroup("Video", "gw-note", ["org.example.video", "org.example.tv"]),
-            new AppGroup("Apps", "", ["org.example.browser"]),
-            new AppGroup("Direct", Gateway.Local, ["org.example.maps"]),
-        ]));
+            Row("d1", "app", "org.example.maps", "local"), // local first — the ordering law of the one table
+            Row("v1", "app", "org.example.video", "gateway", "gw-note"),
+            Row("v2", "app", "org.example.tv", "gateway", "gw-note"),
+            Row("a1", "app", "org.example.browser", "gateway", "gw-note"),
+        ], setDefault: false, defaultRaw: null));
         var profile = app.AddProfile(fx);
 
         // A full-tunnel session: the note is logged inside the connect, right after the engine's "connect: profile …" line.
         Assert.Null(app.App.RequestConnect(profile));
-        Assert.Contains("app groups: 2 apps via node gw-note, 1 app via the Connection page target (no node chosen) · 1 app on this device", AppLog.Snapshot());
+        Assert.Contains("app routes: 3 apps via node gw-note · 1 app on this device", AppLog.Snapshot()); // plan one-routing-table #283: rows name their gateway directly — the "no node chosen" group shape is gone
         var routes = platform.Routes!(); // the provider ClientHost handed over reads the live session
         Assert.Equal(["org.example.video", "org.example.tv", "org.example.browser"], routes.TunnelApps.Keys);
         Assert.Equal(["org.example.maps"], routes.LocalApps.ToList());
@@ -399,8 +399,8 @@ public sealed class FullTunnelEngineTests
         await using var fx = MeshServerFixture.Create();
         var platform = new ReflectingPlatform();
         var engine = NewEngine(platform, TempFile());
-        var rules = new[] { new ExitNodeRule("r1", "^direct\\.", Gateway.Local), new ExitNodeRule("r2", "^mail\\.", "gw-mail") };
-        var policy = new ExitRoutingPolicy(target, rules);
+        var rules = new[] { new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local), new RouteRule("r2", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail") };
+        var policy = new RoutePolicy(rules, target);
         engine.ExitRouting = policy;
         var logBefore = CountLog($"{AppModeLine}{targetWord})");
         try
@@ -437,7 +437,7 @@ public sealed class FullTunnelEngineTests
             }
             else
             {
-                policy.Set(null, rules, wantsObservation: true); // a hot reload of the default to auto
+                policy.Set(rules, null, observeDns: true); // a hot reload of the default to auto
                 await WaitUntilAsync(() => engine.ActiveGatewayNodeId != Gateway.Local, cts.Token);
                 Assert.Null(engine.SelectGateway(Gateway.Local));
                 await WaitUntilAsync(() => engine.ActiveGatewayNodeId == Gateway.Local, cts.Token);
@@ -474,7 +474,7 @@ public sealed class FullTunnelEngineTests
             _ => new RecordingPlatform(),
         };
         var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], Gateway.Local);
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding, appMode: which != NoAppModeCase.NoAppRoutes));
@@ -502,7 +502,7 @@ public sealed class FullTunnelEngineTests
         await using var fx = MeshServerFixture.Create();
         var platform = new ReflectingPlatform { InstallFails = true };
         var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, []);
+        engine.ExitRouting = new RoutePolicy([], Gateway.Local);
         var failedBefore = CountLog(AppModeFailedLine);
         var reflectedBefore = CountLog(AppModeLine);
         try
@@ -532,12 +532,9 @@ public sealed class FullTunnelEngineTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
-        AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
-        AppGroup video = new("Video", "gw-eu", ["org.example.video"]);
-
         using var mac = new AppFixture(new ReflectingPlatform());
-        Assert.False(mac.App.ConnectAppMode()); // no app groups: today's session
-        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct]));
+        Assert.False(mac.App.ConnectAppMode()); // no app rows: today's session
+        Assert.Null(mac.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local")], setDefault: false, defaultRaw: null));
         Assert.True(mac.App.ConnectAppMode());
         mac.App.ExitNode = true;
         Assert.False(mac.App.ConnectAppMode()); // so does an exit node
@@ -551,11 +548,11 @@ public sealed class FullTunnelEngineTests
         await mac.App.Engine.DisconnectAsync();
 
         using var refused = new AppFixture(new ReflectingPlatform { AppLocalReason = "not yet" });
-        Assert.Null(refused.App.Routing.MergeExitBlock(false, null, null, null, [video]));
+        Assert.Null(refused.App.Routing.MergeRules([Row("v1", "app", "org.example.video", "gateway", "gw-eu")], setDefault: false, defaultRaw: null));
         Assert.False(refused.App.ConnectAppMode());
 
         using var linux = new AppFixture(new RecordingPlatform());
-        Assert.Null(linux.App.Routing.MergeExitBlock(false, null, null, null, [direct, video]));
+        Assert.Null(linux.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local"), Row("v1", "app", "org.example.video", "gateway", "gw-eu")], setDefault: false, defaultRaw: null));
         Assert.False(linux.App.ConnectAppMode());
     }
 
@@ -563,21 +560,33 @@ public sealed class FullTunnelEngineTests
     public void App_Mode_Ignores_Switched_Off_App_Sections()
     {
         // Plan traffic-rules-switches + static-exit-node-groups: ConnectAppMode reads the ACTIVE sections — an off gateway or an off section routes no app.
-        AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
         using var mac = new AppFixture(new ReflectingPlatform());
-        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct]));
+        Assert.Null(mac.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local")], setDefault: false, defaultRaw: null));
         Assert.True(mac.App.ConnectAppMode());
 
-        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, null, [Gateway.Local])); // the "this device" section goes off
+        Assert.Null(mac.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local", enabled: false)], setDefault: false, defaultRaw: null)); // the row goes off
         Assert.False(mac.App.ConnectAppMode());
         Assert.True(mac.App.SessionAppRoutes().IsEmpty);
 
-        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct], appGroupsOff: [])); // the whole-truth off-list clears → the section is back on
-        Assert.Null(mac.App.Routing.SetAppRulesEnabled(false));
-        Assert.False(mac.App.ConnectAppMode());
-        Assert.True(mac.App.SessionAppRoutes().IsEmpty);
+        Assert.Null(mac.App.Routing.MergeRules([Row("d1", "app", "org.example.maps", "local")], setDefault: false, defaultRaw: null)); // back on → app mode again
+        Assert.True(mac.App.ConnectAppMode());
+    }
 
-        Assert.Null(mac.App.Routing.SetAppRulesEnabled(true));
+    [Fact]
+    public void A_Lone_Block_Row_Needs_No_App_Mode()
+    {
+        // Plan one-routing-table #283: app mode is a MEMBERSHIP question — routed and "this device" rows. A block row
+        // only NAMES its app (an identity for the refusal); the app of a lone `app → block` row meets the refusal on the
+        // ordinary tunnel-base session — no relay to install, nothing to reflect.
+        using var mac = new AppFixture(new ReflectingPlatform());
+        Assert.Null(mac.App.Routing.MergeRules([Row("b1", "app", "org.example.blocked", "block")], setDefault: false, defaultRaw: null));
+        Assert.False(mac.App.ConnectAppMode()); // named, but neither routed nor "this device": no app mode
+
+        Assert.Null(mac.App.Routing.MergeRules(
+        [
+            Row("b1", "app", "org.example.blocked", "block"),
+            Row("g1", "app", "org.example.video", "gateway", "gw-eu"), // one real membership row and the relay is wanted
+        ], setDefault: false, defaultRaw: null));
         Assert.True(mac.App.ConnectAppMode());
     }
 

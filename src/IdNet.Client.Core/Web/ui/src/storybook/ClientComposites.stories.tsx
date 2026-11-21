@@ -36,13 +36,21 @@ const STATE = {
   platform: { name: "Linux", apps: true, localExit: true },
 } satisfies StateFrame & Record<string, unknown>;
 
+// The routing wire fixture (plan one-routing-table #283): the DIRECT pair leading, a gateway domain row, a block row
+// and a disabled app row — the shape GET /api/routing answers, Default auto (the key absent).
+const TABLE_ROWS = [
+  { id: "a1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+  { id: "a2", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
+  { id: "a3", kind: "domain", match: "mail\\.", action: "gateway", nodeId: "gw1", enabled: true },
+  { id: "a4", kind: "domain", match: "(?:^|\\.)tracker\\.net$", action: "block", nodeId: null, enabled: true },
+  { id: "a5", kind: "app", match: "org.mozilla.firefox", action: "gateway", nodeId: "gw1", enabled: false },
+] as const;
 const ROUTING = {
-  localSubnets: ["192.168.1.0/24"],
+  rules: TABLE_ROWS.map((r) => ({ ...r })),
+  observeDns: true,
+  transport: "udp",
   dnsMode: "dns-forwarding",
   dnsProviders: ["cloudflare", "google"],
-  exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
-  // plan internet-filter #161 — the composite renders the Internet filter card with a populated blacklist
-  internetFilter: { mode: "blacklist", domains: ["(?:^|\\.)example\\.com$", "ads\\.tracker\\.net"], cidrs: ["203.0.113.0/24"] },
 } as const;
 const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
@@ -88,7 +96,8 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub): ClientStore {
+function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
+  const rows = table === "empty" ? [] : TABLE_ROWS.map((r, i) => ({ uid: `u${i}`, ...r }));
   return createStore(reducer, {
     ...initStore(),
     page,
@@ -102,14 +111,17 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
     updateAvailable: true,
     accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
     portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],
-    // plan internet-filter #161: the applied filter + its refusal counter (stats drops.refusedFilter) for the card + strip tile
-    internetFilter: { mode: "blacklist", domains: ["(?:^|\\.)example\\.com$", "ads\\.tracker\\.net"], cidrs: ["203.0.113.0/24"] },
+    // plan one-routing-table #283: the composite renders the table with the fixture rows — saved, no draft; the strip's
+    // Refused tile reads the same stats refusal counter (stats drops.refusedFilter) the block rows drive.
+    rules: rows,
+    exitSaved: { rules: rows, default: "" },
+    exitDefault: "",
     stats: { rxBps: 120_000, txBps: 15_000, session: { uptimeSec: 3600, rxBytes: 9e8, txBytes: 8e7, rxPackets: 1e6, txPackets: 9e5 }, cumulative: { drops: { accessBlocked: 3, refusedFilter: 486 } } },
   });
 }
 
-function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; children: ReactNode }) {
-  const store = makeStore(page, role, stPatch, diagSub);
+function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, table = "full", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; table?: "full" | "empty"; children: ReactNode }) {
+  const store = makeStore(page, role, stPatch, diagSub, table);
   const api = async (path: string) => {
     const key = path.split("?")[0];
     if (key === "/api/update") return update === PENDING ? new Promise<UpdateResponse>(() => {}) : update;
@@ -181,8 +193,9 @@ export const UpdatePanelAutoUpdateOff: Story = { name: "UpdatePanel — auto-upd
 export const UpdatePanelAutoUpdateOn: Story = { name: "UpdatePanel — auto-update on", render: () => <Providers page="connection" update={AUTO_UPDATE_ON}><UpdatePanel /></Providers> };
 export const UpdatePanelAutoUpdatePinned: Story = { name: "UpdatePanel — auto-update pinned (deploy override)", render: () => <Providers page="connection" update={AUTO_UPDATE_PINNED}><UpdatePanel /></Providers> };
 export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
-export const RuleGroupList: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
-export const InternetFilter: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
+// plan one-routing-table #283: the one ordered table — a populated table (direct rows pinned on top) and the empty posture.
+export const RulesTable: Story = { name: "Traffic — one ordered table", render: () => <Providers page="routing" table="full"><RoutingPage hidden={false} /></Providers> };
+export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 // Spec #237 S3: the same page opened on its Storage sub-tab — the temporary-files card with its inventory and Clean.

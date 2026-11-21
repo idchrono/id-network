@@ -6,14 +6,9 @@
   "body": {
     "errors": [],
     "match": {
-      "ruleIndex": 1,
-      "gateway": "gwOn",
-      "candidates": [
-        "gwOn",
-        "gwDef"
-      ]
-    },
-    "rulesOff": true,
-    "filterErrors": []
+      "rowIndex": 1,
+      "action": "gateway",
+      "nodeId": "gwOn"
+    }
   }
 }

@@ -10,7 +10,7 @@ namespace IdNet.Client.Storage;
 /// loss has no ACK in the protocol, so it is NOT measured — the UI says so instead of faking a rate.</summary>
 public sealed record StatsDrops(long NoPeer, long NoExit, long Unroutable, long QueueOverflow, long RxAuthFailed, long StaleSessions, long AccessBlocked, // per-peer access rules (plan mesh-inter-device-access)
     long SpoofedSource = 0, // inbound source-IP anti-spoofing (plan server-socks5-proxy)
-    long RefusedFilter = 0); // internet filter refused it (plan internet-filter #161) — paired with an active TCP RST / ICMP admin-prohibited
+    long RefusedFilter = 0); // a block row refused it (plan internet-filter #161, one-routing-table #283) — paired with an active TCP RST / ICMP admin-prohibited
 
 /// <summary>The live session's counters (fresh node per session, so totals are since session start).</summary>
 public sealed record StatsSessionLive(

@@ -101,29 +101,22 @@ tr.prof-row { cursor: pointer; }
 tr.prof-row:hover > td { background: var(--panel-2); }
 tr.prof-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* rule-group header rows (plan exit-node-rule-groups): one band per group — name + its ONE gateway, members below inherit it;
-   the app groups table (plan traffic-rules-app-groups) reuses the same band for its group headers */
-#exit-rules tr.er-group > td, #app-groups tr.er-group > td { background: var(--panel-2); border-top: 1px solid var(--line); padding: var(--s2) var(--s3); }
-#exit-rules .er-group-cell, #app-groups .er-group-cell { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content max-content; align-items: center; column-gap: var(--s2); } /* plan #125 C1: band controls on shared tracks — chevron | switch | name (stretches) | badges+count | add — so every band's "+ add …" starts and ends on the same vertical whatever the gateway label is */
-.er-gmeta { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; } /* the badges + member-count unit inside the band grid */
-#exit-rules .er-gname, #app-groups .er-gname { width: auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; } /* plan #125 C1/C7: the name is the grid's 1fr track — no inline clamp, long labels wrap in place */
-/* #106: the "→" and the gateway picker are one flex unit — the separator never wraps away from the select it reads with */
-#exit-rules .er-group-cell button, #app-groups .er-group-cell button { font-size: 12px; flex-shrink: 0; }
-#exit-rules th.er-pattern-col { width: 42%; }
-/* plan #102 dedupe: the per-rule "via X" mirror cell repeats the group header's gateway pick in the table view — above the compact
-   zone the column is hidden (the header row names the group's gateway); the < 600 px card tables keep the mirror row per rule card */
-@media (min-width: 600px) { #exit-rules .er-gw-col, #exit-rules .er-gw-mirror { display: none; } }
-/* plan traffic-rules-switches: the on/off section switches sit in the section head (a #156 ui/Switch in a .toggle-line row without
-   the block margin); a switched-off group's header and member
-   rows are dimmed with the existing --dim token (kept, editable, not applied) and the header carries a small "off" tag */
-.net-head .toggle-line.section-switch { margin-bottom: 0; gap: var(--s1); }
-.rt tr.off > td, .rt tr.off input:not([type="checkbox"]), .rt tr.off select { color: var(--dim); }
-.badge.group-off { border: 1px solid var(--line); flex-shrink: 0; }
-#app-groups select.needs-gateway { border-color: var(--warn); } /* a migrated "not chosen" app group where a node can be picked — the save refuses it until one is */
+/* one ordered routing rule table (plan one-routing-table #283) — the pinned Direct band is the kit RuleGroup, rows are kit
+   RuleMembers; the app half only lays the row out. The dry-run check (POST /api/routing/check) is ADVISORY: the check's own
+   message sits under the toolbar and the per-row outline + .rr-error line never block save. */
+.rules-toolbar { grid-template-columns: none; grid-auto-columns: max-content; margin-top: var(--s3); } /* the kit's 1fr first track would stretch the first "+ row" button into a bar — every control here is its own max-content track */
+.tb-item { display: inline-flex; align-items: center; gap: var(--s1); }
+#routing-table .ui-rule-member-main { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content max-content max-content max-content; align-items: center; column-gap: var(--s2); } /* plan #125 C1: row controls on shared tracks — switch | kind | match (the 1fr) | "→" | action | node | off — so actions line up across every row whatever the match is */
+.rr-matchwrap { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
+.rr-matchwrap .rr-match { flex: 1 1 auto; min-width: 0; }
+.rr-browse { flex-shrink: 0; font-size: 12px; }
+.rr-arrow { text-align: center; }
+.rr-error { grid-column: 1 / -1; color: var(--err); font-size: 12px; }
+.rt tr.off > td, .rt tr.off input:not([type="checkbox"]), .rt tr.off select { color: var(--dim); } /* capture table keeps the dimmed-row truth */
 /* the dry-run check (POST /api/routing/check): advisory — the outline + message never block save */
 input.input-error, input.input-error:focus { border-color: var(--err); }
 .er-error { color: var(--err); font-size: 12px; margin-top: var(--s1); }
-.er-test { margin-top: var(--s2); grid-template-columns: minmax(var(--w-control-min), 1fr) auto auto; } /* plan #125 C3/C7: kit grid-toolbar tracks — the test input keeps the kit control minimum instead of the bespoke 320 px basis, the result lines wrap on auto tracks */
+.er-test { margin-top: var(--s2); grid-template-columns: minmax(var(--w-control-min), 1fr) minmax(var(--w-control-min), 1fr) auto; } /* plan #125 C3/C7: kit grid-toolbar tracks — the two test inputs share the fill tracks, the result line wraps on an auto track */
 
 /* the firewall's peer list: search + all/online/blocked chips + the "online first" sort */
 /* .chips + button.chip(+.active) live in @idnet/ui's ui.css P1-atoms zone (kit ChipGroup) */
@@ -185,13 +178,22 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 /* ---- compact (< 600px, plan mobile-responsive-web-ui): the id/page-specific half of the shared responsive.css zone — generic fixes live there ---- */
 @media (max-width: 599.98px) {
   .conn-setting { width: auto; flex-wrap: wrap; } /* max-content would keep a long setting line wider than the phone */
-  #exit-rules .er-gname, #app-groups .er-gname { min-width: 0; flex: 1 1 160px; } /* the group-name input shares its band with the gateway picker + buttons */
-  /* card tables (responsive.css table.rt): the group/family bands' id rules outrank the shared section-header look — drop their table-band fill + padding */
-  #exit-rules tr.er-group > td, #app-groups tr.er-group > td, #capture-table tr.cap-family > td { background: none; border-top: none; padding: 0; }
-  #exit-rules .er-group-cell, #app-groups .er-group-cell { display: flex; flex-wrap: wrap; gap: var(--s2); flex: 1 1 100%; min-width: 0; } /* fill the section line, never wider: a long gateway label wraps the picker instead of overflowing the card */
-  .er-gmeta { display: contents; } /* plan #125: compact dissolves the unit — badges + count rejoin the wrapping band line (the plan #98 geometry) */
+  /* card tables (responsive.css table.rt): the family bands' id rules outrank the shared section-header look — drop their table-band fill + padding */
+  #capture-table tr.cap-family > td { background: none; border-top: none; padding: 0; }
+  /* plan one-routing-table #283: the phone folds the rule row with a WRAPPING flex — grid's max-content tracks refuse to shrink below
+     the kit select clamp and the row overflowed the page; flex lets match take the free line, the node the next */
+  #routing-table .ui-rule-member-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+  #routing-table .ui-rule-member-main .switch { flex: none; }
+  #routing-table .rr-matchwrap { flex: 1 1 150px; }
+  #routing-table .rr-arrow { display: none; } /* the "→" separator reads with the columns; on the folded line it would dangle */
+  #routing-table select.rr-kind, #routing-table select.rr-action { flex: none; width: auto; }
+  #routing-table select.rr-node { flex: 1 1 160px; min-width: 0; }
+  #routing-table .rr-error { flex-basis: 100%; }
+  .er-test { grid-template-columns: minmax(0, 1fr); }
+  .rules-toolbar { display: flex; flex-wrap: wrap; gap: var(--s2); } /* the phone folds the add buttons + Default + Observe onto two lines */
+  .rules-toolbar .tb-item { flex: 1 1 200px; min-width: 0; } /* the Default picker takes the free line — its select keeps the kit clamp down to 100 %, never past the phone */
+  .rules-toolbar #routing-default-select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
   #capture-table tr.cap-member > td:nth-child(2) { padding-left: 0; } /* the member indent is the card itself now */
-  #exit-rules .er-error { flex-basis: 100%; text-align: left; } /* the dry-run message on its own line under the pattern input */
   .stats-speed { gap: var(--s2) var(--s4); }
   #page-diagnostics .diag-row { flex-wrap: wrap; gap: var(--s1) var(--s2); } /* the duration wraps under the body instead of squeezing the detail text */
   #page-logs.page { margin: var(--s3); } /* the Logs card's 18 px page margin shrinks like the server's main padding / `:root .single` (responsive.css) */

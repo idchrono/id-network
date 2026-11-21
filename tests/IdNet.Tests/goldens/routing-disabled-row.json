@@ -1,0 +1,35 @@
+{
+  "method": "GET",
+  "path": "/api/routing",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "rules": [
+      {
+        "id": "d1",
+        "kind": "domain",
+        "match": "a[.]",
+        "action": "gateway",
+        "nodeId": "gw-2",
+        "enabled": false
+      },
+      {
+        "id": "a1",
+        "kind": "app",
+        "match": "firefox",
+        "action": "gateway",
+        "nodeId": "node-a",
+        "enabled": true
+      }
+    ],
+    "observeDns": false,
+    "transport": "udp",
+    "dnsMode": "system",
+    "dnsProviders": [
+      "cloudflare",
+      "google",
+      "adguard"
+    ],
+    "systemDns": []
+  }
+}

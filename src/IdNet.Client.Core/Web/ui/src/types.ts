@@ -129,14 +129,10 @@ export interface DnsObsFrame {
   staleHits?: number | null; // …and from serve-stale after the whole list failed
   providerForwards?: number[] | null; // forwarded queries per provider, aligned with dnsProviders
   doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null;
-  // Observation health (plan windows-exit-rules-dns-observation): false while resolved names cannot reach the per-domain
-  // rules, and — when rules want them — the engine's own reason (the same words its "exit-rules inert" log line quotes).
+  // Observation health (plan windows-exit-rules-dns-observation): false while resolved names cannot reach the domain
+  // rows, and — when rows want them — the engine's own reason (the same words its "routing rules inert" log line quotes).
   observationActive?: boolean;
   observationInertReason?: string | null;
-  // Plan internet-filter #161: non-null while the Internet filter's DOMAIN entries cannot match this session (the
-  // observation they want does not run — e.g. DNS mode 'system'); the IP/CIDR side keeps judging every packet. Shown
-  // like the exit-rules inert note.
-  filterInertReason?: string | null;
 }
 
 export interface StatsSession {
@@ -203,33 +199,49 @@ export interface AccessRule {
   ports?: PortRange[] | null; // empty/absent = all ports (wildcard)
 }
 
-// One exit rule as the server stores it (GET/PUT /api/routing). New rows carry id "" and get their ids minted server-side.
-// Plan static-exit-node-groups: the gateway IS the rule's static section — the group entities are gone, so a rule carries no group ref.
-export interface WireExitRule {
+// One row of the routing table (plan one-routing-table #283): kind says WHAT the row matches by,
+// match the value (app id / domain regex / CIDR), action WHERE the packet goes; a gateway action names its
+// node in nodeId (null otherwise). Rows are evaluated top to bottom — the order IS the precedence, and every
+// local row precedes the flow rows (the store's law, mirrored by the pinned "Direct" group in the editor).
+// New rows carry id "" and get their ids minted server-side on save.
+export type RuleKind = "app" | "domain" | "ip";
+export type RuleAction = "gateway" | "local" | "block";
+
+export interface WireRule {
   id: string;
-  pattern: string;
-  gateway: string; // node id hex, or the "local" sentinel (plan local-exit-node)
+  kind: RuleKind;
+  match: string;
+  action: RuleAction;
+  nodeId: string | null;
+  enabled: boolean; // the server omits the key for enabled rows — a fresh row reads as true
 }
 
-// Working-set rows of the exit-rules editor. Nothing is persisted until save. uid is client-side only:
+// Working-set row of the table editor. Nothing is persisted until save. uid is client-side only:
 // the stable React key + reducer address of a row, minted with nextUid() wherever a row is created, never sent on save.
-export interface ExitRule extends WireExitRule {
+export interface Rule extends WireRule {
   uid: string;
 }
 
-// One app assignment as the server stores it (GET/PUT /api/routing exitNodes.apps, plan static-exit-node-groups): a flat pair —
-// the app id (Android package, Linux .desktop id, macOS bundle/path) and the gateway its traffic leaves through: a node id, the
-// "local" sentinel (this device: direct, outside the tunnel) or "" (follow the Connection page target — only on hosts that cannot
-// pick a node per app). The gateway names the app's static section; an app lives in at most one section.
-export interface WireAppAssignment {
-  app: string;
-  gateway: string;
+// POST /api/routing/check (plan one-routing-table #283): the draft table + default asked about one query
+// (app / domain / ip — any combination, they compose). match.rowIndex is null when no row hit; match.action
+// carries the winning row's action, or the Default answer ("gateway" | "local" | "block" | "auto") when none did.
+export interface RoutingCheckReq {
+  rules: WireRule[];
+  default?: string; // omitted while auto
+  app?: string;
+  domain?: string;
+  ip?: string;
 }
 
-// Working-set row of the app rules editor (Routing → Traffic rules). Nothing is persisted until save; uid is client-side only —
-// minted with nextUid(), never sent. An app lives in at most ONE section (the store refuses a second assignment).
-export interface AppAssignment extends WireAppAssignment {
-  uid: string;
+export interface RoutingCheckMatch {
+  rowIndex: number | null;
+  action: string; // a RuleAction, or "auto" when nothing matched and no Default is set
+  nodeId: string | null;
+}
+
+export interface RoutingCheckRes {
+  errors?: { index: number; message: string }[] | null;
+  match?: RoutingCheckMatch | null;
 }
 
 // One detected system DNS server (plan system-dns #167): the address the machine's OS uses today + a human source label.
@@ -241,9 +253,8 @@ export interface SystemDnsServer {
 // GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — the
 // `data.x || …` / `!== false` / `=== true` chain of App's refreshRoutingSettings.
 export interface RoutingResponse {
-  localSubnets?: string[] | null;
-  appRulesEnabled?: boolean | null; // plan traffic-rules-switches: the App rules section switch — missing reads as on
-  domainRulesEnabled?: boolean | null; // plan traffic-rules-switches: the Domain rules section switch; missing = on
+  rules?: WireRule[] | null; // plan one-routing-table #283: the ONE ordered table — a retired-shape file reads as []
+  default?: string | null; // the fall-through: missing / null reads as auto; else "local" / "block" / a node id
   observeDns?: boolean | null; // missing key reads as off
   dnsMode?: "dns-forwarding" | "system" | string | null; // missing key reads as "system"
   dnsProviders?: string[] | null; // plan dns-doh-failover-cache: the ordered provider chain — missing / non-array reads as the defaults
@@ -251,37 +262,6 @@ export interface RoutingResponse {
   // it, PUT never reads it; the `system` alias itself travels inside dnsProviders). Missing key reads as [].
   systemDns?: SystemDnsServer[] | null;
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
-  exitNodes?: {
-    default?: string | null;
-    rules?: WireExitRule[] | null; // [] when none; each rule names its gateway — the static section it belongs to (plan static-exit-node-groups)
-    apps?: WireAppAssignment[] | null; // flat app assignments, [] when none
-    domainOff?: string[] | null; // plan static-exit-node-groups: the gateway ids whose Domain rules section is switched off (kept, not applied)
-    appOff?: string[] | null; // …and the same for App rules; may name "" (the follow-the-target bucket)
-  } | null;
-  // Plan internet-filter #161 (spec voice "Internet filter"): the methodology + the two classified halves of the ONE
-  // entry list. ALWAYS present on a current host (mode "off", empty lists when unset) — the Internet filter card
-  // renders the two arrays back as one editor, classification client-side exactly like the CLI (a.b.c.d/p → CIDR,
-  // else a domain regex). A PUT that carries the key REPLACES the whole block; the key absent keeps it untouched.
-  internetFilter?: InternetFilterWire | null;
-}
-
-// The Internet filter block (plan internet-filter #161): the methodology + the list, split by classification —
-// `a.b.c.d/p` → cidrs, anything else a domain regex (the CLI's `internet-filter add` rule). GET answers it always;
-// PUT with the key present replaces the whole block ({mode, domains, cidrs}), absent keeps it (tri-state — never null).
-export type InternetFilterMode = "off" | "all" | "whitelist" | "blacklist";
-
-/** The wire shape as the host answers it — tolerant fields; App's refreshRoutingSettings normalizes into the store's {@link InternetFilterBlock}. */
-export interface InternetFilterWire {
-  mode?: InternetFilterMode | string | null; // an unknown string is read as "off" (older/foreign file)
-  domains?: string[] | null; // domain regexes
-  cidrs?: string[] | null; // "a.b.c.d/prefix" entries
-}
-
-/** The normalized store shape — mode is one of the four, the lists are always arrays of trimmed strings. */
-export interface InternetFilterBlock {
-  mode: InternetFilterMode;
-  domains: string[];
-  cidrs: string[];
 }
 
 // Diagnostics ("doctor", plan diagnostics-doctor-page). POST /api/diag/run and GET /api/diag/last answer with a full

@@ -1,4 +1,5 @@
-// plan #125 C3 (task 09): the client toolbar rows — peer bar, the domain-rules test line — are kit
+// plan #125 C3 (task 09), re-pinned for plan one-routing-table #283: the client toolbar rows — peer bar, the rule
+// test box — are kit
 // .grid-toolbar wrappers: the stretching control carries .gt-fill on the single 1fr track and every fixed control
 // is its own max-content cell, so nothing slides when the fill input's VALUE changes (the C3 drift class). The
 // contract is the markup: wrapper class + fill class + direct-cell order, checked before and after a long value.
@@ -7,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true }, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] };
-const ROUTING = { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } };
+const ROUTING = { rules: [{ id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true }] };
 
 async function boot(hash: string) {
   stubServer({ "/api/state": STATE, "/api/routing": ROUTING });
@@ -36,9 +37,9 @@ describe("client toolbars are grid-toolbars (plan #125 C3)", () => {
     expect(bar.children.length).toBeGreaterThan(2); // search + show chips + sort chip
   });
 
-  it("domain-rules test line: the input fills the row and the result lines are auto cells", async () => {
+  it("the rule test box: the inputs fill the row and the result line is an auto cell", async () => {
     const c = await boot("/#/routing");
-    const input = c.querySelector<HTMLInputElement>("#exit-test-domain");
+    const input = c.querySelector<HTMLInputElement>("#test-domain");
     expect(input).not.toBeNull();
     const bar = input!.closest(".grid-toolbar")!;
     expect(bar.classList.contains("er-test")).toBe(true);
@@ -46,17 +47,5 @@ describe("client toolbars are grid-toolbars (plan #125 C3)", () => {
     const before = shape(bar);
     fireEvent.change(input!, { target: { value: "www.youtube.com" } });
     expect(shape(bar)).toEqual(before);
-  });
-});
-
-describe("table row-action cells share the kit track markup (plan #125 C4)", () => {
-  it("#exit-rules: rows with an icon-only pair and rows with more controls all keep buttons as direct cells", async () => {
-    const c = await boot("/#/routing");
-    const table = c.querySelector<HTMLTableElement>("#exit-rules")!;
-    const cells = [...table.querySelectorAll("td.row-actions")];
-    if (cells.length === 0) return; // the default seed may fold sections — the #profiles contract above is the load-bearing one
-    for (const cell of cells) {
-      for (const b of cell.querySelectorAll("button")) expect(b.parentElement).toBe(cell);
-    }
   });
 });

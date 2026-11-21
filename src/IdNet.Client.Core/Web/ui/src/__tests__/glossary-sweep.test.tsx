@@ -1,10 +1,10 @@
-// The glossary sweep (plan #74 AC4): ONE canonical wording over the rendered pages, pinned through the real App + store
-// against the fake server, on a capable host and on one without per-destination routing. Canonical: pickers/selects offer
-// "this device (direct)" and "auto (first available)"; the Domain rules column reads "exit node"; every group/rule add
-// button reads "+ add rule"; the token gate's submit reads "Sign in". The retired forms — "this device (own internet)",
-// "+ pattern", a table headed "gateway", the gate submitting "Connect", the retired "+ new group" / "+ new app group"
-// buttons (plan static-exit-node-groups made the sections static) — are asserted ABSENT; that pinning is the point
-// (the utils.ts constants are their only remaining spelling, and re-introducing a retired string here fails this test).
+// The glossary sweep (plan #74 AC4, re-pinned for plan one-routing-table #283): ONE canonical wording over the
+// rendered pages, pinned through the real App + store against the fake server, on a capable host and on an Android
+// one. Canonical: pickers/selects offer "this device (direct)" and "auto (first available)"; the row action reads
+// "exit node" / "this device" / "block"; the add buttons read "+ app row" / "+ domain row" / "+ ip row"; the token
+// gate's submit reads "Sign in". The retired forms — "this device (own internet)", "+ pattern", "Internet filter",
+// "Local subnets", the gate submitting "Connect", the old "+ add rule" / "+ add app" section buttons — are asserted
+// ABSENT; that pinning is the point (a re-introduced retired string fails this test).
 // The kit TokenGate is shared with the server admin UI (src/IdNet.Server/Web/ui/src/App.tsx renders the same component),
 // so the gate assertion below covers both SPAs' rendered gate; no server-ui test anchors the old wording (measured).
 import { act, cleanup, render } from "@testing-library/react";
@@ -23,14 +23,11 @@ const frame = (extra: Record<string, unknown> = {}) => ({
   state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: GATEWAYS, activeGateway: "gw1", ...extra,
 });
 const ROUTING = {
-  localSubnets: [],
-  exitNodes: {
-    default: "",
-    rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
-    apps: [{ app: "firefox.desktop", gateway: "local" }],
-    domainOff: [],
-    appOff: [],
-  },
+  rules: [
+    { id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+    { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
+    { id: "r2", kind: "app", match: "firefox.desktop", action: "local", nodeId: null, enabled: true },
+  ],
 };
 const APPS = { apps: [{ label: "Firefox", package: "firefox.desktop" }] };
 
@@ -54,6 +51,11 @@ function expectNoRetiredForms(c: HTMLElement) {
   expect(buttonsWithText(c, "+ new group").length, 'retired "+ new group" (plan static-exit-node-groups)').toBe(0);
   expect(buttonsWithText(c, "+ new app group").length, 'retired "+ new app group"').toBe(0);
   expect(body.includes("Routing mode"), 'retired "Routing mode" selector (full tunnel is the only mode)').toBe(false);
+  expect(body.includes("Internet filter"), 'retired "Internet filter" card (plan one-routing-table #283)').toBe(false);
+  expect(body.includes("Local subnets"), 'retired "Local subnets" card (plan one-routing-table #283)').toBe(false);
+  // ("+ add rule" stays legitimate on the Firewall page — only the routing section's copy of it was retired,
+  // and the Traffic sub-tab's add buttons are pinned to "+ <kind> row" wording by the case below.)
+  expect(buttonsWithText(c, "+ add app").length, 'retired "+ add app" section button').toBe(0);
   expect(body.includes("Mesh only"), 'retired "Mesh only" mode copy').toBe(false);
   expect(/full[- ]tunnel/i.test(body), 'retired "full tunnel" mode wording (#165 — routing mode removal left no mode to name)').toBe(false);
   for (const th of c.querySelectorAll("table thead th")) expect((th.textContent ?? "").trim(), 'a table headed "gateway"').not.toBe("gateway");
@@ -87,29 +89,37 @@ describe("glossary sweep (plan #74)", () => {
     click(c, '[data-page="routing"]');
     await settle();
 
-    // the Domain rules table is headed "exit node", and its mirror cell keeps the matching data-label (responsive convention b)
-    expect(c.querySelector("#exit-rules thead")).toBeNull(); // plan #146: rule groups are cards, not a table
-    click(c, "#domain-section-gw1 button[aria-expanded]"); // unfold the section — the mirror cell renders
-    const mirror = c.querySelector("#exit-rules .er-gw-mirror")!;
-    expect(mirror.getAttribute("data-label")).toBe("exit node");
-    expect(mirror.textContent).toBe("via frankfurt");
+    // plan one-routing-table #283: the pinned Direct band names itself in plain words; the rows wear the canonical action words
+    expect(c.querySelector("#rules-direct .er-gname")!.textContent).toBe("Direct");
+    const gatewayRow = [...c.querySelectorAll("#routing-table .rr-action")].map((x) => x.closest(".rr-action")!.parentElement!).find(Boolean);
+    expect(gatewayRow).toBeTruthy();
+    const actionSelects = [...c.querySelectorAll<HTMLElement>(".rr-action")];
+    expect(optionPairs(actionSelects[1] as unknown as HTMLSelectElement)).toEqual([
+      ["gateway", "exit node"],
+      ["local", "this device"],
+      ["block", "block"],
+    ]);
+    // the gateway row names its node in the picker's words
+    const nodeSelect = c.querySelector<HTMLElement>(".rr-node")!;
+    expect(optionPairs(nodeSelect as unknown as HTMLSelectElement)).toContainEqual(["gw1", "frankfurt"]);
 
-    // plan static-exit-node-groups: the static sections ARE the vocabulary — one header per exit node in canonical words
-    expect(c.querySelector("#domain-section-gw1 .er-gname")!.textContent).toBe("frankfurt");
-    expect(c.querySelector("#domain-section-local .er-gname")!.textContent).toBe("this device (direct)");
-    expect(c.querySelector("#app-section-local .er-gname")!.textContent).toBe("this device (direct)"); // the stored app sits there
+    // the toolbar Default select is the Connection picker's twin — auto first, the nodes, block, this device last
+    expect(optionPairs(c.querySelector<HTMLSelectElement>("#routing-default-select")!)).toEqual([
+      ["", "auto (first available)"],
+      ["gw1", "frankfurt"],
+      ["gw2", "amsterdam"],
+      ["block", "block — refuse everything unmatched"],
+      ["local", "this device (direct)"],
+    ]);
 
-    // the read-only unmatched-traffic mirror speaks the picker's words
-    expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto (first available)");
-
-    // "+ add rule" is the only add wording, one per static section — and "+ add app" likewise (no create buttons anywhere)
-    expect(buttonsWithText(c.querySelector("#exit-rules")! as HTMLElement, "+ add rule")).toHaveLength(3); // gw1, gw2, local
-    expect(buttonsWithText(c.querySelector("#app-groups")! as HTMLElement, "+ add app")).toHaveLength(3);
+    // three add buttons, one per row kind — no other create wording anywhere
+    expect(buttonsWithText(c, "+ app row")).toHaveLength(1);
+    expect(buttonsWithText(c, "+ domain row")).toHaveLength(1);
+    expect(buttonsWithText(c, "+ ip row")).toHaveLength(1);
     expectNoRetiredForms(c);
+  });
 
-});
-
-  it("a host without per-destination routing: the inert controls still speak the canonical words; no retired form anywhere", async () => {
+  it("an Android host: the table stays usable and still speaks the canonical words; no retired form anywhere", async () => {
     stubServer({ "/api/state": frame({ platform: { name: "Android", apps: true, localExit: false, appExitNodes: true } }), "/api/routing": ROUTING, "/api/apps": APPS });
     const { view } = await renderAuthed();
     const c = view.container;
@@ -117,11 +127,12 @@ describe("glossary sweep (plan #74)", () => {
 
     click(c, '[data-page="routing"]');
     await settle();
-    click(c, "#domain-section-gw1 button[aria-expanded]"); // folding stays live…
-    expect(c.querySelector<HTMLInputElement>("#domain-section-enabled-gw1")!.disabled).toBe(true); // …the switch and the add buttons are inert —
-    expect((c.querySelector("#add-rule-local") as HTMLButtonElement).disabled).toBe(true); // yet every label still speaks the canonical words
-    expect(c.querySelector("#domain-section-local .er-gname")!.textContent).toBe("this device (direct)");
-    expect(c.querySelector("#exit-rules thead")).toBeNull(); // plan #146: rule groups are cards, not a table
+    // plan one-routing-table #283: Android keeps the editor live (its app rows steer the membership); only the
+    // inert BANNER explains what the engine cannot apply there — nothing is disabled, every word stays canonical
+    expect(c.querySelector("#rules-direct .er-gname")!.textContent).toBe("Direct");
+    expect(buttonsWithText(c, "+ domain row")).toHaveLength(1);
+    expect(buttonsWithText(c, "+ ip row")).toHaveLength(1);
+    expect(c.querySelector<HTMLSelectElement>("#routing-default-select")!).not.toBeNull();
     expectNoRetiredForms(c);
   });
 });

@@ -4,6 +4,6 @@
   "status": 400,
   "contentType": "application/json; charset=utf-8",
   "body": {
-    "error": "domainRulesEnabled must be true or false"
+    "error": "the section switches are retired — each rules row carries its own enabled flag"
   }
 }

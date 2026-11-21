@@ -84,7 +84,7 @@ The Traffic and Devices ids stay `routing` / `firewall` so old deep links keep w
 
 Plan #144 intentionally removed these from the SPA; the APIs/data/CLI remain:
 
-- **Capture** sub-tab (`#/routing/capture` now opens Traffic rules); `/api/domains` and `exit-rules add-from-capture` remain.
+- **Capture** sub-tab (`#/routing/capture` now opens Traffic rules); /api/domains` and `rules add-from-capture` remain. (The Capture surface shipped back as the Routing page's **DNS observation** sub-tab; plan [#283](https://github.com/idchrono/id-network/issues/283) folded the rules themselves into the one ordered routing table.)
 - **Advertised LANs** card — fully removed by [#180](https://github.com/idchrono/id-network/issues/180) together with the feature itself (wire field, API key, routing rules).
 - **Top peers by traffic** table on Statistics (the production tree already had none).
 - The Connection nav `new` chip; update availability is represented by the inline Updates panel (always visible since plan [#183](https://github.com/idchrono/id-network/issues/183), its state line naming the state and its auto-update switch carrying the opt-in).

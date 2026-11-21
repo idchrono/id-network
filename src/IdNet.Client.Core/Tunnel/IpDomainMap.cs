@@ -5,8 +5,9 @@ namespace IdNet.Client.Tunnel;
 
 /// <summary>The per-session IP→domain observation map (plan exit-node-domain-rules): the mesh only ever sees IPs, so a
 /// domain rule can match traffic only through what this machine's resolver observed. Fed by the local forwarding
-/// resolver's answers (<see cref="Record"/>), consulted on every TUN packet via the host's GatewayCandidatesFor closure
-/// (<see cref="DomainsFor"/>). Entries carry TTL expiry — last-resolved-name staleness is bounded by it, and one IP can
+/// resolver's answers (<see cref="Record"/>), consulted on every TUN packet through the engine-wired session lookup
+/// (<see cref="DomainsFor"/> handed to the mesh node as <c>Options.DomainsFor</c>) — the observation the ONE table's
+/// <c>domain</c> rows steer by. Entries carry TTL expiry — last-resolved-name staleness is bounded by it, and one IP can
 /// legitimately map from several domains (shared/CDN addresses): all live names are returned. Owned per session; dispose
 /// on teardown.</summary>
 public sealed class IpDomainMap : IDisposable

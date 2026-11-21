@@ -786,10 +786,10 @@ public class IntegrationTests
     [Fact]
     public async Task Per_Domain_Rules_Steer_Full_Tunnel_Egress_To_Matching_Gateways()
     {
-        // Plan exit-node-domain-rules, end to end at the mesh level: two advertised gateways + a full-tunnel client whose
-        // GatewayCandidatesFor closure reads an ExitRoutingPolicy over a pre-populated IP→domain map (what the local
-        // forwarding resolver feeds in production). Mapped traffic must leave through the rule's gateway; unmapped and
-        // dead-rule-gateway traffic falls through to the default.
+        // Plan exit-node-domain-rules under plan one-routing-table #283, end to end at the mesh level: two advertised
+        // gateways + a full-tunnel client whose ONE hook closes over a RoutePolicy and a pre-populated IP→domain map (what
+        // the local forwarding resolver feeds in production). Mapped traffic must leave through the row's gateway; unmapped
+        // and dead-row-gateway traffic falls through the tail to the default.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create();
 
@@ -811,15 +811,18 @@ public class IntegrationTests
         domains.Record("example.ru", [IPAddress.Parse("93.184.216.34")], 60);   // mapped to the RU domain...
         domains.Record("dead.example", [IPAddress.Parse("93.184.216.35")], 60); // ...and one whose rule names a dead gateway
 
-        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw1.NodeIdHex,
-            [new IdNet.Client.Tunnel.ExitNodeRule("r-dead", "dead\\.example$", DeadId),   // first in file order — but its gateway is gone
-             new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex)]);
+        var policy = new IdNet.Core.Mesh.RoutePolicy(
+            [new IdNet.Core.Mesh.RouteRule("r-dead", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "dead\\.example$", IdNet.Core.Mesh.RouteActionKind.Gateway, DeadId),   // first in table order — but its gateway is gone
+             new IdNet.Core.Mesh.RouteRule("r-ru", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "example\\.ru$", IdNet.Core.Mesh.RouteActionKind.Gateway, gw2.NodeIdHex)],
+            @default: gw1.NodeIdHex);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shape
+            RouteFor = policy.Matches, // the Engine's closure shape — the ONE hook
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
         });
 
         await client.StartAsync(cts.Token);
@@ -883,18 +886,20 @@ public class IntegrationTests
         domains.Record("dead.example", [IPAddress.Parse("93.184.216.35")], 60);
         domains.Record("local.example", [IPAddress.Parse("93.184.216.36")], 60);
 
-        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw3.NodeIdHex,
-            [new IdNet.Client.Tunnel.ExitNodeRule("r-dead", "dead\\.example$", DeadId),
-             new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex),
-             new IdNet.Client.Tunnel.ExitNodeRule("r-local", "local\\.example$", IdNet.Client.Tunnel.Gateway.Local)]);
+        var policy = new IdNet.Core.Mesh.RoutePolicy(
+            [new IdNet.Core.Mesh.RouteRule("r-dead", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "dead\\.example$", IdNet.Core.Mesh.RouteActionKind.Gateway, DeadId),
+             new IdNet.Core.Mesh.RouteRule("r-ru", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "example\\.ru$", IdNet.Core.Mesh.RouteActionKind.Gateway, gw2.NodeIdHex),
+             new IdNet.Core.Mesh.RouteRule("r-local", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "local\\.example$", IdNet.Core.Mesh.RouteActionKind.Local)],
+            @default: gw3.NodeIdHex);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
             PreferredGatewayNodeId = gw1.NodeIdHex,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
-            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)), // the Engine's closure shape
+            RouteFor = policy.Matches, // the Engine's closure shape — the ONE hook
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
         });
 
         await client.StartAsync(cts.Token);
@@ -927,7 +932,8 @@ public class IntegrationTests
     [Fact]
     public async Task Without_The_Rule_Hook_The_Selected_Gateway_Still_Dominates()
     {
-        // Null RuleGatewaysFor (Android) = plain selection order: the selection beats even a matching candidate.
+        // No policy hooks on the node at all (the shape of a session without a routing table) = plain selection order: the
+        // selection carries traffic a table would otherwise have steered (plan one-routing-table #283).
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create();
 
@@ -944,16 +950,11 @@ public class IntegrationTests
         var (gw1, col1) = await StartGatewayAsync(fx, cts.Token);
         var (gw2, col2) = await StartGatewayAsync(fx, cts.Token);
 
-        var domains = new IdNet.Client.Tunnel.IpDomainMap();
-        domains.Record("example.ru", [IPAddress.Parse("93.184.216.34")], 60);
-        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw1.NodeIdHex, [new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex)]);
-
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
-            PreferredGatewayNodeId = gw1.NodeIdHex,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
+            PreferredGatewayNodeId = gw1.NodeIdHex, // no RouteFor hook: nothing steers ahead of the selection
         });
 
         await client.StartAsync(cts.Token);

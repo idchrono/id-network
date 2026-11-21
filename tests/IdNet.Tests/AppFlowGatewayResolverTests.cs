@@ -1,5 +1,6 @@
 using System.Net;
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
@@ -7,20 +8,21 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan traffic-rules-app-groups step 6.4: Android 10+'s per-flow app gateway, pure so it runs off-device. A new flow's owner uid
-/// (<c>getConnectionOwnerUid</c>) → that uid's packages (<c>getPackagesForUid</c>) → the FIRST of them that is a tunnel app → its group's
-/// node; every other outcome (no node chosen, a "this device" app, an app in no group, an unknown owner, no packages, a failed lookup) is
-/// null — no opinion, the usual exit pick decides. One lookup per flow (protocol + source port + destination + destination port),
-/// forgotten after 2 idle minutes (UDP) / 30 (TCP), at most 8 192 flows; a routes change reaches new flows only; a failing lookup warns
-/// at most once a minute. Fake system lookups and a fake clock — no device. Plan macos-app-groups generalised the uid to an owner key
-/// (macOS: a pid) with a constructor-set owner TTL; these Android-shaped tests run on the defaults.
+/// <summary>Plan traffic-rules-app-groups step 6.4 under plan one-routing-table #283: the per-flow APP identity, pure so it runs
+/// off-device. A new flow's owner uid (<c>getConnectionOwnerUid</c>) → that uid's packages (<c>getPackagesForUid</c>) → the FIRST
+/// of them an enabled app row names (gateway, local or block alike — the row says what it does; the resolver only says WHO);
+/// every other outcome (an app no row names, an unknown owner, no packages, a failed lookup) is null — no opinion, the table never
+/// sees an app for that flow. One lookup per flow (protocol + source port + destination + destination port), forgotten after 2 idle
+/// minutes (UDP) / 30 (TCP), at most 8 192 flows; a table change reaches new flows only; a failing lookup warns at most once a
+/// minute. Fake system lookups and a fake clock — no device. Plan macos-app-groups generalised the uid to an owner key (macOS: a
+/// pid) with a constructor-set owner TTL; these Android-shaped tests run on the defaults.
 public sealed class AppFlowGatewayResolverTests
 {
-    private const int VideoUid = 10_101;   // org.example.video — group "Video" → gw-eu
-    private const int MusicUid = 10_102;   // org.example.music — group "Music" → gw-us
-    private const int BrowserUid = 10_103; // org.example.browser — group "Apps", no node chosen
-    private const int MapsUid = 10_104;    // org.example.maps — group "Direct", this device
-    private const int OtherUid = 10_105;   // org.example.other — in no group
+    private const int VideoUid = 10_101;   // org.example.video — app row → gw-eu
+    private const int MusicUid = 10_102;   // org.example.music — app row → gw-us
+    private const int BrowserUid = 10_103; // org.example.browser — app row without a node (""): the identity still answers
+    private const int MapsUid = 10_104;    // org.example.maps — app row local
+    private const int OtherUid = 10_105;   // org.example.other — no row names it
     private const int EmptyUid = 10_106;   // a uid without packages
     private const int SharedUid = 10_107;  // several packages under one shared uid
 
@@ -39,12 +41,12 @@ public sealed class AppFlowGatewayResolverTests
     };
 
     private readonly List<string> _warnings = [];
-    private AppRoutes _routes = AppRoutes.From(
+    private AppRoutes _routes = AppRoutes.FromRules(
     [
-        new AppGroup("Video", "gw-eu", ["org.example.video"]),
-        new AppGroup("Music", "gw-us", ["org.example.music"]),
-        new AppGroup("Apps", "", ["org.example.browser"]),           // no node chosen: the Connection page target decides
-        new AppGroup("Direct", Gateway.Local, ["org.example.maps"]), // this device
+        new RoutingSettings.RuleRecord("r1", "app", "org.example.video", "gateway", "gw-eu"),
+        new RoutingSettings.RuleRecord("r2", "app", "org.example.music", "gateway", "gw-us"),
+        new RoutingSettings.RuleRecord("r3", "app", "org.example.browser", "gateway"),     // a row without a node still names the app
+        new RoutingSettings.RuleRecord("r4", "app", "org.example.maps", "local"),          // the local row names its app too
     ]);
 
     private long _now = 1_000;
@@ -102,46 +104,53 @@ public sealed class AppFlowGatewayResolverTests
     }
 
     [Fact]
-    public void A_Tunnel_App_Whose_Group_Names_A_Node_Answers_That_Node()
+    public void A_Row_Named_App_Answers_Its_Id_Every_Protocol()
     {
         var resolver = NewResolver();
 
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_001)));
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002, AppFlowGatewayResolver.IpProtoUdp))); // UDP alike
-        Assert.Equal("gw-us", resolver.GatewayFor(Flow(MusicUid, 40_003)));
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_001)));
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_002, AppFlowGatewayResolver.IpProtoUdp))); // UDP alike
+        Assert.Equal("org.example.music", resolver.AppFor(Flow(MusicUid, 40_003)));
         Assert.Empty(_warnings);
     }
 
+    [Fact]
+    public void Apps_Without_A_Node_And_Local_Row_Apps_Are_Named_Too_The_Table_Decides_What_They_Do()
+    {
+        var resolver = NewResolver();
+
+        Assert.Equal("org.example.browser", resolver.AppFor(Flow(BrowserUid, 40_001))); // its row names no node — the id still rides the query
+        Assert.Equal("org.example.maps", resolver.AppFor(Flow(MapsUid, 40_002)));       // a local row's app is an app too
+    }
+
     [Theory]
-    [InlineData(BrowserUid)] // its group names no node ("") — the Connection page target decides
-    [InlineData(MapsUid)]    // a "this device" app: outside the tunnel — should one reach the TUN anyway, no opinion
-    [InlineData(OtherUid)]   // an app in no group
-    [InlineData(EmptyUid)]   // a uid without packages
-    [InlineData(null)]       // the system knows no owner (Process.INVALID_UID)
-    public void Anything_But_A_Tunnel_App_With_A_Node_Has_No_Opinion_And_Is_Cached_As_None(int? uid)
+    [InlineData(OtherUid)] // no row names it
+    [InlineData(EmptyUid)] // a uid without packages
+    [InlineData(null)]     // the system knows no owner (Process.INVALID_UID)
+    public void Anything_A_Row_Never_Names_Has_No_Opinion_And_Is_Cached_As_None(int? uid)
     {
         var resolver = NewResolver();
         var flow = Flow(uid, 40_001);
 
-        Assert.Null(resolver.GatewayFor(flow));
-        Assert.Null(resolver.GatewayFor(flow)); // its next packet: the cached "none", nothing asked again
+        Assert.Null(resolver.AppFor(flow));
+        Assert.Null(resolver.AppFor(flow)); // its next packet: the cached "none", nothing asked again
         Assert.Equal(1, _ownerLookups);
         Assert.Equal(1, resolver.FlowCount);
         Assert.Empty(_warnings);
     }
 
     [Fact]
-    public void A_Shared_Uid_Follows_Its_First_Package_That_Is_A_Tunnel_App()
+    public void A_Shared_Uid_Follows_Its_First_Package_That_A_Row_Names()
     {
         var resolver = NewResolver();
         _packages[SharedUid] = ["org.example.other", "org.example.maps", "org.example.music", "org.example.video"];
 
-        // org.example.other is in no group and org.example.maps is a "this device" app: the first TUNNEL app (music) decides,
-        // the later one (video) does not.
-        Assert.Equal("gw-us", resolver.GatewayFor(Flow(SharedUid, 40_001)));
+        // org.example.other is named by no row; the first named package (maps, its row says local) decides — the later
+        // ones (music, video) do not: the identity seam stays a single deterministic answer per flow.
+        Assert.Equal("org.example.maps", resolver.AppFor(Flow(SharedUid, 40_001)));
 
         _packages[SharedUid + 1] = ["org.example.browser", "org.example.video"];
-        Assert.Null(resolver.GatewayFor(Flow(SharedUid + 1, 40_002))); // the first tunnel app decides even when its group names no node
+        Assert.Equal("org.example.browser", resolver.AppFor(Flow(SharedUid + 1, 40_002))); // a row without a node names its app all the same
     }
 
     [Fact]
@@ -150,14 +159,14 @@ public sealed class AppFlowGatewayResolverTests
         var resolver = NewResolver();
         var flow = Flow(VideoUid, 40_001);
 
-        Assert.Equal("gw-eu", resolver.GatewayFor(flow));
-        Assert.Equal("gw-eu", resolver.GatewayFor(flow));
+        Assert.Equal("org.example.video", resolver.AppFor(flow));
+        Assert.Equal("org.example.video", resolver.AppFor(flow));
         Assert.Equal((1, 1, 1), (_ownerLookups, _packageLookups, _routeReads)); // the hit asked nothing, not even the routes
 
-        Assert.Equal("gw-eu", resolver.GatewayFor(flow with { Protocol = AppFlowGatewayResolver.IpProtoUdp }));
-        Assert.Equal("gw-eu", resolver.GatewayFor(flow with { DstIp = Web + 1 }));
-        Assert.Equal("gw-eu", resolver.GatewayFor(flow with { DstPort = 8443 }));
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002)));
+        Assert.Equal("org.example.video", resolver.AppFor(flow with { Protocol = AppFlowGatewayResolver.IpProtoUdp }));
+        Assert.Equal("org.example.video", resolver.AppFor(flow with { DstIp = Web + 1 }));
+        Assert.Equal("org.example.video", resolver.AppFor(flow with { DstPort = 8443 }));
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_002)));
         Assert.Equal(5, _ownerLookups);   // four more flows, one owner lookup each…
         Assert.Equal(1, _packageLookups); // …the uid's packages were cached
         Assert.Equal(5, resolver.FlowCount);
@@ -169,26 +178,26 @@ public sealed class AppFlowGatewayResolverTests
         var resolver = NewResolver();
         var udp = Flow(VideoUid, 40_001, AppFlowGatewayResolver.IpProtoUdp);
         var tcp = Flow(VideoUid, 40_002);
-        resolver.GatewayFor(udp);
-        resolver.GatewayFor(tcp);
+        resolver.AppFor(udp);
+        resolver.AppFor(tcp);
         Assert.Equal(2, _ownerLookups);
 
         _now += AppFlowGatewayResolver.UdpIdleMs - 1;
-        Assert.Equal("gw-eu", resolver.GatewayFor(udp)); // a packet just inside the idle limit keeps the flow (and restarts its idle time)
+        Assert.Equal("org.example.video", resolver.AppFor(udp)); // a packet just inside the idle limit keeps the flow (and restarts its idle time)
         Assert.Equal(2, _ownerLookups);
 
         _now += AppFlowGatewayResolver.UdpIdleMs;        // 2 idle minutes since that packet
-        Assert.Equal("gw-eu", resolver.GatewayFor(udp));
+        Assert.Equal("org.example.video", resolver.AppFor(udp));
         Assert.Equal(3, _ownerLookups);                  // forgotten: asked anew
-        Assert.Equal("gw-eu", resolver.GatewayFor(tcp)); // TCP idle for ≈ 4 min: still known
+        Assert.Equal("org.example.video", resolver.AppFor(tcp)); // TCP idle for ≈ 4 min: still known
         Assert.Equal(3, _ownerLookups);
 
         _now += AppFlowGatewayResolver.TcpIdleMs - 1;
-        Assert.Equal("gw-eu", resolver.GatewayFor(tcp)); // just inside 30 idle minutes
+        Assert.Equal("org.example.video", resolver.AppFor(tcp)); // just inside 30 idle minutes
         Assert.Equal(3, _ownerLookups);
 
         _now += AppFlowGatewayResolver.TcpIdleMs;        // 30 idle minutes since that packet
-        Assert.Equal("gw-eu", resolver.GatewayFor(tcp));
+        Assert.Equal("org.example.video", resolver.AppFor(tcp));
         Assert.Equal(4, _ownerLookups);
     }
 
@@ -201,21 +210,21 @@ public sealed class AppFlowGatewayResolverTests
 
         for (var n = 0; n < AppFlowGatewayResolver.MaxFlows; n++)
         {
-            resolver.GatewayFor(Nth(n));
+            resolver.AppFor(Nth(n));
             _now++;
         }
 
         Assert.Equal(8192, resolver.FlowCount);
 
-        resolver.GatewayFor(Nth(0)); // the oldest flow sends again: Nth(1) is the least recently seen now
+        resolver.AppFor(Nth(0)); // the oldest flow sends again: Nth(1) is the least recently seen now
         _now++;
-        resolver.GatewayFor(Nth(AppFlowGatewayResolver.MaxFlows)); // full of live flows: one goes
+        resolver.AppFor(Nth(AppFlowGatewayResolver.MaxFlows)); // full of live flows: one goes
         Assert.Equal(AppFlowGatewayResolver.MaxFlows, resolver.FlowCount);
 
         var lookups = _ownerLookups;
-        resolver.GatewayFor(Nth(0));
+        resolver.AppFor(Nth(0));
         Assert.Equal(lookups, _ownerLookups);     // kept
-        resolver.GatewayFor(Nth(1));
+        resolver.AppFor(Nth(1));
         Assert.Equal(lookups + 1, _ownerLookups); // evicted: asked anew on its next packet…
         Assert.Equal(AppFlowGatewayResolver.MaxFlows, resolver.FlowCount); // …and still never more than the cap
     }
@@ -227,13 +236,13 @@ public sealed class AppFlowGatewayResolverTests
         var first = Flow(VideoUid, 40_001, AppFlowGatewayResolver.IpProtoUdp);
         for (var n = 0; n < AppFlowGatewayResolver.MaxFlows; n++)
         {
-            resolver.GatewayFor(first with { DstPort = 1 + n });
+            resolver.AppFor(first with { DstPort = 1 + n });
         }
 
         _now += AppFlowGatewayResolver.UdpIdleMs; // every UDP flow idle for 2 minutes
         Assert.Equal(AppFlowGatewayResolver.MaxFlows, resolver.FlowCount); // nothing is swept before the cache must grow…
 
-        resolver.GatewayFor(Flow(VideoUid, 40_002));
+        resolver.AppFor(Flow(VideoUid, 40_002));
         Assert.Equal(1, resolver.FlowCount); // …then every expired flow goes at once
     }
 
@@ -259,60 +268,71 @@ public sealed class AppFlowGatewayResolverTests
 
         var resolver = NewResolver();
 
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_001)));
+        Assert.Null(resolver.AppFor(Flow(VideoUid, 40_001)));
         _now += 30_000;
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_002)));
+        Assert.Null(resolver.AppFor(Flow(VideoUid, 40_002)));
         _now += AppFlowGatewayResolver.WarnIntervalMs - 30_000 - 1; // 59.999 s after the first warning
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_003)));
+        Assert.Null(resolver.AppFor(Flow(VideoUid, 40_003)));
         var warning = Assert.Single(_warnings);
         Assert.Contains("InvalidOperationException: binder died", warning);
 
         _now += 1; // a minute after the first warning
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_004)));
+        Assert.Null(resolver.AppFor(Flow(VideoUid, 40_004)));
         Assert.Equal(2, _warnings.Count);
         Assert.Contains("(+2 suppressed)", _warnings[1]);
 
         var asked = (_ownerLookups, _packageLookups, _routeReads);
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_001))); // a failed flow is cached like any answer: its next packet asks nothing
+        Assert.Null(resolver.AppFor(Flow(VideoUid, 40_001))); // a failed flow is cached like any answer: its next packet asks nothing
         Assert.Equal(asked, (_ownerLookups, _packageLookups, _routeReads));
 
         (_ownerFailure, _packagesFailure, _routesFailure) = (null, null, null);
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_005))); // the lookups work again: new flows resolve
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_005))); // the lookups work again: new flows resolve
         Assert.Equal(2, _warnings.Count);
     }
 
     [Fact]
-    public void A_Routes_Change_Reaches_New_Flows_Only()
+    public void A_Rows_Change_Reaches_New_Flows_Only()
     {
         var resolver = NewResolver();
         var open = Flow(VideoUid, 40_001);
-        Assert.Equal("gw-eu", resolver.GatewayFor(open));
+        Assert.Equal("org.example.video", resolver.AppFor(open));
 
-        _routes = AppRoutes.From([new AppGroup("Video", "gw-us", ["org.example.video"])]); // the group switched node
-        Assert.Equal("gw-eu", resolver.GatewayFor(open));                  // the open connection keeps its node
-        Assert.Equal("gw-us", resolver.GatewayFor(Flow(VideoUid, 40_002))); // a new one takes the new node
+        _routes = AppRoutes.FromRules([new RoutingSettings.RuleRecord("r1", "app", "org.example.video", "gateway", "gw-us")]); // the row switched node — the identity is unchanged, the TABLE reads the node per packet
+        Assert.Equal("org.example.video", resolver.AppFor(open));
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_002)));
 
-        _routes = AppRoutes.Empty; // the app left its group
-        Assert.Equal("gw-eu", resolver.GatewayFor(open));
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_003)));
+        _routes = AppRoutes.Empty; // the row is gone
+        Assert.Equal("org.example.video", resolver.AppFor(open));                  // an open flow keeps the identity it was given
+        Assert.Null(resolver.AppFor(Flow(VideoUid, 40_003)));                       // a new one: no row, no question asked
     }
 
     [Fact]
-    public void Without_A_Node_In_Any_Group_The_System_Is_Not_Asked()
+    public void While_No_Row_Names_An_App_The_System_Is_Not_Asked()
     {
         var resolver = NewResolver();
-        _routes = AppRoutes.From(
-        [
-            new AppGroup("Apps", "", ["org.example.video"]),
-            new AppGroup("Direct", Gateway.Local, ["org.example.maps"]),
-        ]);
+        _routes = AppRoutes.Empty; // the identity seam sleeps until the table names at least one app
 
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_001)));
-        _routes = AppRoutes.Empty;
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_002)));
+        Assert.Null(resolver.AppFor(Flow(VideoUid, 40_002)));
 
         Assert.Equal((0, 0), (_ownerLookups, _packageLookups)); // the answer is null whoever owns the flow: no binder call
-        Assert.Equal(2, resolver.FlowCount);                    // still cached — the routes are not re-read per packet
+        Assert.Equal(1, resolver.FlowCount);                    // still cached — the routes are not re-read per packet
+    }
+
+    [Fact]
+    public void A_Local_Row_Names_Its_App_And_A_Blocked_One_Keeps_Its_Identity()
+    {
+        // Built straight from table rows (plan one-routing-table #283): membership stays gateway/local, identity also covers block.
+        var resolver = NewResolver();
+        _routes = AppRoutes.FromRules(
+        [
+            new IdNet.Client.Storage.RoutingSettings.RuleRecord("r1", "app", "org.example.maps", "local", null, true),
+            new IdNet.Client.Storage.RoutingSettings.RuleRecord("r2", "app", "org.example.video", "block", null, true),
+        ]);
+
+        Assert.Equal("org.example.maps", resolver.AppFor(Flow(MapsUid, 40_001)));
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_002))); // a block row's app is named — its own row refuses
+
+        Assert.Equal((2, 2), (_ownerLookups, _packageLookups));
     }
 
     [Fact]
@@ -320,37 +340,25 @@ public sealed class AppFlowGatewayResolverTests
     {
         var resolver = NewResolver();
 
-        Assert.Null(resolver.GatewayFor(new FlowKey(1, Self, 0, Web, 0))); // ICMP: the owner lookup takes TCP / UDP only
+        Assert.Null(resolver.AppFor(new FlowKey(1, Self, 0, Web, 0))); // ICMP: the owner lookup takes TCP / UDP only
 
         Assert.Equal((0, 0, 0), (_ownerLookups, _packageLookups, _routeReads));
         Assert.Equal(0, resolver.FlowCount);
     }
 
     [Fact]
-    public void Never_Answers_Local()
-    {
-        var resolver = NewResolver();
-        _routes = new AppRoutes( // hand-built: AppRoutes.From never maps a tunnel app to "local"
-            new Dictionary<string, string> { ["org.example.video"] = Gateway.Local, ["org.example.music"] = " gw-us " },
-            new HashSet<string>());
-
-        Assert.Null(resolver.GatewayFor(Flow(VideoUid, 40_001)));
-        Assert.Equal("gw-us", resolver.GatewayFor(Flow(MusicUid, 40_002))); // a node id is trimmed
-    }
-
-    [Fact]
     public void A_Uids_Packages_Are_Trusted_For_Ten_Minutes_Uids_Are_Reused_After_An_Uninstall()
     {
         var resolver = NewResolver();
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_001)));
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_001)));
 
         _packages[VideoUid] = ["org.example.music"]; // the video app was uninstalled, the music app got its uid
         _now += AppFlowGatewayResolver.DefaultOwnerTtlMs - 1;
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002))); // the cached package list still answers
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_002))); // the cached package list still answers
         Assert.Equal(1, _packageLookups);
 
         _now += 1;
-        Assert.Equal("gw-us", resolver.GatewayFor(Flow(VideoUid, 40_003))); // ten minutes on: read again
+        Assert.Equal("org.example.music", resolver.AppFor(Flow(VideoUid, 40_003))); // ten minutes on: read again
         Assert.Equal(2, _packageLookups);
     }
 
@@ -361,81 +369,13 @@ public sealed class AppFlowGatewayResolverTests
     }
 
     [Fact]
-    public void A_Shorter_Owner_Ttl_Rereads_The_Owners_Apps_Sooner_Macos_Pids_Are_Reused()
+    public void The_First_Named_App_Is_Cached_Across_Protocols_Of_One_Family()
     {
-        // Plan macos-app-groups: the owner key is a pid on macOS, reused far sooner than an Android uid — the host passes a 30 s TTL.
-        const long ttl = 30_000;
-        var resolver = new AppFlowGatewayResolver(OwnerOf, PackagesOf, RoutesNow, () => _now, _warnings.Add, ownerTtlMs: ttl);
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_001)));
-
-        _packages[VideoUid] = ["org.example.music"]; // the pid exited and was reused by the music app
-        _now += ttl - 1;
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002))); // within the TTL: the cached app ids still answer
-        Assert.Equal(1, _packageLookups);
-
-        _now += 1;
-        Assert.Equal("gw-us", resolver.GatewayFor(Flow(VideoUid, 40_003))); // the TTL is over: the owner's apps are read again
-        Assert.Equal(2, _packageLookups);
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_001))); // an open flow keeps its node — only new flows re-resolve
-        Assert.Empty(_warnings);
-    }
-
-    // ---- plan macos-app-groups: ReportLocal (macOS app mode, where "this device" apps enter the TUN) -------------------------------
-
-    [Fact]
-    public void Report_Local_Is_Off_By_Default_A_This_Device_App_Has_No_Opinion()
-    {
+        // The per-flow answer is the IDENTITY; two ports of one app resolve independently and agree.
         var resolver = NewResolver();
-
-        Assert.False(resolver.ReportLocal);
-        Assert.Null(resolver.GatewayFor(Flow(MapsUid, 40_001))); // Android / Linux: unchanged
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002)));
-    }
-
-    [Fact]
-    public void With_Report_Local_A_This_Device_App_Answers_Local_And_Node_Apps_Keep_Their_Node()
-    {
-        var resolver = new AppFlowGatewayResolver(OwnerOf, PackagesOf, RoutesNow, () => _now, _warnings.Add, reportLocal: true);
-
-        Assert.True(resolver.ReportLocal);
-        Assert.Equal(Gateway.Local, resolver.GatewayFor(Flow(MapsUid, 40_001)));
-        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002)));
-        Assert.Null(resolver.GatewayFor(Flow(BrowserUid, 40_003))); // "" = follow the target: still no opinion
-        Assert.Null(resolver.GatewayFor(Flow(OtherUid, 40_004)));   // in no group
-        Assert.Empty(_warnings);
-    }
-
-    [Fact]
-    public void With_Report_Local_Only_This_Device_Groups_Are_Enough_To_Ask_The_System()
-    {
-        _routes = AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["org.example.maps"])]); // no group names a node
-        var off = NewResolver();
-        Assert.Null(off.GatewayFor(Flow(MapsUid, 40_001)));
-        Assert.Equal(0, _ownerLookups); // off: nothing to answer — the system is not even asked
-
-        var on = new AppFlowGatewayResolver(OwnerOf, PackagesOf, RoutesNow, () => _now, _warnings.Add, reportLocal: true);
-        Assert.Equal(Gateway.Local, on.GatewayFor(Flow(MapsUid, 40_002)));
-        Assert.Equal(1, _ownerLookups);
-    }
-
-    [Fact]
-    public void Flipping_Report_Local_Forgets_The_Cached_Flows_Setting_The_Same_Value_Does_Not()
-    {
-        var resolver = NewResolver();
-        var maps = Flow(MapsUid, 40_001);
-        Assert.Null(resolver.GatewayFor(maps));
-        Assert.Equal(1, resolver.FlowCount);
-
-        resolver.ReportLocal = false; // unchanged: the cache stays
-        Assert.Equal(1, resolver.FlowCount);
-
-        resolver.ReportLocal = true; // an app-mode session starts: answers given without it must not outlive the flip
-        Assert.Equal(0, resolver.FlowCount);
-        Assert.Equal(Gateway.Local, resolver.GatewayFor(maps));
-
-        resolver.ReportLocal = false; // the session ends: "local" is never answered again
-        Assert.Equal(0, resolver.FlowCount);
-        Assert.Null(resolver.GatewayFor(maps));
-        Assert.Equal(3, _ownerLookups);
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_001)));
+        Assert.Equal("org.example.video", resolver.AppFor(Flow(VideoUid, 40_002)));
+        Assert.Equal(2, _ownerLookups); // a flow is a flow — the owner seam runs per flow key
+        Assert.Equal(1, _packageLookups); // one packages listing served both
     }
 }

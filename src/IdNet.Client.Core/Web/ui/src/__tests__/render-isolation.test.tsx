@@ -2,7 +2,7 @@
 // are pushed through the real App wiring. Every page is wrapped in a <Profiler> that counts its commits (the page AND
 // everything under it); the heavy routing cards count their OWN render calls (a card's children, e.g. the capture
 // table's live counter badge, are not the card). A `stats` frame must not re-render pages or cards that don't render
-// stats (the rule editor and the capture table included). Plan
+// stats (the rules table and the capture table included). Plan
 // exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: the card's DNS line
 // must not drag the picker into its renders, and a state frame the picker follows must not re-render the card.
 import { act, cleanup } from "@testing-library/react";
@@ -45,8 +45,7 @@ vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
 vi.mock("../pages/dns/DnsCard", async (orig) => wrapSelf("dns", await orig())); // plan #124: the two cards moved back onto Connection — their isolation coverage moved with them
 vi.mock("../pages/updates/UpdatesCard", async (orig) => wrapSelf("updates", await orig()));
-vi.mock("../pages/routing/ExitRulesEditor", async (orig) => wrapSelf("exitRules", await orig()));
-vi.mock("../pages/routing/AppGroupsEditor", async (orig) => wrapSelf("appGroups", await orig())); // plan traffic-rules-app-groups: the Traffic rules sub-tab's other editor
+vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic rules sub-tab
 vi.mock("../pages/routing/CaptureTable", async (orig) => wrapSelf("capture", await orig()));
 vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
@@ -59,7 +58,7 @@ const count = (id: string) => renders[id] || 0;
 beforeEach(() => {
   stubServer({
     // a non-empty editor and capture list, so "not re-rendered" is not vacuous
-    "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [{ id: "r1", pattern: "a.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] } },
+    "/api/routing": { rules: [{ id: "r1", kind: "domain", match: "a.com", action: "gateway", nodeId: "gw1", enabled: true }] },
     "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
   });
 });
@@ -83,18 +82,17 @@ describe("render isolation", () => {
     expect(count("updates")).toBe(0);
   });
 
-  it("a stats frame re-renders neither the exit-rules editor nor the app groups editor", async () => {
+  it("a stats frame re-renders neither the rules table nor the capture table", async () => {
     const { view, es } = await renderAuthed();
     act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
-    act(() => (view.container.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click()); // unfold the gw1 section — member rows are hidden by default now…
-    expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(1); // …sanity: the cards have content
+    expect(view.container.querySelectorAll("#routing-table .rr-match")).toHaveLength(1); // sanity: the one table has its row
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, dns: { mode: "doh", forwardedQueries: 5, capturedDomainCount: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // allowed: it renders stats
     expect(count("dnsObs")).toBeGreaterThan(0); // allowed — and proves the card counters do see card renders
-    expect(count("exitRules")).toBe(0);
-    expect(count("appGroups")).toBe(0); // plan traffic-rules-app-groups: the app groups editor ignores stats frames too
+    expect(count("rulesPanel")).toBe(0); // plan one-routing-table #283: the rules editor ignores stats frames
+    expect(count("capture")).toBe(0);
   });
 
   it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile table", async () => {

@@ -253,18 +253,14 @@ describe("NavBar in the client App", () => {
 
   it("unsaved Traffic edits: the Traffic item carries the dot; the toggle shows it only while another page is open", async () => {
     stubServer({
-      "/api/routing": {
-        localSubnets: [],
-        exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
-      },
+      "/api/routing": { rules: [{ id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true }] },
     });
     const { view } = await renderAuthed();
     const root = view.container;
     const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement;
     act(() => (root.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
-    act(() => (root.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
-    fireEvent.change(root.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!, { target: { value: "x\\.com" } });
+    fireEvent.change(root.querySelector<HTMLInputElement>("#routing-table .rr-match")!, { target: { value: "x\\.com" } }); // a draft table edit — plan one-routing-table #283
     expect(root.querySelector('[data-page="routing"] .dirty-dot')).not.toBeNull(); // the real navbar's dot, untouched
     expect(t.querySelector(".page-menu-dot")).toBeNull(); // on Routing itself the toggle stays clean
 

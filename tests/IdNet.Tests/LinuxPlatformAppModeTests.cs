@@ -35,7 +35,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "idnet-appmode-test-" + Guid.NewGuid().ToString("N"));
     private readonly List<string> _steps = [];
-    private readonly List<string> _allowed = [];                                       // tunnel apps of a group without a node (a "not chosen" group)
+    private readonly List<string> _allowed = [];                                       // tunnel apps with no node yet (the shape rows never produce, still answered)
     private readonly Dictionary<string, string> _viaNode = new(StringComparer.Ordinal); // tunnel apps pinned to a node: app → node
     private readonly List<string> _local = [];                                         // "this device" apps
     private readonly LinuxPlatform _platform;
@@ -58,12 +58,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
                 return new LinuxAppScopeWatcher(routes, slots, _root, RecordWatcher, safetyRescan: TimeSpan.FromHours(1), pollInterval: TimeSpan.FromHours(1), useInotify: false);
             },
         };
-        ((IAppSplitTunnel)_platform).AppRoutesProvider = () => AppRoutes.From(
-        [
-            new AppGroup("Apps", "", [.. _allowed]),
-            .. _viaNode.GroupBy(kv => kv.Value).Select(g => new AppGroup(g.Key, g.Key, [.. g.Select(kv => kv.Key)])),
-            new AppGroup("Direct", Gateway.Local, [.. _local]),
-        ]);
+        ((IAppSplitTunnel)_platform).AppRoutesProvider = () => RoutesView(_allowed, _viaNode, _local);
     }
 
     public void Dispose()
@@ -271,7 +266,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         // plan full-tunnel-app-domain-rules: every non-exit-node session applies the list.
         var exitNode = false;
         IReadOnlyList<string> list = ["firefox"];
-        ((IAppSplitTunnel)_platform).AppRoutesProvider = () => DesktopApp.SessionAppRoutes(exitNode, [new AppGroup("Apps", "", list)]);
+        ((IAppSplitTunnel)_platform).AppRoutesProvider = () => DesktopApp.SessionAppRoutes(exitNode, [.. list.Select(app => new RoutingSettings.RuleRecord("a-" + app, "app", app, "gateway", "gw-1"))]); // the table's app rows, re-read on every call — like the live store behind DesktopApp.SessionAppRoutes
         LinuxAppScopeWatcher? watcher = null;
         var inner = _platform.AppScopeWatcherFactory;
         _platform.AppScopeWatcherFactory = (routes, slots) => watcher = inner(routes, slots);
@@ -280,7 +275,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.True(_platform.AppModeActive);
         Assert.Equal(["firefox"], _platform.CurrentAppRoutes().TunnelApps.Keys);
 
-        list = []; // an app-group edit inside the session still lands live (the watcher's ≤ 5 s rescan re-reads the provider)
+        list = []; // an app-row edit inside the session still lands live (the watcher's ≤ 5 s rescan re-reads the provider)
         watcher!.Refresh();
         Assert.Empty(watcher.Installed);
         Assert.True(_platform.AppModeActive); // the mode itself holds until reconnect
@@ -492,8 +487,33 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     // ---- pure pieces -------------------------------------------------------------------------------
 
+    /// <summary>The routes view these tests fake: no-node tunnelled apps (<c>""</c>), apps pinned to a node (in first-use
+    /// group order) and "this device" apps. Built as the record itself (plan one-routing-table #283): the ONE table's
+    /// rows never produce the "" shape, but the kernel-side halves still have to answer it.</summary>
+    private static AppRoutes RoutesView(IReadOnlyList<string> noNode, IReadOnlyDictionary<string, string> viaNode, IReadOnlyList<string> local)
+    {
+        var tunnel = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var app in noNode)
+        {
+            tunnel[app] = "";
+        }
+
+        foreach (var group in viaNode.GroupBy(kv => kv.Value))
+        {
+            foreach (var kv in group)
+            {
+                tunnel[kv.Key] = kv.Value;
+            }
+        }
+
+        var localSet = local.ToHashSet(StringComparer.Ordinal);
+        return tunnel.Count == 0 && localSet.Count == 0
+            ? AppRoutes.Empty
+            : new AppRoutes(tunnel, localSet, tunnel.Keys.Concat(localSet).ToHashSet(StringComparer.Ordinal));
+    }
+
     private static AppRoutes Routes(IReadOnlyList<string> tunnel, IReadOnlyList<string>? local = null) =>
-        AppRoutes.From([new AppGroup("Apps", "", tunnel), new AppGroup("Direct", Gateway.Local, local ?? [])]);
+        RoutesView(tunnel, new Dictionary<string, string>(), local ?? []);
 
     [Fact]
     public void App_Mode_Decision_Needs_A_Routed_App_On_A_Supported_Host()

@@ -12,54 +12,43 @@ namespace IdNet.Client.Storage;
 /// <summary>The machine-local routing settings: what shapes how THIS device routes traffic while connected but has no
 /// server-side meaning — so it is deliberately NOT part of a profile (a saved *server* configuration) and can only be
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
-/// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…),
-/// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DnsProviders"/>, plan dns-two-mode-unification widened by dns-doh-failover-cache and renamed by dns-forwarding #135 —
-/// one for every profile, applied at connect time) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
-/// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules; the app assignments <see cref="AppGroups"/> ride in it since plan
-/// traffic-rules-app-groups). Hot-reloaded through a FileSystemWatcher when edited
-/// externally (the CLI's <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped
-/// in place so live sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or
+/// ONE ordered rule table (plan one-routing-table #283 — flat <see cref="Rules"/> first-match-wins with
+/// <c>app | domain | ip</c> matchers and <c>gateway | local | block</c> actions, plus <see cref="Default"/> for the
+/// unmatched traffic) and the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DnsProviders"/>, plan
+/// dns-two-mode-unification widened by dns-doh-failover-cache and renamed by dns-forwarding #135 — one for every
+/// profile, applied at connect time). The retired keys <c>ExitNodes</c>, <c>InternetFilter</c> and <c>LocalSubnets</c>
+/// (and the section switches / off-lists under <c>ExitNodes</c>) are ignored on load and dropped by the next save —
+/// losing old settings is policy, not an oversight (#5), silent. Hot-reloaded through a FileSystemWatcher when edited
+/// externally (the CLI's <c>rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped in
+/// place so live sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or
 /// partial disk read keeps the last good state.</summary>
 public sealed class RoutingSettings : IDisposable
 {
     private readonly object _gate = new();
     private readonly string _path;
-    private List<string> _localSubnets;
-    private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows rule presence only
+    private List<RuleRecord> _rules;
+    private string? _default; // null = auto (the key is written only when set); "local" / "block" / a node id
+    private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows domain-row presence only (decision 11)
     private string? _dnsMode;     // null = never set (pre-move file) — reads as system; wire name, normalized on load/save (plan dns-two-mode-unification)
     private List<string>? _dnsProviders; // null = never set — reads as DohProviders.DefaultProviders; ordered preset names / http(s) URLs, each validated on load/save (plan dns-doh-failover-cache)
-    private string? _defaultExitNode;
-    private List<ExitNodeRule> _exitRules;
-    private List<string> _domainGroupsOff; // plan static-exit-node-groups: gateways whose DOMAIN rules are switched off (["&lt;nodeId&gt;", "local", …]); a rule whose gateway is listed here stays stored but never compiles into the policy
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
     private string? _direct;    // null = never set (pre-feature file) or set back to lan — treated as on; only an explicit "off" lands in the file (plan lan-direct #178)
-    private List<AppGroup> _appGroups; // plan static-exit-node-groups: app assignments COLLECTED PER GATEWAY (Name = Gateway, Enabled always null — the off switch lives in _appGroupsOff). Stored flat as ExitNodes.Apps ([{App, Gateway}]); empty = no app assigned.
-    private List<string> _appGroupsOff; // plan static-exit-node-groups: gateways whose APP assignments are switched off; may carry "" (the follow-the-target bucket)
-    private bool? _appRulesEnabled;    // plan traffic-rules-switches: the App rules section switch — null = on (missing key), false = off; only false lands in the file
-    private bool? _domainRulesEnabled; // plan traffic-rules-switches: the Domain rules section switch — same encoding
-    private InternetFilter _internetFilter = InternetFilter.Off; // plan internet-filter #161: the All/WhiteList/Blacklist egress block — the absent InternetFilter key reads as off
     private FileSystemWatcher? _watcher;
 
-    /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
+    /// <summary>The seed LAN — the one row a missing file seeds ("keep the LAN off the tunnel out of the box"; profiles
+    /// used to carry it, then <c>LocalSubnets</c> did — plan one-routing-table #283 folds it into the table).</summary>
     public const string DefaultLan = "192.168.1.0/24";
 
-    /// <summary>User-local ReDoS guard: patterns longer than this are rejected at save (plan exit-node-domain-rules).</summary>
-    public const int MaxPatternLength = 512;
-
-    /// <summary>The most distinct exit nodes all app assignments together may name (plan traffic-rules-app-groups): Linux carries an app's
-    /// node in one of 8 SNAT port-range slots. "This device" (<c>local</c>) and not chosen (<c>""</c>) do not count.</summary>
-    public const int MaxAppExitNodes = 8;
+    /// <summary>User-local ReDoS guard: domain patterns longer than this are rejected at save (kept from
+    /// exit-node-domain-rules; the policy backstops the same cap).</summary>
+    public const int MaxPatternLength = RoutePolicy.MaxPatternLength;
 
     public static string DefaultPath => ConfigPaths.File("routing.json");
 
     /// <summary>The live compiled policy handed to every session the engine starts — the TUN path reads it on every
-    /// packet, so a hot reload takes effect without reconnect (same shared-object pattern as AccessRuleStore).</summary>
-    public ExitRoutingPolicy Policy { get; } = new();
-
-    /// <summary>The live compiled internet-filter snapshot (plan internet-filter #161), swapped in place on every store
-    /// mutation and hot reload — the TUN pick consults it per packet, so edits apply without reconnect. Engine wires it
-    /// into rule-applying sessions only.</summary>
-    public InternetFilterPolicy FilterPolicy { get; } = new();
+    /// packet, so a hot reload takes effect without reconnect (same shared-object pattern as AccessRuleStore): one
+    /// instance, swapped contents via <see cref="RoutePolicy.Set"/> on every settled change (fingerprint no-op inside).</summary>
+    public RoutePolicy Policy { get; } = new([], null);
 
     /// <summary>Fires after a settled settings change (plan leak-guard-yields-this-device #172): synchronously at an
     /// in-process save (the <see cref="PersistLocked"/> choke point — memory is authoritative, so a failed disk write
@@ -67,10 +56,9 @@ public sealed class RoutingSettings : IDisposable
     /// that keeps the last-good state fires nothing; the constructor's initial load never fires). An in-process save
     /// normally produces a second event a watcher-debounce later, when our own atomic write is read back — there is no
     /// self-suppression, so subscribers must be idempotent. Subscribers run on the mutating thread, under the settings
-    /// gate where the mutation held it — the same convention as <see cref="ExitRoutingPolicy.Changed"/> — so reading
-    /// <see cref="DefaultExitNodeId"/> and friends from a handler sees the just-applied state. A throwing subscriber
-    /// propagates (policy-event convention); handlers must be quick and never write routing.json back (that would
-    /// loop).</summary>
+    /// gate where the mutation held it — the same convention as <see cref="RoutePolicy.Changed"/> — so reading
+    /// <see cref="Default"/> and friends from a handler sees the just-applied state. A throwing subscriber propagates
+    /// (policy-event convention); handlers must be quick and never write routing.json back (that would loop).</summary>
     public event Action? Changed;
 
     public RoutingSettings(string? path = null)
@@ -82,15 +70,25 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _direct, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled, _internetFilter) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_rules, _default, _observeDns, _dnsMode, _dnsProviders, _transport, _direct) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
-        ApplyFilterLocked();
         StartWatcher();
     }
 
-    /// <summary>The observe-only capture flag (plan exit-node-domain-capture): when on, DNS observation runs even with ZERO
-    /// rules — solving the chicken-and-egg where a fresh machine cannot start capturing before it has something to rule.
-    /// A missing key (pre-feature files) reads as off: observation follows rule presence exactly as before.</summary>
+    // ---- the table ------------------------------------------------------------------------
+
+    /// <summary>The ordered rules in file order — first match wins; a copy, safe to iterate off this object. Rows
+    /// arrive in stored form: normalized kind/action, canonical ip <c>Match</c>, trimmed ids.</summary>
+    public IReadOnlyList<RuleRecord> Rules { get { lock (_gate) { return _rules.ToList(); } } }
+
+    /// <summary>The fall-through for unmatched traffic: null = auto (the ordinary tail), <c>"local"</c> (this device —
+    /// the local-default base), <c>"block"</c> (refuse), anything else = that node id. The file writes the key only
+    /// when set; <c>"auto"</c> normalizes to unset.</summary>
+    public string? Default { get { lock (_gate) { return _default; } } }
+
+    /// <summary>The observe-only capture flag (plan exit-node-domain-capture): when on, DNS observation runs even with
+    /// ZERO domain rows — solving the chicken-and-egg where a fresh machine cannot start capturing before it has
+    /// something to rule. A missing key reads as off: observation follows domain-row presence (decision 11).</summary>
     public bool ObserveDns { get { lock (_gate) { return _observeDns ?? false; } } }
 
     /// <summary>Sets the observe flag and re-applies the shared policy in place — flipping it alone changes the policy's
@@ -103,126 +101,54 @@ public sealed class RoutingSettings : IDisposable
             PersistLocked();
             ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
         }
+
         return null;
     }
 
-    /// <summary>The App rules section switch (plan traffic-rules-switches; key <c>AppRulesEnabled</c>, a missing key reads as on). Off
-    /// keeps every app assignment stored, listed and editable (<see cref="AppGroups"/>), but none applies: <see cref="ActiveAppGroups"/> is
-    /// empty, so every app routes as if it had no gateway.</summary>
-    public bool AppRulesEnabled { get { lock (_gate) { return _appRulesEnabled != false; } } }
-
-    /// <summary>The Domain rules section switch (plan traffic-rules-switches; key <c>DomainRulesEnabled</c>, a missing key reads as on).
-    /// Off keeps every rule stored, but none is compiled into the shared <see cref="Policy"/>: no rule matches and the rules
-    /// no longer ask for DNS observation (only <see cref="ObserveDns"/> still does); the unmatched-traffic <c>Default</c> is unaffected.</summary>
-    public bool DomainRulesEnabled { get { lock (_gate) { return _domainRulesEnabled != false; } } }
-
-    /// <summary>Sets the App rules section switch and persists it (on is written as NO key — the pre-feature shape). No policy re-apply:
-    /// the app readers go through <see cref="ActiveAppGroups"/> (see <c>DesktopApp.SessionAppRoutes</c>) with their existing timing.
-    /// Returns null when persisted.</summary>
-    public string? SetAppRulesEnabled(bool on)
+    /// <summary>Replaces the whole ordered table and/or the default under the store lock (the web PUT's and the CLI's
+    /// one write): a null <paramref name="rules"/> keeps the stored table, a present list replaces it wholesale
+    /// (empty = empty table); <paramref name="setDefault"/> says whether <paramref name="defaultRaw"/> was PRESENT at
+    /// all (present-null/"" clears to auto, a node id / "local" / "block" sets it). Rows with no id get a minted one.
+    /// EVERYTHING is validated before anything is written (a rejected write changes neither file nor policy): row kinds
+    /// and actions parse, matchers are non-empty and compile (domain regexes through the shared ReDoS-capped check,
+    /// CIDRs canonicalized), the action/matcher matrix holds (<c>ip</c> never <c>gateway</c>; <c>gateway</c> names a
+    /// node, <c>local</c>/<c>block</c> carry none), ids are unique, one <c>app</c> row per app id, every
+    /// <c>local</c> row PRECEDES every non-<c>local</c> row ("off the tunnel" is applied by the OS before any of this
+    /// runs — the error names the offending index), and no <c>block</c> row lives under <c>Default = local</c> (the
+    /// refusal rides the tunnel). Persists and swaps the shared <see cref="Policy"/> before returning — a packet
+    /// racing this call already sees the new table. Returns an error message or null when persisted.</summary>
+    public string? MergeRules(IReadOnlyList<RuleRecord>? rules, bool setDefault, string? defaultRaw)
     {
         lock (_gate)
         {
-            _appRulesEnabled = on ? null : false;
+            var merged = rules is { } fresh ? [.. fresh.Select(NormalizeRow)] : _rules;
+            var def = setDefault ? CleanDefault(defaultRaw) : _default;
+            if (Validate(merged, def) is { } err)
+            {
+                return err;
+            }
+
+            _rules = merged;
+            _default = def;
             PersistLocked();
+            ApplyPolicyLocked(); // swap BEFORE returning: a packet racing this call already sees the new table
         }
+
         return null;
     }
 
-    /// <summary>Sets the Domain rules section switch, persists it (on is written as NO key) and re-applies the shared policy in place —
-    /// a live full-tunnel session drops or restores the rules hot, like any rule edit. Returns null when persisted.</summary>
-    public string? SetDomainRulesEnabled(bool on)
-    {
-        lock (_gate)
-        {
-            _domainRulesEnabled = on ? null : false;
-            PersistLocked();
-            ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
-        }
-        return null;
-    }
-
-    /// <summary>The internet filter's stored state (plan internet-filter #161): mode + both entry lists — what
-    /// <c>/api/routing</c>, the CLI and the doctor show. The absent key reads as <see cref="Tunnel.InternetFilter.Off"/>.</summary>
-    public InternetFilter InternetFilterState { get { lock (_gate) { return _internetFilter; } } }
-
-    /// <summary>Merges one internet-filter write (the web PUT's and CLI's path, plan internet-filter #161): each non-null
-    /// argument replaces its slot, a null keeps what is stored; <paramref name="mode"/> = <c>off</c> clears the whole
-    /// block (lists included — an off filter stores nothing). EVERY slot is validated before any is written: an unknown
-    /// mode, an un-compilable domain regex (<see cref="ValidatePattern"/>, the same ReDoS-guarded check as the exit rules)
-    /// or a malformed CIDR rejects the whole write with a per-entry error, leaving file and live policy untouched.
-    /// CIDRs land in canonical form (host bits masked). Persists and swaps the shared <see cref="FilterPolicy"/> before
-    /// returning — a packet racing this call already sees the new filter; a live session needs no reconnect.
-    /// Returns an error message or null when persisted.</summary>
-    public string? SetInternetFilter(string? mode, IReadOnlyList<string>? domains, IReadOnlyList<string>? cidrs)
-    {
-        InternetFilterMode? parsedMode = null;
-        if (mode is not null)
-        {
-            parsedMode = InternetFilterModes.TryParse(mode);
-            if (parsedMode is null)
-            {
-                return $"unknown internet-filter mode '{mode.Trim()}' — use all, whitelist, blacklist or off";
-            }
-        }
-
-        List<string>? cleanDomains = null;
-        if (domains is not null)
-        {
-            cleanDomains = [];
-            for (var i = 0; i < domains.Count; i++)
-            {
-                var d = (domains[i] ?? "").Trim();
-                if (ValidatePattern(d) is { } perr)
-                {
-                    return $"domain #{i + 1}: {perr}";
-                }
-
-                cleanDomains.Add(d);
-            }
-        }
-
-        List<string>? cleanCidrs = null;
-        if (cidrs is not null)
-        {
-            cleanCidrs = [];
-            for (var i = 0; i < cidrs.Count; i++)
-            {
-                var raw = (cidrs[i] ?? "").Trim();
-                if (!Ipv4Cidr.TryParse(raw, out var parsed))
-                {
-                    return $"cidr #{i + 1}: '{raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'";
-                }
-
-                if (!cleanCidrs.Contains(parsed.Cidr, StringComparer.Ordinal))
-                {
-                    cleanCidrs.Add(parsed.Cidr); // canonical form, deduped — "203.0.113.7/24" and "203.0.113.0/24" are one entry
-                }
-            }
-        }
-
-        lock (_gate)
-        {
-            var m = parsedMode ?? _internetFilter.Mode;
-            _internetFilter = m == InternetFilterMode.Off
-                ? InternetFilter.Off // off stores nothing — the lists ride the block, not a hidden shelf
-                : new InternetFilter(m, cleanDomains ?? _internetFilter.Domains, cleanCidrs ?? _internetFilter.Cidrs);
-            PersistLocked();
-            ApplyFilterLocked(); // swap BEFORE returning: a packet racing this call already sees the new filter
-        }
-        return null;
-    }
+    // ---- DNS egress / transport / direct — unchanged slots (kept per #283 scope) -----------
 
     /// <summary>Where this machine's foreign-name lookups go while connected (plan dns-two-mode-unification): one
     /// machine-wide choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps
     /// the mode it connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>, system);
     /// an unparseable hand edit — and a stored removed name (tunnel-doh/gateway) — reads as the default too. Wire
-    /// names: dns-forwarding | system (the provider is not required for system; whatever is stored is kept).</summary>
+    /// names: dns-forwarding | system. The DoH provider is not required for system; whatever is stored is kept.</summary>
     public ClientDnsMode DnsMode { get { lock (_gate) { return ClientDnsModes.ParseOrDefault(_dnsMode); } } }
 
-    /// <summary>The ordered forwarder chain for the dns-forwarding mode (plan dns-doh-failover-cache, renamed by dns-forwarding
-    /// #135): preset names (<see cref="DohProviders.PresetNames"/>) or http(s) URLs, tried in order. A never-set key (or a file still
-    /// carrying the retired scalar) reads as <see cref="DohProviders.DefaultProviders"/>.</summary>
+    /// <summary>The ordered forwarder chain for the dns-forwarding mode (plan dns-doh-failover-cache, renamed by
+    /// dns-forwarding #135): preset names (<see cref="DohProviders.PresetNames"/>) or http(s) URLs, tried in order. A
+    /// never-set key (or a file still carrying the retired scalar) reads as <see cref="DohProviders.DefaultProviders"/>.</summary>
     public IReadOnlyList<string> DnsProviders { get { lock (_gate) { return _dnsProviders ?? IdNet.Core.Dns.DohProviders.DefaultProviders; } } }
 
     /// <summary>Merges one DNS-egress write (the web PUT's path): each non-null argument replaces its slot, a null keeps
@@ -240,6 +166,7 @@ public sealed class RoutingSettings : IDisposable
                 return $"unknown DNS mode '{dnsMode.Trim()}' — use dns-forwarding or system";
             }
         }
+
         List<string>? list = null;
         if (providers is not null)
         {
@@ -270,6 +197,7 @@ public sealed class RoutingSettings : IDisposable
 
             PersistLocked();
         }
+
         return null;
     }
 
@@ -294,6 +222,7 @@ public sealed class RoutingSettings : IDisposable
             _transport = parsed == DataTransport.Tcp ? "tcp" : null; // null serializes as NO key (WhenWritingNull) — udp is the shape a pre-feature file already has
             PersistLocked();
         }
+
         return null;
     }
 
@@ -337,344 +266,6 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
-    /// <summary>The app assignments collected PER GATEWAY (plan static-exit-node-groups): one <see cref="AppGroup"/> per gateway in
-    /// first-seen order — <c>Name</c> is the gateway itself, <c>Enabled</c> reflects <see cref="AppGroupsOff"/> (the STORED view: switched-off
-    /// gateways included, flagged). Each gateway owns its member apps (Android package names / Linux desktop ids), every app assigned to at
-    /// most one gateway. Stored flat as <c>ExitNodes.Apps</c> + <c>ExitNodes.AppGroupsOff</c>. A copy, safe to iterate off this object.</summary>
-    public IReadOnlyList<AppGroup> AppGroups { get { lock (_gate) { return WithOffFlags(_appGroups, _appGroupsOff); } } }
-
-    /// <summary>The gateways whose DOMAIN rules switch off (plan static-exit-node-groups): rules naming one of these stay stored and
-    /// listed but never compile into the live policy. A copy, safe to iterate off this object.</summary>
-    public IReadOnlyList<string> DomainGroupsOff { get { lock (_gate) { return _domainGroupsOff.ToList(); } } }
-
-    /// <summary>The gateways whose APP assignments switch off (plan static-exit-node-groups): the members stay assigned but route as
-    /// if they had no gateway. May name <c>""</c> — the follow-the-target bucket. A copy, safe to iterate off this object.</summary>
-    public IReadOnlyList<string> AppGroupsOff { get { lock (_gate) { return _appGroupsOff.ToList(); } } }
-
-    /// <summary>The apps that use the tunnel (plan traffic-rules-app-groups): the members of every gateway whose is not
-    /// <c>local</c> — a node or not chosen — in gateway order: the per-app tunnel allowlist (EMPTY means no app is selected). Android
-    /// bakes it into every <c>VpnService.Builder.Establish()</c> via <c>AddAllowedApplication</c>; Linux marks these apps' cgroup
-    /// scopes. Connect-time only: edits shape the NEXT connect, not the live session.</summary>
-    public IReadOnlyList<string> TunnelApps { get { lock (_gate) { return TunnelAppsOf(_appGroups); } } }
-
-    /// <summary>The apps of the "this device" gateway (plan traffic-rules-app-groups, gateway <c>local</c>): they leave outside the tunnel.</summary>
-    public IReadOnlyList<string> LocalApps { get { lock (_gate) { return [.. _appGroups.Where(g => g.Gateway == Gateway.Local).SelectMany(g => g.Apps)]; } } }
-
-    /// <summary>The app assignments that APPLY (plan traffic-rules-switches): the enabled gateways while the App rules section is on, none
-    /// while it is off — what every routing-deciding reader uses (<c>DesktopApp.SessionAppRoutes</c> and the connect-time helpers),
-    /// so the apps of a switched-off gateway route as if they had no gateway. <see cref="AppGroups"/> / <see cref="TunnelApps"/> /
-    /// <see cref="LocalApps"/> stay the STORED values the API and the UI edit. A copy, safe to iterate off this object.</summary>
-    public IReadOnlyList<AppGroup> ActiveAppGroups { get { lock (_gate) { return ActiveAppGroupsOf(WithOffFlags(_appGroups, _appGroupsOff), _appRulesEnabled); } } }
-
-    /// <summary>The tunnel apps of <see cref="ActiveAppGroups"/> (plan traffic-rules-switches): what the connect-time "any app uses the
-    /// tunnel" decisions read.</summary>
-    public IReadOnlyList<string> ActiveTunnelApps { get { lock (_gate) { return TunnelAppsOf(ActiveAppGroupsOf(WithOffFlags(_appGroups, _appGroupsOff), _appRulesEnabled)); } } }
-
-    /// <summary>The applying subset of <paramref name="groups"/> (plan traffic-rules-switches): none while the section switch
-    /// <paramref name="sectionEnabled"/> is off (<c>false</c>; null = on), else the groups whose own switch is on, in gateway order.</summary>
-    private static List<AppGroup> ActiveAppGroupsOf(IReadOnlyList<AppGroup> groups, bool? sectionEnabled) =>
-        sectionEnabled == false ? [] : [.. groups.Where(g => g.IsEnabled)];
-
-    /// <summary>The tunnel apps of <paramref name="groups"/>: every member of a gateway whose is not <c>local</c>, in gateway order.</summary>
-    private static List<string> TunnelAppsOf(IReadOnlyList<AppGroup> groups) => [.. groups.Where(g => g.Gateway != Gateway.Local).SelectMany(g => g.Apps)];
-
-    /// <summary>The stored per-gateway groups with the <paramref name="off"/> list flagged onto <c>Enabled</c> (plan static-exit-node-groups:
-    /// the off switch is a gateway-list membership, never a stored group field).</summary>
-    private static List<AppGroup> WithOffFlags(IReadOnlyList<AppGroup> groups, IReadOnlyList<string> off)
-    {
-        var offSet = new HashSet<string>(off, StringComparer.Ordinal);
-        return [.. groups.Select(g => offSet.Contains(g.Gateway) ? g with { Enabled = false } : g)];
-    }
-
-    /// <summary>App ids in their stored form: trimmed, empties dropped, a repeat kept once (order-preserving — the picker's order).</summary>
-    private static List<string> CleanApps(IEnumerable<string?>? apps)
-    {
-        var clean = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var app in (apps ?? []).Select(s => (s ?? "").Trim()).Where(s => s.Length > 0))
-        {
-            if (seen.Add(app))
-            {
-                clean.Add(app);
-            }
-        }
-
-        return clean;
-    }
-
-    /// <summary>Swaps the shared policy to match current state: stored default + APPLIED rules. A rule is applied only while its
-    /// gateway is not listed in <see cref="DomainGroupsOff"/> (plan static-exit-node-groups — the section switch of a static per-gateway
-    /// group). The observation wish is "≥1 APPLIED rule OR observe flag" — so a bare observe-on with zero applied rules still turns on the
-    /// plumbing while expressing NO routing opinion at all. Called with <c>_gate</c> held from every mutation and reload.
-    /// The policy is ALWAYS built; the Engine decides per session (only a rule-applying session applies it — an exit-node one ignores it).
-    /// Plan traffic-rules-switches: the Domain rules switch (<see cref="DomainRulesEnabled"/>) does gate it — off applies no rule at
-    /// all (so the observation wish comes from <see cref="ObserveDns"/> alone) while the <c>Default</c> stays; an off gateway's rules
-    /// are skipped by <see cref="AppliedRules"/>.</summary>
-    private void ApplyPolicyLocked()
-    {
-        // Rules naming an off gateway stay in _exitRules untouched — they just never reach the policy, and observation follows the APPLIED count.
-        var applied = _domainRulesEnabled != false ? AppliedRules(_exitRules, _domainGroupsOff) : [];
-        Policy.Set(_defaultExitNode, applied, applied.Count > 0 || _observeDns == true);
-    }
-
-    /// <summary>Swaps the shared internet-filter snapshot to match the stored block (plan internet-filter #161) — the
-    /// fingerprint no-op inside keeps an unchanged state silent, so a hot reload over an unchanged file fires nothing.
-    /// The snapshot is ALWAYS compiled; the Engine decides per session (only a rule-applying session consults it —
-    /// an exit-node one ignores the filter, the block just stands stored).</summary>
-    private void ApplyFilterLocked() => FilterPolicy.Set(_internetFilter.Mode, _internetFilter.Domains, _internetFilter.Cidrs);
-
-    /// <summary>The rules that actually compile into the policy: those whose gateway is not switched off (trimmed, ordinal —
-    /// gateway ids are hex). Used by <see cref="ApplyPolicyLocked"/> only.</summary>
-    private static List<ExitNodeRule> AppliedRules(IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<string> groupsOff)
-    {
-        var off = new HashSet<string>(groupsOff, StringComparer.Ordinal);
-        return [.. rules.Where(r => !off.Contains(r.Gateway))];
-    }
-
-    private sealed record FileShape(
-        List<string>? LocalSubnets,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
-        // DNS egress (plan client-dns-modes): omitted while never set, so a pre-move file keeps its exact old shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DnsProviders,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes,
-        // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
-        // LAN direct path (plan lan-direct #178): omitted unless off — a machine that never disables it keeps the exact old file shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Direct = null,
-        // Section switches (plan traffic-rules-switches): written only when off (false) — on is NO key, so every pre-feature and
-        // all-on file keeps its exact shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AppRulesEnabled = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DomainRulesEnabled = null,
-        // Internet filter (plan internet-filter #161): omitted entirely while off — a machine that never sets it keeps the exact old file shape,
-        // and an older build that meets the key ignores it (unknown key), exactly like every additive block before it.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InternetFilterBlock? InternetFilter = null);
-
-    /// <summary>The persisted internet-filter block (plan internet-filter #161): <c>Mode</c> is the wire name
-    /// (all|whitelist|blacklist — an absent key is off, so the block never carries "off"), <c>Domains</c> regexes and
-    /// <c>Cidrs</c> IPv4 ranges; an empty list is written as no key. Loaded leniently (garbage mode reads as off),
-    /// validated on write (one bad entry rejects the whole write).</summary>
-    private sealed record InternetFilterBlock([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Mode,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Domains,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Cidrs);
-
-    /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any app
-    /// assignment nor any off-list is set — pre-feature files (and machines that never configure this) keep their exact old shape.
-    /// Plan static-exit-node-groups: the free-form <c>Groups</c>/<c>AppGroups</c> arrays are gone — rules name their gateway directly and
-    /// apps ride flat <c>Apps</c> entries; the per-gateway switches are the two <c>*Off</c> gateway lists. A file still carrying the old
-    /// keys loads through the rule entries' own gateways and the keys vanish on the next save (no migration — the house rule of #5).</summary>
-    private sealed record ExitNodesBlock(
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Default,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ExitNodeRule>? Rules,
-        // App assignments (plan static-exit-node-groups): one entry per app + its gateway; omitted while there are none.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AppEntryDto?>? Apps = null,
-        // The per-gateway switches (plan static-exit-node-groups): gateway ids whose section is off; omitted while empty.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? DomainGroupsOff = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? AppGroupsOff = null);
-
-    /// <summary>One stored app assignment (plan static-exit-node-groups): <c>{ "App", "Gateway" }</c> — the app id (Android package /
-    /// Linux desktop id) and the gateway its traffic leaves through (a node id, <c>local</c>, or <c>""</c> = follow the target).
-    /// Every key nullable so a hand-edited entry missing a key still loads (leniently, see <see cref="ReadApps"/>).</summary>
-    private sealed record AppEntryDto(string? App, string? Gateway);
-
-    /// <summary>A group switch in its stored form (plan traffic-rules-switches): only an explicit off survives as <c>false</c>; on and
-    /// absent are null, so an all-enabled profile never writes the field.</summary>
-    private static bool? StoredEnabled(bool? enabled) => enabled == false ? false : null;
-
-    /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
-    /// <see cref="DefaultLan"/>; an explicit list — even empty ("route everything through the mesh") — is respected.</summary>
-    public IReadOnlyList<string> LocalSubnets { get { lock (_gate) { return _localSubnets; } } }
-
-    /// <summary>The persisted default exit-node (fallback when no rule matches), or null = auto-pick as before this feature.</summary>
-    public string? DefaultExitNodeId { get { lock (_gate) { return _defaultExitNode; } } }
-
-    /// <summary>The per-domain rules in file order — first matching rule wins. A copy, safe to iterate off this object.</summary>
-    public IReadOnlyList<ExitNodeRule> ExitRules { get { lock (_gate) { return _exitRules.ToList(); } } }
-
-    /// <summary>Replaces the whole list and persists it. Entries are trimmed, empties dropped (a bad CIDR is kept —
-    /// the kernel rejects it per-entry at connect time with a logged warning, same as before this setting moved).</summary>
-    public void SetLocalSubnets(IEnumerable<string>? subnets)
-    {
-        var clean = new List<string>((subnets ?? []).Select(s => s.Trim()).Where(s => s.Length > 0));
-        lock (_gate)
-        {
-            _localSubnets = clean;
-        }
-
-        PersistLocked();
-    }
-
-    /// <summary>Bulk-replaces the exit-node block (the CLI-friendly one-shot): validates every rule — patterns and gateways — so a bad
-    /// edit never reaches disk or the live policy. Returns an error message or null when persisted.</summary>
-    public string? SetExitNodes(string? defaultGateway, IEnumerable<ExitNodeRule> rules) =>
-        MergeExitBlock(true, defaultGateway, (rules ?? []).ToList());
-
-    /// <summary>Merges one exit-block write under the store lock: each non-null argument replaces its slot; a null keeps what is
-    /// stored. The web PUT uses this so an ABSENT key never wipes a sibling slot — two overlapping partial saves cannot clobber each
-    /// other (the merge happens inside the lock). Validation runs on the MERGED result, so an inconsistency introduced by any combination
-    /// of slots is caught before anything reaches disk or the live policy. Plan static-exit-node-groups: <paramref name="rules"/> entries
-    /// name their gateway directly (no group entity), <paramref name="domainGroupsOff"/> replaces the domain off-list,
-    /// <paramref name="appGroups"/> is the app assignments COLLECTED PER GATEWAY (a present list replaces after
-    /// <see cref="ValidateAppGroups"/> passed — <paramref name="requireAppGateway"/>: this host can pick a node per app, so every
-    /// assignment must name a gateway), <paramref name="appGroupsOff"/> replaces the app off-list (it may name <c>""</c> — the
-    /// follow-the-target bucket). A null list keeps its stored slot UNVALIDATED — a hand edit over the node limit must not block a
-    /// domain-rules save. Plan traffic-rules-switches: <paramref name="appRulesEnabled"/> / <paramref name="domainRulesEnabled"/>
-    /// set the section switches in the SAME validated write (null = keep the stored value) — a rejected write changes neither.
-    /// EVERY slot is validated before any is written, so one error writes nothing.
-    /// Returns an error message or null when persisted.</summary>
-    public string? MergeExitBlock(bool setDefault, string? defaultGateway, List<ExitNodeRule>? rules,
-        List<string>? domainGroupsOff = null, List<AppGroup>? appGroups = null, List<string>? appGroupsOff = null,
-        bool requireAppGateway = false, bool? appRulesEnabled = null, bool? domainRulesEnabled = null)
-    {
-        lock (_gate)
-        {
-            var def = setDefault ? CleanId(defaultGateway) : _defaultExitNode; // absent key keeps the stored pick — an explicit null/"" still clears (the UI sends it to clear)
-            // New rows arrive without an id (the UI mints nothing): give them one so remove-by-id stays unambiguous.
-            var ruleList = rules is { } rl ? [.. rl.Select(r => r with { Id = string.IsNullOrWhiteSpace(r.Id) ? Guid.NewGuid().ToString("N") : r.Id.Trim(), Pattern = r.Pattern.Trim(), Gateway = (r.Gateway ?? "").Trim() })] : _exitRules.ToList();
-            var domainOff = domainGroupsOff is { } doff ? CleanOffList(doff) : _domainGroupsOff;
-            var appGroupList = appGroups is { } ag ? CleanAppGroups(ag) : _appGroups; // gateway + ids trimmed, empty ids dropped, same-gateway entries merged, Name := Gateway
-            var appOff = appGroupsOff is { } aoff ? CleanOffList(aoff) : _appGroupsOff;
-
-            // The stored default (when kept) is already clean — validate the raw incoming value only when it replaces.
-            var err = setDefault ? Validate(defaultGateway, ruleList) : Validate(null, ruleList);
-            if (err is null && appGroups is not null)
-            {
-                err = ValidateAppGroups(appGroupList, requireAppGateway);
-            }
-
-            if (err is not null)
-            {
-                return err;
-            }
-
-            _defaultExitNode = def;
-            _exitRules = ruleList;
-            _domainGroupsOff = domainOff;
-            _appGroups = appGroupList;
-            _appGroupsOff = appOff;
-            if (appRulesEnabled is { } appOn)
-            {
-                _appRulesEnabled = appOn ? null : false;
-            }
-
-            if (domainRulesEnabled is { } domainOn)
-            {
-                _domainRulesEnabled = domainOn ? null : false;
-            }
-
-            PersistLocked();
-            ApplyPolicyLocked(); // swap BEFORE returning: a packet racing this call already sees the new policy
-        }
-        return null;
-    }
-
-    /// <summary>Adds one rule for the given gateway (the CLI's path), inserting before <paramref name="beforeId"/> when given.
-    /// The gateway names the static per-exit-node section the rule joins (plan static-exit-node-groups). Returns an
-    /// error message or null when persisted.</summary>
-    public string? AddExitRule(string gateway, string pattern, string? beforeId = null)
-    {
-        lock (_gate)
-        {
-            var rule = new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern.Trim(), gateway.Trim());
-            if (Validate(null, [rule]) is { } err)
-            {
-                return err;
-            }
-
-            var at = string.IsNullOrWhiteSpace(beforeId) ? _exitRules.Count : _exitRules.FindIndex(r => r.Id == beforeId);
-            if (at < 0)
-            {
-                return $"no such rule id '{beforeId}'";
-            }
-
-            _exitRules.Insert(at, rule);
-            PersistLocked();
-            ApplyPolicyLocked(); // always compiled — every rule-applying (non-exit-node) session applies it
-        }
-        return null;
-    }
-
-    /// <summary>The outcome of one bulk add: an error message, how many rules were appended and how many input patterns were
-    /// skipped because a rule with that exact pattern already exists (idempotent re-runs — plan exit-node-domain-capture).</summary>
-    public sealed record AddExitRulesResult(string? Error, int Added, int Skipped);
-
-    /// <summary>Bulk-adds rules for one gateway from a list of patterns (the CLI's capture import): validates EVERY pattern first, so
-    /// bad input never reaches disk or the live policy; skips patterns an existing rule already carries verbatim; appends the
-    /// rest in ONE validate+persist pass. Returns <see cref="AddExitRulesResult"/> — Error non-null means nothing was persisted.</summary>
-    public AddExitRulesResult AddExitRules(string gateway, IEnumerable<string> patterns)
-    {
-        var clean = (patterns ?? []).Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
-        if (clean.Count == 0)
-        {
-            return new("no domains to add — the capture list is empty", 0, 0);
-        }
-
-        lock (_gate)
-        {
-            if (Validate(null, clean.Select(p => new ExitNodeRule("", p, gateway.Trim())).ToList()) is { } err)
-            {
-                return new(err, 0, 0);
-            }
-
-            var added = 0;
-            foreach (var pattern in clean.Distinct())
-            {
-                if (_exitRules.Any(r => r.Pattern == pattern))
-                {
-                    continue; // already covered — an identical re-run adds nothing
-                }
-
-                _exitRules.Add(new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern, gateway.Trim()));
-                added++;
-            }
-            var skipped = clean.Count - added;
-            if (added > 0) { PersistLocked(); ApplyPolicyLocked(); } // always compiled — every rule-applying (non-exit-node) session applies it
-            return new(null, added, skipped);
-        }
-    }
-
-    /// <summary>Removes a rule by its id — or every rule with that exact pattern (the CLI form). True when anything was removed.</summary>
-    public bool RemoveExitRule(string idOrPattern)
-    {
-        if (string.IsNullOrWhiteSpace(idOrPattern))
-        {
-            return false;
-        }
-
-        lock (_gate)
-        {
-            var key = idOrPattern.Trim();
-            var before = _exitRules.Count;
-            _exitRules.RemoveAll(r => r.Id == key || r.Pattern == key);
-            if (_exitRules.Count == before)
-            {
-                return false;
-            }
-
-            PersistLocked();
-            ApplyPolicyLocked();
-            return true;
-        }
-    }
-
-    /// <summary>Sets (or clears with null/empty) the persisted default exit-node. Returns an error message or null when persisted.</summary>
-    public string? SetDefaultExitNode(string? nodeIdHex)
-    {
-        var err = Validate(nodeIdHex, []);
-        if (err is not null)
-        {
-            return err;
-        }
-
-        lock (_gate)
-        {
-            _defaultExitNode = CleanId(nodeIdHex);
-            PersistLocked();
-            ApplyPolicyLocked();
-        }
-        return null;
-    }
-
     public void Dispose()
     {
         lock (_gate)
@@ -685,6 +276,57 @@ public sealed class RoutingSettings : IDisposable
     }
 
     // ---- internals ------------------------------------------------------------------------
+
+    /// <summary>Swaps the shared policy to match current state: the whole table (row <c>Enabled</c> carries the per-row
+    /// switch — the section switches died with the old shape) + the default + the explicit observation wish (decision
+    /// 11 combines it with the domain-row presence inside the policy). Called with <c>_gate</c> held from every
+    /// mutation and reload. The policy is ALWAYS built; the Engine decides per session (only a rule-applying session
+    /// applies it — an exit-node one ignores it).</summary>
+    private void ApplyPolicyLocked() => Policy.Set(ToRouteRules(_rules), _default, _observeDns == true);
+
+    /// <summary>Stored rows → compiled rows. Every row here has passed (or survived leniently as already dropped by)
+    /// validation, so the parses below cannot fail; an unparseable residue would simply not compile into a matcher —
+    /// the policy's own constructor backstops with <see cref="ArgumentException"/>.</summary>
+    private static List<RouteRule> ToRouteRules(IReadOnlyList<RuleRecord> rows)
+    {
+        var list = new List<RouteRule>(rows.Count);
+        foreach (var r in rows)
+        {
+            list.Add(new RouteRule(r.Id, r.IsEnabled, ParseKind(r.Kind)!.Value, r.Match, ParseAction(r.Action)!.Value, r.NodeId));
+        }
+
+        return list;
+    }
+
+    /// <summary>The persisted row (plan one-routing-table #283): <c>{ Id, Enabled (only false is written), Kind
+    /// ("app"|"domain"|"ip"), Match, Action ("gateway"|"local"|"block"), NodeId (gateway rows only) }</c>. Every part
+    /// is a string / nullable so a hand-edited shape still deserializes and reads leniently (a bad row drops with a
+    /// warning, never a crash); writes go through validation.</summary>
+    public sealed record RuleRecord(
+        string Id,
+        string Kind,
+        string Match,
+        string Action,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NodeId = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null)
+    {
+        /// <summary>A row is on unless it explicitly stores <c>false</c> (the compact encoding: only a disabled row
+        /// writes the key).</summary>
+        [JsonIgnore]
+        public bool IsEnabled => Enabled != false;
+    }
+
+    private sealed record FileShape(
+        List<RuleRecord?>? Rules,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Default,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
+        // DNS egress (plan client-dns-modes): omitted while never set, so a pre-move file keeps its exact old shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DnsProviders,
+        // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
+        // LAN direct path (plan lan-direct #178): omitted unless off — a machine that never disables it keeps the exact old file shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Direct = null);
 
     /// <summary>Re-reads the file after an external edit (the watcher's debounced callback). A failed read — a partial
     /// write in flight, permissions — keeps the last good state.</summary>
@@ -698,22 +340,14 @@ public sealed class RoutingSettings : IDisposable
                 return; // corrupt/partial — keep what we have
             }
 
-            _localSubnets = fresh.Value.Subnets;
+            _rules = fresh.Value.Rules;
+            _default = fresh.Value.Default;         // a hand edit that drops the key falls back to auto
             _observeDns = fresh.Value.Observe;
-            _dnsMode = fresh.Value.Dns;         // a hand edit that drops the key resets to the default at the next connect
+            _dnsMode = fresh.Value.Dns;             // a hand edit that drops the key resets to the default at the next connect
             _dnsProviders = fresh.Value.Providers;
-            _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
-            _direct = fresh.Value.Direct;         // plan lan-direct #178: a dropped key turns direct back on at the next connect
-            _appGroups = fresh.Value.AppGroups;     // a hand edit that drops ExitNodes.Apps clears the app assignments (no app assigned)
-            _defaultExitNode = fresh.Value.Default;
-            _exitRules = fresh.Value.Rules;
-            _domainGroupsOff = fresh.Value.DomainGroupsOff; // a hand edit / CLI write that drops the key turns every domain section back on — same last-good-state rule as rules themselves
-            _appGroupsOff = fresh.Value.AppGroupsOff;       // likewise for the app sections
-            _appRulesEnabled = fresh.Value.AppRulesEnabled;       // plan traffic-rules-switches: a hand edit / CLI write that drops the key turns the section back on
-            _domainRulesEnabled = fresh.Value.DomainRulesEnabled; // likewise — re-applied into the policy just below
-            _internetFilter = fresh.Value.InternetFilter;         // plan internet-filter #161: a hand edit / CLI write that drops the InternetFilter key turns the filter off — the swap just below applies it live
+            _transport = fresh.Value.Transport;     // likewise: a dropped key resets to udp at the next connect
+            _direct = fresh.Value.Direct;           // plan lan-direct #178: a dropped key turns direct back on at the next connect
             ApplyPolicyLocked();
-            ApplyFilterLocked();
 
             // Plan leak-guard-yields-this-device #172: an external edit that actually replaced the last-good state is a
             // settled change too — one Changed per settled reload (the early return above on a failed read fires nothing).
@@ -721,60 +355,157 @@ public sealed class RoutingSettings : IDisposable
         }
     }
 
-    /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. Absent or
-    /// unknown keys fall back to their defaults (no apps → an empty assignment list; a file still carrying the retired
-    /// <c>Groups</c>/<c>AppGroups</c> keys simply has those keys ignored — plan static-exit-node-groups, no migration; same for a file
-    /// still carrying the retired advertised-LAN key of #180 — it loads clean and never comes back on save). DNS values are
-    /// normalized here: an unknown mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never
-    /// reaches connect. App assignments (<see cref="ReadApps"/>): <c>ExitNodes.Apps</c> + <c>ExitNodes.AppGroupsOff</c>, none when absent.
-    /// The switches (plan traffic-rules-switches) load normalized: a section key reads as off only when it is <c>false</c>.</summary>
-    private static (List<string> Subnets, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, string? Direct, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled, InternetFilter InternetFilter)? TryLoadAll(string path)
+    /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file seeds the one
+    /// <c>ip 192.168.1.0/24 → local</c> row and an unset default (plan one-routing-table #283). The retired keys
+    /// <c>ExitNodes</c> / <c>InternetFilter</c> / <c>LocalSubnets</c> (+ their sub-keys) are unknown keys — ignored on
+    /// load, dropped on the next save, silently (#5). DNS/transport/direct normalize exactly as before. Rows read
+    /// LENIENTLY (see <see cref="ReadRules"/>): a bad hand-edited row drops with one Warn naming it; a table with a
+    /// <c>local</c> row after a flow row loads and warns — <c>Matches</c> answers the rows as stored while
+    /// <see cref="RoutePolicy.Plan"/> honors only the leading local run.</summary>
+    private static (List<RuleRecord> Rules, string? Default, bool? Observe, string? Dns, List<string>? Providers, string? Transport, string? Direct)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
+            return ([SeedRow()], null, null, null, null, null, null);
         }
 
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
-            // Trim on read so a hand-edited file with stray whitespace still validates at the next save; empties drop out.
-            return (shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan],
+            return (ReadRules(shape?.Rules),
+                CleanDefault(shape?.Default),
                 shape?.ObserveDns,
                 ClientDnsModes.TryParse(shape?.DnsMode)?.ToWire(),
-                shape?.DnsProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults, like the old scalar did); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
+                shape?.DnsProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
                     ? ReadDnsProviders(dpl) // the two drop classes — silent for garbage, one Warn per once-valid http→public entry (plan #221)
                     : null,
-                CleanId(shape?.ExitNodes?.Default),
-                // Every stored rule is read — a rule names its gateway directly (plan static-exit-node-groups); a legacy `Group` key on a row is an unknown key, ignored.
-                shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : [],
-                ReadOffList(shape?.ExitNodes?.DomainGroupsOff),
                 // Normalized like the DNS keys: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
                 ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
                 // LAN direct (plan lan-direct #178): only an explicit "off" survives; lan or garbage reads as null (= on).
-                string.Equals(shape?.Direct?.Trim(), "off", StringComparison.OrdinalIgnoreCase) ? "off" : null,
-                // App assignments (plan static-exit-node-groups): ExitNodes.Apps is the truth, AppGroupsOff the per-gateway switch; absent = none.
-                ReadApps(shape?.ExitNodes?.Apps),
-                ReadOffList(shape?.ExitNodes?.AppGroupsOff),
-                // Section switches (plan traffic-rules-switches): only an explicit false is off; true is normalized to "no key".
-                StoredEnabled(shape?.AppRulesEnabled),
-                StoredEnabled(shape?.DomainRulesEnabled),
-                // Internet filter (plan internet-filter #161): absent key / unknown mode reads as off; entries trimmed, empties dropped.
-                ReadFilter(shape?.InternetFilter));
+                string.Equals(shape?.Direct?.Trim(), "off", StringComparison.OrdinalIgnoreCase) ? "off" : null);
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
-    /// <summary>Load with defaults on any failure — first start.</summary>
-    private static (List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, string?, List<AppGroup>, List<string>, bool?, bool?, InternetFilter) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
+    /// <summary>Load with defaults on any failure — first start (the seed row included).</summary>
+    private static (List<RuleRecord>, string?, bool?, string?, List<string>?, string?, string?) LoadAll(string path) =>
+        TryLoadAll(path) ?? ([SeedRow()], null, null, null, null, null, null);
 
-    /// <summary>The DNS provider chain as loaded (plan dns-doh-failover-cache), trimmed and entry-validated by the ONE
-    /// grammar (plan dns-forwarding #135): presets, the <c>system</c> alias, https URLs, http URLs to private
-    /// destinations (plan #221) and plain <c>IPv4[:port]</c> survive. Two drop classes: an entry that never was valid
-    /// drops silently — garbage reads as the defaults, as always — while a stored <c>http</c>-to-public entry,
-    /// which every pre-#221 build accepted and the grammar now rejects, drops with ONE <see cref="AppLog.Warn"/>
-    /// naming it (a configured chain losing a member is not the silent garbage path). Runs on every settled load —
-    /// initial and hot reload alike — one line per offending entry per load.</summary>
+    /// <summary>The one row a missing file seeds: "keep the LAN off the tunnel out of the box" (plan
+    /// one-routing-table #283).</summary>
+    private static RuleRecord SeedRow() => new(Guid.NewGuid().ToString("N"), "ip", DefaultLan, "local");
+
+    /// <summary>The table as loaded, read LENIENTLY like every other key: non-string parts and unparseable rows drop
+    /// with ONE <see cref="AppLog.Warn"/> naming each (garbage reads as the defaults, as always); ids/paths trim,
+    /// kinds/actions normalize to their wire lowercase, CIDRs canonicalize; a duplicate id or a second row for one app
+    /// keeps its FIRST occurrence (warned); a row missing its id gets a minted one. A <c>local</c> row after a flow
+    /// row loads (the policy answers matches as stored; only the kernel prefix shrinks) with one Warn. Only WRITES
+    /// reject.</summary>
+    private static List<RuleRecord> ReadRules(List<RuleRecord?>? stored)
+    {
+        if (stored is null)
+        {
+            return [];
+        }
+
+        var rows = new List<RuleRecord>(stored.Count);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var apps = new HashSet<string>(StringComparer.Ordinal);
+        var flowSeen = false; // has a non-local row come before the current position? (the local-prefix warning fires once per row)
+        foreach (var raw in stored)
+        {
+            var id = (raw?.Id ?? "").Trim();
+            var kind = (raw?.Kind ?? "").Trim().ToLowerInvariant();
+            var match = (raw?.Match ?? "").Trim();
+            var action = (raw?.Action ?? "").Trim().ToLowerInvariant();
+            var nodeId = (raw?.NodeId ?? "").Trim();
+
+            if (ParseKind(kind) is null || match.Length == 0 || ParseAction(action) is null)
+            {
+                AppLog.Warn($"routing.json: dropped bad rule “{(match.Length > 0 ? match : id)}” (unknown kind/action or empty match) — fix the file or re-add it from the UI");
+                continue;
+            }
+
+            if (id.Length == 0)
+            {
+                id = Guid.NewGuid().ToString("N");
+            }
+
+            if (!ids.Add(id))
+            {
+                AppLog.Warn($"routing.json: dropped duplicate rule id “{id}” — the first occurrence stands");
+                continue;
+            }
+
+            if (action == "gateway" && nodeId.Length == 0)
+            {
+                AppLog.Warn($"routing.json: dropped rule “{id}” — a gateway row must name a node id");
+                continue;
+            }
+
+            if (action != "gateway")
+            {
+                nodeId = ""; // local/block carrying a node id: the id is inert, stored clean
+            }
+
+            var k = ParseKind(kind)!.Value;
+            var a = ParseAction(action)!.Value;
+            switch (k)
+            {
+                case RouteMatchKind.Ip:
+                    if (!Ipv4Cidr.TryParse(match, out var parsed))
+                    {
+                        AppLog.Warn($"routing.json: dropped rule “{id}” — “{match}” is not a valid IPv4 CIDR");
+                        continue;
+                    }
+
+                    match = parsed.Cidr;
+                    if (a == RouteActionKind.Gateway)
+                    {
+                        AppLog.Warn($"routing.json: dropped rule “{id}” — an ip row goes local or block, never to a gateway");
+                        continue;
+                    }
+
+                    break;
+                case RouteMatchKind.Domain:
+                    if (ValidatePattern(match) is not null)
+                    {
+                        AppLog.Warn($"routing.json: dropped rule “{id}” — bad domain pattern “{match}”");
+                        continue;
+                    }
+
+                    break;
+                default: // App
+                    if (!apps.Add(match))
+                    {
+                        AppLog.Warn($"routing.json: app “{match}” is assigned by two rules — the first stands, “{id}” dropped");
+                        continue;
+                    }
+
+                    break;
+            }
+
+            if (a == RouteActionKind.Local && flowSeen)
+            {
+                AppLog.Warn($"routing.json: rule “{id}” is a local row AFTER a flow row — only the leading local rows leave the tunnel at the kernel; the rest never override what precedes them");
+            }
+
+            if (a != RouteActionKind.Local)
+            {
+                flowSeen = true;
+            }
+
+            rows.Add(new RuleRecord(id, KindWire(k), match, ActionWire(a), a == RouteActionKind.Gateway ? nodeId : null, raw!.Enabled == false ? false : null));
+        }
+
+        return rows;
+    }
+
+    /// <summary>A DNS-chain entry list as loaded — the two drop classes: an entry that never was valid drops silently
+    /// — garbage reads as the defaults, as always — while a stored <c>http</c>-to-public entry, which every pre-#221
+    /// build accepted and the grammar now rejects, drops with ONE <see cref="AppLog.Warn"/> naming it (a configured
+    /// chain losing a member is not the silent garbage path). Runs on every settled load — initial and hot reload
+    /// alike — one line per offending entry per load.</summary>
     private static List<string> ReadDnsProviders(IReadOnlyList<string?> stored)
     {
         var kept = new List<string>(stored.Count);
@@ -796,125 +527,40 @@ public sealed class RoutingSettings : IDisposable
         return kept;
     }
 
-    /// <summary>A gateway off-list as loaded (plan static-exit-node-groups): entries trimmed, deduped ordinally; <c>""</c> (the
-    /// follow-the-target bucket) is a legitimate member. Absent → none.</summary>
-    private static List<string> ReadOffList(List<string>? stored) => stored is null ? [] : CleanOffList(stored);
-
-    /// <summary>The internet filter as loaded (plan internet-filter #161), read LENIENTLY like every other key: an absent
-    /// block or an unrecognized mode reads as off (with the lists then irrelevant, dropped), entries are trimmed and
-    /// empties dropped — a hand-edited bad regex/CIDR survives the load untouched (the compiled policy skips what it
-    /// cannot compile); only WRITES validate.</summary>
-    private static InternetFilter ReadFilter(InternetFilterBlock? stored)
+    /// <summary>One incoming row in its stored form (the caller's already-shape-checked values): trims, normalizes the
+    /// kind/action to their wire lowercase, canonicalizes ip matches (<see cref="Validate"/> catches what cannot
+    /// normalize), mints a missing id and drops an inert node id from non-gateway rows.</summary>
+    private static RuleRecord NormalizeRow(RuleRecord? raw)
     {
-        if (stored is null)
+        // Normalize WITHOUT repairing: trim + lowercase + canonical CIDR + a minted id — an unparseable kind/action
+        // stays exactly as sent so <see cref="Validate"/> names the row that broke, and an inert nodeId survives to
+        // its own rejection. (The LENIENT path that drops garbage is the file LOAD — ReadRules — never a write.)
+        var id = (raw?.Id ?? "").Trim();
+        var kind = (raw?.Kind ?? "").Trim().ToLowerInvariant();
+        var action = (raw?.Action ?? "").Trim().ToLowerInvariant();
+        var match = (raw?.Match ?? "").Trim();
+        var nodeId = (raw?.NodeId ?? "").Trim();
+        if (ParseKind(kind) == RouteMatchKind.Ip && Ipv4Cidr.TryParse(match, out var parsed))
         {
-            return InternetFilter.Off;
+            match = parsed.Cidr;
         }
 
-        var mode = InternetFilterModes.TryParse(stored.Mode) ?? InternetFilterMode.Off;
-        if (mode == InternetFilterMode.Off)
-        {
-            return InternetFilter.Off;
-        }
-
-        var domains = stored.Domains is { } d ? new List<string>(d.Select(x => (x ?? "").Trim()).Where(x => x.Length > 0)) : [];
-        var cidrs = stored.Cidrs is { } c ? new List<string>(c.Select(x => (x ?? "").Trim()).Where(x => x.Length > 0)) : [];
-        return new InternetFilter(mode, domains, cidrs);
+        return new RuleRecord(
+            id.Length > 0 ? id : Guid.NewGuid().ToString("N"),
+            kind,
+            match,
+            action,
+            nodeId.Length > 0 ? nodeId : null,
+            raw?.Enabled == false ? false : null);
     }
 
-    /// <summary>An incoming off-list in its stored form: entries trimmed, deduped ordinally, order kept; nulls dropped. A whole-list
-    /// replace — the caller sends the section switches it knows about, so no merge per entry is needed.</summary>
-    private static List<string> CleanOffList(IEnumerable<string?> off)
+    private void PersistLocked() // caller holds _gate
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        return [.. off.Where(s => s is not null).Select(s => s!.Trim()).Where(seen.Add)];
-    }
-
-    /// <summary>The app assignments as loaded (plan static-exit-node-groups), COLLECTED PER GATEWAY in first-seen order. <paramref
-    /// name="stored"/> (<c>ExitNodes.Apps</c>) present → the truth, read leniently: gateway and app ids trimmed, entries with an empty
-    /// app id dropped; an app assigned a second time keeps its first gateway (warned). A hand edit naming more than
-    /// <see cref="MaxAppExitNodes"/> nodes loads as is (only writes are validated). Absent → none.</summary>
-    private static List<AppGroup> ReadApps(List<AppEntryDto?>? stored)
-    {
-        if (stored is null)
-        {
-            return [];
-        }
-
-        var byGateway = new List<AppGroup>();
-        var at = new Dictionary<string, int>(StringComparer.Ordinal); // gateway → index in byGateway
-        var owners = new Dictionary<string, string>(StringComparer.Ordinal); // app id → the gateway that keeps it
-        foreach (var dto in stored.Where(d => d is not null))
-        {
-            var gateway = (dto!.Gateway ?? "").Trim();
-            foreach (var app in CleanApps([dto.App]))
-            {
-                if (owners.TryGetValue(app, out var first))
-                {
-                    if (first != gateway)
-                    {
-                        AppLog.Warn($"routing.json: app “{app}” is assigned to two gateways: “{first}” and “{gateway}” — keeping “{first}”");
-                    }
-
-                    continue; // a repeat (inside one gateway silently, across gateways warned) keeps its first assignment
-                }
-
-                owners[app] = gateway;
-                if (!at.TryGetValue(gateway, out var i))
-                {
-                    at[gateway] = i = byGateway.Count;
-                    byGateway.Add(new AppGroup(gateway, gateway, []));
-                }
-
-                byGateway[i] = byGateway[i] with { Apps = [.. byGateway[i].Apps, app] };
-            }
-        }
-
-        return byGateway;
-    }
-
-    /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
-    private void PersistLocked()
-    {
-        try
-        {
-            var dir = Path.GetDirectoryName(_path);
-            if (dir is not null)
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            FileShape shape;
-            lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets persists after releasing it
-            {
-                shape = new FileShape(new List<string>(_localSubnets), _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport, _direct,
-                    _appRulesEnabled, _domainRulesEnabled, BuildFilterBlock(_internetFilter));
-            }
-
-            WriteFile(_path, shape);
-        }
-        catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
-
-        // Plan leak-guard-yields-this-device #172: the one event choke point for in-process changes — every persisting
-        // setter funnels here, fired after the state settled regardless of whether the disk write succeeded
-        // (memory is authoritative; a subscriber reacts to the intent, not to the disk).
+        WriteFile(_path, new FileShape([.. _rules], _default, _observeDns == true ? true : null,
+            _dnsMode, _dnsProviders, _transport, _direct));
+        // Memory is authoritative: the event fires even when the disk write failed above (the file is a mirror).
         Changed?.Invoke();
     }
-
-    // An empty off-list or app list serializes as NO key (WhenWritingNull on the property takes an actual null) — a file without them stays minimal.
-    private static ExitNodesBlock? BuildBlock(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<AppGroup> appGroups, IReadOnlyList<string> domainOff, IReadOnlyList<string> appOff) =>
-        string.IsNullOrEmpty(defaultGateway) && rules.Count == 0 && appGroups.Count == 0 && domainOff.Count == 0 && appOff.Count == 0 ? null
-            : new ExitNodesBlock(CleanId(defaultGateway), [.. rules],
-                appGroups.Count > 0 ? [.. appGroups.SelectMany(g => g.Apps.Select(a => new AppEntryDto(a, g.Gateway)))] : null,
-                domainOff.Count > 0 ? [.. domainOff] : null,
-                appOff.Count > 0 ? [.. appOff] : null);
-
-    // The internet filter (plan internet-filter #161): off serializes as NO key at all — the exact pre-feature file shape; empty lists drop their keys.
-    private static InternetFilterBlock? BuildFilterBlock(InternetFilter filter) =>
-        filter.Mode == InternetFilterMode.Off ? null
-            : new InternetFilterBlock(filter.Mode.ToWire(),
-                filter.Domains.Count > 0 ? [.. filter.Domains] : null,
-                filter.Cidrs.Count > 0 ? [.. filter.Cidrs] : null);
 
     /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
     private static void WriteFile(string path, FileShape shape)
@@ -925,42 +571,115 @@ public sealed class RoutingSettings : IDisposable
         ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(shape));
     }
 
-    /// <summary>Save-time validation: patterns must be non-empty, within the length cap and compilable; gateways must
-    /// not be empty. Node ids cannot be checked against a live mesh here (the client may be offline), so "unknown" is
-    /// enforced as "non-empty" — an id that names no gateway simply never matches one at pick time. Plan static-exit-node-groups:
-    /// there is no group entity to resolve anymore — every rule names its gateway directly.</summary>
-    internal static string? Validate(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules)
+    /// <summary>Save-time validation of the MERGED table (file order is the policy): per-row kind/action/matrix/compile
+    /// checks (the error names the rule index the caller sent), unique ids, one row per app, every <c>local</c> row
+    /// before every flow row (the ordering law — the kernel applies "off the tunnel" BEFORE any of this runs), and the
+    /// Default combinations (<c>local</c> base + a <c>block</c> row = the 400). Returns the first error, or null.</summary>
+    internal static string? Validate(IReadOnlyList<RuleRecord> rows, string? @default)
     {
-        if (defaultGateway is not null && CleanId(defaultGateway) is null)
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var apps = new HashSet<string>(StringComparer.Ordinal);
+        var firstFlow = -1;
+        for (var i = 0; i < rows.Count; i++)
         {
-            return "the default exit-node must be a non-empty node id";
-        }
-
-        for (var i = 0; i < rules.Count; i++)
-        {
-            var r = rules[i];
-            if (ValidatePattern(r?.Pattern ?? "") is { } perr)
+            var r = rows[i];
+            if (r is null)
             {
-                return $"rule #{i + 1}: {perr}";
+                return $"rule #{i + 1}: expected an object of id, kind, match and action";
             }
 
-            if ((r?.Gateway.Trim() ?? "").Length == 0)
+            var kind = ParseKind((r.Kind ?? "").Trim().ToLowerInvariant());
+            var action = ParseAction((r.Action ?? "").Trim().ToLowerInvariant());
+            if (kind is null)
             {
-                return $"rule #{i + 1}: the gateway must be a non-empty node id";
+                return $"rule #{i + 1}: kind must be app, domain or ip — “{(r.Kind ?? "").Trim()}” is not one";
+            }
+
+            if (action is null)
+            {
+                return $"rule #{i + 1}: action must be gateway, local or block — “{(r.Action ?? "").Trim()}” is not one";
+            }
+
+            var id = (r.Id ?? "").Trim();
+            if (id.Length == 0 || !ids.Add(id))
+            {
+                return $"rule #{i + 1}: the id must be non-empty and unique";
+            }
+
+            var match = (r.Match ?? "").Trim();
+            if (match.Length == 0)
+            {
+                return $"rule #{i + 1}: the match must not be empty";
+            }
+
+            var nodeId = (r.NodeId ?? "").Trim();
+            switch (action, kind)
+            {
+                case (RouteActionKind.Gateway, RouteMatchKind.Ip):
+                    return $"rule #{i + 1}: an ip row cannot send traffic to a gateway — ip rows go local or block";
+                case (RouteActionKind.Gateway, _) when nodeId.Length == 0:
+                    return $"rule #{i + 1}: a gateway row must name a node id";
+                case (RouteActionKind.Gateway, _) when nodeId.Equals(Gateway.Local, StringComparison.OrdinalIgnoreCase):
+                    return $"rule #{i + 1}: “{Gateway.Local}” is this device, not a node — a gateway row cannot name it; keep the row a local row";
+                case (RouteActionKind.Local or RouteActionKind.Block, _) when nodeId.Length > 0:
+                    return $"rule #{i + 1}: only a gateway row carries a node id";
+            }
+
+            switch (kind)
+            {
+                case RouteMatchKind.Domain:
+                    if (ValidatePattern(match) is { } perr)
+                    {
+                        return $"rule #{i + 1}: {perr}";
+                    }
+
+                    break;
+                case RouteMatchKind.Ip:
+                    if (!Ipv4Cidr.TryParse(match, out _))
+                    {
+                        return $"rule #{i + 1}: “{match}” is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'";
+                    }
+
+                    break;
+                default: // App
+                    if (!apps.Add(match))
+                    {
+                        return $"rule #{i + 1}: app “{match}” is already assigned — one row per app";
+                    }
+
+                    break;
+            }
+
+            if (action == RouteActionKind.Local)
+            {
+                if (r.IsEnabled && firstFlow >= 0)
+                {
+                    return $"rule #{i + 1}: a “local” row must come before every flow row (the first flow row is #{firstFlow + 1}) — “off the tunnel” is applied by the OS before any of this runs";
+                }
+            }
+            else if (firstFlow < 0 && r.IsEnabled)
+            {
+                firstFlow = i; // the first ENABLED flow row — every enabled local row must sit before it
             }
         }
+
+        if (@default == Gateway.Local && rows.Any(r => r is not null && r.IsEnabled && (r.Action ?? "").Trim().ToLowerInvariant() == "block"))
+        {
+            return "a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out";
+        }
+
         return null;
     }
 
-    /// <summary>One rule pattern's shape check, shared by the save-time <see cref="Validate"/> and the web API's dry-run
-    /// <c>POST /api/routing/check</c>: the trimmed pattern must be non-empty, within the length cap and compile with the
-    /// policy's options. Returns null when valid, otherwise the error message (without the "rule #N:" prefix).</summary>
+    /// <summary>One domain pattern's shape check, shared by <see cref="Validate"/> and the web API's dry-run
+    /// <c>POST /api/routing/check</c>: the trimmed pattern must be non-empty, within the length cap and compile with
+    /// the policy's options. Returns null when valid, otherwise the error message (without the "rule #N:" prefix).</summary>
     internal static string? ValidatePattern(string pattern)
     {
         pattern = (pattern ?? "").Trim();
         if (pattern.Length == 0)
         {
-            return "the pattern must not be empty";
+            return "the match must not be empty";
         }
 
         if (pattern.Length > MaxPatternLength)
@@ -970,70 +689,47 @@ public sealed class RoutingSettings : IDisposable
 
         try { new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
         catch (ArgumentException ex) { return $"bad regex '{pattern}': {ex.Message}"; }
+
         return null;
     }
 
-    /// <summary>An incoming app-assignment list in its stored form (plan static-exit-node-groups): the caller's entries are COLLECTED
-    /// PER GATEWAY — same-gateway entries merge in order, <c>Name</c> becomes the gateway, the caller's name/switch are ignored (the off
-    /// switch is the <c>AppGroupsOff</c> list), app ids are cleaned like <see cref="CleanApps"/>. An app listed by two gateways is left
-    /// for <see cref="ValidateAppGroups"/> to reject.</summary>
-    private static List<AppGroup> CleanAppGroups(IEnumerable<AppGroup> groups)
+    public static RouteMatchKind? ParseKind(string wire) => wire switch
     {
-        var byGateway = new List<AppGroup>();
-        var at = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var g in groups)
-        {
-            var gateway = (g.Gateway ?? "").Trim();
-            if (!at.TryGetValue(gateway, out var i))
-            {
-                at[gateway] = i = byGateway.Count;
-                byGateway.Add(new AppGroup(gateway, gateway, []));
-            }
+        "app" => RouteMatchKind.App,
+        "domain" => RouteMatchKind.Domain,
+        "ip" => RouteMatchKind.Ip,
+        _ => null,
+    };
 
-            byGateway[i] = byGateway[i] with { Apps = [.. byGateway[i].Apps, .. CleanApps(g.Apps)] };
-        }
-
-        return [.. byGateway.Where(g => g.Apps.Count > 0)]; // an empty section stores nothing — there is no assignment to keep (plan static-exit-node-groups)
-    }
-
-    /// <summary>Save-time validation of a whole (cleaned) app-assignment list (plan static-exit-node-groups): every app in at most one
-    /// gateway; with <paramref name="requireGateway"/> (the host can pick a node per app) every gateway set — a node id or <c>local</c>,
-    /// while the <c>""</c> follow-the-target bucket is for hosts that cannot pick; at most <see cref="MaxAppExitNodes"/> distinct node
-    /// gateways across all assignments (<c>local</c> and <c>""</c> do not count). Gateways without apps are fine (a switched-off or
-    /// not-yet-filled static section). Returns the first error, or null.</summary>
-    private static string? ValidateAppGroups(IReadOnlyList<AppGroup> groups, bool requireGateway)
+    public static string KindWire(RouteMatchKind kind) => kind switch
     {
-        var owners = new Dictionary<string, string>(StringComparer.Ordinal); // app id → the earlier gateway listing it
-        var nodes = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < groups.Count; i++)
-        {
-            var g = groups[i];
-            if (requireGateway && g.Gateway.Length == 0 && g.Apps.Count > 0)
-            {
-                return $"app “{g.Apps[0]}” needs an exit node or this device — this host picks a node per app, so there is no follow-the-target section";
-            }
+        RouteMatchKind.App => "app",
+        RouteMatchKind.Domain => "domain",
+        _ => "ip",
+    };
 
-            foreach (var app in g.Apps)
-            {
-                if (owners.TryGetValue(app, out var first))
-                {
-                    return $"app “{app}” is assigned to two gateways: “{first}” and “{g.Name}”";
-                }
+    public static RouteActionKind? ParseAction(string wire) => wire switch
+    {
+        "gateway" => RouteActionKind.Gateway,
+        "local" => RouteActionKind.Local,
+        "block" => RouteActionKind.Block,
+        _ => null,
+    };
 
-                owners[app] = g.Name;
-            }
+    public static string ActionWire(RouteActionKind action) => action switch
+    {
+        RouteActionKind.Gateway => "gateway",
+        RouteActionKind.Local => "local",
+        _ => "block",
+    };
 
-            if (g.Gateway.Length > 0 && g.Gateway != Gateway.Local)
-            {
-                nodes.Add(g.Gateway);
-            }
-        }
-
-        return nodes.Count > MaxAppExitNodes ? $"app assignments can use at most {MaxAppExitNodes} different exit nodes (found {nodes.Count})" : null;
+    /// <summary>A stored/incoming default in its canonical form: trimmed; empty / the <c>auto</c> spelling / explicit
+    /// null → null (auto writes no key).</summary>
+    private static string? CleanDefault(string? raw)
+    {
+        var v = (raw ?? "").Trim();
+        return v.Length == 0 || v.Equals("auto", StringComparison.OrdinalIgnoreCase) ? null : v;
     }
-
-    private static string? CleanId(string? nodeIdHex) =>
-        nodeIdHex is { Length: > 0 } ? (nodeIdHex.Trim().Length > 0 ? nodeIdHex.Trim() : null) : null;
 
     private void StartWatcher()
     {

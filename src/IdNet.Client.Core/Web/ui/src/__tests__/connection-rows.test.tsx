@@ -45,39 +45,38 @@ describe("connection settings (plan #146)", () => {
 });
 
 describe("traffic-rule bands share the grid contract (plan #125 C1)", () => {
-  it("every .er-group-cell lays its controls out as direct grid cells: chevron | switch | name | meta | add", async () => {
+  it("the Direct band lays its controls out as direct grid cells: chevron | switch | name | meta (plan one-routing-table #283)", async () => {
     stubServer({
       "/api/state": { ...connected, gateways: GATEWAY_BANDS },
-      "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] } },
+      "/api/routing": { rules: [{ id: "r1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true }] },
     });
     history.replaceState(null, "", "/#/routing");
     const { view } = await renderAuthed();
     await settle();
     const c = view.container;
-    const bands = [...c.querySelectorAll("#exit-rules .ui-rule-head")];
-    expect(bands.length).toBeGreaterThanOrEqual(2); // the two long/short-named gateway bands
+    const bands = [...c.querySelectorAll("#routing-table .ui-rule-head")];
+    expect(bands.length).toBeGreaterThanOrEqual(1); // the pinned Direct band — the table's one group head
     for (const cell of bands) {
       const kids = [...cell.children];
-      expect(kids).toHaveLength(5); // no wrapper divs: the cells ARE the grid items
+      expect(kids).toHaveLength(4); // no wrapper divs: the cells ARE the grid items — the add buttons live in the toolbar now
       expect(kids[0].tagName).toBe("BUTTON"); // fold chevron
-      expect(kids[1].getAttribute("role")).toBe("switch"); // the section switch
+      expect(kids[1].getAttribute("role")).toBe("switch"); // the (always-on) band switch
       expect(kids[2].classList.contains("er-gname")).toBe(true); // the 1fr name track
-      expect(kids[3].classList.contains("ui-rule-meta")).toBe(true); // badges + count ride together
-      expect(kids[4].tagName).toBe("BUTTON"); // "+ add rule" — the last track, shared across bands
-      expect(kids[4].id).toMatch(/^add-rule-/);
+      expect(kids[3].classList.contains("ui-rule-meta")).toBe(true); // the note rides with it
     }
   });
 
   it("the add-app path row is a grid-toolbar: a .gt-fill input plus its button on fixed tracks", async () => {
     stubServer({
       "/api/state": { ...connected, gateways: [GATEWAY_BANDS[1]], platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true, appPaths: true } },
-      "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } },
+      "/api/routing": { rules: [] },
       "/api/apps": { apps: [{ label: "Tool", package: "/usr/local/bin/tool" }] },
     });
     history.replaceState(null, "", "/#/routing");
     const { view } = await renderAuthed();
     await settle();
-    act(() => (view.container.querySelector("#add-app-gw2") as HTMLButtonElement).click());
+    await act(async () => (view.container.querySelector("#add-rule-app") as HTMLButtonElement).click()); // the app-row button opens the inventory picker on an app host
+    await settle();
     const dlg = document.querySelector('[role="dialog"]')!;
     const input = dlg.querySelector<HTMLInputElement>("#add-app-path")!;
     expect(input.closest(".grid-toolbar")).not.toBeNull();

@@ -84,11 +84,11 @@ public sealed class DiagContext
     /// provider or null result = host without a guard seam (Android, tests) → the check reports Skip.</summary>
     public Func<DiagLeakGuardWanted?>? LeakGuardProvider { get; init; }
 
-    /// <summary>The internet filter projection for <c>internet-filter</c> (plan internet-filter #161): configured block,
-    /// whether a rule-applying session runs, the live inert-domain reason and the refusal counter. The wiring reads
-    /// routing.json + the live engine + the stats store each call; null provider or null result = host without a filter
-    /// seam → the check reports Skip rather than guessing.</summary>
-    public Func<DiagInternetFilterState?>? InternetFilterProvider { get; init; }
+    /// <summary>The block-row projection for <c>internet-filter</c> (plan internet-filter #161, re-homed onto the ONE table
+    /// by plan one-routing-table #283): enabled block rows, whether a rule-applying session runs, the live inert-observation
+    /// reason and the refusal counter. The wiring reads routing.json + the live engine + the stats store each call; null
+    /// provider or null result = host without the seam → the check reports Skip rather than guessing.</summary>
+    public Func<DiagBlockRulesState?>? BlockRulesProvider { get; init; }
 
     /// <summary>The exit-role intent for <c>exit-nat</c> (plan exit-node-role honesty #181): the PROCESS role flag
     /// (<c>DesktopApp.ExitNode</c>, stamped by ClientHost from <c>--exit-node</c>/<c>IDNET_EXIT_NODE</c> — the same truth

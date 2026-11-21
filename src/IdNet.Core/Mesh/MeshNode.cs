@@ -55,15 +55,19 @@ public sealed class MeshNode : IAsyncDisposable
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
     /// <param name="Access">Optional per-peer access rules (plan mesh-inter-device-access): consulted for every packet whose
     /// destination resolves to a known peer; blocked packets are dropped silently and counted in DropAccessBlocked. Null = allow all.</param>
-    /// <param name="GatewayCandidatesFor">Optional per-destination exit-node candidates (plan exit-node-domain-rules): the host's
-    /// closure maps the destination IP to its observed domains and returns matching policy gateways in priority order — first
-    /// consulted after a runtime preference, before the anchored/first-available tail. Called with null when no destination is
-    /// known (the "which gateway is active" state read). Null delegate or empty result = no opinion: behavior stays byte-identical
-    /// to before this feature.</param>
-    /// <param name="RuleGatewaysFor">Optional per-destination RULE gateways (plan rules-override-gateway-pick): only the
-    /// gateways of rules matching the destination's observed domains, file order, never the default. Consulted FIRST in
-    /// the pick — above the runtime preference — so a matched domain follows its rule whatever node is selected; empty
-    /// (unmapped / no match) or a null delegate leaves the default order untouched.</param>
+    /// <param name="RouteFor">The ONE routing hook (plan one-routing-table #283): the host's compiled ordered table asked with
+    /// this packet's <see cref="RouteQuery"/> (destination, the flow's app where the host can name one, the session's observed
+    /// domains), answering the matching rows in table order. The node owns the walk: first live <c>gateway</c> wins, a
+    /// <c>block</c> refuses through <paramref name="RouteRefuse"/>, a <c>local</c> row is the kernel's / the router's business
+    /// (or the reflection sink's in app mode) and falls through here; then the tail (<see cref="RouteDefault"/> first).
+    /// Null = no table: the pick is the plain tail order, byte-identical to the pre-table node.</param>
+    /// <param name="RouteDefault">The policy default as a decision (plan one-routing-table #283) — consulted in the tail after
+    /// the runtime preference: a node id wins while advertising, <c>block</c> refuses unmatched internet traffic (the default
+    /// picker's "refuse everything else") except the destinations <paramref name="RouteDefaultExempt"/> names, <c>local</c> is
+    /// a verdict only for a session with a <paramref name="LocalEgress"/>
+    /// sink. Null = auto: the tail is the anchored/first-available pick.</param>
+    /// <param name="DomainsFor">The session's observed IP→domains lookup feeding <see cref="RouteQuery"/>s (plan
+    /// one-routing-table #283) — the host's capture registry; null for a session that observes nothing.</param>
     /// <param name="Transport">Data-plane transport (plan tcp-data-transport). <see cref="DataTransport.Tcp"/> carries every
     /// frame over a TCP data-link to the server (relay-only, no UDP datagrams), opened with the registration's
     /// <c>Registered.DataToken</c>. See <see cref="ActiveTransport"/>.</param>
@@ -75,33 +79,32 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="RekeyTimeout">How long a rekey may wait for the server's <c>rekey-ok</c> before the node tears the control
     /// link down and reconnects with a full handshake. Null = 30 s; tests shrink it.</param>
     /// <param name="RekeyGrace">How long the previous udp / link receive keys keep opening datagrams after a rekey. Null = 10 s.</param>
-    /// <param name="FlowGatewayFor">Optional per-flow app gateway (plan traffic-rules-app-groups): the host's answer to "which exit
-    /// node is THIS flow's app pinned to" — a node id, or null for no opinion. Consulted FIRST in the pick — above
-    /// <see cref="RuleGatewaysFor"/> and the runtime preference — for non-DNS IPv4 TCP/UDP packets of a full tunnel only; an
-    /// offline / unknown id leaves the unchanged order in charge. Runs on
-    /// the packet path: it must be cheap. Null (an `--exit-node` host's own node, exit-node sessions, hosts without app
-    /// identity) = one null check per packet, nothing parsed.</param>
+    /// <param name="PacketAppFor">The flow's app id where the host can name one (plan one-routing-table #283: Android's
+    /// per-flow owner uid, macOS's socket owner) — it rides the <see cref="RouteQuery"/>, so the table's own app rows decide
+    /// what that app's traffic does, IN TABLE ORDER with the domain/IP rows (an app row no longer beats a block row written
+    /// above it). Consulted for non-DNS IPv4 TCP/UDP packets of a full tunnel only; runs on the packet path: it must be cheap.
+    /// Null (hosts without flow identity — Linux routes apps in the kernel and answers <paramref name="KernelRouteFor"/>
+    /// instead) = one null check per packet, nothing parsed.</param>
+    /// <param name="KernelRouteFor">The node the KERNEL already routed this flow to (plan linux-per-app-split-tunnel under plan
+    /// one-routing-table #283): Linux marks each app's cgroup from the table's gateway rows and SNATs its flows into that
+    /// node's port slot, so the flow's decision was made upstream — this hook echoes it and it LEADS the walk (the kernel
+    /// cannot echo a dead node's fate: one stopped advertising, the packet takes the flow-less walk). Null = nothing was
+    /// decided below the tunnel.</param>
     /// <param name="LocalEgress">Optional "leave through this device" sink for a full tunnel's packets (plan macos-app-groups — the macOS
     /// app mode, where a direct verdict goes to the local relay: TCP is written back into the utun for pf to <c>route-to</c> over
     /// <c>lo0</c> to the relay's listener, UDP and ICMP echo leave on the relay's own sockets — all out the physical interface). When wired,
     /// a non-DNS packet that is not addressed to a mesh member and not in the overlay space gets a
-    /// <see cref="LocalGatewayId"/> verdict from the flow's app (<see cref="FlowGatewayFor"/>), else from its first live matching rule,
-    /// else from the effective default (the runtime preference, else the policy default) — and is handed here instead of to a peer
+    /// <see cref="LocalGatewayId"/> verdict from the ONE table (plan one-routing-table #283: a <c>local</c> row — its own app, domain
+    /// or IP row — or the policy default; the kernel echo leads) — and is handed here instead of to a peer
     /// (counted as <c>reflected</c> in the minute <c>stats:</c> line, never as a drop). An <see cref="Action{T}"/> over the packet span
     /// because the outbound path holds the packet as a span of the TUN pump's pooled buffer: the span is valid only during the call, so
     /// the sink must consume it synchronously (hand it to the relay / write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
     /// pick order — a <c>local</c> answer falls through — at the cost of one null check per full-tunnel packet.</param>
-    /// <param name="FilterVerdictFor">Optional internet-filter verdict (plan internet-filter #161): the host answers
-    /// "block this internet-bound destination?" for a full-tunnel, non-DNS packet's destination IP (true = refuse it).
-    /// Consulted AFTER the app-assignment step — an app's gateway BYPASSES the filter — and before the rule gateways, and
-    /// never for a mesh member or an overlay-space destination (those are
-    /// the mesh path's own decisions; the filter only speaks for the internet-bound pick). Null = filter off: one null
-    /// check per packet, the pick byte-identical to before this feature.</param>
-    /// <param name="FilterRefuse">Sink for a destination <see cref="FilterVerdictFor"/> blocked (plan internet-filter #161):
-    /// handed the offending packet to synthesize and inject the ACTIVE refusal (TCP RST / ICMP admin-prohibited — the
-    /// host's <c>EgressRefusal</c>) back into the session TUN. Called on the packet path once per blocked packet after
-    /// the <c>RefusedFilterBlocked</c> count; like <see cref="LocalEgress"/> the span is valid only during the call and
-    /// the sink must not throw. Null with a verdict hook wired = counted silent drop (tests).</param>
+    /// <param name="RouteRefuse">Sink for a packet the walk refused (plan one-routing-table #283, the refusal channel plan
+    /// internet-filter #161 opened): handed the offending packet to synthesize and inject the ACTIVE refusal (TCP RST / ICMP
+    /// admin-prohibited — the host's <c>EgressRefusal</c>) back into the session TUN. Called on the packet path once per
+    /// blocked packet after the <c>RefusedFilterBlocked</c> count; like <see cref="LocalEgress"/> the span is valid only
+    /// during the call and the sink must not throw. Null with rows that block = counted silent drop (tests).</param>
     /// <param name="OnBeforeControlReconnect">Best-effort repair step at the top of every control-plane RE-DIAL (plan #177):
     /// the supervisor awaits it after backoff, immediately before <c>ConnectAndRegisterAsync</c>, so a host can carve the
     /// control path out of its own routes first (the desktop full-tunnel escape: after a network handover the stale escape
@@ -110,16 +113,21 @@ public sealed class MeshNode : IAsyncDisposable
     /// FIRST dial (routes do not exist yet there). Null = nothing to repair (every non-desktop host).</param>
     /// <param name="ExitPingInterval">Optional shrink of the exit-peer RTT probe cadence (plan #190) for tests that force
     /// probes quickly — production keeps the 5 s default; the probe itself and the RTT ring are unaffected either way.</param>
+    /// <param name="RouteDefaultExempt">Destinations a block <paramref name="RouteDefault"/> must not refuse (plan
+    /// one-routing-table #283, AC6): the host's own DNS egress — the same addresses its <see cref="RouteFor"/> closure
+    /// already exempts from block rows — so a machine sealed by the default still resolves its own names. Consulted for a
+    /// block default only; null = nothing exempt beyond DNS packets and overlay space (the pre-exemption node).</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
-        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
+        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<RouteQuery, IReadOnlyList<RouteDecision>>? RouteFor = null,
+        Func<RouteDecision>? RouteDefault = null, Func<IPAddress, IReadOnlyCollection<string>?>? DomainsFor = null, DataTransport Transport = DataTransport.Udp,
+        TimeSpan? PingInterval = null, Func<FlowKey, string?>? PacketAppFor = null, Func<FlowKey, string?>? KernelRouteFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
         TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
-        Func<IPAddress, bool>? FilterVerdictFor = null, Action<ReadOnlySpan<byte>>? FilterRefuse = null,
+        Action<ReadOnlySpan<byte>>? RouteRefuse = null,
         bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null,
-        Func<CancellationToken, Task>? OnBeforeControlReconnect = null, TimeSpan? ExitPingInterval = null);
+        Func<CancellationToken, Task>? OnBeforeControlReconnect = null, TimeSpan? ExitPingInterval = null,
+        Func<IPAddress, bool>? RouteDefaultExempt = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -659,7 +667,7 @@ public sealed class MeshNode : IAsyncDisposable
         RegisteredName = string.IsNullOrWhiteSpace(opt.Name) ? System.Net.Dns.GetHostName() : opt.Name!.Trim(); // the hostname we register under — also what our own local zone answers for us (plan resolver-self-name-nxdomain)
         _dnsServers = opt.DnsServers;
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
-        _fragmentAffinity = opt.FlowGatewayFor is null && opt.LocalEgress is null ? null : new FragmentAffinity(); // plan traffic-rules-app-groups: only a hooked node can route a fragment by app (plan macos-app-groups: or reflect one)
+        _fragmentAffinity = opt.PacketAppFor is null && opt.KernelRouteFor is null && opt.LocalEgress is null ? null : new FragmentAffinity(); // plan traffic-rules-app-groups under plan one-routing-table #283: only a flow-hooked or reflecting node routes a fragment by app
         _localEgress = opt.LocalEgress;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
@@ -1108,7 +1116,7 @@ public sealed class MeshNode : IAsyncDisposable
                 peer = PickEgressPeer(span, ip, out var reflect, out var refused);
                 if (refused)
                 {
-                    RefuseFiltered(span); // plan internet-filter #161: active refusal, counted — neither a delivery nor a silent drop
+                    RefuseFiltered(span); // plan one-routing-table #283: a block row refused it — active refusal, counted, neither a delivery nor a silent drop
                     return;
                 }
 
@@ -1122,12 +1130,12 @@ public sealed class MeshNode : IAsyncDisposable
             else
             {
                 var refused = false;
-                peer = _opt.FlowGatewayFor is not null && !isDns
+                peer = (_opt.PacketAppFor is not null || _opt.KernelRouteFor is not null) && !isDns
                     ? PickFlowExitPeer(span, ip, out refused)
-                    : PickExitPeer(ip, null, isDns, out refused); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
+                    : PickExitPeer(ip, null, isDns, out refused); // the ONE table's rows for this destination (plan one-routing-table #283), when any exist
                 if (refused)
                 {
-                    RefuseFiltered(span); // plan internet-filter #161
+                    RefuseFiltered(span); // plan one-routing-table #283: a block row refused it (the refusal channel of plan internet-filter #161)
                     return;
                 }
             }
@@ -1197,63 +1205,108 @@ public sealed class MeshNode : IAsyncDisposable
     /// delegate a refused packet onward; the packet path in <c>OnTunPacketAsync</c> takes the out-refused overload.</summary>
     private Peer? PickExitPeer(IPAddress? destinationIp = null, FlowKey? flow = null) => PickExitPeer(destinationIp, flow, false, out _);
 
-    /// <summary>Pick the exit peer for internet-bound traffic: the exit node the flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>,
-    /// plan traffic-rules-app-groups — only with a <paramref name="flow"/> and only while that node advertises) →
-    /// <b>the internet filter's verdict (plan internet-filter #161 — after the
-    /// app step, before any rule: a block answers with <paramref name="refused"/> = true and no peer)</b> → first advertised gateway
-    /// among the destination's matching rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — explicit user
-    /// intent outranks the selection) → preferred gateway (if set and still advertising) → first
-    /// policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
-    /// exit-node-domain-rules — null when no destination IP is known, e.g. the "which gateway is active" state read) →
-    /// anchored gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
-    /// <see cref="Options.PreferredGatewayNodeId"/>. Without a flow (no hook, DNS, non-TCP/UDP, the state read) the first step
-    /// is skipped and the order below is exactly the pre-app-groups one. A DNS packet to a configured resolver (<paramref name="dns"/>)
-    /// never asks the filter — the plain-DNS forwarders stay reachable by construction (plan internet-filter #161).</summary>
+    /// <summary>The ONE routing walk for internet-bound traffic (plan one-routing-table #283): where the kernel already decided
+    /// this flow (<see cref="Options.KernelRouteFor"/> — Linux read back from the app session's SNAT slot, the table applied
+    /// upstream), that live node leads. Then the rows (<see cref="Options.RouteFor"/> asked with this packet's destination, its
+    /// flow's app where the host names one, and the session's observed domains, in table order): first live <c>gateway</c> wins;
+    /// a <c>block</c> answers <paramref name="refused"/> = true and no peer (DNS packets never refuse, and an overlay-space
+    /// destination is the mesh path's own decision — its dead peer is a no-peer drop, not a refusal); a <c>local</c> row falls
+    /// through here — where it leaves is decided below the tunnel (the kernel carve, the router), not by this pick. Then the tail
+    /// (<see cref="TailPeer"/>). A dead row gateway falls through to the next row, then to the tail — a departed node never
+    /// blackholes its domains. Without a table hook the answer is exactly the tail, byte-identical to the pre-table node.</summary>
     private Peer? PickExitPeer(IPAddress? destinationIp, FlowKey? flow, bool dns, out bool refused)
     {
         refused = false;
-
-        // Plan traffic-rules-app-groups: the app's own exit node outranks the rules and the selection below.
-        if (flow is { } f && AppFlowPeer(f) is { } app)
+        if (flow is { } kf && KernelPeer(kf) is { } kernel)
         {
-            return app;
+            return kernel; // the kernel applied the table to this flow already — its node leads the walk
         }
 
-        // Plan internet-filter #161: with no gateway opinion from the app, an internet-bound destination answers to the
-        // filter before any rule or selection can claim it — the blocked packet goes to the refusal sink, not to a peer.
-        if (!dns && FilterBlocks(destinationIp))
+        foreach (var d in RowsFor(destinationIp, dns ? null : flow))
         {
-            refused = true;
-            return null;
-        }
-
-        // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the preference below.
-        if (destinationIp is not null && _opt.RuleGatewaysFor is { } ruleGateways)
-        {
-            foreach (var id in ruleGateways(destinationIp))
+            if (d.Kind == RouteActionKind.Gateway && TryGetAdvertisedGateway(d.NodeId!, out var p))
             {
-                if (TryGetAdvertisedGateway(id, out var r))
-                {
-                    return r;
-                }
+                return p;
+            }
+
+            if (d.Kind == RouteActionKind.Block && !dns && !IsOverlayDestination(destinationIp))
+            {
+                refused = true;
+                return null;
             }
         }
 
+        return TailPeer(destinationIp, dns, sinkWired: false, out refused, out _);
+    }
+
+    /// <summary>The one policy consultation (plan one-routing-table #283): the rows matching this packet, in table order —
+    /// destination, the flow's app where the host names one (<see cref="Options.PacketAppFor"/>), the session's observed
+    /// domains (<see cref="Options.DomainsFor"/>). Null hook or null destination (the state read) = no rows consulted.</summary>
+    private IReadOnlyList<RouteDecision> RowsFor(IPAddress? ip, FlowKey? flow)
+    {
+        if (_opt.RouteFor is not { } route || ip is null)
+        {
+            return [];
+        }
+
+        var app = flow is { } f && _opt.PacketAppFor is { } appOf ? appOf(f) : null;
+        return route(RouteQuery.ForPacket(ip, app, _opt.DomainsFor is { } domains ? domains(ip) : null));
+    }
+
+    /// <summary>The node the kernel already gave this flow (plan one-routing-table #283), or null when there is no such hook,
+    /// the flow rides no slot, or its node stopped advertising.</summary>
+    private Peer? KernelPeer(FlowKey flow) =>
+        _opt.KernelRouteFor is { } kernel && kernel(flow) is { } id && TryGetAdvertisedGateway(id, out var p) ? p : null;
+
+    private static bool IsOverlayDestination(IPAddress? ip) => ip is not null && IpV4.IsOverlaySpace(ip);
+
+    /// <summary>Destinations a block <c>Default</c> must not refuse (plan one-routing-table #283, AC6): the host names its own
+    /// DNS egress through <see cref="Options.RouteDefaultExempt"/> — the same addresses its rows closure already exempts from
+    /// block rows — so a machine sealed by the default still resolves its own names. Null hook or null destination = no
+    /// exemption (the pre-exemption node, byte-identical).</summary>
+    private bool RouteDefaultExempts(IPAddress? ip) =>
+        ip is { } dest && _opt.RouteDefaultExempt is { } exempt && exempt(dest);
+
+    /// <summary>The tail of the pick — everything the rows do not decide (plan one-routing-table #283): the runtime preference
+    /// (<c>local</c> = the "this device" target: a verdict where a reflection sink can take it, no opinion otherwise — as the
+    /// old pick treated the sentinel) → the policy default (<see cref="Options.RouteDefault"/>: a node id wins while advertising;
+    /// <c>block</c> refuses — the default picker's "refuse everything else" — DNS packets, overlay-space destinations and the
+    /// host's exempt DNS egress (<see cref="Options.RouteDefaultExempt"/>) excepted;
+    /// <c>local</c> is a verdict only while no runtime preference replaced it) → the anchored gateway → first available → null.</summary>
+    private Peer? TailPeer(IPAddress? ip, bool dns, bool sinkWired, out bool refused, out bool local)
+    {
+        refused = false;
+        local = false;
         var preferred = _preferredGatewayNodeId;
+        if (preferred == LocalGatewayId && sinkWired)
+        {
+            local = true; // the "this device" target with a reflection sink: a verdict, not a peer (plan macos-app-groups)
+            return null;
+        }
+
         if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref))
         {
             return pref;
         }
 
-        // A dead candidate falls through to the next one — a rule whose gateway left must not blackhole its domains.
-        if (_opt.GatewayCandidatesFor is { } candidates && candidates(destinationIp) is { } ids)
+        if (_opt.RouteDefault is { } def)
         {
-            foreach (var id in ids)
+            var d = def();
+            if (d.Kind == RouteActionKind.Gateway && TryGetAdvertisedGateway(d.NodeId!, out var p))
             {
-                if (TryGetAdvertisedGateway(id, out var p))
-                {
-                    return p;
-                }
+                return p;
+            }
+
+            if (d.Kind == RouteActionKind.Block && !dns && !IsOverlayDestination(ip) && !RouteDefaultExempts(ip))
+            {
+                refused = true;
+                return null;
+            }
+
+            if (d.Kind == RouteActionKind.Local && sinkWired && preferred is null)
+            {
+                local = true; // the policy default is "this device" while no runtime preference is set (plan local-exit-node)
+                return null;
             }
         }
 
@@ -1270,20 +1323,15 @@ public sealed class MeshNode : IAsyncDisposable
         return null;
     }
 
-    /// <summary>The first step of <see cref="PickExitPeer"/> on its own (plan traffic-rules-app-groups): the advertised exit node the
-    /// flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>), or null for no opinion. An offline / unknown /
-    /// non-node ("local") answer is no opinion too.</summary>
-    private Peer? AppFlowPeer(FlowKey f) =>
-        _opt.FlowGatewayFor is { } flowGateway && flowGateway(f) is { } id && TryGetAdvertisedGateway(id, out var app)
-            ? app
-            : null;
-
-    /// <summary>The pick for a full tunnel's non-DNS packet while a flow hook is wired (plan traffic-rules-app-groups). A whole
-    /// TCP/UDP datagram takes <see cref="PickExitPeer"/> with its flow, the app step first. A FIRST fragment carries the ports too, but
-    /// the fragments after it do not: when the hook routes the first one, its node is remembered under the datagram's reassembly key
-    /// (<see cref="FragmentAffinity"/>) and a later fragment follows it while that node still advertises — otherwise the datagram would
-    /// leave through two exits and be lost. Everything else (other protocols, a fragment the hook did not route) takes the unchanged
-    /// order.</summary>
+    /// <summary>The pick for a full tunnel's non-DNS packet while a flow hook is wired (plan traffic-rules-app-groups, table
+    /// order by plan one-routing-table #283). A whole datagram takes the ONE walk with its flow. A FIRST fragment carries the
+    /// ports too, but the fragments after it do not: when the walk steered one by its app, the node is remembered under the
+    /// datagram's reassembly key (<see cref="FragmentAffinity"/>) and a later fragment follows it while that node still
+    /// advertises — otherwise the datagram would leave through two exits and be lost. Everything else (other protocols, a
+    /// fragment no app steered) takes the flow-less walk, whose rows answer identically for every fragment while they are
+    /// destination-only (ip/domain rows, the Default). Known narrow edge: an app row's REFUSAL of a first fragment is NOT
+    /// remembered (only a chosen peer is), so with a block row and a permissive Default the later fragments of a fragmented
+    /// app-matched datagram take the tail — remembering refusals is a follow-up (plan one-routing-table #283).</summary>
     private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip) => PickFlowExitPeer(pkt, ip, out _);
 
     private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool refused)
@@ -1293,16 +1341,23 @@ public sealed class MeshNode : IAsyncDisposable
         {
             if (!IpV4.TryFragment(pkt, out var key, out _))
             {
-                return PickExitPeer(ip, flow, false, out refused); // a whole datagram
+                return PickExitPeer(ip, flow, false, out refused); // a whole datagram — the walk with its flow
             }
 
-            if (AppFlowPeer(flow) is { } app)
+            if (KernelPeer(flow) is { } kernel)
             {
-                _fragmentAffinity?.Remember(key, app.NodeIdHex, Environment.TickCount64);
-                return app;
+                _fragmentAffinity?.Remember(key, kernel.NodeIdHex, Environment.TickCount64);
+                return kernel;
             }
 
-            return PickExitPeer(ip, null, false, out refused); // a first fragment without an app opinion: what PickExitPeer(ip, flow) answers, without asking the host twice
+            var steeredByApp = _opt.PacketAppFor is { } appOf && appOf(flow) is not null;
+            var peer = PickExitPeer(ip, steeredByApp ? flow : null, false, out refused);
+            if (steeredByApp && peer is not null)
+            {
+                _fragmentAffinity?.Remember(key, peer.NodeIdHex, Environment.TickCount64); // a later fragment follows the app's node
+            }
+
+            return peer;
         }
 
         if (IpV4.TryFragment(pkt, out var tail, out var first) && !first
@@ -1314,20 +1369,23 @@ public sealed class MeshNode : IAsyncDisposable
         return PickExitPeer(ip, null, false, out refused);
     }
 
-    /// <summary>The pick for a full tunnel's non-DNS packet while <see cref="Options.LocalEgress"/> is wired (plan macos-app-groups):
-    /// a peer, or <paramref name="local"/> = true (the packet leaves through this device; the result is then null). A destination in the
-    /// overlay space is never local — it takes exactly today's pick. Otherwise: the flow's app
-    /// answer (<see cref="Options.FlowGatewayFor"/>) — a live node, or <see cref="LocalGatewayId"/> → local, so a local app beats a node
-    /// rule and a node app beats a local rule — then <see cref="RuleOrDefaultEgress"/>. A first fragment's local verdict, and its
-    /// app's node, are remembered in <see cref="FragmentAffinity"/> (local as <see cref="LocalGatewayId"/>) so the later fragments of
-    /// the datagram follow it; a later fragment without a remembered verdict takes the rule / default order.</summary>
+    /// <summary>The pick for a full tunnel's non-DNS packet while <see cref="Options.LocalEgress"/> is wired (plan
+    /// macos-app-groups): a peer, or <paramref name="local"/> = true (the packet leaves through this device; the result is then
+    /// null). A destination in the overlay space is never local — it takes the plain walk. Otherwise the ONE table answers in
+    /// table order (plan one-routing-table #283): the kernel echo leads; then the rows — first live <c>gateway</c>, a
+    /// <c>local</c> row reflected, a <c>block</c> row refused — then the tail with its local verdicts. An app the host names
+    /// rides the same rows: table order decides whether its own gateway row or a domain block above it speaks first. A first
+    /// fragment's app-steered verdict (node or <see cref="LocalGatewayId"/>) is remembered in <see cref="FragmentAffinity"/> so
+    /// the later fragments of the datagram follow it.</summary>
     private Peer? PickEgressPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool local, out bool refused)
     {
         local = false;
         refused = false;
         if (IpV4.IsOverlaySpace(ip))
         {
-            return _opt.FlowGatewayFor is not null ? PickFlowExitPeer(pkt, ip, out refused) : PickExitPeer(ip, null, false, out refused); // mesh space: never reflected — and the filter never speaks for it (its own guard) either
+            return _opt.PacketAppFor is not null || _opt.KernelRouteFor is not null
+                ? PickFlowExitPeer(pkt, ip, out refused)
+                : PickExitPeer(ip, null, false, out refused); // mesh space: never reflected — rows never speak for it either (the walk's own guard)
         }
 
         if (!IpV4.TryFlow(pkt, out var flow))
@@ -1347,128 +1405,68 @@ public sealed class MeshNode : IAsyncDisposable
                 }
             }
 
-            if (FilterBlocks(ip)) // plan internet-filter #161: after every app/affinity answer, before the rules — same step as the ports path
+            return RowEgress(ip, flow: null, out local, out refused);
+        }
+
+        if (KernelPeer(flow) is { } kernel)
+        {
+            if (IpV4.TryFragment(pkt, out var kk, out _))
             {
-                refused = true;
-                return null;
+                _fragmentAffinity?.Remember(kk, kernel.NodeIdHex, Environment.TickCount64);
             }
 
-            return RuleOrDefaultEgress(ip, out local);
+            return kernel; // the kernel applied the table to this flow already
         }
 
-        Peer? app = null;
-        var answer = _opt.FlowGatewayFor?.Invoke(flow);
-        local = answer == LocalGatewayId;
-        if (!local && answer is not null)
+        var steeredByApp = _opt.PacketAppFor is { } appOf && appOf(flow) is not null;
+        var peer = RowEgress(ip, steeredByApp ? flow : null, out local, out refused);
+        if (steeredByApp && IpV4.TryFragment(pkt, out var key, out _) && (local || peer is not null)) // a FIRST fragment steered by its app: the datagram follows the verdict
         {
-            TryGetAdvertisedGateway(answer, out app); // an offline / unknown node: no opinion
-        }
-
-        if (!local && app is null && FilterBlocks(ip)) // plan internet-filter #161: an app gateway BYPASSES the filter; without that opinion the filter speaks before the rules
-        {
-            refused = true;
-            return null;
-        }
-
-        var peer = local || app is not null ? app : RuleOrDefaultEgress(ip, out local);
-        if ((local || app is not null) && IpV4.TryFragment(pkt, out var key, out _)) // a FIRST fragment (it carries ports): remember the verdict
-        {
-            _fragmentAffinity?.Remember(key, local ? LocalGatewayId : app!.NodeIdHex, Environment.TickCount64);
+            _fragmentAffinity?.Remember(key, local ? LocalGatewayId : peer!.NodeIdHex, Environment.TickCount64);
         }
 
         return peer;
     }
 
-    /// <summary>The rule / selection / default part of <see cref="PickExitPeer"/> with local verdicts (plan macos-app-groups), for a
-    /// destination outside the overlay space: the first matching rule that is live or <see cref="LocalGatewayId"/> (a dead rule node falls through to the
-    /// next, as today) → the preferred gateway (<see cref="LocalGatewayId"/> → local; a live node → it) → the policy candidates, whose
-    /// <see cref="LocalGatewayId"/> is the policy default and counts only while no runtime preference is set (a real pick replaces the
-    /// default, exactly as <c>LocalExitRouter</c> reads the effective default) → anchored gateway → first available → null.</summary>
-    private Peer? RuleOrDefaultEgress(IPAddress ip, out bool local)
+    /// <summary>The ONE walk with local verdicts (plan macos-app-groups under plan one-routing-table #283): the rows in table
+    /// order — first live <c>gateway</c> wins, a <c>local</c> row reflects this packet out this device, a <c>block</c> row
+    /// refuses — then the tail, whose <c>local</c> answers are verdicts here. Only called for non-DNS, non-overlay packets.</summary>
+    private Peer? RowEgress(IPAddress ip, FlowKey? flow, out bool local, out bool refused)
     {
-        local = false;
-        if (_opt.RuleGatewaysFor is { } ruleGateways)
+        refused = false;
+        foreach (var d in RowsFor(ip, flow))
         {
-            foreach (var id in ruleGateways(ip))
+            if (d.Kind == RouteActionKind.Gateway && TryGetAdvertisedGateway(d.NodeId!, out var p))
             {
-                if (id == LocalGatewayId)
-                {
-                    local = true;
-                    return null;
-                }
+                local = false;
+                return p;
+            }
 
-                if (TryGetAdvertisedGateway(id, out var r))
-                {
-                    return r;
-                }
+            if (d.Kind == RouteActionKind.Local)
+            {
+                local = true;
+                return null;
+            }
+
+            if (d.Kind == RouteActionKind.Block)
+            {
+                local = false;
+                refused = true;
+                return null;
             }
         }
 
-        var preferred = _preferredGatewayNodeId;
-        if (preferred == LocalGatewayId)
-        {
-            local = true; // target "this device"
-            return null;
-        }
-
-        if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref))
-        {
-            return pref;
-        }
-
-        if (_opt.GatewayCandidatesFor is { } candidates && candidates(ip) is { } ids)
-        {
-            foreach (var id in ids)
-            {
-                if (id == LocalGatewayId)
-                {
-                    if (preferred is null)
-                    {
-                        local = true; // the policy default is "this device"
-                        return null;
-                    }
-
-                    continue;
-                }
-
-                if (TryGetAdvertisedGateway(id, out var p))
-                {
-                    return p;
-                }
-            }
-        }
-
-        // The tail of PickExitPeer, unchanged.
-        if (_gatewayNodeId is not null && TryGetAdvertisedGateway(_gatewayNodeId, out var anchor))
-        {
-            return anchor;
-        }
-
-        foreach (var p in _gateways.Values)
-        {
-            return p;
-        }
-
-        return null;
+        return TailPeer(ip, dns: false, sinkWired: true, out refused, out local);
     }
 
-    /// <summary>The internet-filter consultation (plan internet-filter #161): no hook wired — no opinion, one null check,
-    /// the pick byte-identical to before this feature. Its guard keeps the filter honest about its own turf: an
-    /// overlay-space destination belongs to the mesh path (a dead peer IP is a <c>no-peer</c> drop, not a refusal).
-    /// Everything internet-bound then takes the host's verdict for the destination.</summary>
-    private bool FilterBlocks(IPAddress? destinationIp) =>
-        _opt.FilterVerdictFor is { } verdict && destinationIp is not null
-        && !IpV4.IsOverlaySpace(destinationIp)
-        && verdict(destinationIp);
-
-    /// <summary>A destination the internet filter blocked (plan internet-filter #161): counted, then handed to the host's
+    /// <summary>A destination a block row refused (plan internet-filter #161, table rows by plan one-routing-table #283): counted, then handed to the host's
     /// refusal sink, which synthesizes the active refusal (TCP RST / ICMP admin-prohibited) into the session TUN — the
     /// packet is NEVER sent to a peer. With no sink wired this is the counted silent drop the <c>Options</c> doc promises
     /// (tests). No per-packet log line — a retrying client would flood it; the minute heartbeat shows the counter.</summary>
     private void RefuseFiltered(ReadOnlySpan<byte> pkt)
     {
         _stats.RefusedFilterBlocked(); // visible in /api/stats and the minute `stats:` heartbeat
-        _opt.FilterRefuse?.Invoke(pkt); // the sink owns synthesis + delivery and must not throw (Options doc)
+        _opt.RouteRefuse?.Invoke(pkt); // the sink owns synthesis + delivery and must not throw (Options doc)
     }
 
     /// <summary>True when the node is a CURRENTLY advertised exit gateway — directory membership plus the live flag, so a

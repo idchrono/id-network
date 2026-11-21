@@ -2,7 +2,7 @@ using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Tunnel;
 
-/// <summary>Active refusals for the internet filter (plan internet-filter #161): when the pick blocks an internet-bound
+/// <summary>Active refusals for the routing table's block rows (channel opened by plan internet-filter #161): when the pick blocks an internet-bound
 /// packet, silence would leave the client's app hanging until its own timeout — this synthesizes the answer the local
 /// stack would have gotten from the destination itself. A TCP packet is refused with a <b>RST</b> on its own four-tuple
 /// (connection refused, the browser's "connection reset"), everything else — UDP, ICMP, any other protocol — with an

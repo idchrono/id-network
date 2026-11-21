@@ -29,14 +29,12 @@ const SEED = {
   },
   "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
   "/api/routing": {
-    localSubnets: [],
-    exitNodes: {
-      default: "",
-      rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
-      apps: [{ app: "firefox.desktop", gateway: "gw1" }], // plan static-exit-node-groups: one member per static section table
-      domainOff: [],
-      appOff: [],
-    },
+    // plan one-routing-table #283: one ordered table — a direct row, a domain flow row and an app flow row
+    rules: [
+      { id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+      { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
+      { id: "a1", kind: "app", match: "firefox.desktop", action: "gateway", nodeId: "gw1", enabled: true },
+    ],
   },
   "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }] },
   "/api/port-forwards": { forwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }] },
@@ -119,10 +117,7 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
   for (const page of PAGES) {
     click(root, `[data-page="${page}"]`);
     await settle();
-    if (page === "routing") {
-      click(root, "#domain-section-gw1 button[aria-expanded]"); // unfold the gw1 sections so their member rows (and their actions) render
-      click(root, "#app-section-gw1 button[aria-expanded]"); // …and the app section (plan static-exit-node-groups)
-    }
+    // plan one-routing-table #283: nothing to unfold — every row of the one table renders with its action trio
     const subs = page === "routing" ? ["rules", "dns"] : page === "diagnostics" ? ["checks", "stats", "logs"] : [];
     for (const sub of subs) {
       click(root, `[data-${page === "diagnostics" ? "diag" : "routing"}-sub="${sub}"]`);
@@ -145,17 +140,16 @@ describe("responsive conventions", () => {
 
   it("every icon-only button has a .btn-label or aria-label (c); row-action icons carry a visible-in-compact .btn-label", async () => {
     const root = await sweep(checkButtons);
-    expect([...root.querySelectorAll("#exit-rules .row-actions .btn-label")].map((l) => l.textContent)).toEqual(["move rule up", "move rule down", "delete"]);
+    expect([...root.querySelectorAll("#routing-table .btn-label")].map((l) => l.textContent)).toEqual(["move row up", "move row down", "delete", "move row up", "move row down", "delete", "move row up", "move row down", "delete"]);
   });
 
   it("the seed renders every in-scope table with rows; group/family header rows are .rt-section", async () => {
     const root = await sweep(() => {});
     // the sweep is only meaningful if every in-scope table actually had rows to check (and member rows, not just headers)
     for (const id of TABLES) expect(root.querySelectorAll(`#${id} tbody tr`).length, `#${id} body rows`).toBeGreaterThan(0);
-    expect(root.querySelector("#exit-rules .ui-rule-group")).not.toBeNull();
-    expect(root.querySelector("#app-groups .ui-rule-group")).not.toBeNull();
-    expect(root.querySelectorAll("#app-groups .er-member").length, "app-group member rows").toBeGreaterThan(0);
-    expect(root.querySelectorAll("#exit-rules .er-member").length, "exit-rule member rows").toBeGreaterThan(0);
+    // plan one-routing-table #283: the one table — the pinned Direct group card plus every row as a member
+    expect(root.querySelector("#rules-direct.ui-rule-group")).not.toBeNull();
+    expect(root.querySelectorAll("#routing-table .er-member").length, "rule rows").toBeGreaterThan(0);
   });
 
   it("the kit .tab-bar rule scrolls horizontally instead of clipping at 600–820 px (plan #74 — jsdom has no layout, so the rule text is pinned; physical sweep: NavBar story OverflowScroll/Default)", () => {
@@ -236,7 +230,7 @@ describe("responsive conventions", () => {
     expect(pin, "the edge shadow that announces the hidden columns").toContain("box-shadow:");
   });
 
-  it("plan #102 dedupe: the domain-rule 'via X' mirror cell is card-view-only — style.css hides it (and its head) above the compact zone (jsdom has no layout, so the rule text is pinned; the DOM stays, so data-label/glossary pins hold)", async () => {
+  const readStyleCss = () => {
     let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the client app's style.css
     let css = "";
     for (let up = 0; up < 8 && !css; up++) {
@@ -245,8 +239,20 @@ describe("responsive conventions", () => {
       else dir = join(dir, "..");
     }
     expect(css.length, "client src/style.css located").toBeGreaterThan(0);
-    const above = /@media \(min-width: 600px\) \{([^}]*er-gw[^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(above.length, "(min-width: 600px) er-gw block located").toBeGreaterThan(0);
-    expect(above, "the mirror cell AND its head column hide on desktop — the group header row names the gateway").toContain("#exit-rules .er-gw-col, #exit-rules .er-gw-mirror { display: none;");
+    return css;
+  };
+
+  it("plan one-routing-table #283: the rule row's own style.css pins — shared tracks on desktop, a fold to two lines in the compact zone (jsdom has no layout, so the rule text is pinned)", async () => {
+    const css = readStyleCss();
+    expect(css, "the rule row sits on shared tracks — switch | kind | match | arrow | action | node | off").toContain("#routing-table .ui-rule-member-main { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content max-content max-content max-content;");
+    const compact = /@media \(max-width: 599\.98px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(compact, "compact rule row located inside the < 600 block").toContain("#routing-table .ui-rule-member-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }"); // the phone folds with a WRAPPING flex — grid's max-content tracks overflowed the page (task 04's 390 px review); the test's first draft pinned the grid shape this replaced
   });
+
+  it("plan #102 dedupe (retired with the group headers by plan one-routing-table #283): the 'via X' mirror cell is gone from style.css entirely — every row names its own node", async () => {
+    const css = readStyleCss();
+    expect(css, "no mirror cell, no mirror head column — the one table has no group header naming a gateway").not.toMatch(/er-gw/);
+  });
+
+
 });

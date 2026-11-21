@@ -6,6 +6,7 @@ using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Mesh;
 using IdNet.Core.Coordination;
 using IdNet.Core.Dns;
 using IdNet.Core.Tun;
@@ -17,7 +18,7 @@ namespace IdNet.Tests;
 /// setting, not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
 /// provider-route owner, the local-exit exclusion, and the Engine's two-mode matrix end-to-end against a real
 /// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
-[Collection("engine-session")] // runs a real Engine that can log "exit-rules inert" to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts those lines (see its class comment)
+[Collection("engine-session")] // runs a real Engine that can log "routing rules inert" to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts those lines (see its class comment)
 public sealed class ClientDnsModesTests
 {
     private const string DohUrl = "https://doh.test/dns-query";
@@ -185,7 +186,7 @@ public sealed class ClientDnsModesTests
         var p = new RecordingPlatform();
         using var map = new IpDomainMap();
         map.Record("mail.example.com", [Ip("192.0.2.1"), Ip("192.0.2.2")], 300);
-        var policy = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
+        var policy = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], Gateway.Local);
         string? preferred = null;
         var switches = new List<bool>();
         using var r = new LocalExitRouter(p, () => policy, map, () => preferred, _ => { }, TempFile(), initialLocalMode: true, excluded: ip => ip.Equals(Ip("192.0.2.2")));
@@ -400,7 +401,7 @@ public sealed class ClientDnsModesTests
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile(), out _);
-        engine.ExitRouting = new ExitRoutingPolicy(null, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]); // ≥1 rule ⇒ observation wished
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null); // ≥1 domain row ⇒ observation wished
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.System));
@@ -412,8 +413,8 @@ public sealed class ClientDnsModesTests
             Assert.Equal("system", st.DnsMode);
             Assert.False(st.RedirectInstalled);
             Assert.Equal(0, platform.Count("dns-redirect"));
-            Assert.Contains("exit-rules inert: DNS observation not running (DNS mode 'system'", AppLog.Snapshot());
-            Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("exit-rules inert: DNS observation not running (DNS mode 'system'", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Warn);
+            Assert.Contains("routing rules inert: DNS observation not running (DNS mode 'system'", AppLog.Snapshot());
+            Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("routing rules inert: DNS observation not running (DNS mode 'system'", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Warn);
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -560,7 +561,7 @@ public sealed class ClientDnsModesTests
 
             Assert.Null(settings.SetObserveDns(true)); // observe-only capture: the SAME resolver now feeds the map — no rebuild
             var port = engine.DnsStatus!.Port;
-            await WaitUntilAsync(() => engine.ExitRouting is { WantsObservation: true }, cts.Token);
+            await WaitUntilAsync(() => engine.ExitRouting is { ObservesDns: true }, cts.Token);
             await QueryAsync(port, "captured.example");
             await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "captured.example"), cts.Token);
             Assert.Equal("doh", engine.DnsStatus!.Mode);
