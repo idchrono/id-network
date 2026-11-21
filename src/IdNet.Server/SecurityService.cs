@@ -10,7 +10,7 @@ namespace IdNet.Server;
 
 /// <summary>Single owner of web-admin 2FA state (plan server-web-2fa-totp), consumed by the web layer's auth endpoints:
 /// the TOTP secret lifecycle (setup → confirm → enabled → disable) persisted in security.json, the in-memory session
-/// store that short-lived bearer sessions live in, and per-source login lockout. Like <c>ClientStore</c>/<c>ProxyService</c>:
+/// store that short-lived bearer sessions live in, and per-source login lockout. Like <c>ClientStore</c>:
 /// one lock guards all mutable state, persistence is an atomic tmp+move rewrite — and because this file holds the TOTP
 /// secret it is created 0600 on Unix and neither the secret nor any session token ever reaches a log line or an HTTP
 /// response body outside <see cref="Setup"/>. Sessions and lockout counters are deliberately RAM-only: a restart forcing
@@ -26,19 +26,18 @@ public sealed class SecurityService : IDisposable
     /// earliest expiry goes (the least-recently-active session), so a token-spam loop cannot grow RAM.</summary>
     public const int MaxSessions = 1000;
 
-    /// <summary>A failed login is answered only after this delay (slows down guessing) — mirrors
-    /// <c>Socks5Options.FailedAuthDelay</c>. The caller awaits <see cref="RecordFailureAsync"/> or delays itself; the
-    /// delay must be uniform across wrong-token and wrong-code failures so neither response leaks which half missed.</summary>
+    /// <summary>A failed login is answered only after this delay (slows down guessing). The caller awaits
+    /// <see cref="RecordFailureAsync"/> or delays itself; the delay must be uniform across wrong-token and wrong-code
+    /// failures so neither response leaks which half missed.</summary>
     public static readonly TimeSpan FailedLoginDelay = TimeSpan.FromSeconds(1);
 
-    /// <summary>This many failures from one source within <see cref="LockoutWindow"/> lock the source out — reuses
-    /// <c>Socks5Options.LockoutFailures</c> unchanged.</summary>
+    /// <summary>This many failures from one source within <see cref="LockoutWindow"/> lock the source out.</summary>
     public const int LockoutFailures = 5;
 
-    /// <summary>Counting window for <see cref="LockoutFailures"/> — reuses <c>Socks5Options.LockoutWindow</c> unchanged.</summary>
+    /// <summary>Counting window for <see cref="LockoutFailures"/>.</summary>
     public static readonly TimeSpan LockoutWindow = TimeSpan.FromSeconds(60);
 
-    /// <summary>How long a locked source stays locked. Chosen as 60 s rather than Socks5's 5 min: with no backup codes an
+    /// <summary>How long a locked source stays locked. Chosen as 60 s: with no backup codes an
     /// operator fat-fingering codes against their own admin UI should wait about a minute, not five, while the uniform
     /// per-failure delay keeps any online guessing impractical regardless (task 02 spec fixes this value).</summary>
     public static readonly TimeSpan LockoutDuration = TimeSpan.FromSeconds(60);
@@ -59,7 +58,7 @@ public sealed class SecurityService : IDisposable
 
     private sealed record Session(DateTimeOffset ExpiresAtUtc, string RemoteIp);
 
-    // Per-source login-failure bookkeeping, shaped like Socks5Server's SourceAuthState: a sliding queue of failure times
+    // Per-source login-failure bookkeeping: a sliding queue of failure times
     // plus the lockout deadline a full window sets.
     private sealed class SourceState
     {
@@ -301,7 +300,7 @@ public sealed class SecurityService : IDisposable
         }
     }
 
-    /// <summary>Counts one failed login for this source (sliding window like Socks5Server.RecordFailure): past failures
+    /// <summary>Counts one failed login for this source (sliding window): past failures
     /// outside <see cref="LockoutWindow"/> are dropped before counting, and reaching <see cref="LockoutFailures"/> trips
     /// the lockout — clearing the queue so exactly one warn fires per lockout episode. Callers should apply
     /// <see cref="FailedLoginDelay"/> before responding (or use <see cref="RecordFailureAsync"/>).</summary>
@@ -416,7 +415,7 @@ public sealed class SecurityService : IDisposable
     // ---- persistence -----------------------------------------------------------------------------
 
     /// <summary>Reads security.json at construction: missing file = disabled (fresh install). Unreadable or corrupt JSON
-    /// warns and starts disabled rather than killing the server — same fail-soft rule as ProxyService.Load. An enabled flag
+    /// warns and starts disabled rather than killing the server (a corrupt gate must never brick boot). An enabled flag
     /// whose secret fails to decode is treated as disabled too (a gate with no code can never open).</summary>
     private void LoadLocked()
     {

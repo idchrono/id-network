@@ -1,12 +1,12 @@
 // Deterministic demo data for the server admin SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 30 devices filling
 // every clients-table column (long names, exit/tcp badges, multi-exit traffic, revoked rows), a dozen backups with a long
-// directory, four releases × five platforms (the latest also carrying the two server-* artifacts of spec #234), a
-// selected-mode proxy and ~400 log lines with warn/error. Timestamps are offsets from the plugin's start, so relative
+// directory, four releases × five platforms (the latest also carrying the two server-* artifacts of spec #234), and
+// ~400 log lines with warn/error. Timestamps are offsets from the plugin's start, so relative
 // times read the same each run.
 //
 // Plan #155: the state matrix of the approved mock is switchable from the environment, so every captured state is one
-// command away (see the plugin header for the variables) — devices on/off, 2FA off/pending/on, proxies off/socks/both,
+// command away (see the plugin header for the variables) — devices on/off, 2FA off/pending/on,
 // logs on/off, releases on/off, backups on/off. `dashboardFor` serves the mock's Overview: host vitals plus a 12 h
 // 1-minute history sliced to the requested range (and to `since` for the store's deltas).
 import type {
@@ -19,7 +19,6 @@ import type {
     DownloadsSource,
     LogEntryRow,
     MeshStatus,
-    ProxySettings,
     ServerAddress,
     TrafficDeviceRow,
     TempReport,
@@ -31,7 +30,6 @@ export interface DemoState {
     backups: BackupsResponse;
     downloads: DownloadsResponse;
     downloadsSource: DownloadsSource; // GET /api/downloads/source — the pinned variant under IDNET_UI_DEMO_PINNED=1 (see demo/plugin.ts)
-    proxy: ProxySettings;
     mesh: MeshStatus;
     address: ServerAddress;
     bind: BindSettings; // GET/PUT /api/settings/bind — the restart-required variant under IDNET_UI_DEMO_BIND=restart
@@ -153,8 +151,6 @@ function makeLogs(): LogEntryRow[] {
         } else if (i % 11 === 0) {
             level = "warn";
             message = `handshake from unknown node key ${hex(8)}… rejected (revoked or never issued) — remote 203.0.113.${i % 200}:51820`;
-        } else if (i % 7 === 0) {
-            message = `proxy: socks5 ${name} → video-edge-cache-eu-west.streaming-provider-example.com:443 closed after ${i * 3} s`;
         }
         out.push({ tsUtc: ago((400 - i) * 9), level, message });
     }
@@ -255,7 +251,6 @@ export interface DemoOptions {
     pinnedSource?: boolean;
     devices?: "full" | "none";
     security?: "off" | "pending" | "on";
-    proxy?: "off" | "socks" | "both";
     logs?: "full" | "none";
     releases?: "full" | "none";
     backups?: "full" | "none";
@@ -286,27 +281,6 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
         clients.push({ clientId: "c031", name: "new-tablet", nodeIdHex: hex(16), online: false, createdAtUtc: ago(3600), everConnected: false });
     }
     const versions = ["2026.10.26-9f8e7d", "2026.10.20-1a2b3c", "2026.09.30-7c1d2e", "2026.09.01-0b9a88"];
-    const proxyMode = opts.proxy ?? "both";
-    const proxy: ProxySettings =
-        proxyMode === "off"
-            ? { enabled: false, port: 1080, httpEnabled: false, httpPort: 8080, username: null, hasPassword: false, allowMode: "all", allowedDevices: [], status: { state: "stopped", listeners: [] } }
-            : {
-                  enabled: true,
-                  port: 1080,
-                  httpEnabled: proxyMode === "both",
-                  httpPort: 8080,
-                  username: "mesh-proxy-user-with-a-rather-long-name",
-                  hasPassword: true,
-                  allowMode: proxyMode === "both" ? "selected" : "all",
-                  allowedDevices: proxyMode === "both" ? [1, 3, 9, 11].map((i) => clients[i]?.nodeIdHex).filter((id): id is string => id != null) : [],
-                  status: {
-                      state: "listening",
-                      listeners: [
-                          { protocol: "socks5", endpoint: "10.77.0.1:1080", activeConnections: 3 },
-                          ...(proxyMode === "both" ? [{ protocol: "http" as const, endpoint: "10.77.0.1:8080", activeConnections: 0 }] : []),
-                      ],
-                  },
-              };
     return {
         clients,
         host: makeHost(),
@@ -349,7 +323,6 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
             undeleted: DEMO_UNDELETED, // spec #236: the manual-cleanup report renders in both states — cleanup debris is not served-only
         },
         downloadsSource: opts.pinnedSource ? downloadsSourcePinnedDemo : downloadsSourceDemo,
-        proxy,
         mesh: { state: "up", overlayIp: "10.77.0.1", port: 51821 },
         address: { ...DEMO_AUTO_ADDRESS }, // the effective public address; PUT /api/settings/public-ip swaps it live
         // spec #236 task 04: the server-access card's three sections. Defaults: loopback bind already in effect, a

@@ -18,7 +18,7 @@ export function detectReleaseStamp(segments: string[]): string | null {
     return null;
 }
 
-// The server's embedded mesh node is a client record too, but it is not a device: the proxy never authorizes it and its
+// The server's embedded mesh node is a client record too, but it is not a device: its
 // identity must never be rotated (#197) — its name is `server`, or the collision self-name `server-<8 hex>`. A broad
 // `server-` prefix would swallow a user device like `server-room`, so the suffix form is exact (#189).
 export const SERVER_NODE_NAME = "server";

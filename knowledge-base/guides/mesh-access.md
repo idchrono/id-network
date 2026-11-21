@@ -55,7 +55,7 @@ mechanism reaches a service that listens only on the member itself: a forward ta
 outbound-only, so they can neither admit nor deny this.
 Receivers can trust the overlay source: the **inbound source-IP anti-spoofing** policy ensures every decrypted
 packet carries only the source its sender is entitled to ([security-and-limitations.md](../core/security-and-limitations.md)),
-so services keyed on the overlay IP (port forwards, the server's [SOCKS5 proxy](../server/socks-proxy.md))
+so services keyed on the overlay IP (port forwards)
 cannot be fooled by a member claiming another's address.
 
 ## The server's own admin UI on the mesh

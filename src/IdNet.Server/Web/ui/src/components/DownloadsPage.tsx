@@ -92,7 +92,7 @@ function EndpointSection({ onChanged }: { onChanged: () => void }) {
 }
 
 // Plan #38 — the downloads root this server announces to clients as their update source (GET/PUT /api/downloads/source).
-// Rendered only while the endpoint is on (the API answers 503 otherwise). Follows ProxyPage's form conventions: field
+// Rendered only while the endpoint is on (the API answers 503 otherwise). Follows the standard form conventions: field
 // seeded from the loaded value, errors in the .btns error line, a toast on success. While --public-url pins
 // the source the server would 409 any write, so the buttons are off. The section renders controls and hints only:
 // the page carries no separate "public link" row — the setting itself is the single surface (by request).

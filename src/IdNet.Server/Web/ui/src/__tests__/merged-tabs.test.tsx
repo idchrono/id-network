@@ -1,7 +1,7 @@
 // The merged-tab composition (plan #120): each task-oriented page shows the pieces it folded in, in the decided order,
 // and the Maintenance page keeps the SSE freshness contract that the old per-tab guards used to hold.
 //   · Overview = host vitals + mesh card + device table + device traffic on ONE page (the #84 split re-merged)
-//   · Access   = two-factor (Security) ABOVE the proxies (the before-you-expose step leads)
+//   · Access   = two-factor (Security) alone (the before-you-expose step; the proxies left in #291)
 //   · Maintenance = downloads ABOVE backups, and the `backup` / `downloads` SSE frames still refetch while it is open
 // Order is asserted by DOM position, using anchors that survive task 02's title demotion (id / stable h3 text, not h2-vs-h3).
 import { cleanup, fireEvent } from "@testing-library/react";
@@ -44,15 +44,12 @@ describe("merged tabs (plan #120)", () => {
         expect(root.querySelector("#traffic")).not.toBeNull(); // traffic table (Devices)
     });
 
-    it("Access renders two-factor authentication above the proxies", async () => {
-        const { view } = await renderAuthed({ "/api/proxy": { enabled: true, port: 1080, httpEnabled: false, httpPort: 3128, username: "alice", hasPassword: true, allowMode: "all", allowedDevices: [], status: { state: "listening", listeners: [{ protocol: "socks5", endpoint: "100.64.0.1:1080", activeConnections: 2 }] } } });
+    it("Access renders the two-factor section", async () => {
+        const { view } = await renderAuthed();
         await openTab("Access");
         const root = view.container;
         const sec = root.querySelector("#security-status");
-        const proxy = root.querySelector("#proxy-status");
-        expect(sec).not.toBeNull();
-        expect(proxy).not.toBeNull();
-        expect(precedes(sec!, proxy!)).toBe(true); // 2FA first — the step to take before exposing the admin
+        expect(sec).not.toBeNull(); // 2FA — the step to take before exposing the admin
     });
 
     it("Maintenance renders downloads above backups and refetches on the backup / downloads SSE frames", async () => {

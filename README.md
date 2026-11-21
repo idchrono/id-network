@@ -166,7 +166,7 @@ npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort   # â†
 The demo sets `IDNET_UI_DEMO=1`; the fixture plugin (`demo/plugin.ts` + `demo/fixtures.ts` in each workspace) answers
 `/api/*` from deterministic data, and the server demo also serves the public `/join/{token}` and `/downloads/` pages.
 Nothing under `demo/` is ever loaded by a build or the test suite. Server states are switchable â€”
-`IDNET_UI_DEMO_SECURITY=off|pending|on`, `IDNET_UI_DEMO_PROXY=off|socks|both`, `IDNET_UI_DEMO_DEVICES=none`,
+`IDNET_UI_DEMO_SECURITY=off|pending|on`, `IDNET_UI_DEMO_DEVICES=none`,
 `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_RELEASES=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_PINNED=1`;
 client states via `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`.
 

@@ -2022,7 +2022,7 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
-        // Anti-spoofing (plan server-socks5-proxy): AEAD proved which peer sent this, not that the inner source is theirs.
+        // Anti-spoofing: AEAD proved which peer sent this, not that the inner source is theirs.
         var verdict = InboundSourcePolicy.Evaluate(ipPacket, peer.OverlayIp, peer.IsGateway);
         if (verdict != InboundSourceVerdict.Allow)
         {

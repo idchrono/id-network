@@ -21,15 +21,13 @@ const h2Texts = (root: HTMLElement): (string | null)[] => [...root.querySelector
 const hasH3 = (root: HTMLElement, text: string): boolean => [...root.querySelectorAll("h3")].some((h) => h.textContent === text);
 
 describe("single-title on merged pages (plan #120)", () => {
-    it("Access: the page title is the first <h2>; security and proxy are <h3> section titles", async () => {
+    it("Access: the page title is the first <h2>; security is a <h3> section title", async () => {
         const { view } = await renderAuthed();
         await openTab("Access");
         const root = view.container;
         expect(root.querySelector("h2")?.textContent).toBe("access"); // one page title, first
         expect(hasH3(root, "two-factor authentication")).toBe(true);
-        expect(hasH3(root, "proxies")).toBe(true);
         expect(h2Texts(root)).not.toContain("two-factor authentication"); // section titles are not page-level
-        expect(h2Texts(root)).not.toContain("proxies");
     });
 
     it("Maintenance: the page title is the first <h2>; downloads and backups are <h3> section titles", async () => {

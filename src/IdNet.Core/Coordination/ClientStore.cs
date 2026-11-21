@@ -30,7 +30,7 @@ public sealed record ClientRevokedEvent(string ClientId, string NodeIdHex);
 public sealed record ClientGatewayApprovalChanged(string ClientId, string NodeIdHex, bool Approved);
 
 /// <summary>Raised after a client's node keypair was rotated in place (join-link re-issue) and persisted:
-/// <see cref="OldNodeIdHex"/> names the live session to evict and the node-id-keyed state (the proxy allow-list) to move
+/// <see cref="OldNodeIdHex"/> names the live session to evict and the node-id-keyed state to move
 /// onto <see cref="NewNodeIdHex"/>. Fired outside the store's lock, exactly once per rotation.</summary>
 public sealed record ClientIdentityRotatedEvent(string ClientId, string OldNodeIdHex, string NewNodeIdHex);
 

@@ -101,7 +101,6 @@ export function installDemoApi(opts: DemoApiOptions = {}): () => void {
         if (p === "/api/settings/trust-proxy") return json(s.trustProxy);
         if (p === "/api/settings/public-ip") return json(s.publicIp);
         if (p === "/api/security/status") return json(s.security);
-        if (p === "/api/proxy") return json(s.proxy);
         if (p === "/api/downloads") return json(s.downloads.enabled ? s.downloads : { ...s.downloads, versions: [], staging: [] });
         if (p === "/api/downloads/config") return json({ enabled: s.downloads.enabled, dir: s.downloads.dir });
         if (p === "/api/downloads/source")

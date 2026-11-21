@@ -25,7 +25,7 @@ const snapshotOf = (d: BackupsResponse): FormFields => ({
 const sameFields = (a: FormFields, b: FormFields): boolean =>
     a.enabled === b.enabled && a.intervalHours === b.intervalHours && a.keep === b.keep && a.directory === b.directory;
 
-// The partial PATCH body (ProxyPage's diff() is the named pattern): only fields that differ from the `loaded`
+// The partial PATCH body (the named partial-patch pattern, kept by this page's diffSettings): only fields that differ from the `loaded`
 // snapshot; omitted fields keep the server's values — BackupConfigBody reads a missing field as null and
 // BackupService.UpdateConfig keeps those. Matches the server record BackupConfigBody(bool?, int?, int?, string?).
 type ConfigPatch = { enabled?: boolean; intervalHours?: number; keep?: number; directory?: string };
@@ -126,7 +126,7 @@ export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse
                         }
                         const body = loaded === null ? {} : diffSettings(loaded, form);
                         if (Object.keys(body).length === 0) {
-                            toast("nothing to save"); // ProxyPage's path — an unchanged config needs no round trip
+                            toast("nothing to save"); // the partial-patch path — an unchanged config needs no round trip
                             return;
                         }
                         setSaving(true);

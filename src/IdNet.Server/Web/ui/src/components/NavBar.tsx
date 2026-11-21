@@ -4,7 +4,7 @@ import type { TabId } from "../store";
 
 // exported: the same tabs also drive the compact ☰ sheet (the kit NavBar's menu form) — plan mobile-responsive-web-ui task 05
 // ordered by frequency of use (plan #84 finding 6): monitoring + diagnostics first, set-and-forget last. Plan #120 collapsed
-// the 7 tabs into 4 task-oriented pages — Overview (dashboard + devices), Logs, Access (2fa + proxy), Maintenance
+// the 7 tabs into 4 task-oriented pages — Overview (dashboard + devices), Logs, Access (2fa), Maintenance
 // (downloads + backups); one click reaches every destination.
 export const TABS: { id: TabId; label: string }[] = [
     { id: "overview", label: "Overview" }, // plan #120: dashboard + devices on one landing page

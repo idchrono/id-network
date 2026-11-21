@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 
 /// <summary>Web-admin 2FA state owner (plan server-web-2fa-totp, task 02): security.json persistence round-trips with the
 /// secret confined to its one base32 field, the setup→confirm→disable lifecycle including every refusal path, session
-/// create/validate/slide/expiry/cap under a fake clock, and per-source login lockout mirroring Socks5Server's thresholds.</summary>
+/// create/validate/slide/expiry/cap under a fake clock, and per-source login lockout on SecurityService's own thresholds.</summary>
 public class SecurityServiceTests : IDisposable
 {
     // Unique data dir per test class run; services are constructed against files here like Program.cs does at boot.

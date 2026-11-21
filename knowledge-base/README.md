@@ -5,8 +5,8 @@ devices of a home lab — servers, NAS boxes, workstations, laptops, phones — 
 `default` network, `100.64.0.0/16`) with end-to-end encryption, every frame relayed through a small coordination + relay
 server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows and Android. The
 server hosts exactly one network, runs an embedded web admin UI (where devices are added and revoked) and an
-always-on **embedded mesh node** (device `server`) — a plain member holding the overlay address the admin UI and the
-proxies answer on. It is **not** an internet exit (#189): the server never advertises the gateway role and never NATs;
+always-on **embedded mesh node** (device `server`) — a plain member holding the overlay address the admin UI
+answers on. It is **not** an internet exit (#189): the server never advertises the gateway role and never NATs;
 exits are external `idnet-client-linux --exit-node` hosts. DNS is client-side: every
 device resolves the `<name>.default.idnet` zone itself and chooses how foreign names leave ([client DNS
 modes](features/system-dns/client-dns-modes.md)).
@@ -31,7 +31,6 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Mesh/          MeshNode.cs RoutePolicy.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # RoutePolicy: the ONE compiled routing table (plan #283); FlowKey/FragmentAffinity: the per-flow app-identity hooks; InboundSourcePolicy: inbound source-IP anti-spoofing
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
                  PfAnchor.cs PfLeakGuard.cs DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs PfAppDirect.cs   # macOS runtime pf anchors (leak guard / DNS rdr / exit NAT share PfAnchor: com.apple/000.idnet*) + system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT + the cleanup-only macOS app-direct pf marker pair
-                 Socks5Server.cs Socks5DestinationFilter.cs HttpProxyServer.cs   # mesh-IP proxies hosted by the server (server/socks-proxy.md)
                  PortForward.cs PortForwarder.cs   # mesh → LAN port-forward relay (features/port-forwarding/)
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
   Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs Ipv4Cidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
@@ -45,7 +44,6 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded mesh node (plain member, not an exit) (Linux, loopback-by-default web)
   Program.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
-  Proxy/         ProxyConfig.cs ProxyService.cs   # SOCKS5/HTTP proxy settings + lifecycle (server/socks-proxy.md)
   Backup/        BackupService.cs TarGz.cs
   Maintenance/   TempFilesService.cs   # the server's declared debris classes (unregistered .staging-* staging, backup .part, data/downloads *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S4)
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
@@ -96,7 +94,7 @@ dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-e
 
 # server on a VPS (standalone binary under systemd; no shared secret — it mints its own key, clients are added in the web UI):
 ./scripts/build.sh --release --out release && scp -r release/. vps:/opt/idnet/   # then on the VPS: ./idnet-server install-service && ./idnet-server publish-release /opt/idnet
-# the server is NOT an internet exit (#189) — it joins its own mesh as the `server` device (web UI + proxies on the overlay); exits are external `--exit-node` hosts; DNS is per-client
+# the server is NOT an internet exit (#189) — it joins its own mesh as the `server` device (web UI on the overlay); exits are external `--exit-node` hosts; DNS is per-client
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 
 # node (Linux, needs CAP_NET_ADMIN):

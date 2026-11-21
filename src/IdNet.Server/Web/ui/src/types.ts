@@ -9,7 +9,7 @@ export interface ExitTrafficStats {
 export interface ClientRow {
     clientId: string;
     name: string;
-    nodeIdHex?: string | null; // the record's node key fingerprint — exit-traffic labels and the proxy allow-list key on it
+    nodeIdHex?: string | null; // the record's node key fingerprint — exit-traffic labels and identity rotation key on it
     everConnected?: boolean; // #197: the record's identity has been used (a registration persisted its overlay IP) — the destructive row gate
     online?: boolean | null;
     overlayIp?: string | null;
@@ -207,46 +207,6 @@ export interface StagedArtifactResult {
     name: string;
     sha256: string;
     size: number;
-}
-
-// GET/PUT /api/proxy (plans server-socks5-proxy + server-http-proxy) — the SOCKS5 and HTTP proxies on the server's mesh
-// IP, independent toggles. The password is write-only: responses carry `hasPassword`, never the secret. status lists one
-// entry per BOUND listener ("ip:port" + its active connections); reason only while unavailable (null-omitted otherwise);
-// allowedDevices holds nodeIdHex values and only matters in "selected" mode.
-export interface ProxyListener {
-    protocol: "socks5" | "http";
-    endpoint: string;
-    activeConnections: number;
-}
-
-export interface ProxyStatus {
-    state: "listening" | "stopped" | "unavailable";
-    reason?: string | null;
-    listeners: ProxyListener[];
-}
-
-export interface ProxySettings {
-    enabled: boolean;
-    port: number;
-    httpEnabled: boolean;
-    httpPort: number;
-    username?: string | null;
-    hasPassword: boolean;
-    allowMode: "all" | "selected";
-    allowedDevices: string[];
-    status: ProxyStatus;
-}
-
-// PUT /api/proxy body — partial: omitted fields keep the current values; `password` sets a new one.
-export interface ProxyUpdate {
-    enabled?: boolean;
-    port?: number;
-    httpEnabled?: boolean;
-    httpPort?: number;
-    username?: string;
-    password?: string;
-    allowMode?: "all" | "selected";
-    allowedDevices?: string[];
 }
 
 // GET /api/temp + POST /api/temp/clean (spec #237 S4) — the Maintenance temporary-files card. The wire is the client's

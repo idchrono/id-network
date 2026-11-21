@@ -368,7 +368,6 @@ int Serve(string[] a)
     // pubkey matches the static key the session handshake proved; each client gets its own session keys. Revoking one
     // evicts its live session (R7); its next handshake is dropped silently.
     IdNet.Server.EmbeddedServerNode? serverNode = null; // assigned by the launch below
-    IdNet.Server.Proxy.ProxyService? proxy = null;  // constructed after the server node launches; disposed before it
 
     // Traffic rollup (plan sqlite-storage-and-server-dashboard task 07): a per-node byte ledger tapped from both relay
     // paths, flushed monthly by TrafficPersister into <data>/idnet.db — the SAME file ServerLog opened (own store
@@ -459,7 +458,7 @@ int Serve(string[] a)
             ServerLog.Info($"update key : {usk.PublicHex}   ({(updateSignKeyMinted ? "minted now" : "loaded")} — {IdNet.Core.Updates.UpdateSigningKeyStore.FileName}; clients pin this to verify the signed manifest.json)");
         }
         ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with IDNET_PUBLIC_IP)")}   (source: {publicAddress.Source})");
-        ServerLog.Info("server node : embedded, always on — this server joins as 'server' (mesh address of the web ui + proxies; not an internet exit)");
+        ServerLog.Info("server node : embedded, always on — this server joins as 'server' (mesh address of the web ui; not an internet exit)");
         ServerLog.Info("sessions   : every client, its own embedded node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys");
 
         // The server's own embedded mesh node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate —
@@ -528,43 +527,10 @@ int Serve(string[] a)
 
         var trustState = webPort is not null ? new IdNet.Server.Web.ProxyTrustState(bootTrust) : null;
 
-        // SOCKS5 proxy on the mesh IP (plan server-socks5-proxy): constructed whether or not the web ui is on — proxy.json alone
-        // decides whether it listens, so a configured proxy comes back at boot. It binds ONLY the embedded server node's
-        // overlay IP: once Startup settles (Up + enabled), and again on every OverlayIpChanged. Never fatal — a failed
-        // bind is logged and shown in its status; coordination is untouched.
-        proxy = new IdNet.Server.Proxy.ProxyService(dataDir, server.SnapshotMembers, clients, publicAddress,
-            reservedPorts: new[] { server.TcpPort, server.UdpPort, webPort }.OfType<int>(),
-            log: (level, message) =>
-            {
-                switch (level)
-                {
-                    case LogLevel.Debug: ServerLog.Debug(message); break;
-                    case LogLevel.Info: ServerLog.Info(message); break;
-                    case LogLevel.Warn: ServerLog.Warn(message); break;
-                    default: ServerLog.Error(message); break;
-                }
-            });
-        _ = proxy.AttachServerNode(serverNode, cts.Token);
-
-        // A join-link replacement (#197) rotates a connected device's identity: evict the old session and move the proxy
-        // allow-list entry onto the new node id. Same synchronous, outside-the-lock event contract as ClientRevoked; the
-        // subscription sits after the construction because the event only fires on an admin action.
-        IdNet.Server.ClientIdentityRotation.Wire(clients, id => server.EvictMember(id), proxy, ServerLog.Warn);
-        var pcfg = proxy.Config;
-        var proxyParts = new List<string>();
-        if (pcfg.Enabled)
-        {
-            proxyParts.Add($"socks5 port {pcfg.Port}");
-        }
-
-        if (pcfg.HttpEnabled)
-        {
-            proxyParts.Add($"http port {pcfg.HttpPort}");
-        }
-
-        ServerLog.Info(proxyParts.Count > 0
-            ? $"proxy      : {string.Join(" + ", proxyParts)} on the mesh ip — binds once the server node is up  (managed in the web ui)"
-            : "proxy      : off   (managed in the web ui)");
+        // A join-link replacement (#197) rotates a connected device's identity: the superseded identity's live session is
+        // evicted and node-id-keyed state follows the new identity. Same synchronous, outside-the-lock event contract as
+        // ClientRevoked; the subscription sits after the node launch because the event only fires on an admin action.
+        IdNet.Server.ClientIdentityRotation.Wire(clients, id => server.EvictMember(id), ServerLog.Warn);
 
         // Public download endpoint (plan client-auto-update): /downloads/* is served by the web host below (issue #40 — loopback + mesh
         // listener, unauthenticated, outside the /api session gate). Disabled by default for manual runs; installer-managed units set
@@ -577,7 +543,6 @@ int Serve(string[] a)
         // listener is separate.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir clients.json store — clients
         // are added and revoked ONLY here (plan SPLIT).
-        // --web-port [PORT] / IDNET_WEB were resolved at the top of Serve (the proxy wiring's port check refuses the web port).
         if (webPort is int wp)
         {
             try
@@ -635,7 +600,7 @@ int Serve(string[] a)
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: null, DownloadsState: dlRuntime?.State, UpdateSignPublicKey: updateSignPublicKey,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
-                    ServerNode: serverNode?.State, Proxy: proxy, Security: security, TrustProxy: trustState, Settings: settings,
+                    ServerNode: serverNode?.State, Security: security, TrustProxy: trustState, Settings: settings,
                     // The embedded node's id (loaded asynchronously) — the clients area never rotates that identity (#197).
                     ServerNodeId: () => serverNode?.NodeIdHex,
                     // Dashboard feed sources (plan sqlite-storage-and-server-dashboard task 09): the SAME store instances the persister loops
@@ -761,7 +726,6 @@ int Serve(string[] a)
     }
     finally
     {
-        proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // its listener sits on the server node's overlay IP — close it (and its relays) before the node goes
         serverNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the node leaves the mesh first (server still up → clean PeerLeft), then the rest
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         dlRuntime?.Dispose(); // stops the downloads dir watcher (the holder lives on the runtime now, enabled or not)

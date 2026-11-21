@@ -93,7 +93,7 @@ secret.
 > `publish-release` (no secret to supply — the server mints its own key) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record minted by the server; a config without a node key is refused. The deployed server
-> gives you coordination, relay and the admin UI in one SSH trip; the web UI and the proxies also answer on the mesh
+> gives you coordination, relay and the admin UI in one SSH trip; the web UI also answers on the mesh
 > via its own `server` node. It is NOT an internet exit (#189) — egress needs an external `desktop --exit-node` host.
 
 ## 0. Build (any dev machine)
@@ -189,7 +189,7 @@ never reads.
 On the target itself `./idnet-server install-service` re-runs the same install/update path (`--dry-run` previews). The unit runs as a dedicated **`idnet`** system user
 (non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded mesh node (the
 server's one mesh member — device `server`). The server always joins its own mesh but as a **plain member** (#189):
-no gateway role, no NAT, no `ip_forward` change; the web UI and the proxies answer on its overlay IP. An internet exit
+no gateway role, no NAT, no `ip_forward` change; the web UI answers on its overlay IP. An internet exit
 is a deliberate, external choice — an exit-role client on another
 host ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
 
@@ -296,8 +296,7 @@ working one — plan [#81](https://github.com/idchrono/id-network/issues/81), [c
 Since plan [#197](https://github.com/idchrono/id-network/issues/197) the same action also recovers a device that has
 **already connected** and lost its config (wiped phone, reinstalled OS, leaked config): the row asks first, then replaces
 the device's identity — the previous config stops working immediately (its next handshake is refused), the live session
-is dropped, and the device stays offline until it imports the new link, while its `clientId`, name and overlay IP (and
-its selected-mode proxy allow-list entry) are kept. There is no need to revoke and re-add.
+is dropped, and the device stays offline until it imports the new link, while its `clientId`, name and overlay IP are kept. There is no need to revoke and re-add.
 
 ## 4. Join a node (on each device, Linux)
 
@@ -644,7 +643,7 @@ ufw (preferred when installed) — the rules in the order they are applied:
 |---|---|---|
 | 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
 | 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
-| 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
+| 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
 | 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
 | 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
 | 6 | `ufw --force enable` | **last**, when every allow is in place |
@@ -678,7 +677,7 @@ ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --trust-proxy 172.31.99.0/24 --d
 ```
 
 Verify with `sudo ufw status verbose` (`Status: active`, `deny (incoming), allow (outgoing)`, the rules above), a new
-SSH login, mesh peers still reaching the admin/proxies on the overlay IP, and a full-tunnel client still egressing.
+SSH login, mesh peers still reaching the admin UI on the overlay IP, and a full-tunnel client still egressing.
 The rules persist across reboots (ufw is enabled at boot).
 
 ## Run the client as a systemd service (Debian/Ubuntu)
