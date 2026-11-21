@@ -222,6 +222,58 @@ public sealed class MeshNodeLocalEgressTests
         Assert.Contains(", reflected=6", client.FormatStatsHeartbeat(tcp: false));
     }
 
+    /// <summary>Issue #286: an app row's REFUSAL of a first fragment is remembered like a peer or the local verdict — the later
+    /// fragments of that datagram drop with it: never reflected, never riding the tail, and with no refusal answer of their own
+    /// (the first fragment already got the host's RST / ICMP).</summary>
+    [Fact]
+    public async Task Fragments_Of_A_Refused_Datagram_Drop_With_Its_First()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        var collectors = NewCollectors();
+        var refused = new ConcurrentQueue<string>(); // the RouteRefuse sink: the host's refusal answers
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
+
+        var policy = new RoutePolicy([new RouteRule("a-block", true, RouteMatchKind.App, "node-app", RouteActionKind.Block)], @default: null);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gwSel.NodeIdHex, // a permissive Default: but for the block row every fragment would ride the selection
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            PacketAppFor = flow => flow.SrcPort == AppPort ? "node-app" : null,
+            LocalEgress = collectors[Via.Local].Record,
+            RouteRefuse = pkt => refused.Enqueue(Encoding.Latin1.GetString(pkt)),
+        });
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+
+        foreach (var pkt in Datagram(client.OverlayIp!, Unmapped, 0x2005, AppPort, "refused"))
+        {
+            obsC.Write(pkt);
+        }
+
+        // One refusal answer — the first fragment's — then the two later fragments are silent drops; the pump takes packets
+        // in order, so the settled counters mean all three were judged.
+        await WaitUntilAsync(() =>
+        {
+            var s = client.GetTrafficStats();
+            return s.RefusedFilterBlocked == 1 && s.DropNoExit == 2;
+        }, 10_000);
+        Assert.Contains(refused, p => p.Contains("refused-first", StringComparison.Ordinal)); // the first fragment still gets its answer
+        Assert.DoesNotContain(refused, p => p.Contains("refused-mid", StringComparison.Ordinal));
+        Assert.DoesNotContain(refused, p => p.Contains("refused-last", StringComparison.Ordinal));
+        Assert.Equal(1, client.FragmentAffinityCount); // the refusal rides the affinity table like the local verdict does
+
+        Assert.False(collectors[Via.Local].Has("refused-first")); // never reflected…
+        Assert.False(collectors[Via.Selection].Has("refused-mid")); // …and never riding the tail
+        Assert.Contains(", reflected=0", client.FormatStatsHeartbeat(tcp: false));
+        Assert.Contains("no-peer=0 no-exit=2", client.FormatStatsHeartbeat(tcp: false));
+    }
+
     /// <summary>The live sink (plan macos-app-groups task 06): the engine wires <see cref="MeshNode.LocalEgress"/> only once its
     /// reflection block is installed — long after the options were fixed — and clears it on teardown. Unwired → a local verdict falls
     /// through to the pick; wired live → reflected; cleared → falls through again. A node built without any hook gets its fragment table
