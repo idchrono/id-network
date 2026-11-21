@@ -38,7 +38,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
-    title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowGateways + IAppLocalEgress + IClientDiagnostics
+    title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowIdentities + IAppLocalEgress + IClientDiagnostics
   - id: socket-owner
     resource: src/IdNet.Client.Mac/MacSocketOwner.cs
     title: MacSocketOwner — pcblist_n parser, OwnerPid, AppsOf / AppIdForExecutable
@@ -107,7 +107,7 @@ shared host.
 
 ## The platform layer (`MacPlatform`)
 
-`MacPlatform` implements `IClientPlatform` plus the optional capabilities `IAppSplitTunnel`, `IAppFlowGateways`,
+`MacPlatform` implements `IClientPlatform` plus the optional capabilities `IAppSplitTunnel`, `IAppFlowIdentities`,
 `IAppLocalEgress` (`App/HostCapabilities.cs`) and `IClientDiagnostics`. The members that shape macOS:
 
 | member | macOS |
@@ -275,7 +275,7 @@ now. Full mechanics: [full tunnel — macOS owner lookup and the local relay](..
   `/System/Applications/Utilities` and `/Users/*/Applications` (`MacAppInventory`; Info.plist as XML or binary via
   `BinaryPlist`). CLI tools are added by path in the "+ add app" modal (`platform.appPaths`); the stored id is the
   symlink-resolved real path, and a missing file is a 400.
-- **Node pinning.** `MacPlatform.GatewayFor` → the shared `AppFlowGatewayResolver` over the owner lookup (owner TTL 30 s,
+- **Node pinning.** `MacPlatform.AppFor` → the shared `AppFlowGatewayResolver` over the owner lookup (owner TTL 30 s,
   `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of an
   assigned app exits through its node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
   warning a minute. On-host verified on macOS 26.6.2 under plan

@@ -266,7 +266,7 @@ sources:
     title: StatsStore sampler (speed window, journal, live-source setters incl. SetPingSource/SetExitPingSource) + StatsSnapshot
   - id: app-split-capability
     resource: src/IdNet.Client.Core/App/HostCapabilities.cs
-    title: IAppSplitTunnel (AppSplitUnsupported, Inventory, AppRoutesProvider), AppRoutes, IAppFlowGateways (may answer local on macOS), IAppLocalEgress, next to IAppInventory
+    title: IAppSplitTunnel (AppSplitUnsupported, Inventory, AppRoutesProvider), AppRoutes, IAppFlowGateways (kernel echo: node or null), IAppLocalEgress, next to IAppInventory
   - id: app-split-wiring
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: ClientHost.WireAppSplitTunnel — publishes the inventory as DesktopApp.Apps (/api/apps, platform.apps) + the app-routes reader + the "app groups:" connect note
@@ -694,10 +694,11 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   (`#rules-direct` — the `local` rows, its head switch renders disabled because every row carries its own), the flow
   rows as kit `RuleMember`s on shared grid tracks (switch | kind | match | “→” | action | node | move/delete,
   `rule-row-<uid>`; moves never cross the Direct band), `#rules-empty` when nothing is saved, the add buttons under the
-  table and the Save / Discard bar (kit confirm on discard). The Default picker is NOT draft — it PUTs
-  `{default}` straight (tri-state: node / `local` / `block` set, “auto” clears) because the Connection-page target owns
-  that same value; the draft is the rules array alone, saved by `saveTrafficRules` as `PUT /api/routing
-  {rules: wireRules(draft)}` and re-keyed to the server-minted ids from the 200 body. What is gone: `ExitRulesEditor`,
+  table and the Save / Discard bar (kit confirm on discard). The Default picker is part of that draft too
+  (tri-state: node / `local` / `block` set, “auto” clears); the draft is saved by `saveTrafficRules` as
+  `PUT /api/routing {rules: wireRules(draft)}` plus `default` only when the select moved (the fold of plan
+  [#283](https://github.com/idchrono/id-network/issues/283) AC4 — the Connection-page target still PUTs that same value
+  straight), and re-keyed to the server-minted ids from the 200 body. What is gone: `ExitRulesEditor`,
   `AppGroupsEditor`, `InternetFilterCard`, `CidrListCard`, `LocalSubnetsCard`, `SectionHeaderRow` and the
   section/`#*-rules-enabled` switches — the LAN bypass the CIDR cards managed is the seeded `ip → local` row, the
   filter is `block` rows, the per-section switches became row switches. `DnsObservationPanel` — without a live `dns`
@@ -1148,7 +1149,7 @@ routes, each with its gateway's mark".
 - **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Other apps' IPv6 —
   "this device" apps included — is untouched.
 - **Only TCP/UDP carries a node.** A tunnel-assigned app's ICMP and other protocols enter the tunnel without a slot and follow the
-  domain rules › picked target › auto; the fragments of a pinned UDP datagram follow its first fragment.
+  table walk — rows top to bottom, then the `Default`; the fragments of a pinned UDP datagram follow its first fragment.
 - **Ports.** During an app session every new non-app TCP/UDP connection leaving through the TUN gets a source port in
   1024–8191 (7 168 concurrent connections per destination address / port / protocol); a slot reused after more than 8
   nodes in one session re-points its surviving connections.

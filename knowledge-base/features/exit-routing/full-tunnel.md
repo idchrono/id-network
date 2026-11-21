@@ -65,7 +65,7 @@ sources:
     title: 'macOS: traffic-rule app groups (own exit node + "this device") via socket-owner lookup and a pf-fed local relay'
   - id: mac-platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
-    title: MacPlatform — IAppSplitTunnel / IAppFlowGateways / IAppLocalEgress, AppLocalPendingReason, OwnerTtlMs 30 s, NormalizeAppId (real path), InstallAppDirect / RemoveAppDirect / Reflect, CleanupRouting, RoutingProbe
+    title: MacPlatform — IAppSplitTunnel / IAppFlowIdentities / IAppLocalEgress, AppLocalPendingReason, OwnerTtlMs 30 s, NormalizeAppId (real path), InstallAppDirect / RemoveAppDirect / Reflect, CleanupRouting, RoutingProbe
   - id: mac-owner
     resource: src/IdNet.Client.Mac/MacSocketOwner.cs
     title: MacSocketOwner — net.inet.{tcp,udp}.pcblist_n parser (ParsePcbList), OwnerPid (50 ms snapshot reuse), AppsOf / AppIdForExecutable (outermost .app → bundle id, else real path)
@@ -98,13 +98,13 @@ sources:
     title: RulesApply => !ExitNode — every non-exit-node session applies the rules
   - id: caps
     resource: src/IdNet.Client.Core/App/HostCapabilities.cs
-    title: AppRoutes (TunnelApps → node id or "", LocalApps), IAppSplitTunnel.AppRoutesProvider, IAppFlowGateways (may answer local), IAppLocalEgress
+    title: AppRoutes (TunnelApps → node id or "", LocalApps), IAppSplitTunnel.AppRoutesProvider, IAppFlowGateways (kernel echo: node or null), IAppLocalEgress
   - id: membership
     resource: src/IdNet.Client.Core/App/AppVpnMembership.cs
     title: Android tunnel membership — Allowed (apps-only tunnel) or Disallowed ("this device" apps), never both
   - id: resolver
     resource: src/IdNet.Client.Core/App/AppFlowGatewayResolver.cs
-    title: Per-flow app gateway (Android 10+ uid, macOS pid) — owner → app ids → tunnel app → node (or local with ReportLocal); flow cache 8 192 (UDP 2 min / TCP 30 min idle), owner cache DefaultOwnerTtlMs 10 min (macOS 30 s)
+    title: Per-flow app identity (Android 10+ uid, macOS pid) — owner → app ids → the first app a table row names; flow cache 8 192 (UDP 2 min / TCP 30 min idle), owner cache DefaultOwnerTtlMs 10 min (macOS 30 s)
   - id: platform-seam
     resource: src/IdNet.Client.Core/Platform/IClientPlatform.cs
     title: AppExitNodesUnsupported (default reason), AppLocalUnsupported / AppPaths / NormalizeAppId (defaults null / false / unchanged)
@@ -143,7 +143,7 @@ sources:
     title: Android VpnMembershipProvider = AppVpnMembership.For(AppsOnlyVpn, SessionAppRoutes) + AppRoutesProvider for the owner lookup
   - id: droid-platform
     resource: src/IdNet.Client.Droid/AndroidPlatform.cs
-    title: Establish bakes Allowed (AddAllowedApplication) or Disallowed (AddDisallowedApplication) packages; IAppFlowGateways on API 29+ (GetConnectionOwnerUid); AppExitNodesUnsupported below Android 10
+    title: Establish bakes Allowed (AddAllowedApplication) or Disallowed (AddDisallowedApplication) packages; IAppFlowIdentities on API 29+ (GetConnectionOwnerUid); AppExitNodesUnsupported below Android 10
   - id: api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: GET/PUT /api/routing — rules wholesale replace + default tri-state (HostApps refusals, normalized app ids); retired keys answered 400 BY NAME; POST /api/routing/check dry run
@@ -210,7 +210,7 @@ match priority, and the target became the table's `Default` — sections, off-li
 mode/lists are retired keys ([routing settings](routing-settings.md)).
 
 The rows and the `Default` are stored and persist across every change; the table hot-reloads into a live session row
-by row (the compiled policy is swapped in place — see [exit-node domain routing](exit-node-domain-routing.md#how-it-workins)
+by row (the compiled policy is swapped in place — see [exit-node domain routing](exit-node-domain-routing.md#how-it-works)
 only for the DNS plumbing, everything else applies on the next packet). Settings that shape the SESSION SHAPE (DNS mode,
 transport) are read at **connect time**; a live session keeps what it connected with.
 
@@ -278,7 +278,9 @@ A platform that can do only part of the order applies that part:
 
 - **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Every `app → gateway`
   row names its node (an empty gateway is a 400 on save, a dropped row with a Warn on load); `local` is the other app
-  target, and `block` works because this host carries flow identity. There is no follow-target row spelling — unmatched
+  target; `block` is accepted today but **inert** on this host — the kernel split names no flow and has no drop slot
+  for a refusal, so enforcing it (or refusing the row at save) is the follow-up
+  [#285](https://github.com/idchrono/id-network/issues/285). There is no follow-target row spelling — unmatched
   apps ride the Default.
 - **Linux (cgroup v1), Windows**: no app list, so `app` rows are unavailable (`appsReason` on cgroup v1, else
   "app selection is not available on this device"; an `app → block` row additionally answers 400 — `AppExitNodesUnsupported`
@@ -286,7 +288,7 @@ A platform that can do only part of the order applies that part:
   On Windows the target decides the base — target "this device" → LOCAL base, auto/node → TUN base with direct carve-outs.
   The interface default of `AppExitNodesUnsupported` ("choosing an exit node per app is not available on this platform")
   covers Windows and test fakes.
-- **macOS** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)): `MacPlatform` is an `IAppSplitTunnel` + `IAppFlowGateways` + `IAppLocalEgress`;
+- **macOS** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)): `MacPlatform` is an `IAppSplitTunnel` + `IAppFlowIdentities` + `IAppLocalEgress`;
   `AppExitNodesUnsupported` is null, `AppPaths` true, and `AppLocalUnsupported` = `AppLocalPendingReason` ("this device for
   app groups on macOS is awaiting verification on macOS 26" — the string kept verbatim, plan #119 did not rename it"). So
   today an app can be assigned to a node (or kept in the follow-target bucket), "this device" is refused, and app mode never starts: the session uses the same bases as Windows
@@ -480,12 +482,12 @@ gets `AppRoutes.Empty`. A pure static half, `SessionAppRoutes(exitNode, rules)`,
   = the "this device" apps (`AddDisallowedApplication`; idnet's own package is never disallowed, unknown packages are
   skipped with a warning); never both (the builder refuses a mix); both null → every app in the tunnel. Membership changes
   apply at the next connect.
-- **Android — owner lookup (API 29+).** `AndroidPlatform : IAppFlowGateways` delegates to the pure
+- **Android — owner lookup (API 29+).** `AndroidPlatform : IAppFlowIdentities` delegates to the pure
   `AppFlowGatewayResolver` (Client.Core), fed by `AppRoutesProvider = () => app.SessionAppRoutes()`. A NEW flow reads the
-  routes live — when no tunnel app is assigned to a node nothing is asked — then
+  routes live — when no enabled row names an app nothing is asked — then
   `ConnectivityManager.getConnectionOwnerUid(TCP|UDP, (source = the tunnel address, source port), (destination, port))` →
   uid (`Process.INVALID_UID` → no opinion) → `PackageManager.getPackagesForUid` (cached 10 min — uids are reused after an
-  uninstall) → the first package that is a tunnel app → its gateway's node (`""` → no opinion; never `local`). The answer,
+  uninstall) → the first package a table row names — the ANSWER is the app id (no row-named package → no opinion). The answer,
   null included, is cached per flow — protocol + source port + destination + destination port, at most 8 192 flows,
   forgotten after 2 min (UDP) / 30 min (TCP) without a packet; inserting into a full cache drops the expired flows first,
   then the least recently seen — so an app's node change reaches new flows at once while open ones keep their node. A
@@ -493,13 +495,13 @@ gets `AppRoutes.Empty`. A pure static half, `SessionAppRoutes(exitNode, rules)`,
   disposed per call and no reference outlives it (plan bug [android-webview-interceptor-jni-sigabrt](https://github.com/idchrono/id-network/issues/2) must not get a new
   suspect). On Android 8–9 the resolver is never built and the hook answers null at once.
 - **The resolver is owner-keyed** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)): `AppFlowGatewayResolver(ownerOf, appsOf, routes, ownerTtlMs =
-  DefaultOwnerTtlMs, reportLocal = false)` — `ownerOf: FlowKey → int?` (Android: uid; macOS: pid), `appsOf: int → app ids`,
+  DefaultOwnerTtlMs)` — `ownerOf: FlowKey → int?` (Android: uid; macOS: pid), `appsOf: int → app ids`,
   the owner cache trusting an answer for `ownerTtlMs` (default 10 min; macOS passes 30 s, pids are reused much sooner).
-  With `ReportLocal` on (settable; macOS turns it on only once the relay is running — see [App mode](#engine-gating)), an owner app in
-  `AppRoutes.LocalApps` answers `local`, and flows are resolved while `LocalApps` is non-empty even if no app names a
-  node; flipping it clears the flow cache. Android keeps the defaults and behaves as before.
+  The ANSWER is the app id — plan [one-routing-table #283](https://github.com/idchrono/id-network/issues/283) made
+  naming the app the whole answer (gateway, `local` and `block` rows all name their app; what it does is the ONE
+  table's call), and nothing is asked while no enabled row names an app.
 - **macOS.** `ClientHost.WireAppSplitTunnel` wires `MacPlatform` exactly like Linux (`AppRoutesProvider = SessionAppRoutes`,
-  inventory → `/api/apps`, the connect note); `MacPlatform.GatewayFor` delegates to one lazily built resolver over a
+  inventory → `/api/apps`, the connect note); `MacPlatform.AppFor` delegates to one lazily built resolver over a
   `MacSocketOwner` — [below](#macos-owner-lookup-and-the-local-relay).
 
 ## macOS owner lookup and the local relay
@@ -534,8 +536,8 @@ needs no NetworkExtension, kext, Developer ID or Full Disk Access.
   stores its real path (every symlink component resolved, `/tmp/x` → `/private/tmp/x` — what the owner lookup reports) and
   refuses a missing file (`app “/x” does not exist on this Mac`) or an unresolvable one (`app “/x” cannot be resolved on this
   Mac (…)`). A path id for an interpreter (`/usr/bin/python3`) covers every script it runs.
-- **The pin.** `MacPlatform.GatewayFor` → `AppFlowGatewayResolver(owner.OwnerPid, owner.AppsOf, routes, ownerTtlMs: 30 s)`:
-  per-flow cache, nothing read while no app names a node (and, with `ReportLocal`, no app is on this device); a failing
+- **The pin.** `MacPlatform.AppFor` → `AppFlowGatewayResolver(owner.OwnerPid, owner.AppsOf, routes, ownerTtlMs: 30 s)`:
+  per-flow cache, nothing read while no table row names an app; a failing
   sysctl or an unknown layout answers null with at most one warning per minute — the session keeps the plain pick order.
   ICMP and other non-TCP/UDP traffic never reaches the hook. Verified on the same macOS 26.6.2 host (plan
   [#45](https://github.com/idchrono/id-network/issues/45)): a CLI tool added by path and bundle-helper flows exit
@@ -609,8 +611,10 @@ needs no NetworkExtension, kext, Developer ID or Full Disk Access.
     cleanup-only remnant: `MarkerBegin`/`MarkerEnd`, `StripBlock` and `Remove` strip a stale block an **older** version wrote
     byte-for-byte (its two old halves sat between one marker pair; `HasAppDirectBlock` still catches a half-written pair);
     nothing installs the block. `MacPlatform.InstallAppDirect` starts the relay on the WAN (its replies go to the session's
-    utun) and only then sets `ReportLocal` — no `PfAppDirect.Install`, no relay port. A re-install (overlay-IP change) keeps
-    the running relay; a constructor failure leaves nothing half-started. `RemoveAppDirect` switches the resolver back, strips
+    utun) and only then marks the install (`_appDirectInstalled` — the engine wires `Reflect` as the session's
+    `LocalEgress` only once that install succeeded, so no `local` verdict can outrun the relay) — no `PfAppDirect.Install`,
+    no relay port. A re-install (overlay-IP change) keeps
+    the running relay; a constructor failure leaves nothing half-started. `RemoveAppDirect` clears the install flag, strips
     a stale block (best effort), and disposes the relay — which closes its `BpfDevice` fd (that also ends the tap loop), so
     **no BPF descriptor survives teardown**; a crash leaves the process to die, and `cleanup-routing` re-strips.
 
@@ -872,7 +876,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   refused BY NAME, the platform flags (`appLocal` / `appLocalReason` / `appPaths`), `app` block/local and path ids refused,
   normalized ids stored; `POST /api/routing/check` errors + verdict goldens.
 - macOS (plans [macos-app-groups](https://github.com/idchrono/id-network/issues/1) + [#19](https://github.com/idchrono/id-network/issues/19), fixtures + on-host facts from plan [#45](https://github.com/idchrono/id-network/issues/45)), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over **sanitized real macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` — recorded unprivileged, kernel lengths / kinds / counts / ports verbatim, addresses and pids synthetic with classes and equalities kept; layout-derived `PcbBlob`s stay for malformed / truncated / unknown-kind cases and for the delegated `so_e_pid` ≠ `so_last_pid` entry, which an unprivileged setter cannot put into a real dump (a root re-record stands as a manual check) —, 50 ms reuse, `AppIdForExecutable`),
-  `BinaryPlistTests`, `MacAppInventoryTests`, `MacPlatformTests` (capabilities, `NormalizeAppId` / `RealPath`, `GatewayFor`
+  `BinaryPlistTests`, `MacAppInventoryTests`, `MacPlatformTests` (capabilities, `NormalizeAppId` / `RealPath`, `AppFor`
   pinning a Chrome-helper flow, relay start / re-install keeps it / failed install disposes it / remove disposes it + strips
   a stale pf pair, `Reflect` never writes back — only the relay's injected SYN-ACK / UDP answer reach the utun, each dst =
   overlay — and the end-to-end local-destination guard, doctor verdicts), `PfAppDirectTests` (cleanup-only: stale strip is
@@ -887,7 +891,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   kernel-reported `bh_hdrlen`),
    `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments, destinations never
    handed to the sink, live wiring), `FullTunnelEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
-   install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, `ReportLocal`).
+   install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, flow-cache TTL and eviction).
 - Row switches & the one table (plan [#283](https://github.com/idchrono/id-network/issues/283)): `RoutingSettingsTests`
   (row round-trip, lenient load, both order laws, disabled rows, the seed row, hot reload, the retired `ExitNodes` /
   `Groups` / `AppGroups` keys dropped), `RoutePolicyTests` (Matches/Effective/Plan, disabled rows, the observation wish,
