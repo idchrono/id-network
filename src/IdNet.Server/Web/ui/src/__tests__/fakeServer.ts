@@ -421,8 +421,8 @@ export function stubServer(
     history.replaceState(null, "", "/"); // no #/logs?… hash left over from a previous test — LogConsole restores from it at mount
     // The dashboard row is defaulted since plan sqlite-storage-and-server-dashboard task 10 made DashboardPage the
     // landing tab — every renderAuthed mounts and polls it; overrides replace it wholesale like every other entry.
-    // Plan #120 merged the tabs (Overview = dashboard + devices, Access = security + proxy, Maintenance = downloads +
-    // backups), so a tab now mounts its sibling page too: the backups/proxy rows are the real contract's empty shape
+    // Plan #120 merged the tabs (Overview = dashboard + devices, Access = security, Maintenance = downloads +
+    // backups), so a tab now mounts its sibling page too: the backups row is the real contract's empty shape
     // (mirroring the dashboard/clients defaults above) so an unseeded sibling renders its empty state instead of
     // throwing on a bare {}. Any test that seeds these overrides them wholesale.
     const table: Record<string, unknown> = {
@@ -430,7 +430,6 @@ export function stubServer(
         "/api/dashboard": DASHBOARD_EMPTY,
         "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] },
         "/api/temp": { totalBytes: 0, totalCount: 0, items: [] }, // spec #237 S4: the Maintenance temp card defaults empty (a seeded row overrides wholesale; POST /api/temp/clean below zeros it live)
-        "/api/proxy": { enabled: false, port: 1080, httpEnabled: false, httpPort: 3128, username: "", hasPassword: false, allowMode: "all", allowedDevices: [], status: { state: "disabled", listeners: [] } },
         // spec #236 settings-card defaults: a loopback bind with no saved diff, nothing trusted, no pin, nothing
         // detected, and a wired downloads runtime that is on. Tests override any row wholesale; the live mirrors below
         // seed from the FINAL table, so an override feeds the PUT-mutated state like the real endpoints do.

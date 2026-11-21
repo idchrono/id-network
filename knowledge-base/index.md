@@ -20,7 +20,6 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 * [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (React on the shared `@idnet/ui` primitives) with Dashboard, the embedded mesh node (plain member, not an exit — #189), SQLite logging/metrics and data-dir backups.
 * [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (React on the shared `@idnet/ui` primitives) with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.
-* [Proxy on the mesh IP (SOCKS5 + HTTP)](server/socks-proxy.md) — Server-side SOCKS5 and HTTP forward proxies bound to the embedded server node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 
 ## Clients (`clients/`)
 

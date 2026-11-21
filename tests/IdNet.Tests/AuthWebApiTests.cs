@@ -13,8 +13,8 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The central session gate + /api/auth area (plan server-web-2fa-totp task 03) over real HTTP, following the
-/// ProxyWebApiTests hosting style: a real <see cref="WebServer"/> on port 0 against a directly-constructed
+/// <summary>The central session gate + /api/auth area (plan server-web-2fa-totp task 03) over real HTTP, on
+/// a real <see cref="WebServer"/> host on port 0 against a directly-constructed
 /// <see cref="SecurityService"/> in a temp data dir (enabled by Setup→Confirm with a code computed via <see cref="Totp.Code"/>).
 /// Every test gets its OWN server + service so lockout counters and fake clocks never bleed across tests. Covers: the
 /// disabled regression guard (bare token everywhere incl. SSE ?token=), the enabled matrix (admin token 401, uniform login
@@ -122,9 +122,6 @@ public sealed class AuthWebApiTests : IAsyncLifetime
             Assert.True(s == HttpStatusCode.OK, $"{path} → {(int)s} {raw}");
             Assert.DoesNotContain("unauthorized", raw);
         }
-
-        var (ps, _, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/proxy", bearer: Token);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, ps); // …and /api/proxy keeps its own 503-not-wired answer, NOT a gate 401
 
         await OpenSseStreamAsync(http, "?token=" + Token); // SSE ?token= fallback keeps working while disabled
     }

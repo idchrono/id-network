@@ -62,7 +62,7 @@ Logs · Access · Maintenance) and `TokenGate` — and renders each tab inside `
 |---|---|
 | Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy) → **server access** `Panel` (#236, below the mesh card: bind-address field with a `restart required` notice, trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
 | Logs | `PageHeader` → one full-width `Panel` holding the kit `LogConsole` with `compactTime`, `showCount` and `toolbarActions={<LogManagement mode="toolbar">}` (one toolbar row: search, level chips, line count, a `Switch` for follow, download, `.gz`, clean 7 d) → a second `Panel` with the log-level control (`GET/PUT /api/logs/level`) outside that row |
-| Access | `PageHeader` → `SummaryStrip` of live states (2FA · SOCKS5 · HTTP · credential; the children report their loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) → the proxies `Panel` (status lines, connection strings, form with `Switch` run toggles, the allowed-devices `CheckList` grid; once-shown credentials as `Panel inset`) |
+| Access | `PageHeader` → `SummaryStrip` of live states (2FA only; the child reports its loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) |
 | Maintenance | `PageHeader` → `SummaryStrip` (releases · latest · archives · download endpoint) → downloads `Panel` (live enable switch + dir field (#236) first in both states, `#dl-undeleted` warn line above it when the prune reported undeletable paths, upload, versions table, staging leftovers, update source — the separate public-link row was removed by request after the mock approval) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) |
 
 ## Public pages
@@ -86,7 +86,6 @@ matrix is switchable:
 ```bash
 IDNET_UI_DEMO_DEVICES=none      # no device has joined yet
 IDNET_UI_DEMO_SECURITY=pending  # unconfirmed 2FA setup (QR); =on enables it
-IDNET_UI_DEMO_PROXY=off|socks   # proxies stopped / SOCKS5 only (default both)
 IDNET_UI_DEMO_LOGS=none         # empty log file
 IDNET_UI_DEMO_RELEASES=none     # nothing published (admin + public downloads)
 IDNET_UI_DEMO_BACKUPS=none      # no archive

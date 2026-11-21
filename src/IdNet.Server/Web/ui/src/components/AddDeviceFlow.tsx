@@ -18,7 +18,7 @@ export function AddDeviceCard() {
     const [name, setName] = useState(""); // vanilla read the bare input's .value on submit (app.js:377)
     const [addr, setAddr] = useState<ServerAddress | null>(null); // serverAddressEl content — "…" until a GET lands
     const [err, setErr] = useState(""); // ActionCard's inline error p (runAction's catch → e.message)
-    const [saving, setSaving] = useState(false); // plan #81 item 3 (ProxyPage's save pattern): one POST /api/clients in flight — a double-click minted two devices and two one-time links, the second card burying the first link
+    const [saving, setSaving] = useState(false); // plan #81 item 3 (the save-in-flight pattern): one POST /api/clients in flight — a double-click minted two devices and two one-time links, the second card burying the first link
 
     useEffect(() => {
         // app.js refreshServerAddress (:350-361): called right after the card opens (:390) and on every SSE `address`

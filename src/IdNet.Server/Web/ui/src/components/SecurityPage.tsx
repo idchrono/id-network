@@ -11,7 +11,7 @@
 // failed confirm adds a stale-QR hint at the QR under the server's verbatim line, and a failed status GET offers a
 // Retry that re-runs the mount load. The disable row carries a warn line saying
 // it signs out EVERY session, this browser included (plan #81 item 11) — before the button is pressed. Errors show the server's {error} text
-// verbatim in the .btns error line (ProxyPage convention); success surfaces as a toast.
+// verbatim in the .btns error line (the admin form convention); success surfaces as a toast.
 import { useEffect, useState } from "react";
 import { Badge, Button, Field, Input, ModalFooter, Panel, QrCode } from "@idnet/ui"; // plan #155: the page is a Panel, the setup blocks Panel inset, the QR the kit QrCode
 import { confirmTotp, disableTotp, getSecurityStatus, startTotpSetup } from "../api";
@@ -37,7 +37,7 @@ export default function SecurityPage({ onStatus }: { onStatus?: (s: SecurityStat
 
     useEffect(() => {
         load();
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only load, ProxyPage's pattern
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only load, the admin page pattern
 
     // Plan #155: the Access page's state strip mirrors this page's status without a second GET.
     useEffect(() => {

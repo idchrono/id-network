@@ -289,8 +289,8 @@ internal sealed class TokenBucket
 
 /// <summary>Per-source token buckets keyed by address (plan server-admission-hardening #213): one lock guards the table
 /// (it IS the shard — coordination-port rates are low), entries are get-or-create, and the table stays bounded against a
-/// source-address spray two ways: sources idle past <paramref name="idleHorizon"/> are pruned on every create (the
-/// <c>Socks5Server.PruneLocked</c> shape), and at most <paramref name="maxSources"/> live sources exist — over the cap the
+/// source-address spray two ways: sources idle past <paramref name="idleHorizon"/> are pruned on every create, and at
+/// most <paramref name="maxSources"/> live sources exist — over the cap the
 /// least-recently-seen one is evicted. An evicted/pruned source simply returns next time with a full bucket, which is
 /// exactly what an idle-then-returning honest client deserves anyway.</summary>
 internal sealed class SourceBucketTable

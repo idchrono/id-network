@@ -1,7 +1,7 @@
 // Backups tab form persistence (plan #81 item 10): a store.backupsData refresh while the tab is open — the end of
 // "create now", a backup SSE frame — must not overwrite edited interval/keep/directory; a pristine form keeps
 // following the server; a discard control restores the server values while dirty; "save settings" PATCHes only the
-// fields that differ from the loaded snapshot (plan #84 — PATCH-partial, ProxyPage's diff() convention) and leaves
+// fields that differ from the loaded snapshot (plan #84 — PATCH-partial, the diffSettings convention) and leaves
 // the form pristine. Driven through the real page mounted in <AdminProvider>.
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -170,7 +170,7 @@ describe("backups page form", () => {
         fireEvent.click(pageButton("save settings")!); // nothing differs from the loaded snapshot
         await settle();
 
-        expect(patchCalls()).toHaveLength(0); // ProxyPage's path — no round trip, the server config is left untouched
+        expect(patchCalls()).toHaveLength(0); // the partial-patch path — no round trip, the server config is left untouched
         expect(document.querySelector("#toasts")?.textContent).toContain("nothing to save");
     });
 

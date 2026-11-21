@@ -49,9 +49,7 @@ describe("demo fixtures follow the wire shapes", () => {
         expect(s.downloads.staging).toHaveLength(1); // the mock's "staging leftovers" notice
     });
 
-    it("GET /api/proxy, /api/security/status, /api/logs", () => {
-        expect(s.proxy.status.state).toBe("listening");
-        expect(s.proxy.status.listeners.map((l) => l.protocol)).toEqual(["socks5", "http"]);
+    it("GET /api/security/status, /api/logs", () => {
         expect(s.security).toEqual({ enabled: false, hasPendingSetup: false });
         expect(s.logs).toHaveLength(400);
         expect(s.logs.every((l) => ["debug", "info", "warn", "error"].includes(l.level))).toBe(true);
@@ -114,17 +112,6 @@ describe("the IDNET_UI_DEMO_* switches reach the mock's states", () => {
     it("security=pending seeds an unconfirmed setup; security=on enables the second factor", () => {
         expect(createDemoState({ security: "pending" }).security).toEqual({ enabled: false, hasPendingSetup: true });
         expect(createDemoState({ security: "on" }).security).toEqual({ enabled: true, hasPendingSetup: false });
-    });
-
-    it("proxy=off stops both listeners; proxy=socks leaves only the SOCKS5 one", () => {
-        const off = createDemoState({ proxy: "off" });
-        expect(off.proxy.enabled).toBe(false);
-        expect(off.proxy.hasPassword).toBe(false);
-        expect(off.proxy.status.listeners).toEqual([]);
-        const socks = createDemoState({ proxy: "socks" });
-        expect(socks.proxy.enabled).toBe(true);
-        expect(socks.proxy.httpEnabled).toBe(false);
-        expect(socks.proxy.status.listeners.map((l) => l.protocol)).toEqual(["socks5"]);
     });
 
     it("logs=none empties the console; releases=none and backups=none empty the catalog and the archives", () => {

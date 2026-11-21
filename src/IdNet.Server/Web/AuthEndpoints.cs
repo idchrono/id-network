@@ -66,7 +66,7 @@ internal static class AuthEndpoints
 
     /// <summary>Maps GET /api/auth/status + POST /api/auth/login (both gate-exempt) and the four /api/security/* management
     /// routes (behind the gate like every other API path). Login answers 503 when no security service is wired (test-only
-    /// shape — Program.cs always wires it), mirroring the ProxyEndpoints convention; the security routes follow suit.</summary>
+    /// shape — Program.cs always wires it); the security routes follow suit.</summary>
     public static void Map(WebApplication app, WebOptions o)
     {
         app.MapGet("/api/auth/status", (HttpContext ctx) =>

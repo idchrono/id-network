@@ -1,4 +1,4 @@
-import type { DownloadsSource, ProxySettings, ProxyUpdate } from "./types";
+import type { DownloadsSource } from "./types";
 
 // The three source tokens the /api/settings area reports (spec #236 task 02) — same vocabulary the server uses:
 // env (the boot-time hard override) > settings (persisted in <data>/settings.json, written from this ui) > default.
@@ -124,13 +124,6 @@ export const confirmTotp = (api: ApiFn, code: string): Promise<{ enabled: boolea
 // clears flag + secret and drops every session (this browser's login included).
 export const disableTotp = (api: ApiFn, code: string): Promise<{ enabled: boolean }> =>
     api<{ enabled: boolean }>("/api/security/totp/disable", { method: "POST", body: JSON.stringify({ code }) });
-
-// GET /api/proxy — the proxy settings + live status (plan server-socks5-proxy).
-export const getProxy = (api: ApiFn): Promise<ProxySettings> => api<ProxySettings>("/api/proxy");
-
-// PUT /api/proxy — partial update; the server answers with the full settings shape (errors throw with its {error} text).
-export const putProxy = (api: ApiFn, body: ProxyUpdate): Promise<ProxySettings> =>
-    api<ProxySettings>("/api/proxy", { method: "PUT", body: JSON.stringify(body) });
 
 // GET /api/downloads/source — the public update source announced to clients (plan #38).
 export const getDownloadsSource = (api: ApiFn): Promise<DownloadsSource> => api<DownloadsSource>("/api/downloads/source");

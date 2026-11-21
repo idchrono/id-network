@@ -2,7 +2,7 @@
 // a `.btns` container (the kit class rides the component), the actions right-aligned, the PRIMARY button
 // LAST (the kit's `order` rule pins the error left, so the DOM assertion is the order itself), the error
 // line a `.btns .error` sibling when the form has one. Renders every footer the pages own: the security
-// enable/setup footers, the proxy save, the backups settings row, both downloads cards, the add-device
+// enable/setup footers, the backups settings row, both downloads cards, the add-device
 // modal and the rename card.
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -50,13 +50,9 @@ const openTab = async (label: string) => {
 };
 
 describe("server footers are the shared ModalFooter contract (plan #125 C5)", () => {
-  it("proxy save, security enable and the security setup panel all end with their primary button", async () => {
+  it("security enable and the security setup panel both end with their primary button", async () => {
     await boot();
     await openTab("Access");
-    // proxy form footer: the single #proxy-save primary is the last control; the error line stays a .btns sibling
-    const proxyBar = document.querySelector("#proxy-save")!.closest(".btns")!;
-    expectPrimaryLast("proxy save footer", proxyBar);
-    expect(proxyBar.querySelector(".error"), "the proxy error line rides the footer").not.toBeNull();
     // security footer (disabled state): the enable primary is last; #security-error is the .btns error
     const secBar = document.querySelector("#security-enable")!.closest(".btns")!;
     expectPrimaryLast("security enable footer", secBar);

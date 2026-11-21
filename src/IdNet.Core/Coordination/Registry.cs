@@ -108,7 +108,7 @@ public sealed record ClientStatus(
     bool Gateway = false,     // the live session advertises internet exit (an exit node in the mesh)
     IReadOnlyDictionary<string, ExitTrafficStats>? ExitTraffic = null, // per-exit-node traffic: key=exitNodeIdHex
     string? Transport = null, // data-plane path of the live session: "udp" | "tcp"; null while offline (plan tcp-data-transport)
-    string? NodeIdHex = null, // the record's node key fingerprint — the id the proxy allow-list keys on (plan server-socks5-proxy)
+    string? NodeIdHex = null, // the record's node key fingerprint — the id identity rotation (#197) keys on
     bool EverConnected = false, // the record's identity has been used at least once (joined before) — #197's destructive row gate
     bool ApprovedGateway = false, // the record's server-approved gateway flag (plan #213) — the UI toggle and the effective role's approval half
     bool GatewayClaimed = false) // the live session's raw gateway CLAIM beside the effective flag: true + Gateway false = waiting for approval (plan #213, display-only)

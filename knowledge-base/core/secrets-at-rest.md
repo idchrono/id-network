@@ -61,7 +61,7 @@ its files there and the **Windows ACL layer closes the gap instead** (see below)
 `IsLinux()||IsMacOS()` — is the required guard shape: it also covers Android and BSD, which the legacy guards skipped.
 
 **Users** (all through the same writer since #211): server `<data>/web-token`, `server-key.json`, `clients.json`,
-`networks.json`, `security.json`, `proxy.json`, `backups.json` and the backup part-files (`BackupService` stream
+`networks.json`, `security.json`, `backups.json` and the backup part-files (`BackupService` stream
 options carry the same `UnixCreateMode 0600`); the SQLite logs DB is tightened best-effort (db + `-wal` + `-shm`) at
 open; client `<config dir>/web-token`, `profiles.json`, `settings.json`, `routing.json` (incl. its one-time
 dns-forwarding migration write), `rules.json`, `port-forwards.json`, `stats.json`, `connection-state.json`,
@@ -118,10 +118,6 @@ and the `web-token` file are tightened through `ServiceFiles.TightenSecretMode` 
   fixed-0644 build), and refuses **symlink, hardlink and any other non-regular member** — via a `tar -tvzf` type
   gate run before unpacking, link targets also through the containment check — so a planted archive writes or links
   nothing outside the data dir.
-- **Malformed credentials are refused, not attempted.** The proxy's stored pair is verified only in shape
-  (strict 16-byte salt / 32-byte hash, iterations in [1000, 5·10⁶]); a malformed pair starts the proxies **off**
-  rather than authenticating with, or burning PBKDF2 CPU over, a hash that can never verify
-  ([socks-proxy.md](../server/socks-proxy.md), #277).
 
 # Android: confirm before the token burns
 

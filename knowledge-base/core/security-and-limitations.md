@@ -199,11 +199,11 @@ Inbound UDP is filtered by AEAD: a datagram must open under a live session (one 
   invisible to the exit node. Either way the server no longer sees every member's queries in plaintext — only what
   tunneling itself necessarily carries.
 
-### Inbound source-IP anti-spoofing (plan server-socks5-proxy)
+### Inbound source-IP anti-spoofing (`InboundSourcePolicy`)
 
 AEAD proves *which peer* sent a frame, but not that the inner IPv4 source address belongs to that peer. Without a
 check, any member could inject packets "from" another member's overlay IP, fooling every receiver-side service that
-trusts the overlay source (port forwards, the server's SOCKS5 device gate). `InboundSourcePolicy.Evaluate` enforces
+trusts the overlay source (port forwards). `InboundSourcePolicy.Evaluate` enforces
 on every decrypted inbound packet:
 
 - src == sender's overlay IP → **Allow**.
@@ -222,7 +222,6 @@ gateway mid-session) is safe: the verdict re-evaluates per packet against the cu
 ### Exit-traffic trust (external exit nodes)
 
 - Since [#189](https://github.com/idchrono/id-network/issues/189) the coordination server **embeds no exit**: it never advertises the gateway role, never enables forwarding/NAT, and opens no one's full-tunnel frames. Internet exit duty belongs exclusively to external hosts the operator runs in the gateway role (`idnet-client-linux --exit-node`) — and since [#213](https://github.com/idchrono/id-network/issues/213) only to hosts whose device record the operator **approved** as a gateway — those hosts decrypt the traffic they egress, and a deployment that runs no exit at all simply has none: full-tunnel members drop non-mesh traffic per their leak guard. A pre-#189 deployment may still carry the old exit's fingerprints on the server host (an `exit-node` device record, `<data>/exit-node-key.json`, IDNET/IDFWD iptables chains, `sysctl.d/90-idnet.conf`) — they are inert for traffic but are operator cleanup, not startup work ([server.md](../server/server.md#embedded-mesh-node-embeddedservernode)).
-- The optional **SOCKS5/HTTP proxies** ([socks-proxy.md](../server/socks-proxy.md)) carry their own, exit-independent trust: as forward proxies they terminate their clients' connections at application layer, so proxied traffic is visible in plaintext to the server process by design. The proxies add a device gate (overlay-source → registry device) and password authentication, but do not add encryption beyond the mesh's existing AEAD.
 
 ### Single network
 

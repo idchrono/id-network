@@ -393,7 +393,7 @@ event on `GET /api/events`.
 ### GET /api/server/mesh — the embedded node's status (admin)
 
 Source: the `ServerNodeState` holder of the server's ONE embedded mesh node — device `server`, the admin UI's
-overlay host and the proxies' bind address, NOT an internet exit (#189; plan single-server-mesh-identity had merged
+overlay host, NOT an internet exit (#189; plan single-server-mesh-identity had merged
 the retired self-node's view into it, so the former `exit` sub-object had been gone long before) — plus this host's
 live mesh bind (`WebServer.MeshPortSnapshot`):
 
@@ -497,7 +497,7 @@ listed (audit) with `revoked: true` and no live fields.
 `online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
 
 offline); `createdAtUtc`/`revoked`/`nodeIdHex`/`everConnected` come from the stored record (`nodeIdHex`, the node key
-fingerprint, is always present — the Proxy tab's device checklist keys `allowedDevices` on it). `everConnected` (plan
+fingerprint, is always present). `everConnected` (plan
 [#197](https://github.com/idchrono/id-network/issues/197)) is the durable joined proof: a registration persisted the
 record's overlay IP, so the identity has been used at least once — true even while the device is offline (which is
 exactly what a join-link replacement leaves behind). The SPA keys the waiting badge and the destructive replacement
@@ -609,8 +609,7 @@ absent (test-only). Behavior, in order — every refusal happens **before** anyt
 6. **joined + confirmed**: `RotateClientIdentity` replaces the keypair **in place**, keeping `clientId`, name, created
    date and the persisted overlay IP, persists, and raises `ClientIdentityRotated(clientId, oldNodeIdHex,
    newNodeIdHex)` once. The host's wiring then evicts the old identity's live session (`CoordinationServer.EvictMember`)
-   and moves the proxy allow-list entry onto the new node id (`ProxyService.ReplaceAllowedDeviceNodeId`) — so a
-   selected-mode device keeps its proxy access — and `JoinLinkStore.ReplaceFor` burns every pending link of the client
+   and `JoinLinkStore.ReplaceFor` burns every pending link of the client
    (`replaced`) and mints the new config's token. The old config is refused at its next handshake ("unknown client key")
    and the device stays offline until it imports the new link. Registration re-checks the record inside the server gate
    (`CoordinationServer.OnRegister`), so a rotation that lands mid-handshake cannot leave the superseded identity bound.
@@ -680,7 +679,7 @@ settings is required"` instead of a raw 500 (plan admin-public-exposure-hardenin
 change up on its next pass. The admin SPA pre-validates the same bounds inline before sending (whole 1..8760 / whole
 1..100 / directory empty or absolute — the number inputs' min/max don't fire outside a `<form>`), so the 400 text
 stays the server's last resort rather than the operator's first message (plan #82); since plan #84 its body is a
-**diff** — only the fields that differ from the loaded snapshot (ProxyPage's pattern; a missing field keeps the
+**diff** — only the fields that differ from the loaded snapshot (the diff-only PATCH pattern; a missing field keeps the
 server's value) — and an unchanged form toasts **nothing to save** without a request. Response: `{ "config": { …the updated settings… } }`.
 
 ### POST /api/backups — create now
@@ -714,75 +713,6 @@ POST /api/temp/clean → { "freedBytes": 16777216, "removed": 3,
 ```
 
 One shared scanner (`IdNet.Core.Maintenance.TempFiles` — the same code behind the client's storage card and its 1 h `idnet-update-*` start sweep) selects from debris sources **declared by their owners** — the server card's four classes and their stale windows (D3 of the S4 plan): `release-staging` = unregistered `.staging-*` dirs (≥ 10 min old) in the **live** downloads dir (`DownloadsRuntime`, resolved per pass), with this process's registered `_staged` set AND its in-flight staging writes (`_activeWrites`) skipped exactly via `LivePaths` — a staged release still awaiting its publish and an upload in progress are never abandoned debris; `backup-part` = `.part` siblings (≥ 10 min) of the `BackupService` archives (a `.part` streams continuously, so its mtime can never interrupt a creation); `data-tmp` / `downloads-tmp` = atomic-write `*.tmp` (≥ 5 min) in the data dir / downloads dir. Published version dirs and `bundle-extract/` match no pattern; directories are sized recursively. An entry that refuses deletion (a locked staging dir) lands in `failed` per entry rather than throwing. `items: []` means nothing to show AND nothing to clean — one selection drives both routes. Both sit behind the central session gate like every `/api` path (`401` unauthenticated; with 2FA on only the Bearer header or `?session=`), answer `503` while the service is unwired, and are pure disk walks: the Maintenance card loads on open and after a clean, it is never polled. The client-side half of the same spec — the manual update's **two-step Download → Install** (`POST /api/update/download`, install-only `POST /api/update/run`, and `GET /api/update`'s new `staged` / `downloading` / `stagedBytes` / `downloadedBytes` snapshot fields) — is the client web UI's contract, not mapped on this host: [client self-update](../features/client-updates/client-self-update.md).
-
-### Proxy — the SOCKS5 + HTTP proxies on the mesh IP (plans server-socks5-proxy, server-http-proxy)
-
-The server can run two forward proxies bound only to its embedded server node's overlay IP — SOCKS5 (RFC 1928/1929,
-default port 1080) and an HTTP proxy (`Proxy-Authorization: Basic`, default port 3128) — as independent toggles sharing
-one credential pair. Settings persist to `<data>/proxy.json`; the password is stored only as a
-PBKDF2 hash and is **write-only** on the wire — responses carry `hasPassword`, never the plaintext, hash or salt.
-Both routes answer `503` "the proxy is not wired on this server" when the service is not constructed (test-only —
-the shipped server always wires it).
-
-### GET /api/proxy — settings + live status
-
-```json
-{
-  "enabled": true,
-  "port": 1080,
-  "httpEnabled": false,
-  "httpPort": 3128,
-  "username": "alice",
-  "hasPassword": true,
-  "allowMode": "selected",
-  "allowedDevices": [ "3f2a…nodeIdHex" ],
-  "status": {
-    "state": "listening",
-    "listeners": [ { "protocol": "socks5", "endpoint": "100.64.0.1:1080", "activeConnections": 2 } ]
-  }
-}
-```
-
-`allowMode` is `all` (every active mesh member) or `selected` (only the node ids in `allowedDevices`, which is
-ignored in `all` mode). `status.listeners` holds one entry per **bound** protocol (`protocol` = `"socks5"` | `"http"`)
-with its endpoint and live connection count. `status.state` is `listening` when at least one listener is bound,
-`stopped` (no toggle on) or `unavailable` (a toggle is on but nothing bound — per-protocol `reason`s joined with "; ",
-e.g. waiting for the embedded server node or a port taken). Null fields are omitted (`username` on a fresh install,
-`reason` when it doesn't apply).
-
-### PUT /api/proxy — save the settings
-
-Partial body (nulls/omitted keep the current values):
-`{ "enabled"?, "port"?, "httpEnabled"?, "httpPort"?, "username"?, "password"?, "allowMode"?, "allowedDevices"? }`. An
-empty `username` clears it; a `password` sets a new one (it cannot be cleared on its own). `400 { "error" }` with the
-reason when: either port is outside 1024..65535, collides with one of the server's own ports, or the two proxies are
-given the same port ("cannot share a port"); `password` is shorter than 12 characters; a credential exceeds 255 bytes;
-either toggle turns on without both a username and a password (the pair serves both protocols); `allowMode` is not
-`all`/`selected`; or the body is missing/mistyped. The settings persist before the response and apply live — each
-listener binds, rebinds or stops independently of the other. Response `200` with the same shape as GET.
-
-The admin SPA's **Proxy** tab (`components/ProxyPage.tsx`) edits these settings: it PUTs only the changed fields,
-builds the device checklist from `/api/clients` (`nodeIdHex`; revoked rows and the server's own node hidden — name exactly `server` case-insensitively or the suffixed self-name `server-<8 hex>`; a look-alike like `server-room` stays listed), and right after a
-save that set a password shows `socks5h://user:pass@ip:port` once (component state only — gone on dismiss, the next
-save or leaving the tab); otherwise it shows `socks5h://user@ip:port`. The status block renders one line per protocol
-(listening / unavailable with reason when that toggle is on / stopped), and a password-less HTTP env-var hint
-(`HTTP_PROXY=http://user@<endpoint>`) points at the bound or placeholder HTTP endpoint. Since plan #82 the tab also
-warns **before** a save that cannot achieve its goal — the server stays the authority, the inline lines only say what
-the save cannot do: either protocol's enable toggle, while on and without a complete pair (the loaded `hasPassword`
-OR a freshly typed password counts as the password), gets "a username and a password are required — saving now will
-not start the proxy", and an out-of-range port gets "the port must be a whole number between 1024 and 65535" (the
-same integer 1024..65535 rule `ProxyService.ValidatePort` applies). The forgotten-password dead end is named too: a
-dim hint under the password field (`#proxy-pw-hint`) says just save a new password, the server never asks for the previous
-one — since plan #92 that is the page's **single** render of the sentence, the one-time panel keeping only its hash fact.
-Since plan #84 the tab states its scope **first**: `#proxy-status` opens with
-the line **"The proxies are available only inside the mesh (overlay address)."** (`#proxy-overlay-note`) — the
-restriction moved out of the intro paragraph to sit directly above the per-protocol listener lines it qualifies. Plan #92
-also cut the duplicated endpoint: the port fields' captions are the plain labels `SOCKS5 port` / `HTTP port` (the old
-`#proxy-socks-endpoint` / `#proxy-http-endpoint` spans are gone), so an endpoint appears exactly twice on the page — its
-`#proxy-status-<protocol>` line and its `#proxy-conn` / `#proxy-http-hint` string (the unbound placeholder likewise twice,
-on the two env-var lines). Plan [#103](https://github.com/idchrono/id-network/issues/103) finished the intro: `#proxy-intro`
-says what the proxies are and how to point at them — the mesh-IP fragment and the shared-credentials Basic-auth
-half-sentence are gone, leaving `#proxy-overlay-note` and the line under the env-var hints as their facts' only renders.
 
 ### Downloads — read the catalog + publish/roll back releases
 
@@ -1134,8 +1064,7 @@ indicator is down, the admin SPA's 30 s clients-table tick (runs only while rows
 **"stale"** marker (kept rows older than the poll interval + stream down: "this state is from the last successful
 fetch"). With the stream live the tick only redraws relative times, exactly as before. The same honesty covers the
 polling feeds: a failing `GET /api/dashboard` or `GET /api/server/mesh` after a first success keeps the last data but
-renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`), and the **Proxy** tab — no SSE event ever touches it —
-answers listener-status questions with a manual **refresh** button (re-`GET /api/proxy`, errors surfacing inline).
+renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 
 ## Endpoint → interface map (for track B wiring)
 
@@ -1144,13 +1073,12 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
 | POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
-| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict + proxy allow-list migration on the rotated node id) |
+| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session) |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → observed UDP source; `SetPin` raises `Changed` → SSE `address`) |
 | GET /api/server/mesh | `ServerNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
-| GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the server node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
 | GET /api/downloads | live `DownloadsRuntime` (`WebOptions.Downloads`) for `enabled`/`dir`/catalog `Current` per request (falls back to the boot snapshot fields without one) + static `ReleasePublisher.EnumerateStaging(dir)` for the `staging` array (works with no publisher wired) + `ReleasePublisher.Undeleted` for the `undeleted` array (#236) |
 | GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.Downloads?.Source` — exists whenever the web host runs; 503 follows the runtime's LIVE enable flag): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |

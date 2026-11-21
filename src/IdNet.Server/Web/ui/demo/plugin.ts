@@ -15,7 +15,6 @@
 // Plan #155 — the approved mock's state matrix, one command per state (the fixture matrix lives in fixtures.ts):
 //   IDNET_UI_DEMO_DEVICES=none      no device has joined yet (empty Overview)
 //   IDNET_UI_DEMO_SECURITY=pending  a 2FA setup is issued but unconfirmed (QR panel); =on 2FA enabled
-//   IDNET_UI_DEMO_PROXY=off|socks   proxies not listening / SOCKS5 only (default both)
 //   IDNET_UI_DEMO_LOGS=none         an empty log file
 //   IDNET_UI_DEMO_RELEASES=none     no release published (empty catalog + empty public downloads)
 //   IDNET_UI_DEMO_BACKUPS=none      no archive yet
@@ -31,7 +30,7 @@
 // URL kept) and /downloads/manifest.json from the fixture catalog — so all seven mock surfaces render without a server.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, hex, type DemoOptions, type DemoState } from "./fixtures";
-import type { BackupConfig, LogEntryRow, ProxySettings } from "../src/types";
+import type { BackupConfig, LogEntryRow } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -254,13 +253,6 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             if (typeof rows === "string") return [400, { error: rows }];
             return [200, rows.map((e) => `${e.tsUtc} ${e.level !== "info" ? `[${e.level}] ` : ""}${e.message}`).join("\n") + "\n", "text/plain; charset=utf-8"];
         }
-        case "GET proxy":
-            return [200, s.proxy];
-        case "PUT proxy": {
-            const { password, ...rest } = b as Partial<ProxySettings> & { password?: string };
-            s.proxy = { ...s.proxy, ...rest, hasPassword: s.proxy.hasPassword || !!password };
-            return [200, s.proxy];
-        }
         // #106: the Security tab's fixtures — the real shapes of AuthEndpoints.cs:208-222 / api.ts, walked in order:
         // setup mints a fake secret (pending), confirm flips 2FA on, disable flips it back off. Codes are not checked.
         case "GET security/status":
@@ -356,7 +348,6 @@ export default function demoPlugin(): Plugin {
         pinnedSource: process.env.IDNET_UI_DEMO_PINNED === "1",
         devices: envSwitch("IDNET_UI_DEMO_DEVICES", ["full", "none"] as const, "full"),
         security: envSwitch("IDNET_UI_DEMO_SECURITY", ["off", "pending", "on"] as const, "off"),
-        proxy: envSwitch("IDNET_UI_DEMO_PROXY", ["off", "socks", "both"] as const, "both"),
         logs: envSwitch("IDNET_UI_DEMO_LOGS", ["full", "none"] as const, "full"),
         releases: envSwitch("IDNET_UI_DEMO_RELEASES", ["full", "none"] as const, "full"),
         backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none"] as const, "full"),

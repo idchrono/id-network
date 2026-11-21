@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, ProxySettings } from "../types";
+import type { BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse } from "../types";
 import { renderAuthed, settle } from "./fakeServer";
 
 afterEach(() => {
@@ -40,17 +40,6 @@ const downloads: DownloadsResponse = {
         },
     ],
 };
-const proxy: ProxySettings = {
-    enabled: true,
-    port: 1080,
-    httpEnabled: false,
-    httpPort: 3128,
-    username: "alice",
-    hasPassword: true,
-    allowMode: "selected",
-    allowedDevices: ["aa01"],
-    status: { state: "listening", listeners: [{ protocol: "socks5", endpoint: "100.64.0.1:1080", activeConnections: 0 }] },
-};
 // A full dashboard payload (plan sqlite-storage-and-server-dashboard task 10): host block with two history points so
 // sparklines render, plus one named device with an exit sub-line and one unnamed id without — both month columns filled.
 const dashboard: DashboardResponse = {
@@ -73,7 +62,7 @@ const dashboard: DashboardResponse = {
         ],
     },
 };
-const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/proxy": proxy, "/api/dashboard": dashboard };
+const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/dashboard": dashboard };
 
 /** Each body td paired with its LOGICAL column index — earlier rowSpan/colSpan cells push later cells right, like the browser lays them out. */
 function cellsWithColumns(table: HTMLTableElement): { tr: Element; td: HTMLTableCellElement; col: number }[] {
