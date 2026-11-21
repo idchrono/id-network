@@ -59,6 +59,7 @@ export interface Store {
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
   dnsProviders: string[]; // plan dns-doh-failover-cache: ordered DoH provider chain (preset names / custom https URLs) — tried in order
   systemDns: SystemDnsServer[]; // plan system-dns #167: this machine's detected DNS servers — a read-only display of the DNS page (server truth), never a working set, never PUT
+  appBlockReason: string | null; // plan refuse-app-block-on-linux #285: why an `app → block` row is refused HERE (server truth, never PUT) — the rules editor disables the action with it as the hint; null = accepted
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // the table's Default ("" = auto): the Connection page's picker and the table toolbar write the same slot
   // Plan one-routing-table #283: the ONE ordered table — every routing mechanism is a row here. {uid,id,kind,match,action,nodeId,enabled};
@@ -216,6 +217,7 @@ export function initStore(): Store {
     dnsMode: "system",
     dnsProviders: ["cloudflare", "google", "adguard"], // the never-configured chain, mirrored from the server default
     systemDns: [], // plan system-dns #167: nothing detected until GET /api/routing says otherwise
+    appBlockReason: null, // plan refuse-app-block-on-linux #285: nothing refused until GET /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "", // auto until routing.json names a Default
     rules: [], // plan one-routing-table #283: an empty table — everything falls to the Default
@@ -244,6 +246,8 @@ export type RoutingSettings = Pick<Store, "observeDns" | "dnsMode" | "dnsProvide
   // plan system-dns #167: the detected servers — App's routingSettingsFrom ALWAYS carries them; optional for the same
   // hand-built-snapshot reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
   systemDns?: SystemDnsServer[];
+  // plan refuse-app-block-on-linux #285: the host's block gate reason — same optional-snapshot discipline as systemDns above.
+  appBlockReason?: string | null;
 };
 
 export type Action =

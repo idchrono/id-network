@@ -215,6 +215,11 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("routing-retired-switch", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"domainRulesEnabled":"off"}"""));
 
     [Fact]
+    public async Task Routing_App_Block_Golden() // plan refuse-app-block-on-linux #285: on a host without per-flow app identity the dedicated block gate 400s an app→block row, naming its reason
+        => await CaptureAsync("routing-app-block", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
+            """{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"}]}"""));
+
+    [Fact]
     public async Task RoutingCheck_Disabled_Row_Golden() // plan one-routing-table #283: a disabled draft row never answers — the next match wins
         => await CaptureAsync("routing-check-disabled-row", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
             """{"rules":[{"id":"b1","kind":"domain","match":"ok[.]example$","action":"gateway","nodeId":"gwOff","enabled":false},{"id":"g1","kind":"domain","match":"example$","action":"gateway","nodeId":"gwOn"}],"default":"gwDef","domain":"a.ok.example"}"""));

@@ -83,7 +83,7 @@ public static class ClientHost
                 case "disconnect": return await DisconnectCommand.RunAsync(args, o.Binary);
                 case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
                 // The one routing table (plan one-routing-table #283): edits the shared routing file — a running instance hot-reloads it; verdicts flip on the next packet.
-                case "rules": return RulesCommand.Run(args, o.Binary);
+                case "rules": return RulesCommand.Run(args, o.Binary, o.Platform.AppBlockUnsupported); // the platform's block gate travels to `add` (plan refuse-app-block-on-linux #285)
                 // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
                 case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 

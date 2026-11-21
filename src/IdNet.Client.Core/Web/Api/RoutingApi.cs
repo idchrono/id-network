@@ -140,10 +140,10 @@ internal static class RoutingApi
                 {
                     if (rulesNode is not JsonArray rulesArr) { return ApiResponse.Err("rules must be an array of {id?, kind, match, action, nodeId?} rows", ApiStatus.BadRequest); }
 
-                    // Known gap (plan one-routing-table #283): a host with per-app exit nodes but no per-flow app identity — Linux's
-                    // kernel split (cgroup v2) — passes this gate, yet its kernel half has no flow identity and no drop slot: an
-                    // app→block row there is accepted today but NOT enforced. Enforcement or a save-time refusal is the follow-up.
-                    var appExitNodesUnsupported = app.Engine.Platform.AppExitNodesUnsupported; // plan one-routing-table #283: hosts without per-flow app identity 400 an app→block row (nothing could enforce it)
+                    // The block gate (plan refuse-app-block-on-linux #285): hosts whose data path cannot refuse a flow BY app identity —
+                    // Linux's cgroup-v2 kernel split above all — answer a 400 instead of storing an unenforceable row (the AppBlockUnsupported
+                    // surface; Windows/test fakes ride its mirror of the no-flow-identity gate, Linux names the kernel split, Android stays null).
+                    var appBlockUnsupported = app.Engine.Platform.AppBlockUnsupported;
                     var drafts = new List<RoutingSettings.RuleRecord>(rulesArr.Count);
                     for (var i = 0; i < rulesArr.Count; i++)
                     {
@@ -163,9 +163,9 @@ internal static class RoutingApi
 
                         if (kind == "app")
                         {
-                            if (action == "block" && appExitNodesUnsupported is not null)
+                            if (action == "block" && appBlockUnsupported is not null)
                             {
-                                return ApiResponse.Err($"rule #{i + 1}: {appExitNodesUnsupported} — and a “block” row for an app needs exactly that flow identity", ApiStatus.BadRequest);
+                                return ApiResponse.Err($"rule #{i + 1}: {appBlockUnsupported}", ApiStatus.BadRequest); // plan refuse-app-block-on-linux #285: the dedicated block gate — an unenforceable row is refused at save, not silently stored
                             }
 
                             if (action == "local" && app.Engine.Platform.AppLocalUnsupported is { Length: > 0 } localUnsupported)
@@ -247,11 +247,19 @@ internal static class RoutingApi
             // ordered-table answer: { errors:[{index,message}], match:{rowIndex,action,nodeId} }.
             var drafts = (body.Rules ?? []).Select((r, i) => (Index: i, r)).Where(x => x.r is not null).Select(x => (Index: x.Index, Row: x.r!)).ToList();
             var errors = new JsonArray();
+            var appBlockUnsupported = app.Engine.Platform.AppBlockUnsupported; // plan refuse-app-block-on-linux #285: the dry run answers the save's block refusal too — the editor never shows a draft as saveable that the PUT would 400
             for (var i = 0; i < drafts.Count; i++)
             {
                 if (ValidateDraftRow(drafts[i].Row!, i) is { } rowErr)
                 {
                     errors.Add(new JsonObject { ["index"] = drafts[i].Index, ["message"] = rowErr });
+                }
+
+                if (appBlockUnsupported is not null
+                    && (drafts[i].Row.Kind ?? "").Trim().ToLowerInvariant() == "app"
+                    && (drafts[i].Row.Action ?? "").Trim().ToLowerInvariant() == "block")
+                {
+                    errors.Add(new JsonObject { ["index"] = drafts[i].Index, ["message"] = appBlockUnsupported });
                 }
             }
 
@@ -379,6 +387,7 @@ internal static class RoutingApi
             })]),
         };
         if (app.Routing.Default is { } def) { state["default"] = def; } // "auto" is the ABSENCE of the key — a null member would emit a literal null
+        state["appBlockReason"] = app.Engine.Platform.AppBlockUnsupported; // plan refuse-app-block-on-linux #285: why an app→block row is refused HERE (null = accepted) — the SPA disables the action with this hint, the appExitNodesReason pattern on the table's own surface
         state["observeDns"] = app.Routing.ObserveDns; // capture flag; a pre-feature file reads as false (observation follows domain-row presence)
         state["transport"] = RoutingSettings.TransportName(app.Routing.Transport); // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
         state["dnsMode"] = app.Routing.DnsMode.ToWire(); // plan dns-two-mode-unification: machine-wide DNS egress (dns-forwarding | system) — a pre-move file reads as system (default)

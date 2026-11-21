@@ -48,7 +48,15 @@ public class CliRulesTests : IDisposable
     {
         var args = new List<string> { "rules" };
         args.AddRange(rest);
-        return RunCli(() => RulesCommand.Run([.. args], Binary, path));
+        return RunCli(() => RulesCommand.Run([.. args], Binary, null, path));
+    }
+
+    /// <summary>The same on a host whose platform gate refuses app→block rows (plan refuse-app-block-on-linux #285).</summary>
+    private static (string Out, string Error, int Code) RunGated(string path, string appBlockReason, params string[] rest)
+    {
+        var args = new List<string> { "rules" };
+        args.AddRange(rest);
+        return RunCli(() => RulesCommand.Run([.. args], Binary, appBlockReason, path));
     }
 
     /// <summary>The stored row ids in file order — the CLI speaks ids (prefixes), the tests need them.</summary>
@@ -97,6 +105,27 @@ public class CliRulesTests : IDisposable
         Assert.Contains("→ block — refused (rule #2)", o); // the seed is row 1 — file order is the policy
         (o, _, code) = Run(path, "test", "--domain", "ok.example.com");
         Assert.Contains("→ auto — the ordinary exit pick", o); // with no default set, a miss is the ordinary exit pick
+    }
+
+    [Fact]
+    public void Add_App_Block_On_A_Gated_Host_Names_The_Reason_And_Writes_Nothing()
+    {
+        // plan refuse-app-block-on-linux #285: on a host whose platform gate refuses app→block, `rules add` fails with the
+        // SAME reason the API answers 400 — and the store is never touched.
+        const string Reason = "the kernel split carries no per-flow identity, so an app “block” row cannot be enforced here";
+        var path = TempPath("gateappblock");
+        Assert.Equal(0, Run(path, "add", "domain", "^ads\\.", "block").Code); // a store with one accepted row first — "no write" must be provable
+        var raw = File.ReadAllText(path);
+
+        var (o, e, code) = RunGated(path, Reason, "add", "app", "firefox", "block");
+        Assert.Equal(1, code);
+        Assert.Contains($"error: {Reason}", e); // AC3/#285: the reason, verbatim
+        Assert.Equal("", o);
+        Assert.Equal(raw, File.ReadAllText(path)); // the store stands byte-identical
+
+        // the gate is app-block-specific: on the same host ip/domain refusals and app gateways still pass.
+        Assert.Equal(0, RunGated(path, Reason, "add", "ip", "9.9.9.9/32", "block").Code);
+        Assert.Equal(0, RunGated(path, Reason, "add", "app", "firefox", "gateway:abcd1234").Code);
     }
 
     [Fact]
