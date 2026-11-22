@@ -4,7 +4,7 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-16T03:00:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-22T16:50:56+05:00 }
 sources:
   - id: issue-221-doh-private-only
     resource: https://github.com/idchrono/id-network/issues/221
@@ -261,8 +261,10 @@ in the honest "could not detect" copy, never as a dial target.
      attached (legacy seams) `DnsServer.ForwardQueryAsync` has nothing to fall back to and SERVFAILs,
      never plaintext :53.
    - Redirection (dns-forwarding only): Linux [IDNETDNS chain](dns-redirect.md), macOS [pf anchor](pf-dns-redirect.md) —
-     with a plain entry in the list the pf rdr additionally excludes the fixed source-port range our plain dials bind
-     (53500..53515), so a plain forwarder pointed at a loopback resolver ESCAPES instead of looping (`SetupDnsRedirectWithPlainEscape`),
+     with a plain entry in the list the pf block gains a leading `no rdr` escape for the fixed source-port range our plain
+     dials bind (53500..53515), so a plain forwarder pointed at a loopback resolver ESCAPES instead of looping
+     (`SetupDnsRedirectWithPlainEscape`; Darwin has no `!` port negation, so it is an escape rule ahead of the `rdr`, not
+     a negated one — #295),
      Windows [adapter-DNS override](win-dns-override.md). On Windows the resolver binds loopback:53 whenever the
      override is wanted (adapter DNS has no port) — at the address `WinResolverBind`'s fallback chain could actually
      hold (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias, never the dnscache stub's `127.0.0.53`), and the
@@ -446,9 +448,11 @@ stub hosts, macOS multiple resolvers, Windows multi-NIC, an API 31+ phone vs And
 - macOS/Windows host routes cover ALL traffic to a pinned provider IP (e.g. a browser's own DoH to the same address).
 - macOS redirection (the [pf anchor](pf-dns-redirect.md)) works on any host now — with a DoH-only list the resolver
   forwards nothing to :53, so the old stub-host loop concern (and its refusal) is gone with the forwarding resolver.
-  A MIXED list may dial a loopback :53 (a plain entry pointing at a resolver on this machine): the pf rdr then excludes
-  the fixed 53500..53515 source range our plain sockets bind, so those queries leave; without plain entries the block
-  is byte-identical to the old one (`PfDnsRedirectTests` pins both shapes).
+  A MIXED list may dial a loopback :53 (a plain entry pointing at a resolver on this machine): the pf block then carries a
+  leading `no rdr on lo0 … from any port 53500:53515 …` escape ahead of the `rdr` (first match wins), so those queries
+  leave untranslated; without plain entries the block is byte-identical to the old one (`PfDnsRedirectTests` pins both
+  shapes). The escape is a rule of its own because Darwin's pf rejects every `port ! …` form — the negated `rdr` it
+  replaces was a `syntax error` that failed the anchor load and silently inerted every `domain` row (#295).
 - Windows: a busy loopback:53 runs the bind-fallback chain (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias);
   only when EVERY step fails does a DoH session degrade to `system`. The override covers every UP DNS-carrying adapter
   ([win-dns-override](win-dns-override.md)).

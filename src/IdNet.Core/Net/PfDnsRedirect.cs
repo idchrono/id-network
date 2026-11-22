@@ -3,8 +3,10 @@ namespace IdNet.Core.Net;
 /// <summary>The macOS form of system-DNS redirection (the pf twin of the Linux <see cref="DnsRedirect"/> IDNETDNS chain):
 /// ONE rdr rule that sends every loopback-bound DNS query — apps asking the OS stub resolver (<c>127.0.0.53</c>, what
 /// macOS always fronts) — to the local resolver instead, without any resolv.conf surgery (mDNSResponder regenerates that
-/// file on network churn; a pf rule survives it). The rule lives in the dedicated <see cref="PfAnchor.DnsName"/> anchor
-/// (issue #254), loaded at runtime and verified present in the kernel ruleset, so a host <c>/etc/pf.conf</c> that does
+/// file on network churn; a pf rule survives it). A list carrying a PLAIN forwarder may dial a loopback :53 itself, so the
+/// mixed-list block puts a <c>no rdr</c> escape (<see cref="EscapeLine"/>) ahead of the rdr. The rules live in the dedicated
+/// <see cref="PfAnchor.DnsName"/> anchor (issue #254), loaded at runtime and verified present in the kernel ruleset, so a
+/// host <c>/etc/pf.conf</c> that does
 /// not parse (and macOS 26's refusal of a whole-file <c>pfctl -f</c>) can never block the redirect.
 /// <para/>
 /// Installed while dns-forwarding is active; removed on disconnect and by crash recovery (<c>cleanup-routing</c>).
@@ -18,9 +20,10 @@ public static class PfDnsRedirect
     public const string PfConfPath = "/etc/pf.conf";
 
     /// <summary>Bottom of the fixed 16-port source range (<see cref="Dns.PlainDnsClient.SourceRangeWidth"/>) plain DNS
-    /// forwarder (plan dns-forwarding #135) sockets bind to on macOS. The rdr rule excludes it (<see cref="RuleLine"/>) so a
-    /// plain forwarder query aimed at a loopback :53 (a resolver on this very machine) leaves the box instead of re-entering
-    /// the redirection — the only thing that may ever originate :53 traffic from inside the tunnel under dns-forwarding.</summary>
+    /// forwarder (plan dns-forwarding #135) sockets bind to on macOS. The mixed-list block escapes it with a leading
+    /// <see cref="EscapeLine"/> so a plain forwarder query aimed at a loopback :53 (a resolver on this very machine) leaves
+    /// the box instead of re-entering the redirection — the only thing that may ever originate :53 traffic from inside the
+    /// tunnel under dns-forwarding.</summary>
     public const int PlainDnsSourcePortBase = 53500;
 
     internal const string MarkerBegin = "# idnet dns redirect begin — managed by the idnet client; do not edit between markers";
@@ -29,19 +32,26 @@ public static class PfDnsRedirect
     /// <summary>The single rdr line for a local resolver on <paramref name="localPort"/> (exposed for tests). Captures exactly:
     /// udp/tcp 53, destination in the loopback space (apps → stub). The local resolver answers from its own (high, redirected-rule-own)
     /// port. DoH egress never touches :53; a MIXED list's plain forwarders (plan dns-forwarding #135) may target a loopback :53
-    /// themselves, so with <paramref name="excludePlainSourcePorts"/> the rule additionally lets every packet LEAVING our fixed
-    /// 16-port source range (<see cref="PlainDnsSourcePortBase"/>…+width−1, bound by <see cref="Dns.PlainDnsClient"/>) pass
-    /// untranslated — those queries escape to the real forwarder instead of looping back into the redirection.
-    /// Darwin's pf parser demands an explicit interface and family on standalone rdr rules (<c>on lo0 inet</c>) — a bare
-    /// "rdr pass out proto …" is a syntax error there.</summary>
-    internal static string RuleLine(int localPort, bool excludePlainSourcePorts = false) =>
-        excludePlainSourcePorts
-            ? $"rdr pass on lo0 inet proto {{ udp, tcp }} from any port ! {PlainDnsSourcePortBase}:{PlainDnsSourcePortBase + Dns.PlainDnsClient.SourceRangeWidth - 1} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}"
-            : $"rdr pass on lo0 inet proto {{ udp, tcp }} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
+    /// themselves, so the mixed-list block puts <see cref="EscapeLine"/> ahead of this rule — those queries escape to the real
+    /// forwarder instead of looping back into the redirection. Darwin's pf parser demands an explicit interface and family on
+    /// standalone rdr rules (<c>on lo0 inet</c>) — a bare "rdr pass out proto …" is a syntax error there.</summary>
+    internal static string RuleLine(int localPort) =>
+        $"rdr pass on lo0 inet proto {{ udp, tcp }} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
+
+    /// <summary>The plain-forwarder escape of a MIXED list — a standalone <c>no rdr</c> translation rule covering our fixed
+    /// 16-port source range (<see cref="PlainDnsSourcePortBase"/>…+width−1, bound by <see cref="Dns.PlainDnsClient"/>), emitted
+    /// BEFORE <see cref="RuleLine"/> because translation rules are first-match-wins: a plain dial aimed at a loopback :53 leaves
+    /// untranslated instead of re-entering the redirection. It is a separate rule rather than a clause on the rdr because
+    /// Darwin's pf has no <c>!</c> port negation — every <c>port ! …</c> form is a <c>syntax error</c> that makes pfctl refuse
+    /// the whole anchor file and degrades the session to system DNS (issue #295).</summary>
+    internal static string EscapeLine() =>
+        $"no rdr on lo0 inet proto {{ udp, tcp }} from any port {PlainDnsSourcePortBase}:{PlainDnsSourcePortBase + Dns.PlainDnsClient.SourceRangeWidth - 1} to 127.0.0.0/8 port 53";
 
     /// <summary>The marker-delimited rule block loaded into the anchor (exposed for tests).</summary>
     internal static string Block(int localPort, bool excludePlainSourcePorts = false) =>
-        $"{MarkerBegin}\n{RuleLine(localPort, excludePlainSourcePorts)}\n{MarkerEnd}\n";
+        excludePlainSourcePorts
+            ? $"{MarkerBegin}\n{EscapeLine()}\n{RuleLine(localPort)}\n{MarkerEnd}\n"
+            : $"{MarkerBegin}\n{RuleLine(localPort)}\n{MarkerEnd}\n";
 
     /// <summary>Removes any existing idnet block from a pf-config body, leaving everything else byte-for-byte (pure; testable).
     /// A missing or partial block is the expected case and yields the input unchanged.</summary>
@@ -69,14 +79,17 @@ public static class PfDnsRedirect
 
     /// <summary>The anchor name, rule block and required kernel signatures of <paramref name="localPort"/> — the seam
     /// <see cref="Install"/> runs through, pinned off-host by tests. The signatures survive <c>pfctl -sn</c>: the redirect
-    /// target and the loopback destination, plus the plain-forwarder source-port escape when one is configured. Computing a
-    /// plan writes nothing — the anchor load path (<see cref="PfAnchor.Apply"/>) is the only place a file is born.</summary>
+    /// target and the loopback destination, plus the plain-forwarder escape when one is configured — for the escape only
+    /// single tokens of the <c>no rdr</c> line are used (<c>no rdr on lo0</c>, <see cref="PlainDnsSourcePortBase"/>), because
+    /// pf builds normalise a range differently (<c>53500:53515</c> vs <c>53500 &gt;&lt; 53515</c>). Computing a plan writes
+    /// nothing — the anchor load path (<see cref="PfAnchor.Apply"/>) is the only place a file is born.</summary>
     internal static (string Anchor, string Rules, IReadOnlyList<string> Signatures) Plan(int localPort, bool excludePlainSourcePorts = false)
     {
         var signatures = new List<string> { $"-> 127.0.0.1 port {localPort}", "127.0.0.0/8" };
         if (excludePlainSourcePorts)
         {
-            signatures.Add($"port ! {PlainDnsSourcePortBase}:"); // pfctl -sn keeps the escape; the marker pair and comments never reach the kernel
+            signatures.Add("no rdr on lo0"); // pfctl -sn keeps the escape rule; these tokens survive its normalisation
+            signatures.Add($"{PlainDnsSourcePortBase}");
         }
 
         return (PfAnchor.DnsName, Block(localPort, excludePlainSourcePorts), signatures);
