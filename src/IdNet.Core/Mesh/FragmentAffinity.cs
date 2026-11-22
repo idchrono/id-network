@@ -12,7 +12,7 @@ internal readonly record struct FragmentKey(uint SrcIp, uint DstIp, byte Protoco
 /// tail). Allocation-free once built (a fixed ring + a pre-sized index); a node creates it only while a flow hook or a
 /// <c>LocalEgress</c> sink is wired. The stored value is a node id or one of <see cref="MeshNode"/>'s two verdict sentinels —
 /// <see cref="MeshNode.LocalGatewayId"/> (plan macos-app-groups: the first fragment left through this device, so the later ones
-/// are reflected too) or <see cref="MeshNode.RefusedVerdictId"/> (issue #286: the app row refused the first fragment, so the
+/// are reflected too) or <see cref="EgressRouter.RefusedVerdictId"/> (issue #286: the app row refused the first fragment, so the
 /// later ones drop with it) — never confused, node ids are hex.</summary>
 internal sealed class FragmentAffinity
 {

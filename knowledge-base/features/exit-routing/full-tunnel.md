@@ -445,7 +445,7 @@ exit-node one. The exit-node data path is not touched.
   by (source, destination, protocol, IP identification) for 5 s (at most 1 024 datagrams, oldest evicted) and the later
   fragments follow it, so a large app datagram never splits across two exits: a chosen node while it still advertises; a
   local verdict remembered as `LocalGatewayId`, so its fragments go to the sink too; and an app row's `block` of the first
-  fragment remembered as `MeshNode.RefusedVerdictId` — its later fragments then drop SILENTLY, with no refusal answer of their
+  fragment remembered as `EgressRouter.RefusedVerdictId` (#294; the `MeshNode` const aliases it) — its later fragments then drop SILENTLY, with no refusal answer of their
   own and never riding a permissive tail (the first fragment already got the RST / ICMP; [#286](https://github.com/idchrono/id-network/issues/286)).
   Only app-row refusals need that memory — ip/domain rows and the `Default` answer every fragment identically. Only a hooked
   node (or one with a `LocalEgress` sink) allocates the table.
