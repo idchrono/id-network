@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, runtime pf anchors (leak guard, DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-18T03:40:00+05:00}
+generated: { by: agent/deepseek-flash, at: 2026-11-22T16:50:56+05:00}
 sources:
   - id: issue-254
     resource: https://github.com/idchrono/id-network/issues/254
@@ -213,14 +213,16 @@ The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engi
 rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port <localPort>
 ```
 
-  One rule captures every loopback-bound DNS query (apps asking the OS stub resolver — macOS always fronts DNS with
+  One `rdr` captures every loopback-bound DNS query (apps asking the OS stub resolver — macOS always fronts DNS with
   mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
   regenerates that file on network churn; a pf rule survives it). The install is proven, not assumed: `pfctl -sn`
   must show the redirect target (`-> 127.0.0.1 port <localPort>`) and `127.0.0.0/8` before the session counts on it.
   Loop avoidance needs no clause at all now: the
   resolver sends nothing to udp/53 (its only egress is DoH on 443), so nothing of ours can match the rule and loop
   back, so the rule needs no sender exclusion and works on any host — UNLESS the list carries a plain entry, in which
-  case the rdr gains the plain source-port exclusion (`from any port ! 53500:53515`,
+  case the block gains a leading `no rdr on lo0 … from any port 53500:53515 …` escape ahead of the `rdr` (translation
+  rules are first-match-wins; Darwin's pf has no `!` port negation, and the negated form it replaced was a `syntax error`
+  that made the whole anchor load fail — #295,
   [pf-dns-redirect](../features/system-dns/pf-dns-redirect.md)). Every dns-forwarding failure degrades the session to
   `system` with a loud log line. The anchor is flushed on disconnect and by `cleanup-routing`; any pre-#254 marker
   block in `/etc/pf.conf` is stripped there too. The client writes no `/etc/resolver` file; the pf anchor is the only
@@ -236,7 +238,7 @@ pf is enabled through the shared `PfDnsRedirect.EnsurePfEnabled()`:
 | block | anchor (legacy markers) | when | content |
 |---|---|---|---|
 | `PfLeakGuard` | `com.apple/000.idnet` (`# idnet leak guard begin/end`) | a full-tunnel connect desire — armed at the Connect press | the egress block of [leak-guard](../features/exit-routing/leak-guard.md): INPUT/reply passes, LAN/broadcast/multicast/DHCP/DNS-shaped allows, the `<idnetguard>`/`<idnetguard_doh>` const tables and the catch-all `block drop out quick all` |
-| `PfDnsRedirect` | `com.apple/000.idnet-dns` (`# idnet dns redirect begin/end`) | DNS mode `dns-forwarding` | one `rdr` — plus the plain source-port exclusion with a plain entry live ([DNS](#dns-pf-rdr-anchor)) |
+| `PfDnsRedirect` | `com.apple/000.idnet-dns` (`# idnet dns redirect begin/end`) | DNS mode `dns-forwarding` | one `rdr` — plus a leading `no rdr` source-port escape with a plain entry live, never a negated `rdr` ([DNS](#dns-pf-rdr-anchor), #295) |
 | `PfNat` | `com.apple/000.idnet-nat` (`# idnet exit node begin/end`) | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick` ([pf-nat](../features/exit-routing/pf-nat.md)) |
 | `PfAppDirect` | `# idnet app direct begin/end` only | never installed any more — cleanup only | the userspace termination relay (issue #19) needs **no pf rule**; what survives of this block is its marker pair plus `StripBlock`/`Remove`, so a pair an older version wrote (its two halves: a `no rdr` + `rdr on lo0 … -> 127.0.0.1 port <relay>` translation half + a `pass … route-to (lo0 127.0.0.1)` filter half) is stripped by app-mode teardown and `cleanup-routing` byte-for-byte; a surviving pair is a **stale run** the doctor reports, never a live session ([below](#app-groups-app-identity-and-the-local-relay)) |
 

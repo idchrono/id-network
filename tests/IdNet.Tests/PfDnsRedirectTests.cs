@@ -20,26 +20,46 @@ public class PfDnsRedirectTests
         Assert.Equal("rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", PfDnsRedirect.RuleLine(15353));
     }
 
-    [Fact] // plan dns-forwarding #135: with plain entries the fixed source-port range escapes the rdr
-    public void Rule_With_PlainEscape_Excludes_The_Fixed_Source_Range()
+    [Fact] // plan dns-forwarding #135 / issue #295: the plain escape is an ordered no-rdr ahead of the rdr — Darwin pf has no port negation
+    public void Block_With_PlainEscape_Emits_The_NoRdr_Escape_Before_The_Rdr()
     {
         Assert.Equal(
-            "rdr pass on lo0 inet proto { udp, tcp } from any port ! 53500:53515 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353",
-            PfDnsRedirect.RuleLine(15353, excludePlainSourcePorts: true));
+            "no rdr on lo0 inet proto { udp, tcp } from any port 53500:53515 to 127.0.0.0/8 port 53",
+            PfDnsRedirect.EscapeLine());
         Assert.Equal(53515, PfDnsRedirect.PlainDnsSourcePortBase + PlainDnsClient.SourceRangeWidth - 1); // the pinned text above moves with the client's width — this pins them together
+
+        // Translation rules are first-match-wins: the escape range leaves untranslated, every ephemeral-port lookup still
+        // reaches the rdr. Two rules, because pfctl on Darwin answers `syntax error` for a negated port range.
         var block = PfDnsRedirect.Block(15353, excludePlainSourcePorts: true);
-        Assert.Contains("port ! 53500:53515", block);
+        Assert.Equal(
+            PfDnsRedirect.MarkerBegin + "\n"
+            + "no rdr on lo0 inet proto { udp, tcp } from any port 53500:53515 to 127.0.0.0/8 port 53\n"
+            + "rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353\n"
+            + PfDnsRedirect.MarkerEnd + "\n",
+            block);
 
         var (_, rules, signatures) = PfDnsRedirect.Plan(15353, excludePlainSourcePorts: true);
-        Assert.Equal(block, rules); // the anchor loads the escaped rdr verbatim
-        Assert.Contains("port ! 53500:", signatures); // …and the escape is a fragment pfctl -sn preserves
+        Assert.Equal(block, rules); // the anchor loads the escape pair verbatim
+        Assert.Equal(new[] { "-> 127.0.0.1 port 15353", "127.0.0.0/8", "no rdr on lo0", "53500" }, signatures); // single tokens only: pf builds normalise the range differently
+    }
+
+    [Fact] // issue #295: Darwin's pf rejects EVERY `port ! …` form (rdr and pass alike) and refuses the whole anchor file
+    public void No_Generated_Block_Negates_A_Port()
+    {
+        Assert.DoesNotContain("port !", PfDnsRedirect.RuleLine(15353), StringComparison.Ordinal);
+        Assert.DoesNotContain("port !", PfDnsRedirect.Block(15353), StringComparison.Ordinal);
+        Assert.DoesNotContain("port !", PfDnsRedirect.Block(15353, excludePlainSourcePorts: true), StringComparison.Ordinal);
     }
 
     [Fact] // regression pin (spec AC): without plain entries the block is byte-identical to the pre-#135 shape
     public void Without_PlainEntries_The_Block_Is_Byte_Identical()
     {
-        Assert.Equal(PfDnsRedirect.RuleLine(15353), PfDnsRedirect.RuleLine(15353, excludePlainSourcePorts: false));
         Assert.Equal(PfDnsRedirect.Block(15353), PfDnsRedirect.Block(15353, excludePlainSourcePorts: false));
+        Assert.Equal(
+            PfDnsRedirect.MarkerBegin + "\n"
+            + "rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353\n"
+            + PfDnsRedirect.MarkerEnd + "\n",
+            PfDnsRedirect.Block(15353)); // a DoH-only session's anchor does not move
     }
 
     [Fact]

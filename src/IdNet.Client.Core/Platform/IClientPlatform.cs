@@ -111,8 +111,9 @@ public interface IClientPlatform
     void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null);
 
     /// <summary><see cref="SetupDnsRedirect"/> with the plain-forwarder loop guard (plan dns-forwarding #135): the redirect
-    /// must NOT touch queries leaving the fixed source-port range a plain client binds (macOS pf: <c>port ! base..base+15</c>),
-    /// so a plain entry aimed at a loopback resolver escapes instead of looping back into the redirection. The default is
+    /// must NOT touch queries leaving the fixed source-port range a plain client binds — macOS pf says so as a <c>no rdr</c>
+    /// rule ahead of the bare <c>rdr</c> (pf has no <c>!</c> port negation) — so a plain entry aimed at a loopback resolver
+    /// escapes instead of looping back into the redirection. The default is
     /// the plain install — Linux (SO_MARK escape) and Windows (per-adapter override) never see this distinction, and
     /// Android answers on the tunnel fd; only macOS carries an escape-capable redirect.</summary>
     void SetupDnsRedirectWithPlainEscape(int localPort, IPAddress? serverAddress = null) => SetupDnsRedirect(localPort, serverAddress);
