@@ -4,11 +4,14 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, an always-visible inline Updates panel with the desktop auto-update switch (#183), and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T14:06:00+05:00 }
+generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
   - id: issue-165
     resource: https://github.com/idchrono/id-network/issues/165
     title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
 sources:
+  - id: issue-300
+    resource: https://github.com/idchrono/id-network/issues/300
+    title: 'Route trace in Diagnostics — the Route trace sub-tab (desktops only), the kit RoutePath primitive, demo switch IDNET_UI_DEMO_TRACE'
   - id: issue-196
     resource: https://github.com/idchrono/id-network/issues/196
     title: 'Abort a live connect: the hero #toggle is an active Disconnect while Connecting (primaryToggle contract, connecting story + demo switch)'
@@ -68,7 +71,7 @@ The client SPA is one React app shared by Linux, macOS, Windows and the Android 
 | DNS | `dns` | `#/dns` | mode, detected System DNS row + add (`system`, plan [#167](https://github.com/idchrono/id-network/issues/167)), ordered forwarder chain, discard/save |
 | Traffic | `routing` | `#/routing` | Traffic rules + DNS observation; the legacy `#/routing/capture` falls back to rules |
 | Devices | `firewall` | `#/firewall` | peer table, access rules, port forwards |
-| Diagnostics | `diagnostics` | `#/diagnostics` | Checklist / Statistics / Logs sub-tabs (`#/diagnostics/<sub>`) |
+| Diagnostics | `diagnostics` | `#/diagnostics` | Checklist / Route trace (desktops only, [#300](https://github.com/idchrono/id-network/issues/300) — [route trace](../observability/route-trace.md)) / Statistics / Logs / Storage sub-tabs (`#/diagnostics/<sub>`) |
 
 The Traffic and Devices ids stay `routing` / `firewall` so old deep links keep working. `#/dns` is a real page again; `#/updates` and `#/statistics` / `#/logs` keep their retired-bookmark redirects.
 

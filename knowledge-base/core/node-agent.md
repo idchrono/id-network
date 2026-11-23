@@ -4,8 +4,17 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-22T21:30:00+05:00 }
+generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
 sources:
+  - id: spec-300
+    resource: https://github.com/idchrono/id-network/issues/300
+    title: 'Route trace in Diagnostics — MeshNode.ExplainRoute (the walk with a recorder, no side effects) and MeshNode.ArmFlowTap (one-shot flow tap on the outbound and inbound packet paths)'
+  - id: route-trace-core
+    resource: src/IdNet.Core/Mesh/RouteTrace.cs
+    title: IRouteWalkRecorder, RouteWalkOutcome, RouteExplanation, RouteTraceRecorder (#300)
+  - id: flow-tap
+    resource: src/IdNet.Core/Mesh/FlowTap.cs
+    title: IFlowTap, FlowTapResult, FlowTap — the one-shot observation of one flow (#300)
   - id: spec-294
     resource: https://github.com/idchrono/id-network/issues/294
     title: "Decompose MeshNode into single-responsibility collaborators behind the facade"
@@ -98,7 +107,8 @@ Runs on every device in the mesh: owns the TUN interface, establishes encrypted 
 |---|---|
 | `MeshNodeContext.cs` | the shared state (`Options`, node keypair + hex, TUN, UDP socket, `TrafficCounters`, `DiagThrottle`, the disposed/transport/token flags) — each field written by exactly one owner, read by ≥2 collaborators |
 | `PeerDirectory.cs` | `Peer` (per-peer link state), `_peers`/`_ipToNode`/gateways indexes, the gateway anchor + preferred selection, the outage `mesh-cache.json` read/write, the on-link prefix cache (`IsOnLink`/`IpInPrefix`), LAN-candidate sanitize + pin bookkeeping |
-| `EgressRouter.cs` | the ONE egress routing walk (`PickExitPeer`/`PickFlowExitPeer` + `RouteRefuse`), the `FragmentAffinity` table, the live `LocalEgress` sink; owns `RefusedVerdictId` (the `MeshNode` const aliases it) |
+| `EgressRouter.cs` | the ONE egress routing walk (`PickExitPeer`/`PickFlowExitPeer` + `RouteRefuse`), the `FragmentAffinity` table, the live `LocalEgress` sink; owns `RefusedVerdictId` (the `MeshNode` const aliases it). Since #300 the walk takes an optional `IRouteWalkRecorder` (null on the packet path), and `Explain` runs it for the route trace |
+| `RouteTrace.cs` · `FlowTap.cs` | #300 [route trace](../features/observability/route-trace.md) seams: the walk recorder and `RouteExplanation`; the one-shot `FlowTap` the façade holds in its single tap slot |
 | `ExitProber.cs` | the exit-peer ICMP RTT probe loop — interval, stamp attribution, sample ring and `ExitRtt` snapshot (the façade keeps the target walk + the send edge) |
 | `DataLinkPump.cs` | `DataLinkConn` (socket, raw stream, bounded drop-oldest send queue, single writer) and the pump: dial/hello/accept supervisor with capped backoff (`Start`/`Stop`/`Dispose`) |
 | `ControlPlaneLink.cs` | the control-plane state machine: dial + Noise-IK register with the #250 plane capture/rollback, the supervisor (heartbeat pings, dead-link detection, reconnect with capped backoff), session rekey, the heartbeat RTT ring; raises `LinkLost`/`LinkRestored` under the #244 `SafeInvoke` contract — the façade re-fires them on the public events |
@@ -141,6 +151,8 @@ flowchart TD
 ```
 
 `ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; once it completes, `FlushQueueAsync` drains buffered packets as Data frames.
+
+**Route trace seams** ([#300](https://github.com/idchrono/id-network/issues/300), [route trace](../features/observability/route-trace.md)). `ExplainRoute(dest)` answers where a data packet to `dest` would go, as a `RouteExplanation` (action `gateway|local|block|none|mesh`, source, row index, node, steps). It runs the same dispatch and `EgressRouter` walk as this path, with a recorder and without side effects. `ArmFlowTap(dest, destPort, ttl)` arms the façade's single tap slot. `OnTunPacketAsync` then calls `TapOutbound` for every packet and records the first verdict of the tapped flow at each exit of this path: `peer` + node before the send, `refused` (a block or a member's access rules), `reflected`, or `no-route`. The inbound delivery calls `TapInbound` right before the TUN write. While disarmed, each check is one volatile read of a null field. Arming a second tap throws, and the tap disarms on `Dispose` or its TTL.
 
 ## Inbound path: UDP → TUN (`UdpReceiveLoopAsync`)
 Per-datagram dispatch lives in `HandleDatagramAsync(buffer, link)`, shared by the UDP loop and the TCP data-link reader: it first opens the session datagram with the receiving plane (the link's plane for a data-link frame, the UDP plane otherwise — a datagram that does not open, e.g. a replay or another session's keys, is dropped; before the first registration there is no plane and everything is dropped). Every frame arrives via the server relay either way, and the source address is never recorded. It then parses the inner envelope and dispatches `HsInit` / `HsReply` / `Data`; any other type (including the reserved 4/5) is ignored. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.

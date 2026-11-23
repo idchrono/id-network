@@ -585,3 +585,24 @@ table.rt tr.table-detail > td { white-space: normal; padding-top: 0; }
 .link-button.primary { background: var(--accent-dim); border-color: var(--accent-dim); }
 .link-button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .link-button.ghost { background: transparent; }
+
+/* ---- spec #300: RoutePath — the route trace's hop path. A vertical rail of status discs (one per hop: device, dns,
+   layer, rule, exit node, destination), the kind as a caption, the label, an optional mono detail and the status badge;
+   the same layout at every width. "running" swaps the disc for the kit spinner (live trace progress). ---- */
+.route-path { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.route-hop { position: relative; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: start; column-gap: var(--s3); padding: 0 0 var(--s3); }
+.route-hop:last-child { padding-bottom: 0; }
+.route-hop::before { content: ""; position: absolute; left: 5px; top: 16px; bottom: 0; width: 2px; background: var(--line); }
+.route-hop:last-child::before { display: none; }
+.route-hop-mark { display: inline-grid; place-items: center; box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); background: transparent; color: var(--dim); }
+.route-hop.pass .route-hop-mark { background: var(--accent); border-color: var(--accent); }
+.route-hop.warn .route-hop-mark { background: var(--warn); border-color: var(--warn); }
+.route-hop.fail .route-hop-mark { background: var(--err); border-color: var(--err); }
+.route-hop.running .route-hop-mark { border-color: transparent; }
+.route-hop-mark .spinner { width: 10px; height: 10px; margin: 0; }
+.route-hop-body { min-width: 0; }
+.route-hop-kind { color: var(--dim); font-size: 10px; letter-spacing: .07em; text-transform: uppercase; line-height: 1.2; }
+.route-hop-label { font-size: 12.5px; font-weight: 500; overflow-wrap: anywhere; }
+.route-hop.skip .route-hop-label, .route-hop.pending .route-hop-label { color: var(--dim); }
+.route-hop-detail { font-size: 10.5px; overflow-wrap: anywhere; }
+.route-hop-status { flex: none; }

@@ -19,6 +19,14 @@ public sealed record ApiResponse(int Status, object? Body)
     public static ApiResponse Stream(Func<Stream, CancellationToken, Task> writeBody, string contentType, int status = ApiStatus.Ok, string? contentDisposition = null)
         => new(status, null) { StreamBody = writeBody, ContentType = contentType, ContentDisposition = contentDisposition };
 
+    /// <summary>A whole in-memory text document as a downloadable attachment (<c>Content-Disposition: attachment; filename="…"</c>),
+    /// UTF-8 encoded — the route-trace report (spec #300) and any other rendered-once download.</summary>
+    public static ApiResponse Attachment(string fileName, string contentType, string body)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(body);
+        return Stream((stream, ct) => stream.WriteAsync(bytes, ct).AsTask(), contentType, ApiStatus.Ok, $"attachment; filename=\"{fileName}\"");
+    }
+
     /// <summary>Set by <see cref="Stream"/> only: renders the response body; null for every JSON/status-only result.</summary>
     public Func<Stream, CancellationToken, Task>? StreamBody { get; init; }
 

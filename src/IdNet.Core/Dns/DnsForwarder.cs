@@ -50,6 +50,7 @@ public sealed class DnsForwarder : IDisposable
         public required DateTime StoredAtUtc;
         public required int TtlSeconds; // max stored record TTL (positive) or the negative TTL — the grace basis
         public bool IsNegative;
+        public required string AnsweredBy; // the list entry whose answer filled this entry (provenance for traced forwards)
     }
 
     private sealed class Slot
@@ -64,7 +65,7 @@ public sealed class DnsForwarder : IDisposable
     }
 
     private readonly List<Slot> _slots;
-    private readonly ConcurrentDictionary<string, Task<byte[]?>> _inFlight = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)>> _inFlight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LinkedListNode<CacheEntry>> _cache = new(StringComparer.Ordinal);
     private readonly LinkedList<CacheEntry> _lru = new();
     private readonly int _lruCapacity;
@@ -136,23 +137,31 @@ public sealed class DnsForwarder : IDisposable
 
     /// <summary>Forwards a raw DNS query: single-flight join → providers in order, each skipped while its breaker
     /// is cooling — a just-elapsed window admits exactly one half-open probe — first answer wins. Null when the
-    /// whole list is exhausted (or empty): the caller answers SERVFAIL.</summary>
-    public Task<byte[]?> ForwardAsync(byte[] query)
+    /// whole list is exhausted (or empty): the caller answers SERVFAIL. The bytes of <see cref="ForwardTracedAsync"/>
+    /// — one path, provenance dropped.</summary>
+    public async Task<byte[]?> ForwardAsync(byte[] query) => (await ForwardTracedAsync(query).ConfigureAwait(false)).Answer;
+
+    /// <summary>The forward pipeline with its provenance (spec #300 route trace): the same cache → single-flight →
+    /// ordered failover path <see cref="ForwardAsync"/> runs, also yielding <c>AnsweredBy</c> — the list entry
+    /// (<see cref="Provider.Entry"/>) that answered; for a cache hit the entry that filled the cache; null when the
+    /// whole list is exhausted — and <c>FromCache</c>, true for fresh hits and for stale serves after a total
+    /// failure. A joiner of an in-flight query inherits the leader's provenance.</summary>
+    internal Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> ForwardTracedAsync(byte[] query)
     {
         if (!DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out _))
         {
-            return Task.FromResult<byte[]?>(null);
+            return Task.FromResult<(byte[]?, string?, bool)>((null, null, false));
         }
 
         // Only A queries are cached: the parsed answer set is A + CNAME (DnsWire has no AAAA rendering), so an
         // AAAA entry would come back as a bogus NODATA — those queries always go live.
-        if (qtype == DnsWire.TypeA && TryFreshCache(name, qtype, query, out var cached))
+        if (qtype == DnsWire.TypeA && TryFreshCache(name, qtype, query, out var cached, out var cachedBy))
         {
-            return Task.FromResult(cached);
+            return Task.FromResult<(byte[]?, string?, bool)>((cached, cachedBy, true));
         }
 
         var key = name.ToLowerInvariant() + "|" + qtype;
-        var tcs = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<(byte[]? Answer, string? AnsweredBy, bool FromCache)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var joined = _inFlight.GetOrAdd(key, tcs.Task);
         return joined == tcs.Task ? LeadAsync(key, tcs, query, id, name, qtype) : JoinAsync(joined, id);
     }
@@ -172,9 +181,10 @@ public sealed class DnsForwarder : IDisposable
         (slot?.Client as DohClient)?.UpdatePinnedAddresses(pins); // a plain slot's "pin" IS its endpoint — no-op
     }
 
-    private async Task<byte[]?> LeadAsync(string key, TaskCompletionSource<byte[]?> tcs, byte[] query, ushort id, string name, ushort qtype)
+    private async Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> LeadAsync(
+        string key, TaskCompletionSource<(byte[]? Answer, string? AnsweredBy, bool FromCache)> tcs, byte[] query, ushort id, string name, ushort qtype)
     {
-        byte[]? result = null;
+        (byte[]? Answer, string? AnsweredBy, bool FromCache) result = (null, null, false);
         try
         {
             result = await RunProvidersAsync(query, id, name, qtype).ConfigureAwait(false);
@@ -188,20 +198,22 @@ public sealed class DnsForwarder : IDisposable
         return result;
     }
 
-    private static async Task<byte[]?> JoinAsync(Task<byte[]?> leader, ushort ownId)
+    private static async Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> JoinAsync(
+        Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> leader, ushort ownId)
     {
-        var shared = await leader.ConfigureAwait(false);
+        var led = await leader.ConfigureAwait(false);
+        var shared = led.Answer;
         if (shared is null || shared.Length < 2 || BinaryPrimitives.ReadUInt16BigEndian(shared) == ownId)
         {
-            return shared; // same id (or unusable bytes) — nothing to patch, share the buffer
+            return led; // same id (or unusable bytes) — nothing to patch, share the buffer
         }
 
         var copy = (byte[])shared.Clone();
         BinaryPrimitives.WriteUInt16BigEndian(copy, ownId);
-        return copy;
+        return (copy, led.AnsweredBy, led.FromCache);
     }
 
-    private async Task<byte[]?> RunProvidersAsync(byte[] query, ushort id, string name, ushort qtype)
+    private async Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> RunProvidersAsync(byte[] query, ushort id, string name, ushort qtype)
     {
         Slot? lastFailed = null;
         var dialed = 0; // successful-failover words for the log: > 1 means earlier providers were tried first
@@ -246,10 +258,10 @@ public sealed class DnsForwarder : IDisposable
 
                 if (qtype == DnsWire.TypeA)
                 {
-                    CacheStore(name, bytes);
+                    CacheStore(name, bytes, slot.Config.Entry);
                 }
 
-                return bytes;
+                return (bytes, slot.Config.Entry, false);
             }
 
             lastFailed = slot;
@@ -258,23 +270,25 @@ public sealed class DnsForwarder : IDisposable
 
         // Whole list exhausted: a recently-expired positive entry answers before we give up and SERVFAIL. A
         // stale serve is NOT an exhausted query — the `AllProvidersFailed` / warning-line event stays silent.
-        if (qtype == DnsWire.TypeA && TryStaleCache(name, out var stale))
+        if (qtype == DnsWire.TypeA && TryStaleCache(name, out var stale, out var staleBy))
         {
-            return DnsWire.BuildAnswerResponse(query, DnsWire.RcodeNoError, stale);
+            return (DnsWire.BuildAnswerResponse(query, DnsWire.RcodeNoError, stale), staleBy, true);
         }
 
         RecordExhausted(lastFailed);
-        return null;
+        return (null, null, false);
     }
 
     // ---- TTL cache (key = lowercased name + qtype) --------------------------------------------------------
 
     /// <summary>A fresh (unexpired) entry short-circuits the pipeline entirely; its records go back with the
     /// original TTL minus the entry's age, floored at 1 s. The caller renders the answer for the querier's exact
-    /// question bytes, so case is echoed and no network is touched.</summary>
-    private bool TryFreshCache(string name, ushort qtype, byte[] query, out byte[]? answer)
+    /// question bytes, so case is echoed and no network is touched. <paramref name="answeredBy"/> is the entry that
+    /// filled the cache.</summary>
+    private bool TryFreshCache(string name, ushort qtype, byte[] query, out byte[]? answer, out string? answeredBy)
     {
         answer = null;
+        answeredBy = null;
         var now = _clock();
         lock (_gate)
         {
@@ -297,11 +311,12 @@ public sealed class DnsForwarder : IDisposable
             var adjusted = entry.Answers.Select(a => (a.Type, Math.Max(1, a.Ttl - age), a.A, a.CnameTarget)).ToList();
             Interlocked.Increment(ref _cacheHits);
             answer = DnsWire.BuildAnswerResponse(query, entry.Rcode, adjusted);
+            answeredBy = entry.AnsweredBy;
             return true;
         }
     }
 
-    private void CacheStore(string name, byte[] bytes)
+    private void CacheStore(string name, byte[] bytes, string answeredBy)
     {
         if (!DnsWire.TryParseResponse(bytes, out _, out var rcode, out _, out var answers) ||
             (rcode != DnsWire.RcodeNoError && rcode != DnsWire.RcodeNxDomain))
@@ -326,6 +341,7 @@ public sealed class DnsForwarder : IDisposable
             StoredAtUtc = now,
             TtlSeconds = isNegative ? NegativeTtlSeconds : ttl,
             IsNegative = isNegative,
+            AnsweredBy = answeredBy,
         };
         foreach (var a in positiveAnswers)
         {
@@ -356,10 +372,12 @@ public sealed class DnsForwarder : IDisposable
 
     /// <summary>An expired positive entry within its grace window (max(30 s, TTL), capped at 30 min) answers a
     /// total-failure query with the stale records (TTL floored to the short stale TTL); negatives never serve
-    /// stale. Called only after the whole list failed, before the SERVFAIL/exhausted path.</summary>
-    private bool TryStaleCache(string name, out List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> stale)
+    /// stale. Called only after the whole list failed, before the SERVFAIL/exhausted path. <paramref name="answeredBy"/>
+    /// is the entry that filled the cache.</summary>
+    private bool TryStaleCache(string name, out List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> stale, out string? answeredBy)
     {
         stale = [];
+        answeredBy = null;
         var now = _clock();
         lock (_gate)
         {
@@ -387,6 +405,7 @@ public sealed class DnsForwarder : IDisposable
             }
 
             stale = entry.Answers.Select(a => (a.Type, StaleRenderTtlSeconds, a.A, a.CnameTarget)).ToList();
+            answeredBy = entry.AnsweredBy;
             Interlocked.Increment(ref _staleHits);
             return true;
         }

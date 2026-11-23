@@ -650,6 +650,82 @@ public sealed class DnsServer : IAsyncDisposable
             _diagThrottle.Log(_diag, "dns-malformed", $"dns: dropped malformed query from {r.RemoteEndPoint}");
             return;
         }
+
+        var answered = await AnswerAsync(r.Buffer, id, name, qtype, rd).ConfigureAwait(false);
+        try { await _udp.SendAsync(answered.Reply, r.RemoteEndPoint).ConfigureAwait(false); }
+        catch (SocketException) { /* responder vanished between receive and send — nothing to do */ }
+    }
+
+    /// <summary>The in-process twin of a UDP query (spec #300 route trace): builds an A query for
+    /// <paramref name="name"/> and runs it through the very path <see cref="HandleAsync"/> runs — zone first, then
+    /// the forwarder, then the observation sink (<c>onForwardedAnswer</c>), counters included — so the name→IP
+    /// mapping is recorded exactly as for a browser's lookup, and reports who answered. A zone-only resolver (no
+    /// forwarder) answers a foreign name with <see cref="DnsResolution.None"/> and an explanatory error: the caller
+    /// resolves through the OS instead. SERVFAIL (exhausted chain), NXDOMAIN and an unqueryable name come back with
+    /// <see cref="DnsResolution.Error"/> set and no addresses. Cancelling <paramref name="ct"/> abandons the wait
+    /// (<see cref="OperationCanceledException"/>); the forward itself runs to completion and still fills the cache.</summary>
+    public async Task<DnsResolution> ResolveAsync(string name, CancellationToken ct)
+    {
+        byte[] query;
+        try
+        {
+            query = DnsWire.BuildQuery((ushort)Random.Shared.Next(ushort.MaxValue + 1), name, DnsWire.TypeA);
+        }
+        catch (ArgumentException e)
+        {
+            return new DnsResolution(DnsResolution.None, null, false, [], $"'{name}' is not a resolvable name: {e.Message}");
+        }
+
+        if (!DnsWire.TryParseQuery(query, out var id, out var parsed, out var qtype, out var rd))
+        {
+            return new DnsResolution(DnsResolution.None, null, false, [], $"'{name}' is not a resolvable name");
+        }
+
+        var answered = await AnswerAsync(query, id, parsed, qtype, rd).WaitAsync(ct).ConfigureAwait(false);
+        if (answered.Failure is { } failure)
+        {
+            return new DnsResolution(answered.Resolver, null, false, [], failure);
+        }
+
+        if (!DnsWire.TryParseResponse(answered.Reply, out _, out var rcode, out _, out var answers))
+        {
+            return new DnsResolution(answered.Resolver, answered.AnsweredBy, answered.FromCache, [], "the answer could not be parsed");
+        }
+
+        if (rcode != DnsWire.RcodeNoError)
+        {
+            var why = rcode switch
+            {
+                DnsWire.RcodeNxDomain => "no such name (NXDOMAIN)",
+                DnsWire.RcodeServFail => "the resolver failed (SERVFAIL)",
+                DnsWire.RcodeRefused => "the resolver refused the query (REFUSED)",
+                _ => $"the resolver answered rcode {rcode}",
+            };
+            return new DnsResolution(answered.Resolver, answered.AnsweredBy, answered.FromCache, [], why);
+        }
+
+        var addresses = new List<IPAddress>();
+        foreach (var a in answers)
+        {
+            if (a.Type == DnsWire.TypeA && a.A is { } ip)
+            {
+                addresses.Add(ip);
+            }
+        }
+
+        return new DnsResolution(answered.Resolver, answered.AnsweredBy, answered.FromCache, addresses, null);
+    }
+
+    /// <summary>One answered query and where it came from: the reply bytes to send, the source
+    /// (<see cref="DnsResolution.Resolver"/> vocabulary), the forwarder entry and cache flag, and — when no upstream
+    /// answer exists — why (the reply is then the SERVFAIL/REFUSED the querier gets).</summary>
+    private readonly record struct Answered(byte[] Reply, string Resolver, string? AnsweredBy, bool FromCache, string? Failure);
+
+    /// <summary>The query path shared by the UDP handler and <see cref="ResolveAsync"/>: count the query, answer
+    /// <c>*.idnet</c> from the directory, forward everything else (feeding the observation sink on success) or
+    /// REFUSE it when zone-only. One path, so a trace's lookup is indistinguishable from a client's.</summary>
+    private async Task<Answered> AnswerAsync(byte[] query, ushort id, string name, ushort qtype, bool rd)
+    {
         Interlocked.Increment(ref _queries);
 
         byte[] reply;
@@ -658,30 +734,27 @@ public sealed class DnsServer : IAsyncDisposable
         {
             if (_forwardMode == ForwardMode.Doh)
             {
-                var forwarded = await ForwardQueryAsync(r.Buffer).ConfigureAwait(false);
+                var (forwarded, answeredBy, fromCache) = await ForwardQueryAsync(query).ConfigureAwait(false);
                 if (forwarded is not null)
                 {
                     Interlocked.Increment(ref _forwarded);
                     NoteForwardedAnswer(name, forwarded); // plan exit-node-domain-rules: feed the host's IP→domain map
-                    try { await _udp.SendAsync(forwarded, r.RemoteEndPoint).ConfigureAwait(false); }
-                    catch (SocketException) { /* responder vanished */ }
-                    return;
+                    return new Answered(forwarded, DnsResolution.Forwarder, answeredBy, fromCache, null);
                 }
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
                 if (_cts.IsCancellationRequested) // a resolver restart is not an upstream failure — don't poison the counters (or log noise) mid-teardown
                 {
-                    reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+                    return new Answered(reply, DnsResolution.Forwarder, null, false, "the resolver is stopping (SERVFAIL)");
                 }
-                else
-                {
-                    Interlocked.Increment(ref _failed);
-                    _diagThrottle.Log(_diag, "dns-upstream-failed", $"dns: {name} -> upstream failed, SERVFAIL");
-                    reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
-                }
+
+                Interlocked.Increment(ref _failed);
+                _diagThrottle.Log(_diag, "dns-upstream-failed", $"dns: {name} -> upstream failed, SERVFAIL");
+                return new Answered(reply, DnsResolution.Forwarder, null, false, "every forwarder entry failed (SERVFAIL)");
             }
-            else
-            {
-                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeRefused, rd, 0, null);
-            }
+
+            reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeRefused, rd, 0, null);
+            return new Answered(reply, DnsResolution.None, null, false,
+                "this resolver answers *.idnet only (no forwarder) — the name resolves through the OS resolver");
         }
         else
         {
@@ -712,10 +785,8 @@ public sealed class DnsServer : IAsyncDisposable
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // AAAA/anything else: NODATA — the overlay is IPv4
             }
 
+            return new Answered(reply, DnsResolution.MeshDirectory, null, false, null);
         }
-
-        try { await _udp.SendAsync(reply, r.RemoteEndPoint).ConfigureAwait(false); }
-        catch (SocketException) { /* responder vanished between receive and send — nothing to do */ }
     }
 
     /// <summary>Fires the host's IP→domain observer with one successful forward that carries A records — zone answers and
@@ -761,15 +832,16 @@ public sealed class DnsServer : IAsyncDisposable
 
     /// <summary>Forward a raw DNS query to the shared forwarder (the only forwarding path — plan
     /// dns-two-mode-unification + dns-doh-failover-cache). Returns null when the whole provider list fails —
-    /// caller maps that to SERVFAIL, never a plaintext :53 fallback.</summary>
-    private async Task<byte[]?> ForwardQueryAsync(byte[] query)
+    /// caller maps that to SERVFAIL, never a plaintext :53 fallback. Carries the forwarder's provenance (answering
+    /// entry, cache hit) for <see cref="ResolveAsync"/>; the UDP handler ignores it.</summary>
+    private async Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> ForwardQueryAsync(byte[] query)
     {
         if (_forwardMode == ForwardMode.Doh && _forwarder is not null)
         {
             try
             {
-                var viaDoh = await _forwarder.ForwardAsync(query).ConfigureAwait(false);
-                if (viaDoh is not null)
+                var viaDoh = await _forwarder.ForwardTracedAsync(query).ConfigureAwait(false);
+                if (viaDoh.Answer is not null)
                 {
                     return viaDoh;
                 }
@@ -780,7 +852,7 @@ public sealed class DnsServer : IAsyncDisposable
             _diagThrottle.Log(_diag, "dns-doh-servfail", "dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
         }
 
-        return null;
+        return (null, null, false);
     }
 
     private bool TryResolveIt(string normalizedDeviceName, out IPAddress? ip)

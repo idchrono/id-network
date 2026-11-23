@@ -102,12 +102,15 @@ internal sealed class EgressRouter
     /// destination is the mesh path's own decision — its dead peer is a no-peer drop, not a refusal); a <c>local</c> row falls
     /// through here — where it leaves is decided below the tunnel (the kernel carve, the router), not by this pick. Then the tail
     /// (<see cref="TailPeer"/>). A dead row gateway falls through to the next row, then to the tail — a departed node never
-    /// blackholes its domains. Without a table hook the answer is exactly the tail, byte-identical to the pre-table node.</summary>
-    internal Peer? PickExitPeer(IPAddress? destinationIp, FlowKey? flow, bool dns, out bool refused)
+    /// blackholes its domains. Without a table hook the answer is exactly the tail, byte-identical to the pre-table node.
+    /// <paramref name="recorder"/> (spec #300, route trace) observes the walk step by step — null on the packet path, where
+    /// no step is described and nothing is allocated; <see cref="Explain"/> passes one.</summary>
+    internal Peer? PickExitPeer(IPAddress? destinationIp, FlowKey? flow, bool dns, out bool refused, IRouteWalkRecorder? recorder = null)
     {
         refused = false;
         if (flow is { } kf && KernelPeer(kf) is { } kernel)
         {
+            recorder?.Tail(RouteExplanation.SourceKernel, kernel.NodeIdHex, RouteWalkOutcome.Chosen(kernel.NodeIdHex));
             return kernel; // the kernel applied the table to this flow already — its node leads the walk
         }
 
@@ -115,17 +118,43 @@ internal sealed class EgressRouter
         {
             if (d.Kind == RouteActionKind.Gateway && TryGetAdvertisedGateway(d.NodeId!, out var p))
             {
+                recorder?.Row(d, RouteWalkOutcome.Chosen(p!.NodeIdHex));
                 return p;
             }
 
             if (d.Kind == RouteActionKind.Block && !dns && !IsOverlayDestination(destinationIp))
             {
+                recorder?.Row(d, RouteWalkOutcome.Refused);
                 refused = true;
                 return null;
             }
+
+            recorder?.Row(d, d.Kind switch // a row this walk passes over: a dead gateway, a block it may not apply, a local row (the kernel's / the router's business)
+            {
+                RouteActionKind.Gateway => RouteWalkOutcome.SkippedOffline,
+                RouteActionKind.Block => RouteWalkOutcome.BlockNotApplied,
+                RouteActionKind.Local => RouteWalkOutcome.BelowTunnel,
+                _ => RouteWalkOutcome.AutoFallsThrough,
+            });
         }
 
-        return TailPeer(destinationIp, dns, sinkWired: false, out refused, out _);
+        return TailPeer(destinationIp, dns, sinkWired: false, out refused, out _, recorder);
+    }
+
+    /// <summary>The prediction for a data packet to <paramref name="ip"/> that no app names (spec #300, route trace): the
+    /// dispatch <see cref="Route(ReadOnlySpan{byte}, IPAddress, bool, out bool, out bool)"/> takes for such a packet — the
+    /// local-egress walk while a sink is wired (non-DNS, outside the overlay space), the plain walk otherwise — run with
+    /// <paramref name="recorder"/>. Side-effect free: no stats, no fragment affinity, no refusal sent.</summary>
+    internal RouteExplanation Explain(IPAddress ip, bool dns, RouteTraceRecorder recorder)
+    {
+        if (!dns && !IpV4.IsOverlaySpace(ip) && Volatile.Read(ref _localEgress) is not null)
+        {
+            var egressPeer = RowEgress(ip, flow: null, out var local, out var egressRefused, recorder);
+            return recorder.Explain(egressPeer, local, egressRefused);
+        }
+
+        var peer = PickExitPeer(ip, null, dns, out var refused, recorder);
+        return recorder.Explain(peer, reflect: false, refused);
     }
 
     /// <summary>The one policy consultation (plan one-routing-table #283): the rows matching this packet, in table order —
@@ -162,20 +191,28 @@ internal sealed class EgressRouter
     /// <c>block</c> refuses — the default picker's "refuse everything else" — DNS packets, overlay-space destinations and the
     /// host's exempt DNS egress (<see cref="MeshNode.Options.RouteDefaultExempt"/>) excepted;
     /// <c>local</c> is a verdict only while no runtime preference replaced it) → the anchored gateway → first available → null.</summary>
-    private Peer? TailPeer(IPAddress? ip, bool dns, bool sinkWired, out bool refused, out bool local)
+    private Peer? TailPeer(IPAddress? ip, bool dns, bool sinkWired, out bool refused, out bool local, IRouteWalkRecorder? recorder = null)
     {
         refused = false;
         local = false;
         var preferred = _dir.PreferredGatewayNodeId;
         if (preferred == MeshNode.LocalGatewayId && sinkWired)
         {
+            recorder?.Tail(RouteExplanation.SourcePreferred, null, RouteWalkOutcome.Reflected);
             local = true; // the "this device" target with a reflection sink: a verdict, not a peer (plan macos-app-groups)
             return null;
         }
 
         if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref))
         {
+            recorder?.Tail(RouteExplanation.SourcePreferred, pref!.NodeIdHex, RouteWalkOutcome.Chosen(pref.NodeIdHex));
             return pref;
+        }
+
+        if (recorder is not null && preferred is not null)
+        {
+            // "this device" without a reflection sink: the host's own routing sends it out this device (plan local-exit-node)
+            recorder.Tail(RouteExplanation.SourcePreferred, preferred, preferred == MeshNode.LocalGatewayId ? RouteWalkOutcome.BelowTunnel : RouteWalkOutcome.SkippedOffline);
         }
 
         if (_ctx.Opt.RouteDefault is { } def)
@@ -183,32 +220,51 @@ internal sealed class EgressRouter
             var d = def();
             if (d.Kind == RouteActionKind.Gateway && TryGetAdvertisedGateway(d.NodeId!, out var p))
             {
+                recorder?.Tail(RouteExplanation.SourceDefault, p!.NodeIdHex, RouteWalkOutcome.Chosen(p.NodeIdHex));
                 return p;
             }
 
             if (d.Kind == RouteActionKind.Block && !dns && !IsOverlayDestination(ip) && !RouteDefaultExempts(ip))
             {
+                recorder?.Tail(RouteExplanation.SourceDefault, null, RouteWalkOutcome.Refused);
                 refused = true;
                 return null;
             }
 
             if (d.Kind == RouteActionKind.Local && sinkWired && preferred is null)
             {
+                recorder?.Tail(RouteExplanation.SourceDefault, null, RouteWalkOutcome.Reflected);
                 local = true; // the policy default is "this device" while no runtime preference is set (plan local-exit-node)
                 return null;
             }
+
+            recorder?.Tail(RouteExplanation.SourceDefault, d.NodeId, d.Kind switch // the default this walk passes over
+            {
+                RouteActionKind.Gateway => RouteWalkOutcome.SkippedOffline,
+                RouteActionKind.Block => RouteWalkOutcome.BlockNotApplied,
+                RouteActionKind.Local => sinkWired ? RouteWalkOutcome.LocalOverridden : RouteWalkOutcome.BelowTunnel,
+                _ => RouteWalkOutcome.AutoFallsThrough,
+            });
         }
 
         if (_dir.GatewayNodeId is not null && TryGetAdvertisedGateway(_dir.GatewayNodeId, out var anchor))
         {
+            recorder?.Tail(RouteExplanation.SourceAnchor, anchor!.NodeIdHex, RouteWalkOutcome.Chosen(anchor.NodeIdHex));
             return anchor;
+        }
+
+        if (recorder is not null && _dir.GatewayNodeId is { } staleAnchor)
+        {
+            recorder.Tail(RouteExplanation.SourceAnchor, staleAnchor, RouteWalkOutcome.SkippedOffline);
         }
 
         foreach (var p in _dir.Gateways.Values)
         {
+            recorder?.Tail(RouteExplanation.SourceFirstAvailable, p.NodeIdHex, RouteWalkOutcome.Chosen(p.NodeIdHex));
             return p;
         }
 
+        recorder?.Tail(RouteExplanation.SourceNone, null, RouteWalkOutcome.NoGateway);
         return null;
     }
 
@@ -352,32 +408,37 @@ internal sealed class EgressRouter
     /// <summary>The ONE walk with local verdicts (plan macos-app-groups under plan one-routing-table #283): the rows in table
     /// order — first live <c>gateway</c> wins, a <c>local</c> row reflects this packet out this device, a <c>block</c> row
     /// refuses — then the tail, whose <c>local</c> answers are verdicts here. Only called for non-DNS, non-overlay packets.</summary>
-    private Peer? RowEgress(IPAddress ip, FlowKey? flow, out bool local, out bool refused)
+    private Peer? RowEgress(IPAddress ip, FlowKey? flow, out bool local, out bool refused, IRouteWalkRecorder? recorder = null)
     {
         refused = false;
         foreach (var d in RowsFor(ip, flow))
         {
             if (d.Kind == RouteActionKind.Gateway && TryGetAdvertisedGateway(d.NodeId!, out var p))
             {
+                recorder?.Row(d, RouteWalkOutcome.Chosen(p!.NodeIdHex));
                 local = false;
                 return p;
             }
 
             if (d.Kind == RouteActionKind.Local)
             {
+                recorder?.Row(d, RouteWalkOutcome.Reflected);
                 local = true;
                 return null;
             }
 
             if (d.Kind == RouteActionKind.Block)
             {
+                recorder?.Row(d, RouteWalkOutcome.Refused);
                 local = false;
                 refused = true;
                 return null;
             }
+
+            recorder?.Row(d, d.Kind == RouteActionKind.Gateway ? RouteWalkOutcome.SkippedOffline : RouteWalkOutcome.AutoFallsThrough);
         }
 
-        return TailPeer(ip, dns: false, sinkWired: true, out refused, out local);
+        return TailPeer(ip, dns: false, sinkWired: true, out refused, out local, recorder);
     }
 
     /// <summary>A destination a block row refused (plan internet-filter #161, table rows by plan one-routing-table #283): counted, then handed to the host's

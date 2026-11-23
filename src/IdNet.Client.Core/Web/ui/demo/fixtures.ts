@@ -15,11 +15,14 @@ import type {
   PlatformInfo,
   PortForward,
   Profile,
+  RouteTrace,
   RoutingResponse,
   StateFrame,
   StatsFrame,
   TempItem,
   TempReport,
+  TraceHop,
+  TraceTarget,
   UpdateResponse,
   WireRule,
 } from "../src/types";
@@ -52,15 +55,19 @@ export interface DemoState {
 // Plan internet-filter #161 shipped the Android hosts with platform.filterDomains false (CIDR-only v1); #160's DNS
 // observation removed it — the lock in InternetFilterCard is still the generic platform-driven thing (its vitest pins
 // it), no demo host reaches it now.
+// Spec #300: every desktop host answers platform.routeTrace true (Diagnostics → Route trace shows); the Android hosts answer
+// false with the host's reason, so the sub-tab is absent there and POST /api/diag/trace refuses.
+const TRACE_OFF = { routeTrace: false, routeTraceReason: "route trace is desktop-only" } as const;
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
-  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true },
-  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false },
+  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, routeTrace: true },
+  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true },
   android: {
     name: "Android",
     localExit: false,
     localExitReason: "VpnService routes are fixed at connect",
     apps: true,
     appExitNodes: true,
+    ...TRACE_OFF,
   },
   android9: {
     name: "Android",
@@ -69,6 +76,7 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     apps: true,
     appExitNodes: false,
     appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
+    ...TRACE_OFF,
   },
   macos: {
     name: "macOS",
@@ -78,8 +86,9 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appLocal: false,
     appLocalReason: "this device for app groups on macOS is awaiting verification on macOS 26",
     appPaths: true,
+    routeTrace: true,
   },
-  windows: { name: "Windows", localExit: true, appExitNodes: false },
+  windows: { name: "Windows", localExit: true, appExitNodes: false, routeTrace: true },
 };
 
 // The routing-table seeds per IDNET_UI_DEMO_TABLE state (plan one-routing-table #283): the three postures the demo
@@ -485,4 +494,155 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
     // The exit-node RTT (plan exit-node-ping #190): an exit-role PROCESS has no exit to measure — no frame, no tile.
     exitPing: live && s.st.exitNode !== true ? { lastMs: 12 + ((t * 7) % 9), avgMs: 15, jitterMs: 1.8, atUtc: new Date().toISOString(), nodeId: s.st.activeGateway ?? null } : null,
   };
+}
+
+// ---- Route trace (spec #300) ------------------------------------------------------------------------------------------
+// `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo` (default ok) picks what POST /api/diag/trace answers for
+// ANY entered URL: ok — the row's exit node carried the flow and the site answered; mismatch — the prediction named the
+// Frankfurt row but the engine sent the flow via Amsterdam (a problem); unreachable — the path matched but the destination
+// never answered (a problem). The shapes follow the C# records (Diagnostics/Trace/RouteTrace.cs) and the backend's hop
+// and problem wording, nulls omitted like the host's serializer.
+export type DemoTraceState = "ok" | "mismatch" | "unreachable";
+
+export const demoTraceState = (): DemoTraceState => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_TRACE : undefined;
+  return k === "mismatch" || k === "unreachable" ? k : "ok";
+};
+
+/** RouteTraceTarget.TryParse's demo twin: an absolute http(s) URL with a host, no user:pass@ — else the host's 400 text. */
+export function parseTraceTarget(raw: unknown): TraceTarget | string {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  let u: URL;
+  try {
+    u = new URL(text);
+  } catch {
+    return "enter an http(s) URL";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "enter an http(s) URL";
+  if (u.username || u.password) return "user:pass@ is not accepted";
+  if (u.hostname.startsWith("[")) return "an IPv6 address cannot be traced — the data plane is IPv4";
+  const scheme = u.protocol.slice(0, -1);
+  const port = u.port ? Number(u.port) : scheme === "https" ? 443 : 80;
+  const host = u.hostname.replace(/\.$/, "").toLowerCase();
+  if (!host) return "enter an http(s) URL";
+  const path = u.pathname || "/";
+  const query = u.search.replace(/^\?/, "");
+  const elided = query ? "?" + query.split("&").filter(Boolean).map((p) => (p.includes("=") ? p.slice(0, p.indexOf("=")) + "=…" : "…")).join("&") : "";
+  return { scheme, host, port, path, display: `${scheme}://${host}:${port}${path}${elided}` };
+}
+
+export function demoTrace(s: DemoState, kind: DemoTraceState, target: TraceTarget, startedUtc: string): RouteTrace {
+  const peers = s.st.peers ?? [];
+  const frankfurt = peers[0]!;
+  const amsterdam = peers[8]!;
+  const addr = "203.0.113.10";
+  const answered = kind !== "unreachable";
+  const mismatch = kind === "mismatch";
+  const observedNode = mismatch ? amsterdam : frankfurt;
+  const fra = frankfurt.name ?? "frankfurt";
+  const ams = amsterdam.name ?? "amsterdam";
+  const packetsOut = answered ? 14 : 3;
+  const packetsIn = answered ? 11 : 0;
+  const problems = mismatch
+    ? [`predicted ${fra} (row #4), engine sent via ${ams} (tail: anchor or first available)`]
+    : kind === "unreachable"
+      ? ["no answer: connect timed out after 10000 ms"]
+      : [];
+  const dest = `${target.host}:${target.port}`;
+  const hops: TraceHop[] = [
+    { kind: "device", label: "this device", status: "pass", detail: "udp transport · dns dns-forwarding" },
+    { kind: "dns", label: "forwarder https://cloudflare-dns.com/dns-query", status: "pass", detail: `${target.host} → ${addr} (first of 2)` },
+    { kind: "layer", label: "tunnel", status: "pass", detail: `engine saw ${packetsOut} out / ${packetsIn} in` },
+    { kind: "rule", label: `row #4 → ${fra}`, status: "pass" },
+    mismatch
+      ? { kind: "exit", label: ams, status: "fail", detail: `predicted ${fra}, engine sent via ${ams}` }
+      : { kind: "exit", label: fra, status: "pass", detail: `${fra} (row #4)` },
+    answered
+      ? { kind: "destination", label: dest, status: "pass", detail: "HTTP 200 in 182 ms" }
+      : { kind: "destination", label: dest, status: "fail", detail: "connect timed out after 10000 ms" },
+  ];
+  return {
+    traceId: "demo-" + kind,
+    startedUtc,
+    durationMs: answered ? 214 : 10_046,
+    target,
+    session: { dnsMode: "dns-forwarding", transport: "udp", preferredGateway: frankfurt.nodeId, policyFingerprintBefore: "5f1c9a0e7b2d4c36", policyFingerprintAfter: "5f1c9a0e7b2d4c36" },
+    dns: {
+      resolver: "forwarder",
+      answeredBy: "https://cloudflare-dns.com/dns-query",
+      fromCache: false,
+      durationMs: 23,
+      addresses: [addr, "203.0.113.11"],
+      probedAddress: addr,
+      observedDomains: [target.host],
+    },
+    predicted: {
+      layer: "tunnel",
+      action: "gateway",
+      source: "row",
+      rowIndex: 3,
+      nodeId: frankfurt.nodeId,
+      nodeName: fra,
+      steps: [
+        { rowIndex: 0, what: "ip 192.168.1.0/24 → local", outcome: "no match" },
+        { rowIndex: 1, what: "ip 10.20.0.0/16 → local", outcome: "no match" },
+        { rowIndex: 2, what: "domain local-media-server.example → local", outcome: "no match" },
+        { rowIndex: 3, what: `domain netflix.com → gateway ${fra}`, outcome: `matched ${target.host} — gateway ${fra} chosen` },
+      ],
+    },
+    observed: { seenByEngine: true, verdict: "peer", nodeId: observedNode.nodeId, nodeName: mismatch ? ams : fra, packetsOut, packetsIn },
+    probe: answered ? { connectMs: 38, tlsMs: 71, httpStatus: 200, totalMs: 182 } : { totalMs: 10_000, error: "connect timed out after 10000 ms" },
+    hops,
+    verdict: { status: problems.length ? "problem" : "ok", problems },
+  };
+}
+
+/** The demo's GET /api/diag/trace/report body — the real report's section order (Session, Routing table, DNS, Prediction,
+ *  Observation, Probe, Gateways, Logs), filled from the fixture trace. */
+export function demoTraceReport(s: DemoState, t: RouteTrace): string {
+  const gw = (s.st.peers ?? []).filter((p) => p.gateway);
+  return [
+    "# idnet route trace",
+    "",
+    `stamp: ${t.startedUtc}`,
+    `target: ${t.target.display}`,
+    `verdict: ${t.verdict.status}`,
+    ...t.verdict.problems.map((p) => `- problem: ${p}`),
+    "",
+    "## Session",
+    "",
+    `dns mode: ${t.session.dnsMode}`,
+    `transport: ${t.session.transport}`,
+    `policy fingerprint: ${t.session.policyFingerprintBefore} → ${t.session.policyFingerprintAfter}`,
+    "",
+    "## Routing table",
+    "",
+    ...(s.routing.rules ?? []).map((r, i) => `${i + 1}. ${r.enabled === false ? "(off) " : ""}${r.kind} ${r.match} → ${r.action}${r.nodeId ? " " + r.nodeId : ""}`),
+    "",
+    "## DNS",
+    "",
+    `resolver: ${t.dns.resolver} (${t.dns.answeredBy ?? "—"})${t.dns.fromCache ? " · from cache" : ""}`,
+    `addresses: ${t.dns.addresses.join(", ")} (probed ${t.dns.probedAddress ?? "—"})`,
+    "",
+    "## Prediction",
+    "",
+    ...t.predicted.steps.map((st) => `- ${st.rowIndex != null ? `row #${st.rowIndex + 1}` : "tail"}: ${st.what} → ${st.outcome}`),
+    "",
+    "## Observation",
+    "",
+    `seen by engine: ${t.observed.seenByEngine} · ${t.observed.verdict ?? "—"} ${t.observed.nodeName ?? ""} · ${t.observed.packetsOut} out / ${t.observed.packetsIn} in`,
+    "",
+    "## Probe",
+    "",
+    t.probe.httpStatus != null ? `HTTP ${t.probe.httpStatus} in ${t.probe.totalMs} ms` : `no answer: ${t.probe.error ?? "—"}`,
+    "",
+    "## Gateways",
+    "",
+    ...gw.map((g) => `- ${g.name} (${g.nodeId}) · ${g.online ? "online" : "offline"}`),
+    "",
+    "## Logs",
+    "",
+    ...s.logs.slice(-5).map(logText),
+    "",
+  ].join("\n");
 }

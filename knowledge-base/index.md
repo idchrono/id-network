@@ -65,6 +65,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 * [Log storage + incident analysis (client & server)](features/observability/file-logging.md) — Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole (part of `@idnet/ui` since #66).
 * [Diagnostics ("doctor")](features/observability/diagnostics-doctor.md) — Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
+* [Route trace (Diagnostics → Route trace)](features/observability/route-trace.md) — Request one http(s) URL through the live desktop session and show the path its packets took: the resolver that answered, the kernel layer and table row that decided, the exit node the engine really used (one-shot flow tap) against the prediction from the packet path's own walk, and whether the site answered; POST /api/diag/trace, SSE trace-progress, a secret-free Markdown report, the SPA sub-tab (#300).
 
 ## Feature: port forwarding (`features/port-forwarding/`)
 
