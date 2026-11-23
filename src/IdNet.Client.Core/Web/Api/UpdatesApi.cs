@@ -156,7 +156,7 @@ internal static class UpdatesApi
         }),
     ];
 
-    /// <summary>The GET /api/update projection of the service state. States are kebab-case wire strings (the UI compares them verbatim); version/url describe the live offer — they survive an Error so the card still shows what was being applied. Spec #237 S1 adds the two-step phases: <c>staged</c>/<c>stagedBytes</c> (a verified artifact stands on disk — Install applies it) and <c>downloading</c>/<c>downloadedBytes</c> (a fetch is in flight); the byte fields ride only while their phase does. Internal: EventStreams serializes THE SAME snapshot into its SSE "update" frame (plan update-push-on-publish).</summary>
+    /// <summary>The GET /api/update projection of the service state. States are kebab-case wire strings (the UI compares them verbatim); version/url describe the live offer — they survive an Error so the card still shows what was being applied. Spec #237 S1 adds the two-step phases: <c>staged</c>/<c>stagedBytes</c> (a verified artifact stands on disk — Install applies it) and <c>downloading</c>/<c>downloadedBytes</c> (a fetch is in flight); the byte fields ride only while their phase does. Spec #301 adds <c>lastCheck</c> — the recorded outcome of the last check (stamp, outcome arm, optional detail) so "nothing newer" is told apart from "the check never reached the source"; it is omitted until a check recorded one. Internal: EventStreams serializes THE SAME snapshot into its SSE "update" frame (plan update-push-on-publish).</summary>
     internal static object Snapshot(DesktopApp app)
     {
         var u = app.Updates;
@@ -182,6 +182,13 @@ internal static class UpdatesApi
             version = u.Update?.Version, // the offer for THIS machine (announcement stamp) — omitted when none is known
             url = u.Update?.Url,         // where a run would fetch it from
             error = u.Error,             // actionable message while in Error state
+            // Spec #301: the outcome of the LAST check — additive to the pre-#301 shape (the key is absent until a check recorded
+            // one, and detail is absent when the outcome needs no wording), so the card can say "nothing found — and why" without
+            // State ever turning Error. The property is typed object only because a conditional with an anonymous type needs it;
+            // the serializer still writes the runtime shape (ApiJson drops the nulls inside it).
+            lastCheck = u.LastCheck is { } lc
+                ? (object)new { atUtc = lc.AtUtc, outcome = lc.Outcome, detail = lc.Detail }
+                : null,
             autoUpdate = app.IsAutoUpdateEnabled, // effective switch (CLI/env override > file): the card's toggle reads this and writes the FILE via POST /api/update/settings
             // The deploy pin behind that effective value (issue #183): --auto-update / IDNET_AUTO_UPDATE resolved into
             // AutoUpdateOverride. Omitted unless a pin stands (ApiJson drops nulls), so the unpinned golden is unchanged and

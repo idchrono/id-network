@@ -407,7 +407,13 @@ public sealed class ApiContractGoldenTests
 
     [Fact]
     public async Task Update_Idle_Golden()
-        => await CaptureAsync("update-idle", HttpMethod.Get, "/api/update", fx => fx.SendAsync(HttpMethod.Get, "/api/update"));
+        => await CaptureAsync("update-idle", HttpMethod.Get, "/api/update", async fx =>
+        {
+            // Spec #301: the snapshot carries the start-of-life check's recorded outcome, so the GET must not race that check —
+            // a read landing first would omit lastCheck and pin a different body. Wait until the app's own check completed.
+            await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck is not null, CancellationToken.None, 10_000);
+            return await fx.SendAsync(HttpMethod.Get, "/api/update");
+        });
 
     // The off-mesh check press on an idle app with no downloads source configured (plan #28): silent no-op fetch-wise, answers the GET snapshot body verbatim.
     [Fact]
@@ -546,6 +552,10 @@ public sealed class ApiContractGoldenTests
         body = System.Text.RegularExpressions.Regex.Replace(body, @"\b[0-9a-f]{32}\b", "@id@");
         body = System.Text.RegularExpressions.Regex.Replace(body, @"\d{8}T\d{6}Z", "@stamp@");
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"startedUtc\":\"[^\"]*\"", "\"startedUtc\":\"@iso@\"");
+        // spec #301: a check records its instant, so the update snapshot carries lastCheck.atUtc (an ISO DateTimeOffset, which the
+        // \d{8}T\d{6}Z stamp rule above does not match) — fold the instant, the key and the outcome/detail shape stay pinned. Only the
+        // two update fixtures carry the key today, so no older fixture is touched.
+        body = System.Text.RegularExpressions.Regex.Replace(body, "\"atUtc\":\"[^\"]*\"", "\"atUtc\":\"@iso@\"");
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"durationMs\":-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?", "\"durationMs\":-1");
         // plan android-notification-tap-shows-disconnected task 03: /api/state carries a monotonic per-process capture stamp (stateSeq)
         // that counts up with every request/frame in ANY run; collapse it to -1 so the "number here" shape stays pinned. The key appears

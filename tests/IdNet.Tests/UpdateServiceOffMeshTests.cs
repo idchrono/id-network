@@ -72,8 +72,9 @@ internal sealed class NoTlsEndpoint : IDisposable
 /// <summary>The update check in UpdateService (plan #28, single update source since plan #53): offers land
 /// only from the update source's manifest.json — offer selection via the injected SourceProvider + ManifestFetcher + RidProvider
 /// seams, no fetch without a source, the silence matrix (unreachable / malformed / no-RID-artifact / equal / older →
-/// silently UpToDate, never Error), snapshot dedup on repeated checks, a selection change mid-fetch dropping the result, and
-/// end-to-end flow through the download/auto-apply pipelines against a local cleartext HttpListener (http sources are accepted).</summary>
+/// silently UpToDate, never Error) with its recorded check outcome (spec #301), one StateChanged per check, a selection change
+/// mid-fetch dropping the result, and end-to-end flow through the download/auto-apply pipelines against a local cleartext
+/// HttpListener (http sources are accepted).</summary>
 public class UpdateServiceOffMeshTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
@@ -109,6 +110,49 @@ public class UpdateServiceOffMeshTests
         Assert.Equal($"https://dl.example.test/downloads/{Newer}/idnet-client-linux-x64", u.Url);
         Assert.Null(svc.Error);
         Assert.Equal(Newer, svc.LatestVersion); // the UI's "latest" is what the update source publishes
+        Assert.Equal(UpdateService.OutcomeOk, svc.LastCheck?.Outcome); // spec #301: the landing is the check's recorded outcome…
+        Assert.Equal(Newer, svc.LastCheck?.Detail);                    // …naming the version it offered
+    }
+
+    [Fact]
+    public async Task A_Throwing_Fetch_Records_The_Root_Cause_Not_The_Wrapper()
+    {
+        // #203 + #301: the fetch can fail before any answer exists (TLS/DNS/timeout). The recorded outcome must carry the
+        // INNERMOST reason — .NET's "The SSL connection could not be established, see inner exception." is a dead end.
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
+        svc.ManifestFetcher = _ => throw new HttpRequestException(
+            "The SSL connection could not be established, see inner exception.", new Exception("The remote certificate was rejected"));
+        int fired = 0;
+        svc.StateChanged += () => fired++;
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpToDate, svc.State);           // the silence contract survives: a failed fetch is never Error…
+        Assert.Null(svc.Update);
+        Assert.Null(svc.Error);
+        Assert.Equal(UpdateService.OutcomeUnreachable, svc.LastCheck?.Outcome); // …it becomes an observable outcome instead
+        Assert.Equal("The remote certificate was rejected", svc.LastCheck?.Detail); // the root cause, not the wrapper
+        Assert.DoesNotContain("see inner exception", svc.LastCheck?.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, fired); // one frame per check (spec #301) — the recorded outcome is the only change
+    }
+
+    [Fact]
+    public async Task A_Machine_With_No_Published_Platform_Records_No_Artifact_Naming_The_Platform_Limit()
+    {
+        // An Intel Mac / ARM Windows machine: no RID at all, whatever the source publishes. The panel must be able to say
+        // "your platform has no build" instead of "up to date" (spec #301, the macOS report's neighbour case).
+        var svc = new UpdateService(Current) { RidProvider = () => null, SourceProvider = () => "https://dl.example.test/downloads/" };
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
+        Assert.Null(svc.Error);
+        Assert.Equal(UpdateService.OutcomeNoArtifact, svc.LastCheck?.Outcome);
+        // The detail names THIS host's actual OS + architecture (spec #301 F3) — never a hard-coded macOS/Windows rule.
+        var os = OperatingSystem.IsMacOS() ? "macOS" : OperatingSystem.IsWindows() ? "Windows" : "Linux";
+        var arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+        Assert.Equal($"no client build is published for this machine's platform ({os} {arch})", svc.LastCheck?.Detail);
     }
 
     [Fact]
@@ -123,16 +167,27 @@ public class UpdateServiceOffMeshTests
         Assert.Empty(fetched); // no host fallback leg any more — no selection, no request at all
         Assert.Equal(UpdateService.Status.UpToDate, svc.State);
         Assert.Null(svc.Error);
+        Assert.Equal(UpdateService.OutcomeNoSource, svc.LastCheck?.Outcome); // spec #301: recorded even when nothing was fetched…
+        Assert.Null(svc.LastCheck?.Detail);                                 // …the panel's own no-source line already explains it
     }
 
     [Fact]
-    public async Task Silence_Matrix_Every_Case_Stays_Up_To_Date_Without_Error()
+    public async Task Silence_Matrix_Every_Case_Stays_Up_To_Date_Without_Error_And_Records_Its_Outcome()
     {
-        string[] cases = ["unreachable", "garbage-json", "no-artifact-for-rid", "equal-stamp", "older-stamp"];
-        foreach (var name in cases)
+        // Spec #301: these are the outcomes the panel renders — each stays silent in STATE and readable in LastCheck.
+        (string Name, string Outcome, string? DetailNeedle)[] cases =
+        [
+            ("unreachable", UpdateService.OutcomeUnreachable, "/manifest.json"),   // the fetch answered null (non-success status): the detail names the URL
+            ("garbage-json", UpdateService.OutcomeUnreachable, "malformed"),        // it served a document that is no manifest: the parse failure is named
+            ("no-artifact-for-rid", UpdateService.OutcomeNoArtifact, "linux-x64"),  // a newer release, but nothing for this machine's RID
+            ("equal-stamp", UpdateService.OutcomeNotNewer, Current),                // the platform IS published, just not newer — the newest applicable stamp
+            ("older-stamp", UpdateService.OutcomeNotNewer, Older),
+        ];
+        foreach (var expected in cases)
         {
+            var name = expected.Name;
             var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => $"https://{name}.example.test/downloads/" };
-            int fired = 0; // subscribe BEFORE acting: silence means not even a StateChanged ripple
+            int fired = 0; // subscribe BEFORE acting
             svc.StateChanged += () => fired++;
             svc.ManifestFetcher = _ => name switch
             {
@@ -147,16 +202,18 @@ public class UpdateServiceOffMeshTests
 
             Assert.Equal(UpdateService.Status.UpToDate, svc.State); // every case: silently up-to-date…
             Assert.Null(svc.Update);                                 // …no offer to retry or press a button for…
-            Assert.Null(svc.Error);                                  // …and never the Error state
-            Assert.Equal(0, fired);                                  // …the observable snapshot never moved
+            Assert.Null(svc.Error);                                  // …and never the Error state…
+            Assert.Equal(1, fired);                                  // …exactly one frame: the recorded outcome is the change (spec #301)
+            Assert.Equal(expected.Outcome, svc.LastCheck?.Outcome);  // the outcome the panel renders…
+            Assert.Contains(expected.DetailNeedle!, svc.LastCheck?.Detail, StringComparison.Ordinal); // …with the reason the user needs
         }
 
         // Debug-level logging at most: no ERROR-level line anywhere names one of these check hosts (SetErrorLocked's lines would).
-        Assert.DoesNotContain(AppLog.Entries(), e => e.Level == LogLevel.Error && cases.Any(c => e.Message.Contains(c)));
+        Assert.DoesNotContain(AppLog.Entries(), e => e.Level == LogLevel.Error && cases.Any(c => e.Message.Contains(c.Name)));
     }
 
     [Fact]
-    public async Task Repeated_Identical_Checks_Are_Snapshot_Silent()
+    public async Task Repeated_Identical_Checks_Keep_The_Offer_And_Raise_One_Frame_Each()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/", PinnedKeyProvider = () => TestManifests.PinnedHex };
         var json = TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"));
@@ -167,12 +224,13 @@ public class UpdateServiceOffMeshTests
         await svc.CheckAsync();                          // first check: offer lands — one real transition…
         Assert.Equal(1, fired);
 
-        await svc.CheckAsync();                          // repeated identical checks re-land on the same snapshot (Available is a record): silent…
+        await svc.CheckAsync();                          // repeated identical checks re-land on the same offer (Available is a record)…
         await svc.CheckAsync();
-        Assert.Equal(1, fired);
+        Assert.Equal(3, fired);                          // …so the recorded check stamp is the only change: one frame per check (spec #301's accepted risk)
 
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // …with the offer standing all along
         Assert.NotNull(svc.Update);
+        Assert.Equal(UpdateService.OutcomeOk, svc.LastCheck?.Outcome);
     }
 
     [Fact]
@@ -191,6 +249,22 @@ public class UpdateServiceOffMeshTests
 
         Assert.Equal(UpdateService.Status.UpToDate, svc.State);
         Assert.Null(svc.Update);
+        Assert.Null(svc.LastCheck); // spec #301: nothing is recorded either — the outcome belonged to a source that is no longer selected
+
+        // Spec #301 F4: the same supersession on the THROW path — a failed fetch of a source that is no longer selected records
+        // no outcome at all (the comment above the malformed/landing paths promises this for every failure arm).
+        var throwingSource = "https://a.example.test/downloads/";
+        var throwing = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => throwingSource };
+        throwing.ManifestFetcher = _ =>
+        {
+            throwingSource = "https://b.example.test/downloads/"; // the source moves mid-fetch…
+            throw new HttpRequestException("connection refused");  // …and the old fetch then fails
+        };
+
+        await throwing.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpToDate, throwing.State);
+        Assert.Null(throwing.LastCheck); // the throw recorded nothing for the replaced source
     }
 
     // ---- end-to-end through the download + auto-apply pipelines, over a cleartext http source ------------------------
@@ -481,6 +555,8 @@ public class UpdateServiceOffMeshTests
         Assert.Null(svc.Update);                                 // …no offer, nothing downloadable…
         Assert.Contains("connect to your server once", svc.Error, StringComparison.Ordinal); // …and the fix is named right in the message
         Assert.Contains(Newer, svc.Error);                       // naming the rejected offer, like every rejection
+        Assert.Equal(UpdateService.OutcomeRejected, svc.LastCheck?.Outcome); // spec #301: the outcome is recorded too…
+        Assert.Null(svc.LastCheck?.Detail);                      // …without its wording, which is Error's job (the panel shows one reason)
     }
 
     [Fact]
@@ -514,10 +590,10 @@ public class UpdateServiceOffMeshTests
 }
 
 /// <summary>A TLS-failing source seen by the CHECK (the production fetch, no seam): the silence rule survives — the check
-/// never Errors on an unreachable/broken source, an offer stays exactly as it was — but the debug line names the real
-/// reason, so an operator with debug logging sees the rejected certificate / TLS alert instead of .NET's
-/// "see inner exception" wrapper (issue #203, reported on macOS). [Collection("engine-session")]: this class asserts the
-/// PRESENCE of a debug-level line, so it serializes against classes that flip the process-wide AppLog.MinimumLevel
+/// never Errors on an unreachable/broken source, an offer stays exactly as it was — but the debug line AND the recorded
+/// outcome (spec #301) name the real reason, so an operator with debug logging sees the rejected certificate / TLS alert
+/// instead of .NET's "see inner exception" wrapper (issue #203, reported on macOS). [Collection("engine-session")]: this class
+/// asserts the PRESENCE of a debug-level line, so it serializes against classes that flip the process-wide AppLog.MinimumLevel
 /// (the AppLogFileLoggingTests hygiene).</summary>
 [Collection("engine-session")]
 public class UpdateServiceTlsSilenceTests
@@ -536,7 +612,11 @@ public class UpdateServiceTlsSilenceTests
 
         Assert.Equal(UpdateService.Status.UpToDate, svc.State); // silence rule: a broken source is never Error…
         Assert.Null(svc.Update);
-        Assert.Equal(0, states);                                // …and never wakes the UI
+        Assert.Null(svc.Error);
+        Assert.Equal(1, states);                                // …one frame carries the recorded outcome (spec #301)…
+        Assert.Equal(UpdateService.OutcomeUnreachable, svc.LastCheck?.Outcome);
+        Assert.True(svc.LastCheck?.Detail is { } cause && !cause.Contains("see inner exception", StringComparison.OrdinalIgnoreCase),
+            $"the recorded detail hid the reason: {svc.LastCheck?.Detail}"); // …whose detail is the root cause the production fetch reported
 
         var lines = AppLog.Entries().Where(e => e.Level == LogLevel.Debug && e.Message.Contains(authority, StringComparison.Ordinal)).ToList();
         Assert.NotEmpty(lines);                                                                                     // the fetch failure was logged…

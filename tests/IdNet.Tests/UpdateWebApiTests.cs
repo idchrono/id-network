@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,6 +7,7 @@ using IdNet.Client.App;
 using IdNet.Client.Linux;
 using IdNet.Client.Updates;
 using IdNet.Client.Web;
+using IdNet.Client.Web.Api;
 using IdNet.Core.Protocol;
 using Xunit;
 
@@ -205,6 +207,72 @@ public class UpdateWebApiTests
         Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
         unauth = await fx.Http.SendAsync(new HttpRequestMessage(HttpMethod.Post, "/api/update/run"));
         Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+    }
+
+    // ---- spec #301: the last check's outcome rides the snapshot (additive wire shape) -------------------------
+
+    [Fact]
+    public async Task Get_Update_Omits_LastCheck_Until_One_Runs_Then_Carries_The_Unreachable_Outcome()
+    {
+        await using var fx = new Fixture();
+        // The trigger loop runs a start-of-life check in the constructor; wait for it, then reset the service: a replaced
+        // source clears the recorded outcome, so this is deterministically the "no check recorded" state the key must omit.
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck is not null, CancellationToken.None, 10_000);
+        fx.App.Updates.Reset();
+
+        var root = await fx.GetUpdateAsync();
+        Assert.False(root.TryGetProperty("lastCheck", out _)); // spec #301: no recorded outcome → no key (not a JSON null)
+        using (var sse = JsonDocument.Parse(EventStreams.UpdateJson(fx.App)))
+        {
+            Assert.False(sse.RootElement.TryGetProperty("lastCheck", out _)); // …the SSE "update" frame says the same…
+            Assert.Equal(root.GetRawText(), sse.RootElement.GetRawText());   // …because it IS the GET snapshot
+        }
+
+        fx.App.Updates.ManifestFetcher = _ => Task.FromResult<string?>(null); // the source answers nothing — no real network
+        fx.App.UpdateSettings.SetSource("http://127.0.0.1:1/downloads/");   // replacing the source wakes its own check (plan #38)
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck?.Outcome == UpdateService.OutcomeUnreachable,
+            CancellationToken.None, 10_000);
+
+        var checkedRes = await fx.SendAsync(HttpMethod.Post, "/api/update/check"); // "check now" answers the same snapshot
+        Assert.Equal(HttpStatusCode.OK, checkedRes.StatusCode);
+        using (var doc = JsonDocument.Parse(await checkedRes.Content.ReadAsStringAsync()))
+        {
+            var body = doc.RootElement;
+            var lastCheck = body.GetProperty("lastCheck"); // spec #301: a failed check is VISIBLE — no silent "up-to-date"
+            Assert.True(DateTimeOffset.TryParse(lastCheck.GetProperty("atUtc").GetString(), CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind, out _));                                // when it ran
+            Assert.Equal("unreachable", lastCheck.GetProperty("outcome").GetString()); // which arm it ended in
+            Assert.False(string.IsNullOrWhiteSpace(lastCheck.GetProperty("detail").GetString())); // …and why the fetch got nothing
+            Assert.Equal("up-to-date", body.GetProperty("state").GetString()); // the silence contract stands: never Error state
+        }
+
+        root = await fx.GetUpdateAsync(); // GET mirrors the recorded outcome…
+        var recorded = root.GetProperty("lastCheck");
+        Assert.Equal("unreachable", recorded.GetProperty("outcome").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(recorded.GetProperty("detail").GetString()));
+        using (var sse = JsonDocument.Parse(EventStreams.UpdateJson(fx.App)))
+        {
+            Assert.Equal(root.GetRawText(), sse.RootElement.GetRawText()); // …and the SSE frame still matches it verbatim
+        }
+    }
+
+    [Fact]
+    public async Task Get_Update_Strips_Credentials_Out_Of_A_Failed_Fetch_Detail()
+    {
+        await using var fx = new Fixture();
+        // The start-of-life check runs first — the throwing check below must be the one whose outcome is recorded.
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck is not null, CancellationToken.None, 10_000);
+        fx.App.Updates.ManifestFetcher = _ => throw new HttpRequestException(
+            "cannot connect to https://alice:secret@example.com/downloads/manifest.json"); // a source root that carries userinfo in the failure message
+        fx.App.UpdateSettings.SetSource("https://example.com/downloads/");               // replacing the source wakes its own check (plan #38)
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck?.Outcome == UpdateService.OutcomeUnreachable,
+            CancellationToken.None, 10_000);
+
+        var root = await fx.GetUpdateAsync();
+        var detail = root.GetProperty("lastCheck").GetProperty("detail").GetString()!;
+        Assert.Contains("https://example.com/downloads/", detail); // spec #301: the failing URL survives…
+        Assert.DoesNotContain("alice", detail);                    // …but its userinfo never rides the snapshot (or the SSE frame behind it)
+        Assert.DoesNotContain("secret", detail);
     }
 
     [Fact]

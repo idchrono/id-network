@@ -6,6 +6,10 @@
   "body": {
     "currentVersion": "@build-version@",
     "state": "up-to-date",
+    "lastCheck": {
+      "atUtc": "@iso@",
+      "outcome": "no-source"
+    },
     "autoUpdate": false,
     "staged": false,
     "downloading": false
