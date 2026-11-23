@@ -63,7 +63,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs PortForwardStore.cs RoutingSettings.cs
                  CapturedDomainsFile.cs UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
   Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs EgressRefusal.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
-                 LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161)
+                 LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161, SYN-acknowledging RST #297)
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
   Maintenance/   TempFilesService.cs   # the client's declared debris classes (downloaded updates, exe replace siblings, state-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S3)
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)

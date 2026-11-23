@@ -6,9 +6,10 @@ namespace IdNet.Tests;
 
 /// <summary>Plan internet-filter #161, the refusal half: <see cref="EgressRefusal"/> turns a blocked packet into the
 /// answer the destination itself would have given — TCP gets a byte-exact RST (tuple and ports swapped, seq = the
-/// request's ack, RST+ACK, window 0), everything else an ICMP destination-unreachable code 1 quoting the original
-/// header + 8 bytes — with every checksum verified by an independent recompute here, and a shape that refuses nothing
-/// (fragments, RSTs, ICMP errors, garbage) answered by silence, never by a throw into the pump.</summary>
+/// request's ack, a SYN acknowledged at its own sequence + 1, RST+ACK, window 0), everything else an ICMP
+/// destination-unreachable code 1 quoting the original header + 8 bytes — with every checksum verified by
+/// an independent recompute here, and a shape that refuses nothing (fragments, RSTs, ICMP errors, garbage)
+/// answered by silence, never by a throw into the pump.</summary>
 public sealed class InternetFilterRefusalTests
 {
     private static readonly IPAddress App = IPAddress.Parse("100.96.1.5");   // the session's overlay address (the TUN sees itself as the source)
@@ -25,12 +26,29 @@ public sealed class InternetFilterRefusalTests
         AssertIp(rst, proto: 6, src: Public, dst: App, totalLen: 40);
         AssertPort(rst, 20, 443);  // from the refused service …
         AssertPort(rst, 22, 44567); // … back to the app's ephemeral port
-        Assert.Equal(0x0000_0000u, U32(rst, 24)); // seq = the request's ack (0 here — a SYN_SENT socket accepts 0)
-        Assert.Equal(0x0000_0000u, U32(rst, 28)); // ack = 0
+        Assert.Equal(0x0000_0000u, U32(rst, 24)); // seq = the request's ack — a SYN carries none, so 0
+        Assert.Equal(0x1234_5679u, U32(rst, 28)); // ack = SYN seq + 1 — a SYN_SENT socket accepts the RST only once its SYN is acknowledged (RFC 793)
         Assert.Equal(0x50, rst[32]);              // data offset 5, no options
         Assert.Equal(0x14, rst[33]);              // RST + ACK
         Assert.Equal(0, (rst[34] << 8) | rst[35]); // window 0
         Assert.Equal((ushort)0, ComputeChecksum(rst.AsSpan(20, 20), pseudo: ((byte)6, Public, App))); // summing WITH the checksum field included complements to 0 — a recompute of a correct packet
+        Assert.Equal((ushort)0, ComputeChecksum(rst.AsSpan(0, 20)));
+    }
+
+    [Fact]
+    public void Tcp_Syn_Retransmission_Is_Refused_Acknowledging_Its_Current_Sequence()
+    {
+        // The refusal acks whatever sequence the arriving SYN carries — here at the wrap edge.
+        // A true retransmission resends the same one; only a new connect attempt brings a fresh one.
+        var syn = Packet(proto: 6, src: App, srcPort: 44567, dst: Public, dstPort: 443,
+            transport: [.. Seq(0xFFFF_FFFF), .. Ack(0x0000_0000), .. TcpTail(0x02 /* SYN */)], payload: []);
+
+        Assert.True(EgressRefusal.TryBuild(syn, out var rst));
+        Assert.Equal(40, rst.Length);
+        Assert.Equal(0x0000_0000u, U32(rst, 24)); // seq = the request's ack (0 — a SYN carries none)
+        Assert.Equal(0x0000_0000u, U32(rst, 28)); // ack = 0xFFFF_FFFF + 1, wrapping at 0xFFFFFFFF
+        Assert.Equal(0x14, rst[33]);              // RST + ACK
+        Assert.Equal((ushort)0, ComputeChecksum(rst.AsSpan(20, 20), pseudo: ((byte)6, Public, App)));
         Assert.Equal((ushort)0, ComputeChecksum(rst.AsSpan(0, 20)));
     }
 
@@ -42,6 +60,7 @@ public sealed class InternetFilterRefusalTests
 
         Assert.True(EgressRefusal.TryBuild(data, out var rst));
         Assert.Equal(0x1122_3344u, U32(rst, 24)); // seq = the request's ack — exactly what the peer expects next
+        Assert.Equal(0x0000_0000u, U32(rst, 28)); // ack = 0 — an established socket accepts the reset without an ack to give
         Assert.Equal(0x14, rst[33]);
     }
 

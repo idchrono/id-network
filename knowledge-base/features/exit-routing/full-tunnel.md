@@ -4,11 +4,17 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T20:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-23T17:10:00+05:00 }
   - id: issue-165
     resource: https://github.com/idchrono/id-network/issues/165
     title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
 sources:
+  - id: issue-297
+    resource: https://github.com/idchrono/id-network/issues/297
+    title: 'A block row''s refusal must reset a SYN_SENT socket, not blackhole it — the TCP refusal RST acknowledges the SYN (ack = the SYN''s seq + 1)'
+  - id: refusal
+    resource: src/IdNet.Client.Core/Tunnel/EgressRefusal.cs
+    title: TryBuild / ReplyTo — the 40-byte IPv4/TCP RST+ACK (seq = the request's ack; ack = the SYN's seq + 1 for a SYN, 0 for an established segment) + ICMP admin-prohibited refusal answers
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -233,7 +239,9 @@ one compiled `RoutePolicy` ([exit-node domain routing](exit-node-domain-routing.
   before anything else runs, so a local row below a flow row could never win. The web UI pins them in the **Direct** band.
 * **`block` rows** answer TCP RST / ICMP admin-prohibited and never reach the tunnel; they need a tunnel as `Default`
   (the store law) and they never speak for LAN/mesh space or the DNS forwarders — mesh traffic and name-resolution
-  traffic are not judged by destination rows.
+  traffic are not judged by destination rows. The TCP refusal acknowledges the SYN it answers — an RST+ACK with
+  ack = the SYN's seq + 1 — so a blocked app's new connection is refused immediately instead of hanging in
+  `SYN_SENT` (#297; an established segment's refusal keeps the old ack = 0 shape its socket already accepts).
 * **Everything unmatched** → the **target**, stored as the table `Default`:
 
   | `Default` | target | routing base |

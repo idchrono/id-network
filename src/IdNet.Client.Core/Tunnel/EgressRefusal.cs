@@ -34,8 +34,10 @@ public static class EgressRefusal
     }
 
     /// <summary>True with the synthesized refusal packet (freshly allocated) for a refuseable request: TCP (protocol 6,
-    /// full header present, not an RST) → 40-byte IPv4/TCP RST+ACK with seq = the request's ack number and ack = 0, the
-    /// tuple and ports swapped; anything else refusing to ICMP needs at least the quoted header + 8 payload bytes.</summary>
+    /// full header present, not an RST) → 40-byte IPv4/TCP RST+ACK with seq = the request's ack number and ack = 0 for an
+    /// established segment or the SYN's own sequence + 1 when the request carries SYN — a <c>SYN_SENT</c> socket accepts
+    /// the RST only once its SYN is acknowledged (RFC 793), so that ACK field is what makes the reset land — the tuple
+    /// and ports swapped; anything else refusing to ICMP needs at least the quoted header + 8 payload bytes.</summary>
     public static bool TryBuild(ReadOnlySpan<byte> request, out byte[] reply)
     {
         reply = [];
@@ -87,10 +89,24 @@ public static class EgressRefusal
             var t = 20;
             reply[t] = request[ihl + 2]; reply[t + 1] = request[ihl + 3]; // ports swapped: from the refused service…
             reply[t + 2] = request[ihl]; reply[t + 3] = request[ihl + 1]; // …back to the app's ephemeral port
-            // seq = the request's ack number (the sequence a sender of that ack expects next), ack = 0 — the shape both a
-            // SYN_SENT socket (its own ack is 0) and an established one accept as a reset.
+            // seq = the request's ack number (the sequence a sender of that ack expects next). A SYN carries no ack, so
+            // no ack of the SYN's ever reaches the RST's seq field; what makes the reset land on a SYN_SENT socket is
+            // the ACK field below:
+            // RFC 793 only lets such a socket accept a RST once the SYN is acknowledged — its own ack is 0 and useless.
             request.Slice(ihl + 8, 4).CopyTo(reply.AsSpan(t + 4)); // seq ← request's ack
-            // reply[t+8..12] ack = 0 already
+            if ((flags & 0x02) != 0)
+            {
+                // The ack below acknowledges whatever sequence the arriving SYN carries — a strict retransmission resends
+                // the same one (so the ack repeats), only a new connect attempt brings a fresh sequence.
+                var s = request.Slice(ihl + 4, 4); // the arriving SYN's sequence number
+                var synSeq = ((uint)s[0] << 24) | ((uint)s[1] << 16) | ((uint)s[2] << 8) | s[3];
+                var ackNext = synSeq == uint.MaxValue ? 0u : synSeq + 1; // acknowledge the SYN's one sequence space, wrapping at 0xFFFFFFFF
+                reply[t + 8] = (byte)(ackNext >> 24);
+                reply[t + 9] = (byte)(ackNext >> 16);
+                reply[t + 10] = (byte)(ackNext >> 8);
+                reply[t + 11] = (byte)ackNext;
+            }
+            // else: an established segment keeps ack = 0 — the shape its socket already accepts as a reset
             reply[t + 12] = 0x50; // data offset 5, no options
             reply[t + 13] = 0x14; // RST + ACK
             reply[t + 14] = 0; reply[t + 15] = 0; // window 0: nothing may follow this reset
