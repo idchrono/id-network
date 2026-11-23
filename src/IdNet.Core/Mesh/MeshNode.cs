@@ -556,6 +556,8 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
+        var tapped = TapOutbound(span); // spec #300: the armed flow tap's flow (null — one volatile read — while disarmed)
+
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
         // route it through an exit node — the policy's rule for the destination's domain when one is set.
         Peer? peer;
@@ -577,12 +579,14 @@ public sealed class MeshNode : IAsyncDisposable
             peer = _router.Route(span, ip, dns: isDns, out var reflect, out var refused, out var egress);
             if (refused)
             {
+                tapped?.Record(FlowTapResult.VerdictRefused, null);
                 _router.RefuseFiltered(span); // plan one-routing-table #283: a block row refused it — active refusal, counted, neither a delivery nor a silent drop (the refusal channel of plan internet-filter #161)
                 return;
             }
 
             if (reflect)
             {
+                tapped?.Record(FlowTapResult.VerdictReflected, null);
                 _ctx.Stats.Reflected(); // not a drop: the minute `stats:` heartbeat counts it separately
                 _router.Reflect(span, egress);
                 return;
@@ -590,6 +594,7 @@ public sealed class MeshNode : IAsyncDisposable
 
             if (peer is null)
             {
+                tapped?.Record(FlowTapResult.VerdictNoRoute, null);
                 if (IpV4.IsOverlaySpace(ip))
                 {
                     _ctx.Stats.DropNoPeer(); // counted, not logged per packet — the minute `stats:` heartbeat shows it
@@ -603,6 +608,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
         else
         {
+            tapped?.Record(FlowTapResult.VerdictNoRoute, null);
             if (IpV4.IsOverlaySpace(ip))
             {
                 _ctx.Stats.DropNoPeer();
@@ -620,11 +626,100 @@ public sealed class MeshNode : IAsyncDisposable
         // is SILENT by design: no ICMP unreachable back, so a blocked peer learns nothing about our rules or topology.
         if (directPeerHit && _ctx.Opt.Access is { } access && !access.IsAllowed(peer.NodeIdHex, IpV4.DstPort(span)))
         {
+            tapped?.Record(FlowTapResult.VerdictRefused, null);
             _ctx.Stats.DropAccessBlocked(); // visible in /api/stats; no per-packet log line (a retrying client would flood it)
             return;
         }
 
+        tapped?.Record(FlowTapResult.VerdictPeer, peer.NodeIdHex);
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
+    }
+
+    // ---- Route trace (spec #300): the prediction from the walk itself, and the one-shot flow tap ----------------------
+
+    /// <summary>The single flow-tap slot (spec #300): null while disarmed — the packet path's whole cost is one volatile read.</summary>
+    private FlowTap? _flowTap;
+
+    /// <summary>The outbound packet path's tap check (spec #300): the armed tap when <paramref name="pkt"/> belongs to its
+    /// flow (counted there), else null. Disarmed it is one volatile read of a null field — no parse, no allocation.</summary>
+    internal FlowTap? TapOutbound(ReadOnlySpan<byte> pkt) => Volatile.Read(ref _flowTap) is { } tap && tap.MatchOutbound(pkt) ? tap : null;
+
+    /// <summary>The inbound delivery path's tap check (spec #300), right before the TUN write: counts an answer of the
+    /// tapped flow. Disarmed it is one volatile read of a null field.</summary>
+    internal void TapInbound(ReadOnlySpan<byte> pkt) => Volatile.Read(ref _flowTap)?.ObserveInbound(pkt);
+
+    /// <summary>Where a data packet to <paramref name="dest"/> would go, explained (spec #300, route trace) — the packet path's
+    /// own dispatch and walk (<see cref="EgressRouter"/>) run with a recorder, for a packet that no app names (app rows are not
+    /// evaluated; the kernel's per-app slot is not consulted) and with the session's observed domains for the destination
+    /// (<see cref="Options.DomainsFor"/>). No side effects: no stats, no fragment affinity, no refusal sent.
+    /// A mesh member's address — or any overlay-space address on a session that does not tunnel the internet — is the mesh
+    /// path: <see cref="RouteExplanation.ActionMesh"/> with source <see cref="RouteExplanation.SourceOverlay"/> and the owning
+    /// member as the node; an overlay-space address no member owns on a full tunnel is reported the same way, naming the node
+    /// the walk hands it to. A configured DNS resolver takes the DNS walk (rows never refuse it). A foreign destination on a
+    /// split tunnel is not routed into the tunnel: <see cref="RouteExplanation.ActionLocal"/> with source
+    /// <see cref="RouteExplanation.SourceNone"/>. A non-IPv4 destination answers <see cref="RouteExplanation.ActionNone"/>.</summary>
+    public RouteExplanation ExplainRoute(IPAddress dest)
+    {
+        ArgumentNullException.ThrowIfNull(dest);
+        var rec = new RouteTraceRecorder();
+        if (dest.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            rec.Session("destination", "not IPv4 — the data plane is IPv4");
+            return rec.NotIpv4();
+        }
+
+        var isDns = _dnsServers?.Contains(dest) == true;
+        if (!isDns && _ipToNode.TryGetValue(dest, out var member))
+        {
+            rec.Session($"mesh member {member}", "the mesh path — sent to the member directly");
+            return rec.Mesh(member);
+        }
+
+        var overlay = IpV4.IsOverlaySpace(dest);
+        if (!_ctx.Opt.FullTunnel && !isDns)
+        {
+            rec.Session("destination", overlay ? "no mesh member owns this overlay address — dropped" : "split tunnel — not routed into the tunnel");
+            return overlay ? rec.Mesh(null) : rec.NotTunneled();
+        }
+
+        if (isDns)
+        {
+            rec.Session("destination", "a configured DNS resolver — rows never refuse a DNS packet");
+        }
+        else if (overlay)
+        {
+            rec.Session("destination", "no mesh member owns this overlay address — the walk decides");
+        }
+
+        var explained = _router.Explain(dest, isDns, rec);
+        return overlay && !isDns ? rec.Mesh(explained.NodeId) : explained;
+    }
+
+    /// <summary>Arms the one-shot flow tap (spec #300, route trace) for the flow to <paramref name="dest"/>:<paramref name="destPort"/>
+    /// from the source port the caller binds with <see cref="IFlowTap.BindSourcePort"/>: the outbound TUN-packet path records
+    /// the engine's FIRST verdict for a packet of that flow and counts its outbound packets; the inbound delivery path counts
+    /// its answers. ONE tap at a time: arming while one is live throws <see cref="InvalidOperationException"/> — dispose the
+    /// live one first. The tap disarms on Dispose or after <paramref name="ttl"/>, whichever comes first.</summary>
+    /// <exception cref="ArgumentException"><paramref name="dest"/> is not IPv4.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="ttl"/> is not positive.</exception>
+    /// <exception cref="InvalidOperationException">A tap is already armed.</exception>
+    public IFlowTap ArmFlowTap(IPAddress dest, ushort destPort, TimeSpan ttl)
+    {
+        ArgumentNullException.ThrowIfNull(dest);
+        if (dest.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            throw new ArgumentException("the data plane is IPv4 — a flow tap needs an IPv4 destination", nameof(dest));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ttl, TimeSpan.Zero);
+        var tap = new FlowTap(dest, destPort, t => Interlocked.CompareExchange(ref _flowTap, null, t));
+        if (Interlocked.CompareExchange(ref _flowTap, tap, null) is not null)
+        {
+            throw new InvalidOperationException("a flow tap is already armed — dispose it first");
+        }
+
+        tap.StartTtl(ttl);
+        return tap;
     }
 
     private void AccountExitTx(Peer peer, int bytes)
@@ -1173,6 +1268,7 @@ public sealed class MeshNode : IAsyncDisposable
         AccountExitRx(peer, ipPacket.Length);
 
         _ctx.Stats.TunPacketReceived(ipPacket.Length);
+        TapInbound(ipPacket); // spec #300: an answer of the tapped flow (one volatile read while disarmed)
         _ctx.Tun.Write(ipPacket);
     }
 

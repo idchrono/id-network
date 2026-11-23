@@ -4,11 +4,14 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-23T17:10:00+05:00 }
+generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
   - id: issue-165
     resource: https://github.com/idchrono/id-network/issues/165
     title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
 sources:
+  - id: issue-300
+    resource: https://github.com/idchrono/id-network/issues/300
+    title: 'Route trace in Diagnostics — the walk gains an optional IRouteWalkRecorder (null on the packet path), MeshNode.ExplainRoute predicts with it, MeshNode.ArmFlowTap observes one flow''s real verdict, Engine.KernelLocalReason names the kernel carve'
   - id: issue-297
     resource: https://github.com/idchrono/id-network/issues/297
     title: 'A block row''s refusal must reset a SYN_SENT socket, not blackhole it — the TCP refusal RST acknowledges the SYN (ack = the SYN''s seq + 1)'
@@ -440,6 +443,20 @@ exit-node one. The exit-node data path is not touched.
   first available). A dead row gateway falls through to the next row, then to the tail — a departed node never
   blackholes its apps or its domains. With no hook or no destination (the state read) no rows are consulted: exactly
   the tail, byte-identical to the pre-table node, and `ActiveGatewayNodeId` still reports the selection.
+- **Explaining the pick** ([#300](https://github.com/idchrono/id-network/issues/300), [route trace](../observability/route-trace.md)).
+  `PickExitPeer`, `TailPeer` and `RowEgress` take an optional `IRouteWalkRecorder`. The packet path passes null, so it
+  builds no string and allocates nothing. With a recorder, the walk reports every matching row with its outcome
+  (chosen, skipped — node offline, refused, block not applied, local decided below the tunnel or reflected) and then
+  the tail source that answered (preferred, default, anchor, first available, none), recording the deciding step last.
+  `MeshNode.ExplainRoute(dest)` runs this same dispatch and walk for a packet that names no app, through
+  `EgressRouter.Explain`: the local-egress walk while a sink is wired, the plain walk otherwise. It has no side effects
+  (no stats, no fragment affinity, no refusal sent) and answers a `RouteExplanation` (action, source, row index, node,
+  steps), so the prediction and the packet path are one piece of code. `MeshNode.ArmFlowTap(dest, port, ttl)` is the
+  observation twin. It is a one-shot tap on one flow that records the engine's first verdict for it (`peer` + node,
+  `reflected`, `refused`, `no-route`) and counts its packets each way; while disarmed it costs one volatile read.
+  `Engine.KernelLocalReason(ip)` adds the layer below the walk: the destination is inside a leading `local` row's CIDR,
+  or has a `LocalExitRouter` bypass route, or the session runs on the local default with no into-tunnel route for it.
+  App-mode and exit-node sessions answer null.
 - **Local egress.** With a `LocalEgress` sink wired (`MeshNode.Options.LocalEgress`, or the live `MeshNode.LocalEgress`
   property the engine sets in app mode), a full tunnel's non-DNS packet to a non-mesh destination goes
   through `PickEgressPeer`: overlay space is never reflected; then the kernel echo; then `RowEgress` walks the table —

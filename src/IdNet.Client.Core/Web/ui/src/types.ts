@@ -55,6 +55,8 @@ export interface PlatformInfo {
   appLocal?: boolean; // plan macos-app-groups: can an app group take "this device" (false on macOS until the reflection ships)
   appLocalReason?: string | null; // why not while the app list itself works (macOS phase 1); null otherwise
   appPaths?: boolean; // plan macos-app-groups: an app id may be an absolute executable path (macOS CLI tools) — gates the "add by path" row
+  routeTrace?: boolean; // spec #300: POST /api/diag/trace answers on this host (the desktops) — gates Diagnostics → Route trace; absent/false hides it
+  routeTraceReason?: string | null; // why not ("route trace is desktop-only" on Android); null where it works
 }
 
 // The /api/state frame (also the SSE "state"/"presence" payload shape).
@@ -299,6 +301,105 @@ export interface DiagRunReport {
   durationMs: number;
   layers: DiagLayerReport[];
 }
+
+// Route trace (spec #300): POST /api/diag/trace {url} answers one RouteTrace (the C# records in
+// Diagnostics/Trace/RouteTrace.cs, camelCase, nulls omitted) — or {error} with 400 (bad URL) / 409 (not connected, exit node,
+// a trace already running, desktop-only). GET /api/diag/trace/report downloads the last trace as Markdown. The enum-like
+// fields stay plain strings beyond their documented values so a future member degrades to its own text.
+export type TraceHopStatus = "pass" | "warn" | "fail" | "skip";
+export type TraceVerdictStatus = "ok" | "blocked" | "problem";
+
+export interface TraceTarget {
+  scheme: string;
+  host: string;
+  port: number;
+  path: string;
+  display: string; // scheme://host:port/path with query values elided — the form the report prints
+}
+
+export interface TraceSession {
+  dnsMode: string;
+  transport: string;
+  preferredGateway?: string | null;
+  default?: string | null;
+  policyFingerprintBefore: string;
+  policyFingerprintAfter: string;
+}
+
+export interface TraceDns {
+  resolver: "mesh-directory" | "forwarder" | "os" | "literal" | (string & {});
+  answeredBy?: string | null;
+  fromCache: boolean;
+  durationMs: number;
+  addresses: string[];
+  probedAddress?: string | null;
+  observedDomains: string[];
+  error?: string | null;
+}
+
+export interface TraceStep {
+  rowIndex?: number | null; // 0-based table row; null/absent for a tail step
+  what: string;
+  outcome: string;
+}
+
+export interface TracePrediction {
+  layer: "kernel-local" | "tunnel" | "mesh" | "none" | (string & {});
+  action: string; // gateway | local | block | none
+  source: string; // row | preferred | default | anchor | first-available | none
+  rowIndex?: number | null;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  steps: TraceStep[];
+}
+
+export interface TraceObservation {
+  seenByEngine: boolean;
+  verdict?: string | null; // peer | reflected | refused | no-route
+  nodeId?: string | null;
+  nodeName?: string | null;
+  packetsOut: number;
+  packetsIn: number;
+}
+
+export interface TraceProbe {
+  connectMs?: number | null;
+  tlsMs?: number | null;
+  httpStatus?: number | null;
+  location?: string | null; // a 3xx is not followed — its Location header rides here
+  totalMs: number;
+  error?: string | null;
+}
+
+export interface TraceHop {
+  kind: string; // device | dns | layer | rule | exit | destination
+  label: string;
+  status: TraceHopStatus;
+  detail?: string | null;
+}
+
+export interface TraceVerdict {
+  status: TraceVerdictStatus;
+  problems: string[];
+}
+
+export interface RouteTrace {
+  traceId: string;
+  startedUtc: string;
+  durationMs: number;
+  target: TraceTarget;
+  session: TraceSession;
+  dns: TraceDns;
+  predicted: TracePrediction;
+  observed: TraceObservation;
+  probe: TraceProbe;
+  hops: TraceHop[];
+  verdict: TraceVerdict;
+}
+
+/** The SSE "trace-progress" frame's step names, in the order the tracer runs them. */
+export type TraceProgressStep = "dns" | "route" | "probe" | "verdict";
+export type TraceProgressStatus = "running" | TraceHopStatus;
 
 // GET /api/temp + POST /api/temp/clean (spec #237 S3): the temporary-files inventory — one row per debris class with
 // matches (bytes and file counts already skip live work), and the clean answer: what went, plus the per-entry failures

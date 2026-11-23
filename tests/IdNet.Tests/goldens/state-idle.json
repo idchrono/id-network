@@ -19,7 +19,9 @@
       "apps": false,
       "appExitNodes": false,
       "appLocal": false,
-      "appPaths": false
+      "appPaths": false,
+      "routeTrace": false,
+      "routeTraceReason": "route trace is desktop-only"
     },
     "peers": [],
     "gateways": []

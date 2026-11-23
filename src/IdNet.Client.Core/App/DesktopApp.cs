@@ -11,6 +11,7 @@ using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Settings;
 using IdNet.Client.Diagnostics;
+using IdNet.Client.Diagnostics.Trace;
 using IdNet.Client.Maintenance;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
@@ -99,6 +100,10 @@ public sealed class DesktopApp
     /// from <see cref="DiagSuite"/>; each run carries its own freshly projected <see cref="DiagContext"/> built by the diag API.</summary>
     public DiagRunner Diagnostics { get; } = new(DiagSuite.Create(DiagContext.Empty));
 
+    /// <summary>The route trace (spec #300): single flight, keeps only the last trace, reads the live engine through
+    /// <see cref="AppRouteTraceHost"/>. The internal setter is the test seam (fake engine + probe, no network).</summary>
+    public RouteTracer RouteTracer { get; internal set; }
+
     /// <summary>Host capability for the per-app allowlist surface (plan android-web-ui-parity task 09): Android sets this to a
     /// PackageManager-backed inventory at startup; Linux sets its <c>.desktop</c> inventory when it can split by app (cgroup v2,
     /// <see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel); everyone else registers none, which keeps <c>GET /api/apps</c>
@@ -167,6 +172,7 @@ public sealed class DesktopApp
         PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules, the ONE table since one-routing-table #283): hot reloads reach the live session, incl. DNS-plumbing re-apply — block rows ride the same object's verdict
+        RouteTracer = new RouteTracer(new AppRouteTraceHost(this)); // spec #300: reads Engine + Routing lazily per trace
         Engine.Forwards = PortForwards; // plan port-forwarding: one shared store — the relay reads the rules live at every apply, so mid-session edits reach it without reconnect
 
         Engine.StateChanged += () => StateChanged?.Invoke();
@@ -279,6 +285,14 @@ public sealed class DesktopApp
     /// the diag API. Best-effort by contract: the runner already swallows subscriber exceptions.</summary>
     internal void ReportDiagProgress(string checkId, DiagStatus status) => DiagProgressChanged?.Invoke(checkId, status);
 
+    /// <summary>Raised once per route-trace step change while POST /api/diag/trace runs (spec #300): (step, status) — steps
+    /// <c>dns</c> / <c>route</c> / <c>probe</c> / <c>verdict</c>, statuses <c>running</c> / <c>pass</c> / <c>warn</c> / <c>fail</c> /
+    /// <c>skip</c>. <c>Web/Api/EventStreams</c> bridges it onto SSE as "trace-progress" frames.</summary>
+    public event Action<string, string>? TraceProgressChanged;
+
+    /// <summary>Fires one <see cref="TraceProgressChanged"/> frame — the progress callback the diag API hands the tracer.</summary>
+    internal void ReportTraceProgress(string step, string status) => TraceProgressChanged?.Invoke(step, status);
+
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
     {
@@ -323,6 +337,8 @@ public sealed class DesktopApp
                 appLocal = Apps is not null && appLocalUnsupported is null, // plan macos-app-groups: can an app group take "this device" (not on macOS phase 1)?
                 appLocalReason = Apps is not null ? appLocalUnsupported : null, // …why not while the app list itself works; null otherwise
                 appPaths = Apps is not null && e.Platform.AppPaths, // plan macos-app-groups: may an app id be an absolute executable path (macOS CLI tools)?
+                routeTrace = e.Platform is IClientDiagnostics, // spec #300: the Diagnostics → Route trace sub-tab (desktops only — Android implements no diagnostics seam)
+                routeTraceReason = e.Platform is IClientDiagnostics ? null : AppRouteTraceHost.DesktopOnly,
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new

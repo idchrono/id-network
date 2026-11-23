@@ -4,8 +4,14 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-22T16:50:56+05:00 }
+generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
 sources:
+  - id: issue-300
+    resource: https://github.com/idchrono/id-network/issues/300
+    title: 'Route trace in Diagnostics — DnsServer.ResolveAsync (the in-process twin of a UDP query over the shared AnswerAsync path, observation included) + DnsForwarder.ForwardTracedAsync (answering entry, cache flag)'
+  - id: dns-resolution
+    resource: src/IdNet.Core/Dns/DnsResolution.cs
+    title: DnsResolution — Resolver (mesh-directory | forwarder | none), AnsweredBy, FromCache, Addresses, Error (#300)
   - id: issue-221-doh-private-only
     resource: https://github.com/idchrono/id-network/issues/221
     title: 'DNS forwarding: restrict plain-http DoH entries to private addresses (IpPrivacy table, grammar + load-filter Warn, shared 400 wording, UI mirror)'
@@ -324,6 +330,25 @@ frame: `cacheHits`,
 `staleHits` and per-entry `providerForwards` (order-aligned with `dnsProviders`). Never a plaintext :53 fallback —
 a PLAIN entry IS plaintext to a configured server the user chose, never a silent fallback to it.
 
+**Provenance** ([#300](https://github.com/idchrono/id-network/issues/300), the [route trace](../observability/route-trace.md)).
+`ForwardTracedAsync(query)` (internal) is the pipeline itself. It answers `(Answer, AnsweredBy, FromCache)`, where
+`AnsweredBy` is the list entry (`Provider.Entry`) that answered. A cache hit carries the entry that filled the cache,
+which every `CacheEntry` now stores. A stale serve after a total failure is also `FromCache` and carries its filler.
+An exhausted list answers null, and a single-flight joiner inherits the leader's provenance. `ForwardAsync` is
+`ForwardTracedAsync` with the provenance dropped, so there is still one path and the public `byte[]` API is unchanged.
+
+**`DnsServer.ResolveAsync(name, ct)`** is the in-process twin of a UDP query. It builds an A query and runs it through
+`AnswerAsync`, the query path the UDP handler itself now calls. That path counts the query, answers `*.idnet` from the
+directory, forwards everything else (feeding `onForwardedAnswer` on success, so the IP→domain observation records it
+exactly as for a browser's lookup) or REFUSES a foreign name when zone-only. The answer is a `DnsResolution(Resolver,
+AnsweredBy, FromCache, Addresses, Error)`:
+- `Resolver` is `mesh-directory`, `forwarder` or `none`. `none` means a zone-only resolver, and the caller resolves through the OS instead.
+- `Addresses` are the A records in wire order.
+- `Error` names SERVFAIL ("every forwarder entry failed", or "the resolver is stopping"), NXDOMAIN, REFUSED, an unparsable answer or an unqueryable name.
+
+Cancelling abandons the wait, but the forward runs to completion and still fills the cache. `Engine.ResolveAsync`
+reaches the live session's resolver, and is null while idle.
+
 # Android: the same two modes through TunDnsResponder
 
 Android has no desktop-style redirect — its `dns-forwarding` is answered inside the tunnel
@@ -384,6 +409,8 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `DnsServer` (Core) | receive-loop resilience + `SIO_UDP_CONNRESET` off at bind (#171) | every exception except cancellation no longer kills the `ReceiveLoopAsync` task — it counts, logs a throttled `dns: resolver receive error: … (loop continues, #N in a row)` warn, pauses 50 ms once faults repeat, and the next datagram resets; success at cancellation still breaks the loop cleanly. Before this a Windows ICMP port-unreachable answering the resolver's connected UDP socket surfaced as an unobserved `SocketException(10054)` and the resolver went silent for the whole session (the #171 field symptom). Additionally on Windows the socket is tuned at bind with `IOControl(unchecked((IOControlCode)0x98000018), [0])` — `SIO_UDP_CONNRESET` off, the behaviour .NET never disabled itself and exposes no enum member for — so connected UDP sockets stop raising 10054 in the first place; the tuner runs before bind, failures are swallowed like everything else on this path |
 | `DnsServer` (Core) | ctor `socketTuner: Action<Socket>? = null`; `ReceiveSeam` (internal) | test seams: the tuner receives the bound `Socket` in both construction shapes (plain/reuseAddress); the seam overrides one receive call (throw/continue) to prove loop resilience without a real ICMP peer |
 | `LocalExitRouter` | ctor `excluded` predicate | pinned provider IPs stay out of the router's per-IP sets for the whole session |
+| `DnsServer` (Core) | `ResolveAsync(name, ct)` → `DnsResolution` (#300) | the UDP handler's own path (`AnswerAsync`: count → zone → forwarder + observation, or REFUSED when zone-only) run in-process for the route trace, with the answering source, forwarder entry and cache flag |
+| `DnsForwarder` (Core) | `ForwardTracedAsync(byte[])` (internal, #300) | the forward pipeline with its provenance `(Answer, AnsweredBy, FromCache)`; `ForwardAsync` is this path with the provenance dropped |
 | `DnsServer` (Core) | `ForwardMode { Direct, Doh }` | `Doh` forwards foreign names over the attached forwarder (no survivors = SERVFAIL); `Direct` (the default) answers the zone only and REFUSES everything else. The forwarding/`Tunnel` kinds and the plain-upstream path are gone (the enum name `Doh` outlives the transport) |
 | `TunDnsResponder` (Core) | `Consume(byte[] ipPacket)` | Android's tunnel-fd DNS answering (zone + pinned host + protected DoH; true = consumed) |
 | `TunDnsResponder` (Core) | ctor `onForwardedAnswer: Action<string, IReadOnlyList<IPAddress>, int>? = null` | plan #160: forwarded NOERROR A answers (name, IPs, longest A TTL — the desktop `DnsServer` hook's semantics; zone/pinned/SERVFAIL answers never fire it, observer faults are swallowed) go to the session's observation sink; the engine gates recording on the live wish |

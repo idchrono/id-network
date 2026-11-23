@@ -9,6 +9,7 @@
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
+//   IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo (what Diagnostics → Route trace answers for any URL — fixtures.ts demoTrace, spec #300; default ok; the sub-tab is absent on the android hosts)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -26,8 +27,8 @@
 // (domain regex / ip CIDR / app id, in table order), or the Default answer when none does.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PlatformInfo, PortForward, Profile, WireRule } from "../src/types";
+import { createDemoState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
+import type { AccessRule, PlatformInfo, PortForward, Profile, RouteTrace, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -382,6 +383,8 @@ export default function demoPlugin(): Plugin {
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   const broadcastState = () => streams.forEach((r) => frame(r, "state", s.st));
+  let lastTrace: RouteTrace | null = null; // spec #300: only the last trace is kept — the report route renders it
+  let traceRunning = false; // single flight, like the real tracer
 
   const handler: Connect.NextHandleFunction = (req, res, next) => {
     const url = new URL(req.url ?? "/", "http://demo");
@@ -459,6 +462,53 @@ export default function demoPlugin(): Plugin {
       const fnameStamp = now.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z"; // yyyyMMddTHHmmssZ — the server route's shape
       res.setHeader("Content-Disposition", `attachment; filename="idnet-diag-${fnameStamp}.md"`);
       res.end(md);
+      return;
+    }
+
+    // Spec #300 — the route trace. POST /api/diag/trace answers after a short scripted run whose steps go out as SSE
+    // `trace-progress` frames ({step, status}: dns → route → probe → verdict), like the real tracer; the body is the
+    // IDNET_UI_DEMO_TRACE fixture for the entered URL. Refusals carry the host's wording: 400 for a bad URL, 409 on a
+    // desktop-only host (Android), a disconnected or exit-node session, or while a trace runs. GET /api/diag/trace/report
+    // is the Markdown attachment of the last trace (404 before any), named idnet-trace-<stamp>.md like the real route.
+    if (url.pathname === "/api/diag/trace/report" && (req.method ?? "GET") === "GET") {
+      if (!lastTrace) return send(res, [404, { error: "no trace yet" }]);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+      const fnameStamp = lastTrace.startedUtc.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z"); // yyyyMMddTHHmmssZ
+      res.setHeader("Content-Disposition", `attachment; filename="idnet-trace-${fnameStamp}.md"`);
+      res.end(demoTraceReport(s, lastTrace));
+      return;
+    }
+    if (url.pathname === "/api/diag/trace" && req.method === "POST") {
+      void readBody(req).then((b) => {
+        const target = parseTraceTarget(b.url); // the host's order: the URL first (400), then the refusals (409)
+        if (typeof target === "string") return send(res, [400, { error: target }]);
+        if (s.st.platform?.routeTrace !== true) return send(res, [409, { error: s.st.platform?.routeTraceReason ?? "route trace is desktop-only" }]);
+        if (s.st.state !== "connected") return send(res, [409, { error: "connect first" }]);
+        if (s.st.exitNode === true) return send(res, [409, { error: "this device is an exit node" }]);
+        if (traceRunning) return send(res, [409, { error: "a trace is already running" }]);
+        traceRunning = true;
+        const kind = demoTraceState();
+        const startedUtc = new Date().toISOString();
+        const progress = (step: string, status: string) => streams.forEach((r) => frame(r, "trace-progress", { step, status }));
+        const ok = kind === "ok";
+        const script: [number, string, string][] = [
+          [0, "dns", "running"],
+          [300, "dns", "pass"],
+          [300, "route", "running"],
+          [600, "route", "pass"],
+          [600, "probe", "running"],
+          [ok || kind === "mismatch" ? 1500 : 2600, "probe", kind === "unreachable" ? "fail" : "pass"],
+        ];
+        const end = script[script.length - 1]![0];
+        script.push([end, "verdict", "running"], [end + 300, "verdict", ok ? "pass" : "fail"]);
+        for (const [at, step, status] of script) setTimeout(() => progress(step, status), at);
+        setTimeout(() => {
+          lastTrace = demoTrace(s, kind, target, startedUtc);
+          traceRunning = false;
+          send(res, [200, lastTrace]);
+        }, end + 350);
+      });
       return;
     }
 

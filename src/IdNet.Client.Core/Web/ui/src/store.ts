@@ -17,6 +17,8 @@ import type {
   StateFrame,
   StatsFrame,
   SystemDnsServer,
+  TraceProgressStatus,
+  TraceProgressStep,
 } from "./types";
 import { nextUid, normalizeRules, pushRateSample, ruleKey, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
@@ -102,17 +104,26 @@ export interface Store {
   diagLive: Record<string, DiagStatus>; // checkId → latest progress status since the run start ("diag-idle" resets it)
   diagRunRequested: boolean; // plan 72-state-to-action task 01: the hero's one-shot "start a doctor run" hand-off — DiagnosticsPage
   // consumes (clears) it in an effect when it becomes visible and calls its own run() right away
+  // Route trace (spec #300): each SSE "trace-progress" frame records its step's latest status while POST /api/diag/trace
+  // runs, so the trace panel's step list flips live; the panel resets it ("trace-reset") when it starts a trace.
+  traceLive: Partial<Record<TraceProgressStep, TraceProgressStatus>>;
 }
 
 export const PAGES: readonly PageName[] = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // nav order — plan #144: six first-level views; Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
 
 // The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
-// "checks" is the default), plus the retired Statistics and Logs tabs as panels, plus Storage (spec #237 S3): the
-// temporary-files card. Mirrored as "#/diagnostics/<sub>", the bare form meaning checks — so an old doctor bookmark
-// lands untouched.
-export type DiagSub = "checks" | "stats" | "logs" | "storage";
+// "checks" is the default), Route trace (spec #300: a URL really requested through the live session, desktop-only — the
+// page hides it where /api/state.platform.routeTrace is not true), plus the retired Statistics and Logs tabs as panels,
+// plus Storage (spec #237 S3): the temporary-files card. Mirrored as "#/diagnostics/<sub>", the bare form meaning
+// checks — so an old doctor bookmark lands untouched.
+export type DiagSub = "checks" | "trace" | "stats" | "logs" | "storage";
 
-export const DIAG_SUBS: readonly DiagSub[] = ["checks", "stats", "logs", "storage"];
+export const DIAG_SUBS: readonly DiagSub[] = ["checks", "trace", "stats", "logs", "storage"];
+
+// The route trace's SSE progress vocabulary (spec #300): the steps in the order the tracer runs them, and the statuses a
+// "trace-progress" frame may carry — App drops any frame outside them.
+export const TRACE_STEPS: readonly TraceProgressStep[] = ["dns", "route", "probe", "verdict"];
+export const TRACE_STATUSES: readonly TraceProgressStatus[] = ["running", "pass", "warn", "fail", "skip"];
 
 // Retired page ids that still parse, so old bookmarks keep landing: "#/updates" moved onto the Connection page,
 // "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" is its own page again (plan #144). A Map, not an object literal: the
@@ -237,6 +248,7 @@ export function initStore(): Store {
     diagRunning: false,
     diagLive: {},
     diagRunRequested: false,
+    traceLive: {},
   };
 }
 
@@ -310,6 +322,10 @@ export type Action =
   // (even when this tab didn't start it) and remember the flip for live row coloring; "diag-idle" resets both once the report lands.
   | { type: "diag-progress"; checkId: string; status: DiagStatus }
   | { type: "diag-idle" }
+  // SSE "trace-progress" frame (spec #300): one route-trace step changed status — the panel's live step list reads it;
+  // "trace-reset" clears it when the panel starts a new trace.
+  | { type: "trace-progress"; step: TraceProgressStep; status: TraceProgressStatus }
+  | { type: "trace-reset" }
   // The Connection hero's action slot (plan 72-state-to-action task 01): the refused connect's message (null = cleared — the
   // next connect attempt, or a state frame showing connected), and the one-shot doctor-run hand-off (hero sets, page clears).
   | { type: "connect-error"; message: string | null }
@@ -494,6 +510,11 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, diagRunning: true, diagLive: { ...s.diagLive, [a.checkId]: a.status } };
     case "diag-idle": // the page saw the completed report (its own POST or a poll of GET /api/diag/last) — clear the live overlay
       return s.diagRunning || Object.keys(s.diagLive).length ? { ...s, diagRunning: false, diagLive: {} } : s;
+
+    case "trace-progress": // tiny {step,status} frame — the identical status is silent
+      return s.traceLive[a.step] === a.status ? s : { ...s, traceLive: { ...s.traceLive, [a.step]: a.status } };
+    case "trace-reset":
+      return Object.keys(s.traceLive).length ? { ...s, traceLive: {} } : s;
 
     case "connect-error": // the identical refusal is silent — a retried connect refused the same way must not re-render the hero
       return s.connectError === a.message ? s : { ...s, connectError: a.message };
