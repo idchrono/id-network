@@ -462,6 +462,30 @@ public sealed class ApiContractGoldenTests
     public async Task DiagRun_Unauthorized_Golden()
         => await CaptureAsync("diag-run-unauthorized", HttpMethod.Post, "/api/diag/run", fx => fx.Http.PostAsync("/api/diag/run", null));
 
+    // ---- route trace (spec #300) ----------------------------------------------------------------------------------
+    // The tracer runs over the RouteTracerTests fakes (scripted engine, probe and clock — no network): the trace JSON shape is
+    // what these pin, the verdict semantics live in RouteTracerTests. Trace ids and node ids are 32-hex (@id@), startedUtc and
+    // every durationMs are folded by Normalize.
+
+    [Fact]
+    public async Task DiagTrace_Ok_Golden()
+        => await CaptureAsync("diag-trace-ok", HttpMethod.Post, "/api/diag/trace", fx =>
+        {
+            var host = TraceFakeHost.DomainRowToX();
+            fx.App.RouteTracer = new IdNet.Client.Diagnostics.Trace.RouteTracer(host, new TraceFakeProbe(), host.Clock, () => []);
+            return fx.SendAsync(HttpMethod.Post, "/api/diag/trace", new { url = "https://example.com/" });
+        });
+
+    [Fact]
+    public async Task DiagTrace_Problem_Golden()
+        => await CaptureAsync("diag-trace-problem", HttpMethod.Post, "/api/diag/trace", fx =>
+        {
+            var host = TraceFakeHost.DomainRowToX();
+            host.Tap = new TraceFakeTap(new IdNet.Core.Mesh.FlowTapResult("peer", TraceFakeHost.Y, 4, 3)); // the engine sent it elsewhere
+            fx.App.RouteTracer = new IdNet.Client.Diagnostics.Trace.RouteTracer(host, new TraceFakeProbe(), host.Clock, () => []);
+            return fx.SendAsync(HttpMethod.Post, "/api/diag/trace", new { url = "https://example.com/search?q=private" });
+        });
+
     // ---- temporary files (spec #237 S3) --------------------------------------------------------------
     // One seeded scenario pins both answers: the fake OS temp holds one aged idnet-update-* artifact (4096 B) and a fresh
     // one that is never old enough to be proven abandoned, the fake state dir one aged settings .tmp (512 B), and the exe

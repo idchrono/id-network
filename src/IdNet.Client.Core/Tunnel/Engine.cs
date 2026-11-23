@@ -649,6 +649,81 @@ public sealed class Engine
         try { s.Capture?.FlushNow(); } catch { /* best effort — the in-memory clear stands either way */ } // mirror the empty round to disk for CLI readers
     }
 
+    // ---- Route trace (spec #300): read-only pass-throughs to the live session ----------------------------------------
+
+    /// <summary>The live, not-torn-down session, or null.</summary>
+    private Session? LiveSession()
+    {
+        Session? s;
+        lock (_gate)
+        {
+            s = _session;
+        }
+
+        return s is null || s.TornDown ? null : s;
+    }
+
+    /// <summary>Where a data packet to <paramref name="dest"/> would go, from the live session's own walk
+    /// (<see cref="MeshNode.ExplainRoute"/>, no side effects). Null while idle.</summary>
+    public RouteExplanation? ExplainRoute(IPAddress dest) => LiveSession()?.Node.ExplainRoute(dest);
+
+    /// <summary>Arms the live session's one-shot flow tap (<see cref="MeshNode.ArmFlowTap"/>). Null while idle; throws
+    /// <see cref="InvalidOperationException"/> while another tap is armed.</summary>
+    public IFlowTap? ArmFlowTap(IPAddress dest, ushort destPort, TimeSpan ttl) => LiveSession()?.Node.ArmFlowTap(dest, destPort, ttl);
+
+    /// <summary>An A lookup through the live session's own resolver (<see cref="DnsServer.ResolveAsync"/> — zone, forwarder,
+    /// observation recorded exactly as for a browser's query). Null while idle or while no local resolver runs.</summary>
+    public async Task<DnsResolution?> ResolveAsync(string name, CancellationToken ct)
+    {
+        var dns = LiveSession()?.Dns;
+        return dns is null ? null : await dns.ResolveAsync(name, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The names the live session's DNS observation mapped <paramref name="ip"/> to; empty while idle or unobserved.</summary>
+    public IReadOnlyList<string> ObservedDomainsFor(IPAddress ip) => LiveSession()?.Domains?.DomainsFor(ip) ?? [];
+
+    /// <summary>The live session's runtime preferred gateway (null = auto-pick; may be the <see cref="Gateway.Local"/> sentinel).</summary>
+    public string? PreferredGatewayNodeId => LiveSession()?.Node.PreferredGatewayNodeId;
+
+    /// <summary>The kernel-layer fact for <paramref name="dest"/> (spec #300 decision 3): why the OS sends it out this device
+    /// before the tunnel sees it — inside a leading <c>local</c> ip row's CIDR (<see cref="RoutingPlan.DirectCidrs"/>, as the
+    /// session carved them at connect), a <see cref="LocalExitRouter"/> per-destination bypass route, or the local default
+    /// with no into-tunnel route for it — or null when the kernel hands it to the tunnel. An app-mode session installs no
+    /// carve-out (direct verdicts are reflected per flow), so it always answers null; so does an idle engine.</summary>
+    public string? KernelLocalReason(IPAddress dest)
+    {
+        var s = LiveSession();
+        if (s is null || s.AppMode || s.Params.ExitNode || dest.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return null;
+        }
+
+        var b = dest.GetAddressBytes();
+        var ip = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        foreach (var cidr in s.Params.LocalSubnets ?? [])
+        {
+            if (Ipv4Cidr.TryParse(cidr, out var parsed) && Ipv4Cidr.Contains(parsed, ip))
+            {
+                return $"inside {parsed.Cidr} — a leading local row, carved out of the tunnel by the OS";
+            }
+        }
+
+        if (s.LocalExit is { } le)
+        {
+            if (le.HasDirectRoute(dest))
+            {
+                return "a per-destination bypass route sends it out this device";
+            }
+
+            if (le.IsLocalDefault && !le.HasTunnelRoute(dest))
+            {
+                return "the local default — no route carves it into the tunnel";
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Select a preferred exit-node at runtime without reconnecting. Pass null to clear preference (auto-pick).
     /// Returns an error message or null on success.</summary>
     public string? SelectGateway(string? nodeIdHex)

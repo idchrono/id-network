@@ -6,7 +6,7 @@ using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Web.Api;
 
-/// <summary>The OS-neutral SSE frame SOURCES behind <c>GET /api/events</c> (plan android-web-ui-parity task 03): the state/presence/log/stats/update/diag-progress
+/// <summary>The OS-neutral SSE frame SOURCES behind <c>GET /api/events</c> (plan android-web-ui-parity task 03): the state/presence/log/stats/update/diag-progress/trace-progress
 /// subscriptions over DesktopApp + Engine + AppLog + UpdateService and their JSON payload builders, factored out of the desktop
 /// <c>EventsEndpoint</c> so both hosts push identical frames — Kestrel writes them into a text/event-stream response today, the Android
 /// interceptor pipes the very same frames through its own transport once task 04 picks it. The endpoint itself (headers, ping cadence,
@@ -43,6 +43,9 @@ public static class EventStreams
         // are irrelevant — the runner swallows callback exceptions, and here an unwritable socket simply drops the frame.
         var onDiagProgress = new Action<string, DiagStatus>((checkId, status) => onFrame("diag-progress", DiagProgressJson(checkId, status)));
         app.DiagProgressChanged += onDiagProgress;
+        // Route trace progress (spec #300): one tiny {"step","status"} frame per trace step change while POST /api/diag/trace runs.
+        var onTraceProgress = new Action<string, string>((step, status) => onFrame("trace-progress", TraceProgressJson(step, status)));
+        app.TraceProgressChanged += onTraceProgress;
         // Host-side update-state source (plan android-web-ui-parity task 09): Android's APK offer lives in its own flow and never
         // moves UpdateService — without this hook its "update" frames would never fire. Null host (desktop) subscribes nothing extra.
         var hostUpdateSub = app.UpdateHost?.SubscribeChanged(onUpdate);
@@ -54,6 +57,7 @@ public static class EventStreams
             app.Stats.Updated -= onStats;
             app.Updates.StateChanged -= onUpdate;
             app.DiagProgressChanged -= onDiagProgress;
+            app.TraceProgressChanged -= onTraceProgress;
             hostUpdateSub?.Dispose();
         });
     }
@@ -77,6 +81,10 @@ public static class EventStreams
     /// <summary>The "diag-progress" frame payload (plan diagnostics-doctor-page task 06): deliberately tiny — the SPA refetches the
     /// full report from GET /api/diag/last when the run ends, these frames only drive live row flips.</summary>
     public static string DiagProgressJson(string checkId, DiagStatus status) => Serialize(new { checkId, status });
+
+    /// <summary>The "trace-progress" frame payload (spec #300): { step, status } — the SPA flips its step list live and takes the
+    /// full trace from the POST's own response.</summary>
+    public static string TraceProgressJson(string step, string status) => Serialize(new { step, status });
 
     // The "log" frame is additive (plan file-logging-incident-analysis): `line` keeps today's legacy rendering so the
     // existing store code and tests keep working; `level` + `tsUtc` carry the newest entry's severity and canonical UTC

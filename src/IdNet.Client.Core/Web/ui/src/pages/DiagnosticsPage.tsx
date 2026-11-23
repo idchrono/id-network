@@ -1,6 +1,8 @@
 // The Diagnostics page (plan diagnostics-doctor-page task 08): since plan #124 collapsed the eight tabs into four it carries
-// four sub-tabs — Checklist (the doctor), Statistics, Logs and Storage (the temporary-files card, spec #237 S3) — as a
-// segmented strip (the RoutingPage NavBar pattern) over four always-mounted panels, so drafts, the loaded logs pages and the report survive every switch exactly like the pages do.
+// five sub-tabs — Checklist (the doctor), Route trace (spec #300, desktop-only: shown only while
+// /api/state.platform.routeTrace is true), Statistics, Logs and Storage (the temporary-files card, spec #237 S3) — as a
+// segmented strip (the RoutingPage NavBar pattern) over always-mounted panels, so drafts, the loaded logs pages, the
+// last trace and the report survive every switch exactly like the pages do.
 // The checklist (the default, bare "#/diagnostics"): one "Run diagnostics" button over the layer-ordered doctor
 // checklist, plus a "download report" action saving the report as shown (spec #99: bridge first, anchor in browsers). On
 // mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
@@ -19,6 +21,8 @@ import { downloadBlob } from "../transport";
 import type { DiagRunReport } from "../types";
 import { fmtTime } from "../utils";
 import CheckList, { diagTone, fmtDiagDuration } from "./diagnostics/CheckList";
+import { downloadAttachment } from "./diagnostics/downloadAttachment";
+import TracePanel from "./diagnostics/TracePanel";
 import StatisticsPage from "./StatisticsPage";
 import LogsPage from "./LogsPage";
 import StoragePage from "./StoragePage";
@@ -32,6 +36,7 @@ const stamp = (): string => new Date().toISOString().replace(/[:.]/g, "-"); // t
 
 const SUB_TABS: { sub: DiagSub; label: string }[] = [
   { sub: "checks", label: "Checklist" },
+  { sub: "trace", label: "Route trace" },
   { sub: "stats", label: "Statistics" },
   { sub: "logs", label: "Logs" },
   { sub: "storage", label: "Storage" },
@@ -39,7 +44,12 @@ const SUB_TABS: { sub: DiagSub; label: string }[] = [
 
 export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const { d, api, getState, toast } = useClient();
-  const diagSub = useStore((x) => x.diagSub); // App's hash effect mirrors it into "#/diagnostics/<sub>" — one source of truth
+  const storeSub = useStore((x) => x.diagSub); // App's hash effect mirrors it into "#/diagnostics/<sub>" — one source of truth
+  // Spec #300: Route trace exists only where the host says so (desktops); elsewhere the sub-tab is absent and a
+  // "#/diagnostics/trace" bookmark shows the checklist — and is rewritten to it once a state frame has named the platform.
+  const traceOk = useStore((x) => x.st.platform?.routeTrace === true);
+  const platformKnown = useStore((x) => x.st.platform != null);
+  const diagSub: DiagSub = storeSub === "trace" && !traceOk ? "checks" : storeSub;
   const storeRunning = useStore((x) => x.diagRunning); // any SSE progress frame sets it — this tab started the run or not
   const live = useStore((x) => x.diagLive);
   const runRequested = useStore((x) => x.diagRunRequested); // the hero's one-shot "run the doctor" hand-off (plan 72-state-to-action task 01)
@@ -112,36 +122,24 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const downloadFileReport = useCallback(async () => {
     setDownloadingFile(true);
     try {
-      const token = getState().token;
-      const res = await fetch("/api/diag/report", { headers: token ? { Authorization: "Bearer " + token } : {} });
-      if (res.status === 401) {
-        d({ type: "gate", message: "token rejected — enter a valid token" });
-        return;
-      }
-
-      if (!res.ok) {
-        toast(`report download failed: HTTP ${res.status}`, true);
-        return;
-      }
-
-      const disposition = res.headers.get("Content-Disposition") ?? "";
-      const fileName = /filename="?([^"]+)"?/.exec(disposition)?.[1] ?? `idnet-diag-${stamp()}.md`;
-      const blob = await res.blob();
-      if (await downloadBlob(fileName, "text/markdown", blob)) return; // native shell took the bytes — no anchor
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      toast(`report download failed: ${(e as Error).message}`, true);
+      await downloadAttachment({
+        path: "/api/diag/report",
+        fallbackName: `idnet-diag-${stamp()}.md`,
+        mimeType: "text/markdown",
+        token: getState().token,
+        onUnauthorized: () => d({ type: "gate", message: "token rejected — enter a valid token" }),
+        toast,
+      });
     } finally {
       setDownloadingFile(false);
     }
-  }, [d, toast]);
+  }, [d, getState, toast]);
+
+  useEffect(() => {
+    // spec #300: a "#/diagnostics/trace" bookmark on a host without route trace — once the platform is known, move the
+    // view (and so the hash) to the checklist it already shows instead of leaving a dead sub in the URL
+    if (platformKnown && !traceOk && storeSub === "trace") d({ type: "page", page: "diagnostics", diagSub: "checks" });
+  }, [platformKnown, traceOk, storeSub, d]);
 
   // "download report" (spec #99): the SAME report state the checklist renders, as pretty-printed JSON. Bridge first —
   // the Android WebView drops blob: anchor clicks — with the object-URL anchor for browsers, exactly the kit
@@ -201,7 +199,8 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-diagnostics" className={"single page" + (hidden ? " hidden" : "")}>
-      <PageHeader title="Diagnostics" subtitle="The doctor walks the connection bottom-up; a failed gate check skips everything above it." actions={actions} />
+      {/* the header actions belong to the checklist; the trace sub-tab carries its own Test and report download */}
+      <PageHeader title="Diagnostics" subtitle="The doctor walks the connection bottom-up; a failed gate check skips everything above it." actions={diagSub === "trace" ? undefined : actions} />
       {/* the sub-tab strip (the RoutingPage pattern): all three panels stay mounted, an inactive one only gets .hidden —
           the report, the stats drafts and the logs console survive every switch (plan #124) */}
       <NavBar
@@ -209,7 +208,7 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
         className="subtabs"
         role="tablist"
         ariaLabel="diagnostics sections"
-        items={SUB_TABS.map((t) => ({ id: t.sub, label: t.label, attrs: { id: "subtab-" + t.sub, "data-diag-sub": t.sub } }))}
+        items={SUB_TABS.filter((t) => t.sub !== "trace" || traceOk).map((t) => ({ id: t.sub, label: t.label, attrs: { id: "subtab-" + t.sub, "data-diag-sub": t.sub } }))}
         current={diagSub}
         onSelect={(id) => d({ type: "page", page: "diagnostics", diagSub: id as DiagSub })} // the hash effect mirrors it into "#/diagnostics/<sub>" (bare for checks)
       />
@@ -257,6 +256,12 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
           </Hint>
         </Stack>
       </div>
+
+      {traceOk && (
+        <div id="diag-panel-trace" role="tabpanel" data-diag-panel="trace" aria-labelledby="subtab-trace" className={diagSub === "trace" ? undefined : " hidden"}>
+          <TracePanel />
+        </div>
+      )}
 
       <div id="diag-panel-stats" role="tabpanel" data-diag-panel="stats" aria-labelledby="subtab-stats" className={diagSub === "stats" ? undefined : " hidden"}>
         <StatisticsPage />

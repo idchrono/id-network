@@ -5,13 +5,14 @@ import type { ReactNode } from "react";
 import { AppHeader, ConfirmProvider } from "@idnet/ui";
 import { createStore, initStore, reducer, StoreContext, type ClientStore, type DiagSub } from "../store";
 import { ClientContext, type ClientCtx } from "../client";
-import type { Profile, StateFrame, TempReport, UpdateResponse } from "../types";
+import type { Profile, RouteTrace, StateFrame, TempReport, UpdateResponse } from "../types";
 import ConnectionPage from "../pages/ConnectionPage";
 import DnsPage from "../pages/DnsPage";
 import FirewallPage from "../pages/FirewallPage";
 import ProfilesPage from "../pages/ProfilesPage";
 import RoutingPage from "../pages/RoutingPage";
 import DiagnosticsPage from "../pages/DiagnosticsPage";
+import TracePanel from "../pages/diagnostics/TracePanel";
 import UpdatePanel from "../pages/updates/UpdatePanel";
 import StaleBuildFlag from "../components/StaleBuildFlag";
 import "../style.css";
@@ -33,7 +34,7 @@ const STATE = {
   profile: "home-network-via-frankfurt-office-gateway-primary",
   gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.77.0.2" }],
   activeGateway: "gw1",
-  platform: { name: "Linux", apps: true, localExit: true },
+  platform: { name: "Linux", apps: true, localExit: true, routeTrace: true }, // spec #300: a desktop host — Diagnostics carries Route trace
 } satisfies StateFrame & Record<string, unknown>;
 
 // The routing wire fixture (plan one-routing-table #283): the DIRECT pair leading, a gateway domain row, a block row
@@ -83,6 +84,55 @@ const TEMP: TempReport = {
     { id: "exe-leftovers", label: "crashed-update binaries", root: "/usr/local/bin", bytes: 37_748_736, count: 1 },
     { id: "settings-tmp", label: "abandoned settings writes", root: "/home/alice/.config/idnet", bytes: 21_504, count: 3 },
   ],
+};
+
+// Spec #300: the Diagnostics → Route trace fixtures — the shape POST /api/diag/trace answers (the backend golden's hop and
+// problem wording): ok (the row's exit node carried the flow, the site answered) and problem (the engine sent the flow via
+// another node than predicted, and the site never answered).
+const TRACE_OK: RouteTrace = {
+  traceId: "t1",
+  startedUtc: "2026-01-01T00:00:00Z",
+  durationMs: 214,
+  target: { scheme: "https", host: "mail.example.com", port: 443, path: "/", display: "https://mail.example.com:443/" },
+  session: { dnsMode: "dns-forwarding", transport: "udp", policyFingerprintBefore: "0123456789abcdef", policyFingerprintAfter: "0123456789abcdef" },
+  dns: { resolver: "forwarder", answeredBy: "https://cloudflare-dns.com/dns-query", fromCache: false, durationMs: 23, addresses: ["203.0.113.10"], probedAddress: "203.0.113.10", observedDomains: ["mail.example.com"] },
+  predicted: {
+    layer: "tunnel",
+    action: "gateway",
+    source: "row",
+    rowIndex: 2,
+    nodeId: "gw1",
+    nodeName: "frankfurt",
+    steps: [
+      { rowIndex: 0, what: "ip 192.168.1.0/24 → local", outcome: "no match" },
+      { rowIndex: 1, what: "ip 10.0.0.0/8 → local", outcome: "no match" },
+      { rowIndex: 2, what: "domain mail\\. → gateway frankfurt", outcome: "gateway frankfurt chosen" },
+    ],
+  },
+  observed: { seenByEngine: true, verdict: "peer", nodeId: "gw1", nodeName: "frankfurt", packetsOut: 14, packetsIn: 11 },
+  probe: { connectMs: 38, tlsMs: 71, httpStatus: 200, totalMs: 182 },
+  hops: [
+    { kind: "device", label: "this device", status: "pass", detail: "udp transport · dns dns-forwarding" },
+    { kind: "dns", label: "forwarder https://cloudflare-dns.com/dns-query", status: "pass", detail: "mail.example.com → 203.0.113.10" },
+    { kind: "layer", label: "tunnel", status: "pass", detail: "engine saw 14 out / 11 in" },
+    { kind: "rule", label: "row #3 → frankfurt", status: "pass" },
+    { kind: "exit", label: "frankfurt", status: "pass", detail: "frankfurt (row #3)" },
+    { kind: "destination", label: "mail.example.com:443", status: "pass", detail: "HTTP 200 in 182 ms" },
+  ],
+  verdict: { status: "ok", problems: [] },
+};
+const TRACE_PROBLEM: RouteTrace = {
+  ...TRACE_OK,
+  traceId: "t2",
+  durationMs: 10_046,
+  observed: { seenByEngine: true, verdict: "peer", nodeId: "aa11", nodeName: "peer-a", packetsOut: 3, packetsIn: 0 },
+  probe: { totalMs: 10_000, error: "connect timed out after 10000 ms" },
+  hops: [
+    ...TRACE_OK.hops.slice(0, 4),
+    { kind: "exit", label: "peer-a", status: "fail", detail: "predicted frankfurt, engine sent via peer-a" },
+    { kind: "destination", label: "mail.example.com:443", status: "fail", detail: "connect timed out after 10000 ms" },
+  ],
+  verdict: { status: "problem", problems: ["predicted frankfurt (row #3), engine sent via peer-a (tail: anchor or first available)", "no answer: connect timed out after 10000 ms"] },
 };
 
 type Role = "off" | "exit" | "exit-degraded";
@@ -198,7 +248,9 @@ export const RulesTable: Story = { name: "Traffic — one ordered table", render
 export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
-// Spec #237 S3: the same page opened on its Storage sub-tab — the temporary-files card with its inventory and Clean.
+export const DiagnosticsTrace: Story = { name: "Diagnostics — Route trace (no trace yet)", render: () => <Providers page="diagnostics" diagSub="trace"><DiagnosticsPage hidden={false} /></Providers> };
+export const DiagnosticsTraceOk: Story = { name: "Diagnostics — Route trace ok", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_OK} /></Providers> };
+export const DiagnosticsTraceProblem: Story = { name: "Diagnostics — Route trace problem", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_PROBLEM} /></Providers> };
 export const DiagnosticsStorage: Story = { name: "Diagnostics — Storage (temp files)", render: () => <Providers page="diagnostics" diagSub="storage"><DiagnosticsPage hidden={false} /></Providers> };
 export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
 export const ProfilesManagement: Story = { render: () => <Providers page="profiles"><ProfilesPage hidden={false} /></Providers> };

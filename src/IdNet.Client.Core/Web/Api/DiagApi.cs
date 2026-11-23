@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using IdNet.Client.App;
 using IdNet.Client.Diagnostics;
+using IdNet.Client.Diagnostics.Trace;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -35,7 +37,45 @@ internal static class DiagApi
         // (idnet-diag-<utcstamp>.md) a user can hand to any agent without the app. Rendered fresh per call from live
         // state/stats/doctor/platform-probes/log-ring — no run required, the doctor section just says "no run yet" then.
         new("GET", "/api/diag/report", (_, app) => Task.FromResult(BuildReport(app))),
+
+        // POST /api/diag/trace — spec #300 route trace: {url} → 200 the RouteTrace JSON; 400 an unusable URL (not http(s),
+        // user:pass@, IPv6 literal, unparsable body); 409 refused (not connected, exit-node session, a trace already running,
+        // a host without the desktop diagnostics seam). Progress rides SSE "trace-progress" frames ({ step, status }).
+        new("POST", "/api/diag/trace", (req, app) => TraceAsync(req, app.RouteTracer, app.ReportTraceProgress)) { ConsumesJson = true },
+
+        // GET /api/diag/trace/report — the last trace as one Markdown attachment (idnet-trace-<stamp>.md); 404 before any trace.
+        new("GET", "/api/diag/trace/report", (_, app) => Task.FromResult(
+            app.RouteTracer.Last is { } t
+                ? ApiResponse.Attachment(RouteTraceReportBuilder.FileName(t.StartedUtc), "text/markdown; charset=utf-8",
+                    RouteTraceReportBuilder.Build(RouteTraceReportInput.From(app, t)))
+                : ApiResponse.Err("no trace yet", ApiStatus.NotFound))),
     ];
+
+    private sealed record TraceRequestDto(string? Url);
+
+    /// <summary>The trace pipeline split out for tests: parse → run on the single-flight tracer → 200 / 400 / 409.</summary>
+    internal static async Task<ApiResponse> TraceAsync(ApiRequest req, RouteTracer tracer, Action<string, string>? progress)
+    {
+        string? url;
+        try
+        {
+            url = req.Bind<TraceRequestDto>()?.Url;
+        }
+        catch (JsonException)
+        {
+            url = null; // garbage or empty body: the same "enter an http(s) URL" answer as a missing url
+        }
+
+        if (!RouteTraceTarget.TryParse(url, out var target, out var error))
+        {
+            return ApiResponse.Err(error, ApiStatus.BadRequest);
+        }
+
+        var outcome = await tracer.RunAsync(target, progress);
+        return outcome.Trace is { } trace
+            ? ApiResponse.Ok(trace)
+            : ApiResponse.Err(outcome.Refused ?? "the trace did not run", ApiStatus.Conflict);
+    }
 
     /// <summary>Projects the whole live app into the report builder's typed input and streams the rendered document. The
     /// platform probes run per call (same read-only captures the doctor itself makes); a throwing probe stays null and the

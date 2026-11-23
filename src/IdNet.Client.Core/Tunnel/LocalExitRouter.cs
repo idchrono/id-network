@@ -70,6 +70,14 @@ public sealed class LocalExitRouter : IDisposable
     /// <summary>Whether the session currently runs in local-default mode (everything direct unless carved into the tunnel).</summary>
     public bool IsLocalDefault { get { lock (_gate) { return _isLocalMode; } } private set => _isLocalMode = value; }
 
+    /// <summary>Read-only (spec #300 route trace): whether the last apply installed a per-destination bypass route for
+    /// <paramref name="ip"/> — the OS sends it out this device before the tunnel sees it.</summary>
+    public bool HasDirectRoute(IPAddress ip) { lock (_gate) { return _appliedDirect.Contains(ip); } }
+
+    /// <summary>Read-only (spec #300 route trace): whether the last apply installed an into-tunnel route for
+    /// <paramref name="ip"/> (local-default mode carves only these into the tunnel).</summary>
+    public bool HasTunnelRoute(IPAddress ip) { lock (_gate) { return _appliedTunnel.Contains(ip); } }
+
     /// <summary>(Re-)compute the desired routing from live policy + observation and apply only the delta. Called on connect, after a preferred-gateway switch, on policy hot-reload, and from the map's Changed event — all marshalled through one lock.</summary>
     public void Apply()
     {

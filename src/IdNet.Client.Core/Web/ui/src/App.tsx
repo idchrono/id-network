@@ -20,7 +20,7 @@ import StaleBuildFlag from "./components/StaleBuildFlag";
 import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
+import { StoreContext, TOKEN_KEY, TRACE_STATUSES, TRACE_STEPS, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
   AccessRule,
   CapturedDomain,
@@ -59,7 +59,7 @@ const NAV: NavBarItem[] = [
   { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
   { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets drafts (plan #74/#144)
   { id: "firewall", label: "Devices" },
-  { id: "diagnostics", label: "Diagnostics" }, // checks · stats · logs · storage as its sub-tabs (plan #124, spec #237 S3)
+  { id: "diagnostics", label: "Diagnostics" }, // checks · route trace · stats · logs · storage as its sub-tabs (plan #124, spec #300, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
 
 // GET /api/routing → the working-set shape "routing-settings" carries: rules and app assignments get their client uids, the rules
@@ -488,6 +488,12 @@ export default function App() {
       const f = JSON.parse((e as MessageEvent).data);
       if (typeof f?.checkId === "string" && (f.status === "pass" || f.status === "warn" || f.status === "fail" || f.status === "skip"))
         d({ type: "diag-progress", checkId: f.checkId, status: f.status });
+    });
+    es.addEventListener("trace-progress", (e) => {
+      // one route-trace step changed status (spec #300): the tiny {step,status} frame flips the trace panel's step list live
+      // while its POST /api/diag/trace is in flight. Unknown steps or statuses are ignored.
+      const f = JSON.parse((e as MessageEvent).data);
+      if (TRACE_STEPS.includes(f?.step) && TRACE_STATUSES.includes(f?.status)) d({ type: "trace-progress", step: f.step, status: f.status });
     });
     es.onopen = () => d({ type: "conn-live", live: true });
     es.onerror = () => d({ type: "conn-live", live: false });

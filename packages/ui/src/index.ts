@@ -90,6 +90,8 @@ export { OrderedListEditor } from "./components/OrderedListEditor";
 export type { OrderedListEditorProps } from "./components/OrderedListEditor";
 export { ResultRow } from "./components/ResultRow";
 export type { ResultRowProps, ResultStatus } from "./components/ResultRow";
+export { RoutePath } from "./components/RoutePath";
+export type { RouteHop, RouteHopStatus, RoutePathProps } from "./components/RoutePath";
 export { PageShell } from "./components/PageShell";
 export type { PageShellProps } from "./components/PageShell";
 export { Panel } from "./components/Panel";
