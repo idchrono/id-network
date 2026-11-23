@@ -5,7 +5,7 @@
 //   IDNET_UI_DEMO_PLATFORM=android9 npm run dev:demo  (the host to pretend to be — fixtures.ts DEMO_PLATFORMS; default linux)
 //   IDNET_UI_DEMO_PROFILES=none npm run dev:demo      (a fresh install: no profile imported yet, idle — plan import-only-profiles #20)
 //   IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist npm run dev:demo (the routing table seed — fixtures.ts, plan one-routing-table #283; default blacklist)
-//   IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; default available)
+//   IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error|not-newer|unreachable|no-artifact npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; spec #301 adds the three no-offer outcomes; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)

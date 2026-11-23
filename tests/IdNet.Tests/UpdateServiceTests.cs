@@ -416,28 +416,53 @@ public class UpdateServiceTests
     // ---- StateChanged (plan update-push-on-publish task 03): fires exactly on real snapshot transitions --------------
 
     [Fact]
-    public async Task StateChanged_Fires_On_Offer_Landing_And_Reset_But_Not_On_No_Ops()
+    public async Task StateChanged_Fires_On_Offer_Landing_Reset_And_On_Each_Check_But_Not_On_Announcements()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
         int fired = 0; // subscribe BEFORE acting — the event is raised synchronously on the calling thread, outside _gate (subscribers push SSE frames from it)
         svc.StateChanged += () => fired++;
 
         await SeedOfferAsync(svc, "http://203.0.113.7:8789/downloads/", "aa"); // offer lands — a real transition…
-        Assert.Equal(1, fired);
+        Assert.Equal(1, fired);                                                // …exactly once, however many things it changed
+        Assert.Equal(UpdateService.OutcomeOk, svc.LastCheck?.Outcome);         // spec #301: the landing records `ok`…
+        Assert.Equal(Newer, svc.LastCheck?.Detail);                            // …naming the offered version
 
-        await SeedOfferAsync(svc, "http://203.0.113.7:8789/downloads/", "aa"); // …a content-equal re-check: silent, cf. MeshNode.SetUpdate's dedup discipline
-        Assert.Equal(1, fired);
-
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "bb"))); // an announcement is recorded only (plan #38) — never a transition
-        Assert.Equal(1, fired);
+        await SeedOfferAsync(svc, "http://203.0.113.7:8789/downloads/", "aa"); // a repeat check re-lands the SAME offer…
+        Assert.Equal(2, fired);                                               // …so only the fresh check stamp moved: one frame per check (spec #301)
         Assert.Equal("aa", svc.Update!.Sha256);
 
-        svc.Reset();                                                      // the selected source changed — clearing the offer is a real transition…
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "bb"))); // an announcement is recorded only (plan #38) — never a transition
         Assert.Equal(2, fired);
+
+        svc.Reset();                                                      // the selected source changed — clearing the offer AND the recorded outcome is a real transition…
+        Assert.Equal(3, fired);
         Assert.Null(svc.Update);
         Assert.Null(svc.LatestVersion);
+        Assert.Null(svc.LastCheck);
 
         svc.Reset();                                                      // …but repeated resets from the initial state are silent
+        Assert.Equal(3, fired);
+    }
+
+    [Fact]
+    public async Task Reset_Clears_The_Recorded_Outcome_And_Only_A_Real_Clear_Notifies()
+    {
+        // Spec #301: the outcome is part of the snapshot — a reset drops it (it described the replaced source), and a
+        // reset of an already-idle service stays silent even though LastCheck was the last thing recorded.
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(null); // an unreachable source: silence, but a recorded outcome
+        int fired = 0;
+        svc.StateChanged += () => fired++;
+
+        await svc.CheckAsync();
+        Assert.Equal(1, fired);
+        Assert.Equal(UpdateService.OutcomeUnreachable, svc.LastCheck?.Outcome);
+
+        svc.Reset();                    // the recorded outcome belonged to the replaced source…
+        Assert.Null(svc.LastCheck);     // …so it goes with the offer…
+        Assert.Equal(2, fired);         // …which is a real change (this is what the UI refetches on)
+
+        svc.Reset();                    // an idle reset changes nothing at all
         Assert.Equal(2, fired);
     }
 

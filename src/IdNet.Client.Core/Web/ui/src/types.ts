@@ -96,6 +96,9 @@ export interface UpdateResponse {
   downloading?: boolean; // spec #237 S1: a download is in flight — the button reads "downloading…"
   stagedBytes?: number; // spec #237 S1: the staged artifact's size — rides only while staged
   downloadedBytes?: number; // spec #237 S1: bytes received by the in-flight fetch — rides only while downloading
+  // spec #301: the recorded outcome of the LAST check — how the panel tells "nothing newer published" apart from "the check
+  // never reached the source". Optional on purpose: Android's host omits it, and it is absent until a check recorded one.
+  lastCheck?: { atUtc: string; outcome: "ok" | "no-source" | "unreachable" | "no-artifact" | "not-newer" | "rejected"; detail?: string | null } | null;
 }
 
 export interface DropEntry {

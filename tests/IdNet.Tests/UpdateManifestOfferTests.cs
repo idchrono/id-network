@@ -189,6 +189,39 @@ public class UpdateManifestOfferTests
         Assert.NotNull(dev);
     }
 
+    // ---- spec #301: the newest per-platform artifact ignoring the stamp gate (the check's not-newer vs no-artifact) ------
+
+    [Fact]
+    public void NewestForPlatform_Ignores_The_Stamp_Gate_That_SelectOffer_Enforces()
+    {
+        var manifest = Release(Newer, "linux-x64");
+
+        Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Newer)); // equal stamp: never an offer…
+        var newest = UpdateOffers.NewestForPlatform(manifest, BaseUrl, "linux-x64");
+        Assert.NotNull(newest);                                                       // …but the source DOES publish this platform…
+        Assert.Equal(Newer, newest!.Version);                                         // …which is what a check reports as "not newer"…
+        Assert.Equal(HashFor("idnet-client-linux-x64"), newest.Sha256);                // …with the same artifact data…
+        Assert.Equal($"{BaseUrl}/{Newer}/idnet-client-linux-x64", newest.Url);         // …and the same URL/size construction as SelectOffer
+        Assert.Equal(7, newest.Size);
+
+        Assert.Null(UpdateOffers.NewestForPlatform(Release(Newer, "win-x64"), BaseUrl, "linux-x64")); // no artifact for this platform → the check's "no artifact" arm
+        Assert.Null(UpdateOffers.NewestForPlatform(manifest, null, "linux-x64"));                     // nowhere to download from…
+        Assert.Null(UpdateOffers.NewestForPlatform(manifest, "  ", "linux-x64"));
+        Assert.Null(UpdateOffers.NewestForPlatform(null, BaseUrl, "linux-x64"));                      // nothing published at all
+    }
+
+    [Fact]
+    public void NewestForPlatform_Resolves_The_Retained_Older_Entry_While_Selection_Keeps_Its_Gate()
+    {
+        // The plan #132 retention shape: the newest release skipped this platform, the retained older one carries it.
+        var manifest = Manifest(Newer, Entry(Newer, Artifact("win-x64", "w")), Entry(Middle, Artifact("linux-x64", "l")));
+
+        var newest = UpdateOffers.NewestForPlatform(manifest, BaseUrl, "linux-x64");
+        Assert.Equal(Middle, newest?.Version);                       // the retained v1 is this platform's newest copy…
+        Assert.Equal($"{BaseUrl}/{Middle}/l", newest?.Url);          // …and that is the version the check would name
+        Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Middle)); // selection still refuses an equal stamp
+    }
+
     // ---- URL building ------------------------------------------------------------------------------------------
 
     [Theory]

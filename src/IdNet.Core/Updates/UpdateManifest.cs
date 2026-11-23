@@ -86,6 +86,30 @@ public static class UpdateOffers
         return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url, artifact.Size); // Size rides along for the spec #278 download cap — 0 when the manifest predates the field
     }
 
+    /// <summary>The newest artifact this platform is offered IGNORING the version gate (spec #301): the release
+    /// <see cref="SelectOffer"/> would pick from if any stamp were acceptable — it exists so a check that selects no
+    /// offer can tell "the source publishes nothing for this RID" (null here) from "what it publishes is equal/older"
+    /// (a version here, whose <see cref="UpdateOffer.Version"/> the check names as the newest applicable one). Same
+    /// per-platform resolution, URL join and size carry-over as <see cref="SelectOffer"/>; only the strictly-newer
+    /// comparison is dropped — this is a diagnostic, never a download source of its own.</summary>
+    public static UpdateOffer? NewestForPlatform(DownloadsManifest? manifest, string? downloadsUrl, string platformKey)
+    {
+        var versions = manifest?.Versions;
+        if (versions is not { Count: > 0 } || string.IsNullOrWhiteSpace(downloadsUrl))
+        {
+            return null; // nothing published / nowhere to download from
+        }
+
+        var (release, artifact) = ResolvePlatformRelease(versions!, platformKey);
+        if (release is null || artifact is null)
+        {
+            return null; // no release carries this platform's artifact
+        }
+
+        var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}";
+        return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url, artifact.Size);
+    }
+
     /// <summary>The announcement cross-check (plan client-update-sources #38, STRICT since spec #210): returns a non-null
     /// conflict marker when the connected server's authenticated announcement vouches for <paramref name="sourceUrl"/>
     /// (its <see cref="UpdateAnnouncement.BaseUrl"/> canonicalizes to the same root — the announcement vouches for exactly its

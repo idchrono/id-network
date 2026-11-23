@@ -9,6 +9,16 @@ using IdNet.Core.Updates;
 
 namespace IdNet.Client.Updates;
 
+/// <summary>The outcome of ONE update check (spec #301): when it ran, which of <see cref="UpdateService"/>'s <c>Outcome*</c>
+/// arms it ended in, and a human-readable detail — the root cause of a failed fetch (#203), the newest applicable version for
+/// <c>not-newer</c>, the unavailable RID for <c>no-artifact</c>, the offered version for <c>ok</c>; null where the panel's own
+/// state line already explains the outcome. A value type: equal content is equal, so the snapshot dedup treats a full
+/// re-recording as silence (the stamp makes a genuinely new check a change — one frame per check, accepted in #301).
+/// <para>A namespace-level sibling of <see cref="UpdateService"/> rather than a nested type: C# forbids a member named
+/// <c>LastCheck</c> next to a nested type of the same name (CS0102), and the property name is the surface the API/UI code
+/// reads, so the record keeps the simple name here instead.</para></summary>
+public sealed record LastCheck(DateTimeOffset AtUtc, string Outcome, string? Detail);
+
 /// <summary>The client-side update brain (plan client-auto-update): the manifest.json of the ONE selected update source
 /// (<see cref="SourceProvider"/>, plan client-update-sources #38), fetched by <see cref="CheckAsync"/> whether or not a mesh
 /// session is live, is the only origin of offers — it decides whether THIS machine has an offer and runs the verified download
@@ -24,6 +34,28 @@ public sealed class UpdateService
     /// <summary>An offer for THIS machine: the version stamp to move to, its SHA-256 (the ONLY hash a download may be verified against — from the selected source's manifest), and where to fetch it.</summary>
     public sealed record Available(string Version, string Sha256, string Url, long Size = 0);
 
+    /// <summary>Outcome: an offer landed — <see cref="IdNet.Client.Updates.LastCheck.Detail"/> is the offered version.</summary>
+    public const string OutcomeOk = "ok";
+
+    /// <summary>Outcome: no update source is selected, so nothing was fetched — detail is null (the panel's no-source line already names it).</summary>
+    public const string OutcomeNoSource = "no-source";
+
+    /// <summary>Outcome: the source answered nothing usable — the fetch threw (detail = the root cause, #203), answered no
+    /// document (detail names the URL) or served a malformed one (detail names the parse failure). Never Error state.</summary>
+    public const string OutcomeUnreachable = "unreachable";
+
+    /// <summary>Outcome: the source publishes nothing for this machine — no published platform for this OS/arch (detail names
+    /// that platform limit) or no artifact for the machine's RID in any release (detail names the RID).</summary>
+    public const string OutcomeNoArtifact = "no-artifact";
+
+    /// <summary>Outcome: this machine's platform IS published, but its newest artifact is not strictly newer than the running
+    /// build — <see cref="IdNet.Client.Updates.LastCheck.Detail"/> is that version.</summary>
+    public const string OutcomeNotNewer = "not-newer";
+
+    /// <summary>Outcome: the spec #210 verification gate rejected the manifest — detail is null because the wording lives in
+    /// <see cref="Error"/>, which the panel renders as the single reason.</summary>
+    public const string OutcomeRejected = "rejected";
+
     private readonly object _gate = new();
     private readonly string _currentVersion;
     private Status _status = Status.UpToDate;
@@ -33,6 +65,7 @@ public sealed class UpdateService
     private string? _stagedFile;     // last verified staged artifact path, consumed by the install step
     private string? _downloadingPath; // in-flight download target (spec #237 S1) — non-null ⇔ IsDownloading
     private UpdateAnnouncement? _lastAnnouncement; // the connected server's latest announcement — recorded only, never an offer (plan #38)
+    private LastCheck? _lastCheck;    // outcome of the last check (spec #301) — null until one ran, cleared on reset; part of the StateChanged snapshot
 
     /// <param name="currentVersion">The build stamp announcements are compared against (<see cref="AppVersion.Current"/> by default). Tests pin a known value so the newer/equal/older matrix is deterministic.</param>
     public UpdateService(string? currentVersion = null) => _currentVersion = string.IsNullOrWhiteSpace(currentVersion) ? AppVersion.Current : currentVersion;
@@ -42,6 +75,11 @@ public sealed class UpdateService
 
     /// <summary>The newest version seen in the selected source's manifest so far (null until a manifest was read, cleared on reset) — the "latest" for the UI layer.</summary>
     public string? LatestVersion { get { lock (_gate) { return _latestVersion; } } }
+
+    /// <summary>The outcome of the last check (spec #301) — null until a check ran, cleared by <see cref="Reset"/> (the
+    /// recorded outcome belonged to the source that was replaced). Recorded on EVERY check path, silent ones included, so the
+    /// UI can say why nothing was offered; it never moves <see cref="State"/> to Error — only a #210 rejection does that.</summary>
+    public LastCheck? LastCheck { get { lock (_gate) { return _lastCheck; } } }
 
     /// <summary>The current state: UpToDate | UpdateAvailable | Error. Read any time.</summary>
     public Status State { get { lock (_gate) { return _status; } } }
@@ -199,6 +237,18 @@ public sealed class UpdateService
         _ => throw new ArgumentException($"no client artifact is published for platform '{rid}'"),
     };
 
+    /// <summary>The machine's own OS + architecture in words for the null-RID <c>no-artifact</c> detail (spec #301): the OS from
+    /// <see cref="OperatingSystem"/> and the architecture from <see cref="RuntimeInformation.OSArchitecture"/> lower-cased, e.g.
+    /// "macOS x64" / "Windows arm64" / "Linux x64" — the same rule <see cref="RidForThisMachine"/> applies, said to the user.</summary>
+    private static string PlatformLabel()
+    {
+        var os = OperatingSystem.IsMacOS() ? "macOS"
+            : OperatingSystem.IsWindows() ? "Windows"
+            : OperatingSystem.IsLinux() ? "Linux"
+            : RuntimeInformation.OSDescription;
+        return $"{os} {RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}";
+    }
+
     /// <summary>Where a RID's artifact of a version lives on the server: BaseUrl (already ends in /downloads/) + stamp dir + fixed file name.</summary>
     public static string BuildDownloadUrl(string baseUrl, string version, string rid) => $"{baseUrl.TrimEnd('/')}/{version}/{FileNameForRid(rid)}";
 
@@ -217,7 +267,9 @@ public sealed class UpdateService
     /// Android's APK flow, which runs the same hash cross-check (plan #38).</summary>
     public UpdateAnnouncement? LastAnnouncement { get { lock (_gate) { return _lastAnnouncement; } } }
 
-    /// <summary>The landing core: swap in the new offer — invalidating any previously staged artifact — move "latest", raise StateChanged on a real snapshot change and kick the unattended auto-apply, all outside <c>_gate</c>.</summary>
+    /// <summary>The landing core: swap in the new offer — invalidating any previously staged artifact — move "latest", record the
+    /// check's <c>ok</c> outcome, raise StateChanged on a real snapshot change and kick the unattended auto-apply, all outside
+    /// <c>_gate</c>.</summary>
     private void LandOffer(string version, string sha256, string url, long size)
     {
         bool changed = false;
@@ -234,6 +286,7 @@ public sealed class UpdateService
             _available = new Available(version, sha256, url, size);
             _error = null;
             _stagedFile = null;
+            _lastCheck = new LastCheck(DateTimeOffset.UtcNow, OutcomeOk, version); // spec #301: the offer and its outcome arrive as ONE change (recorded before the snapshot comparison below)
             AppLog.Info($"update available: v{version} (this client is v{CurrentVersion})");
             changed = !before.Equals(SnapshotLocked()); // a content-equal repeat lands on the same snapshot — silent, cf. MeshNode.SetUpdate's dedup
         }
@@ -250,7 +303,9 @@ public sealed class UpdateService
     /// stamp + an artifact for our RID → UpdateAvailable with the manifest's own sha256/url (+ the auto-apply kick); anything else
     /// leaves the offer exactly as it was. Silence IS the contract: no selected source, unreachable origin, TLS failure, malformed
     /// JSON, no artifact for this platform or an equal/older stamp produce at most a debug log and NEVER Error state — a client
-    /// checking on a timer must not see noise when its source is down. Runs whether or not a mesh session is live; a selection
+    /// checking on a timer must not see noise when its source is down. Every path still records its outcome in
+    /// <see cref="LastCheck"/> (spec #301 — a recorded outcome is observable, an Error state is not), which is how "nothing newer
+    /// was published" is told apart from "the check never reached the source". Runs whether or not a mesh session is live; a selection
     /// that changed while the fetch was in flight drops the result (the new source gets its own check). The exception to the
     /// silence is the spec #210 verification gate: an offer the announcement vouches against (strict binding — version, platform
     /// or hash contradiction) or that fails the signature/fail-closed layers lands as Error via
@@ -262,11 +317,13 @@ public sealed class UpdateService
         if (string.IsNullOrWhiteSpace(source))
         {
             AppLog.Debug("update: no update source selected — nothing to check");
+            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeNoSource, null));
             return;
         }
 
         var manifestBase = source.Trim().TrimEnd('/');
-        Func<string, Task<string?>> fetch = ManifestFetcher ?? (url => FetchManifestAsync(url, ct)); // test seam; production default is the bounded GET below
+        string? fetchFailure = null; // spec #301: the root cause a null answer would otherwise hide — the recorded detail names it instead of only the URL
+        Func<string, Task<string?>> fetch = ManifestFetcher ?? (url => FetchManifestAsync(url, ct, reason => fetchFailure = reason)); // test seam; production default is the bounded GET below
         string? json;
         try
         {
@@ -279,20 +336,31 @@ public sealed class UpdateService
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
-            json = null; // whatever the seam or the wire threw — TLS failure, DNS, timeout: the silence rule treats it as "no manifest", never Error
             AppLog.Debug($"update: fetching {manifestBase}/manifest.json failed — {WhyFailed(e)}");
+            if (SourceMovedMidFetch(manifestBase))
+            {
+                return; // a superseded check records nothing at all — not even the cause it failed with
+            }
+
+            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeUnreachable, WhyFailed(e))); // #203: the innermost message, never .NET's "see inner exception" wrapper
+            return; // whatever the seam or the wire threw — TLS failure, DNS, timeout: the silence rule treats it as "no manifest", never Error
         }
 
         if (json is null)
         {
             AppLog.Debug($"update: no manifest reachable at {manifestBase}/manifest.json — offer left as it was");
+            if (SourceMovedMidFetch(manifestBase))
+            {
+                return;
+            }
+
+            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeUnreachable, fetchFailure ?? $"no usable manifest at {manifestBase}/manifest.json"));
             return;
         }
 
-        if (!string.Equals(SourceProvider?.Invoke()?.Trim().TrimEnd('/'), manifestBase, StringComparison.Ordinal))
+        if (SourceMovedMidFetch(manifestBase))
         {
-            AppLog.Debug($"update: the selected source changed while {manifestBase} was checked — result dropped");
-            return; // an offer must never come from a source that is no longer selected
+            return; // an offer must never come from a source that is no longer selected (and no outcome is recorded for the source that replaced it — its own check will)
         }
 
         DownloadsManifest manifest;
@@ -303,6 +371,12 @@ public sealed class UpdateService
         catch (Exception e) when (e is System.Text.Json.JsonException or NotSupportedException)
         {
             AppLog.Debug($"update: malformed manifest at {manifestBase}/manifest.json — {e.Message}");
+            if (SourceMovedMidFetch(manifestBase))
+            {
+                return;
+            }
+
+            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeUnreachable, $"the manifest at {manifestBase}/manifest.json is malformed — {e.Message}"));
             return;
         }
 
@@ -315,6 +389,8 @@ public sealed class UpdateService
         var rid = (RidProvider ?? RidForThisMachine)(); // test seam — null in production, so this is the real OS + arch detection
         if (rid is null)
         {
+            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeNoArtifact,
+                $"no client build is published for this machine's platform ({PlatformLabel()})"));
             return; // this machine publishes no artifact — silently up-to-date
         }
 
@@ -322,18 +398,69 @@ public sealed class UpdateService
         if (offer is null)
         {
             AppLog.Debug($"update: nothing to offer for '{rid}' from {manifestBase} (no artifact, or not newer than v{CurrentVersion})");
+            var newestForPlatform = UpdateOffers.NewestForPlatform(manifest, manifestBase, rid); // spec #301: tells "not newer" from "no artifact" — the same pick, without the stamp gate
+            RecordCheck(newestForPlatform is null
+                ? new LastCheck(DateTimeOffset.UtcNow, OutcomeNoArtifact, $"the selected source publishes no client artifact for {rid}")
+                : new LastCheck(DateTimeOffset.UtcNow, OutcomeNotNewer, newestForPlatform.Version));
             return;
         }
 
         var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, LastAnnouncement, PinnedKeyProvider?.Invoke());
         if (rejection is not null)
         {
-            RejectOffer(rejection);
+            RejectOffer(rejection); // records OutcomeRejected itself — the wording lives in Error
             return;
         }
 
-        LandOffer(offer.Version, offer.Sha256, offer.Url, offer.Size); // staged-file invalidation, snapshot-dedup StateChanged, auto-apply kick
+        LandOffer(offer.Version, offer.Sha256, offer.Url, offer.Size); // staged-file invalidation, ok outcome + snapshot-dedup StateChanged, auto-apply kick
     }
+
+    /// <summary>The supersession guard (spec #301): whether the selected source moved while <paramref name="manifestBase"/> was being
+    /// fetched. A moved selection makes the check obsolete — neither its offer nor its outcome may be recorded, because both belong
+    /// to a source that is no longer selected (the new source's own check records its own outcome). Every failure path that records
+    /// an outcome runs this before <see cref="RecordCheck"/>; the two <see cref="RejectOffer"/> paths (the over-cap body and the
+    /// verification gate) keep their pre-#301 Error behaviour and record <c>rejected</c> without it. A moved selection logs its drop
+    /// once here.</summary>
+    private bool SourceMovedMidFetch(string manifestBase)
+    {
+        if (string.Equals(SourceProvider?.Invoke()?.Trim().TrimEnd('/'), manifestBase, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        AppLog.Debug($"update: the selected source changed while {manifestBase} was checked — result dropped");
+        return true;
+    }
+
+    /// <summary>Records the outcome of the last check (spec #301) and raises <see cref="StateChanged"/> only when the observable
+    /// snapshot really moved. A fresh <see cref="LastCheck"/> carries a fresh stamp, so every check that records an outcome is one
+    /// frame (accepted in #301: one SSE frame per check beats a stale "last check" line); called OUTSIDE <c>_gate</c>, with the
+    /// subscribers raised outside it too, like every other transition.</summary>
+    private void RecordCheck(LastCheck check)
+    {
+        check = check with { Detail = RedactUserInfo(check.Detail) }; // spec #301: the ONE funnel — no detail becomes observable with credentials still in it
+        bool changed;
+        lock (_gate)
+        {
+            var before = SnapshotLocked();
+            _lastCheck = check;
+            changed = !before.Equals(SnapshotLocked());
+        }
+
+        if (changed) { StateChanged?.Invoke(); }
+    }
+
+    /// <summary>The userinfo pattern of <see cref="RedactUserInfo"/>: one URL scheme + <c>//</c>, then everything up to the <c>@</c>
+    /// that ends the authority's userinfo — never crossing a <c>/</c>, so a path or query with an <c>@</c> is left alone.</summary>
+    private static readonly System.Text.RegularExpressions.Regex UrlUserInfoPattern =
+        new(@"([A-Za-z][A-Za-z0-9+.\-]*://)[^/@\s]*@", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Spec #301: a recorded detail can quote the URL the fetch failed on, and that URL can carry credentials in its
+    /// userinfo (a legacy/manual <c>https://user:pass@host/downloads/</c> root, or a redirect the transport reported). The detail
+    /// rides the GET snapshot and the SSE stream to the browser, so userinfo is stripped here — once, before it becomes observable:
+    /// <c>scheme://user:pass@host/…</c> → <c>scheme://host/…</c>. Null stays null; a detail without such a URL is unchanged.</summary>
+    private static string? RedactUserInfo(string? detail) =>
+        detail is null ? null : UrlUserInfoPattern.Replace(detail, "$1");
 
     /// <summary>The verification gate (spec #210) rejected the manifest — announcement contradiction, bad/absent signature, or
     /// nothing to verify against — so its offer is NOT landed — Error naming the reason, and any standing offer + staged artifact
@@ -344,9 +471,11 @@ public sealed class UpdateService
         bool changed;
         lock (_gate)
         {
-            changed = SetErrorLocked(message); // deletes a staged artifact
-            changed |= _available is not null;
+            var before = SnapshotLocked();
+            SetErrorLocked(message); // deletes a staged artifact
             _available = null;
+            _lastCheck = new LastCheck(DateTimeOffset.UtcNow, OutcomeRejected, null); // spec #301: the rejected outcome — the wording already rides Error
+            changed = !before.Equals(SnapshotLocked()); // the Error transition and/or the new outcome — includes a repeat rejection, whose fresh stamp is still one frame
         }
 
         if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. FailWith
@@ -355,8 +484,9 @@ public sealed class UpdateService
     /// <summary>The production default behind <see cref="ManifestFetcher"/>: a bounded http(s) GET with an explicit short timeout
     /// (cf. ClientConfig.FetchAsync's pattern). Plan #38 accepts cleartext sources too (the Updates card marks them as not protected
     /// by TLS); any other scheme is refused. Every failure (non-success status, TLS failure, timeout) answers null and lets the caller
-    /// apply its silence rule; only genuine caller cancellation propagates.</summary>
-    private static async Task<string?> FetchManifestAsync(string url, CancellationToken ct)
+    /// apply its silence rule; <paramref name="onFailure"/> hands the root-cause reason to that caller for its recorded check outcome
+    /// (spec #301) without changing the null contract; only genuine caller cancellation propagates.</summary>
+    private static async Task<string?> FetchManifestAsync(string url, CancellationToken ct, Action<string>? onFailure = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
         {
@@ -387,7 +517,9 @@ public sealed class UpdateService
         }
         catch (Exception e) when (e is not ManifestTooLargeException && !ct.IsCancellationRequested)
         {
-            AppLog.Debug($"update: GET {url} failed — {WhyFailed(e)}"); // the cert rejection / handshake alert is the whole diagnostic story
+            var reason = WhyFailed(e);
+            AppLog.Debug($"update: GET {url} failed — {reason}"); // the cert rejection / handshake alert is the whole diagnostic story
+            onFailure?.Invoke(reason); // spec #301: the check records this root cause as its `unreachable` detail
             return null; // TLS/DNS/connect failure — exactly the silent case the check's contract is built around
         }
     }
@@ -464,8 +596,9 @@ public sealed class UpdateService
         }
     }
 
-    /// <summary>Back to the initial state, deleting any staged artifact: the selected update source changed, so the standing offer
-    /// and "latest" belonged to the old source (plan #38 — DesktopApp calls this on a selection change; a session end no longer resets).</summary>
+    /// <summary>Back to the initial state, deleting any staged artifact: the selected update source changed, so the standing offer,
+    /// "latest" and the recorded check outcome (spec #301) all belonged to the old source (plan #38 — DesktopApp calls this on a
+    /// selection change; a session end no longer resets).</summary>
     public void Reset()
     {
         bool changed;
@@ -479,7 +612,7 @@ public sealed class UpdateService
         if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. OnAnnouncement
     }
 
-    private (Status Status, Available? Offer, string? Error, bool Staged, bool Downloading) SnapshotLocked() => (_status, _available, _error, _stagedFile is not null, Volatile.Read(ref _downloadingPath) is not null); // caller holds _gate — the observable surface StateChanged dedups on (Available is a record: content equality, so re-announcing an identical offer never counts as a change); spec #237 S1 adds the staged/downloading phases: their flips are observable too (the card swaps Download↔Install, shows "downloading…")
+    private (Status Status, Available? Offer, string? Error, bool Staged, bool Downloading, LastCheck? LastCheck) SnapshotLocked() => (_status, _available, _error, _stagedFile is not null, Volatile.Read(ref _downloadingPath) is not null, _lastCheck); // caller holds _gate — the observable surface StateChanged dedups on (Available and LastCheck are records: content equality, so re-announcing an identical offer never counts as a change; spec #301's fresh check stamp is one frame per check, accepted there); spec #237 S1 adds the staged/downloading phases: their flips are observable too (the card swaps Download↔Install, shows "downloading…")
 
     /// <summary>The install step consumed the staged artifact (spec #237 S1): POST /api/update/run calls this after the platform
     /// installer answered success — the snapshot stops reporting <c>staged</c> even though the offer stands (the new binary takes
@@ -518,6 +651,7 @@ public sealed class UpdateService
         _error = null;
         _latestVersion = null;
         _stagedFile = null;
+        _lastCheck = null; // spec #301: the recorded outcome belonged to the source that was replaced
     }
 
     private bool SetErrorLocked(string message) // caller holds _gate — the offer itself stays in _available so a failed run can be retried; returns whether the observable snapshot changed (the caller raises StateChanged OUTSIDE the gate via FailWith's pattern)

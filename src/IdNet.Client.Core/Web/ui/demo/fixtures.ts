@@ -118,11 +118,15 @@ const demoExitNat = (): { ok: boolean; reason?: string } | undefined => {
   return d === "role" ? { ok: true } : undefined;
 };
 
-// The Updates snapshot per state (`IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error npm run dev:demo`, default `available` — the
-// committed #146 captures stay comparable; plan #183): the shapes UpdateService projects — live offer, a spec #237 S1 staged offer
-// (the desktop panel's Install half), up-to-date, and an Error row that keeps the offer's version/url (they survive an Error so the
-// card still names what was being applied). Issue #183 adds the auto-update switch state: `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`
-// (default `off`), `pinned` raising autoUpdatePinned so the disabled read-only state is reviewable too.
+// The Updates snapshot per state (`IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error|not-newer|unreachable|no-artifact npm run
+// dev:demo`, default `available` — the committed #146 captures stay comparable; plan #183): the shapes UpdateService projects — live
+// offer, a spec #237 S1 staged offer (the desktop panel's Install half), up-to-date, and an Error row that keeps the offer's
+// version/url (they survive an Error so the card still names what was being applied). Spec #301 adds the three outcomes a check that
+// finds NO offer records — `not-newer` (the source publishes nothing newer for this machine), `unreachable` (the source could not be
+// read) and `no-artifact` (the release has no client artifact for this machine's platform) — as up-to-date snapshots carrying
+// `lastCheck`, so the panel's ONE reason line is reviewable in every tone. Issue #183 adds the auto-update switch state:
+// `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned` (default `off`), `pinned` raising autoUpdatePinned so the disabled read-only state is
+// reviewable too.
 const demoUpdate = (): UpdateResponse => {
   const env = typeof process !== "undefined" && process.env ? process.env : undefined;
   const k = env?.IDNET_UI_DEMO_UPDATES;
@@ -134,7 +138,19 @@ const demoUpdate = (): UpdateResponse => {
   // row below is the honest wire shape of a client whose server publishes nothing (the engine never leaves Idle without a
   // source) — the shape that makes the card's "No update source yet" warn line reviewable in the demo.
   const source = "https://mesh-control.example-company-infrastructure.net/downloads/";
+  // Spec #301: the recorded check stamp rides the same offset-from-start convention as every other demo timestamp, so "last check
+  // 4 min ago" reads the same on every start and captures compare.
+  const lastCheckAt = ago(240);
   if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", staged: false, downloading: false, ...autoFields };
+  if (k === "not-newer")
+    // spec #301: the check reached the source and it publishes nothing newer — currentVersion is the newest, named in the detail
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", source, staged: false, downloading: false, lastCheck: { atUtc: lastCheckAt, outcome: "not-newer", detail: "2026.10.20-1a2b3c" }, ...autoFields };
+  if (k === "unreachable")
+    // spec #301: the check never read the source (a TLS failure) — no offer, no latestVersion: nothing was read
+    return { currentVersion: "2026.10.20-1a2b3c", state: "up-to-date", source, staged: false, downloading: false, lastCheck: { atUtc: lastCheckAt, outcome: "unreachable", detail: "The SSL connection could not be established: certificate verify failed" }, ...autoFields };
+  if (k === "no-artifact")
+    // spec #301: the release is newer, but it publishes no client artifact for this machine's platform — latestVersion names it
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "up-to-date", source, staged: false, downloading: false, lastCheck: { atUtc: lastCheckAt, outcome: "no-artifact", detail: "the selected source publishes no client artifact for osx-arm64" }, ...autoFields };
   if (k === "error")
     return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "error", version, url, source, error: "download failed: sha256 mismatch — the artifact was not applied", staged: false, downloading: false, ...autoFields };
   if (k === "staged")
