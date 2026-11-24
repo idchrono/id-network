@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T01:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T11:00:00+05:00 }
 sources:
+  - id: spec-304
+    resource: https://github.com/idchrono/id-network/issues/304
+    title: 'install-service: an equal-version re-run never ensures the service is running, and macOS bootout→bootstrap can leave it unloaded — the three-outcome equal-version contract (running / not running / cannot bring it up), the bounded start-side probes on all three clients, and macOS bootout → wait → replace → verified bootstrap'
   - id: spec-277
     resource: https://github.com/idchrono/id-network/issues/277
     title: "Full-project review 2026-11-20 A: credential files — join token in service units (born 0600, post-import scrub)"
@@ -41,13 +44,13 @@ sources:
     title: install-service / uninstall-service flag parsing, exit codes (0 ok, 1 refused, 2 usage), printed result
   - id: linux-install
     resource: src/IdNet.Client.Linux/LinuxPlatform.cs
-    title: Linux installer — canonical name, systemd unit, tun modules-load, exit-node sysctl drop-in, version guard through --version, stop → replace → start update, purge
+    title: Linux installer — canonical name, systemd unit, tun modules-load, exit-node sysctl drop-in, version guard through --version, stop → replace → verified start, ensure-start on a down unit (IsActive/WaitActive), purge
   - id: mac-install
     resource: src/IdNet.Client.Mac/MacPlatform.cs
-    title: macOS installer — LaunchDaemon plist without a token, launchctl bootstrap/bootout, /etc/sysctl.conf forwarding append, purge
+    title: macOS installer — LaunchDaemon plist without a token, launchctl bootstrap/bootout, bounded teardown wait (WaitDaemonGone) + verified bootstrap (BootstrapVerified) (#304), /etc/sysctl.conf forwarding append, purge
   - id: win-install
     resource: src/IdNet.Client.Windows/WinPlatform.cs
-    title: Windows installer — Program Files copy, service-args.json, sc.exe create/failure/failureflag/start, stop → replace → start, LocalSystem state purge
+    title: Windows installer — Program Files copy, service-args.json, sc.exe create/failure/failureflag, verified start (StartService + WaitServiceRunning, 1056 = already running) (#304), stop → replace → start, LocalSystem state purge
   - id: server-install
     resource: src/IdNet.Server/Install/ServerInstallService.cs
     title: idnet-server install-service / uninstall-service — user, dirs, 0600 web.env (token via stdin/file), systemd unit, enable/start, in-place update
@@ -101,11 +104,11 @@ installing works on a machine where nothing is running and no config exists.
   The unit/plist/service text is rendered by the shared `IdNet.Core.Install` renderers (`SystemdUnit`,
   `LaunchDaemon`; the Windows argv comes from `WinPlatform`) so the two binaries cannot drift in what they configure.
 - **Update in place** is the same command re-run: the installed binary is asked for `--version`, compared with
-  `AppVersion.Compare` — equal prints `already up to date` and changes nothing, older refuses unless `--force`, newer
-  stops the service, atomically replaces the bytes (`SelfInstall.ReplaceExecutable`; Windows stops the service first)
-  and starts it again. **The unit/plist/`service-args.json` is never rewritten** — the one exception is the one-time
-  `--config` scrub below (#277) — so a hand-pinned `--web` / `--exit-node` survives. This is what a user gets when
-  they re-run the `/downloads/` command.
+  `AppVersion.Compare` — equal takes the three-outcome branch below, older refuses unless `--force`, newer stops the
+  service, atomically replaces the bytes (`SelfInstall.ReplaceExecutable`; Windows stops the service first) and starts
+  it again **once the probe says the service is actually up**. **The unit/plist/`service-args.json` is never
+  rewritten** — the one exception is the one-time `--config` scrub below (#277) — so a hand-pinned `--web` /
+  `--exit-node` survives. This is what a user gets when they re-run the `/downloads/` command.
 - **Join** — `--join URL|FILE` goes into the service arguments on the first install only (`--config …` in the unit,
   the same pair in `service-args.json`), preserving the [#205](https://github.com/idchrono/id-network/issues/205)
   bootstrap-only import: a later update never re-imports (or resurrects) a profile, and the burned `--config` pair
@@ -137,6 +140,65 @@ installing works on a machine where nothing is running and no config exists.
 
 `--dry-run` prints the plan and the generated unit text and touches nothing; a non-root (non-admin) run refuses with
 the sudo/administrator hint.
+
+**The three-outcome equal-version contract (#304)** — "the installed binary already matches" is not "the node is up",
+and the whole reason an operator re-runs the installer on a machine that already has the client is that they suspect
+the service is down. So an equal-version re-run first **probes its own service manager** and says which state it
+found; a run that exits 0 leaves the service running, and the only answer for a service that cannot be brought up is
+`Fail` (exit 1) carrying the manual command — never a success line. Before #304 this branch printed
+`already up to date (vX) — nothing to do` without ever asking launchd / systemd / the SCM, which is how a down daemon
+survived every "successful" update run.
+
+| what the probe says | what the installer does | the line it prints |
+|---|---|---|
+| **running** | a true no-op: no `start`, no `bootstrap`, nothing written | `already up to date (vX) — service is running` |
+| **not running** | one start/bootstrap through the same verified path the update uses, then the bounded probe | `already up to date (vX) — service was not running; started it` — on macOS `service was not loaded; started it`, because what launchd reports is registration, and the plist's `KeepAlive=true` makes loaded == running |
+| **cannot be brought up** | `Fail`, with the failed call's detail AND the exact command to run by hand | Linux `… start it manually: systemctl start <unit>`; macOS `… run 'sudo launchctl bootstrap system <plist>'`; Windows `… start it with 'sc.exe start idnet-client-win'` |
+
+Each probe is native to its platform and rides the injectable `IProcessRunner`, so CI never touches a live service
+manager (#245); the bounded waits follow the server installer's `WaitActive` shape, with the house seam — an internal
+pause func, so tests pause nowhere:
+
+| platform | the probe | the ensure-start | the bounded verification |
+|---|---|---|---|
+| Linux | `systemctl is-active --quiet <unit>` exits 0 (`LinuxPlatform.IsActive`; a host with no systemctl, or a failed spawn, reads "not active" — the installer only ever upgrades toward an honest failure, never a false success line) | `systemctl start <unit>` under `ProcessRunner.ServiceLifecycleTimeout` | `WaitActive`: 10 × 200 ms `is-active --quiet` polls, first poll immediate, so an already-up unit costs one probe |
+| macOS | `launchctl print system/<label>` exits 0 — the SAME seam self-update reads (`IsDaemonLoaded` behind `DaemonActiveProbe`; #304 adds no parallel probe) | `BootstrapVerified` = `Bootstrap` (`launchctl bootstrap system <plist>`, with the legacy `launchctl load -w` fallback) followed by that probe | still not loaded afterwards ⇒ `launchd still reports system/<label> not loaded after bootstrap — run 'sudo launchctl bootstrap system <plist>'` |
+| Windows | `sc.exe query idnet-client-win` names `RUNNING` (`IsServiceRunning`, whose default is the real `sc.exe query` through the runner) | `StartService`: `sc.exe start idnet-client-win`, where exit **1056** (`ERROR_SERVICE_ALREADY_RUNNING`) counts as success exactly like 0 — an idempotent re-run must not die on "already running" | `WaitServiceRunning`: 30 × 500 ms `RUNNING` polls (≈15 s in production, pinned low in tests) |
+
+The Linux and Windows bounds are poll budgets like macOS's below, not wall clocks: every probe carries its own timeout
+(`ProbeTimeout` — 10 s — on Linux, the runner's default 30 s for the `sc.exe query` probe), so what runs out is the
+poll count.
+
+The same probe closes the **update** path on all three: `updated to vX and restarted …` may only print once the service
+manager agrees the service is up, and a start the manager accepts but the process then crashes out of is a `Fail`
+carrying the manual command (`the service did not become active after the update — start it manually: systemctl start
+<unit>`, `<name> did not report RUNNING after 'sc.exe start <name>' — start it with 'sc.exe start <name>'`). It closes
+the **first-install** path on Linux and Windows only — `installed … and started …` waits for
+`the service did not become active after install — …` / the `did not report RUNNING after …` failure — because #304's
+approach mandates first-install verification for those two platforms. macOS is deliberately outside that contract on a
+fresh install: it ends on the plain `Bootstrap(label)` and prints `installed <target> and loaded <label> as root.`,
+since what launchd's exit code confirms there is registration; the macOS paths #304 verifies are the equal-version
+re-run and the in-place update, both through `BootstrapVerified`. `--dry-run` names
+the ensure-start step it would take, and only when its read-only probe says the service is down:
+`+ ensure <unit> is running: systemctl start <unit>` (Linux),
+`+ ensure started: <label> is not loaded — the bootstrap above starts it` (macOS),
+`+ sc.exe start idnet-client-win (ensure-start: the probe says it is not running)` versus
+`= ensure-start: the probe says idnet-client-win is already running — no start step; the create lines above are the
+fresh-registration plan` (Windows — the line speaks about the ensure-start decision only). Pinned by
+`ServiceInstallLinuxTests`, `ServiceInstallMacTests` and `ServiceInstallWindowsTests` against the recording fake runner.
+
+**The macOS teardown wait (#304)** — `launchctl bootout` is asynchronous: while the old instance is still running its
+graceful pf/route teardown, the `bootstrap` that follows answers `Bootstrap failed: 5: Input/output error`, and the
+re-run leaves the NEW binary on disk with NO registered job — a mesh node that updated "successfully" is offline until
+someone runs `sudo launchctl bootstrap …` by hand. So the in-place update is
+`bootout` → `WaitDaemonGone` → replace → `BootstrapVerified` → the success line. The wait polls
+`launchctl print system/<label>` every 200 ms until the job leaves launchd's registry — `DaemonGoneWaitAttempts`
+(`ExitTimeOutSeconds * 1000 / DaemonGonePollMs` = 50 probes) plus one last look, the count mirrored on the same
+`ExitTimeOutSeconds = 10` that `MacPlatform` writes into every plist. It is a **poll budget, not a wall clock**: every
+probe carries its own `ProbeTimeout`, so the note names the polls that ran out. A budget that runs out is reported, not
+hidden: `note: <label> was still registered after 50 launchctl probes — continuing`, and if the bootstrap then fails the
+failure names both (`<label> was still registered after 50 launchctl probes; <bootstrap error>`). The equal-version
+branch never boots anything out — it only bootstraps the plist that is already there.
 
 # Server install / update
 

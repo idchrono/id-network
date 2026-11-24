@@ -679,12 +679,13 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         return Task.FromResult((RestartRunner ?? RunRestartPlan)(plan)); // the old instance exits itself as part of this — nothing must follow a successful call
     }
 
-    private static bool IsDaemonLoaded(string label) // `launchctl print system/<label>` exits 0 only when launchd manages that daemon (the installer's KeepAlive=true means loaded == running); anything else takes the re-exec branch
+    private bool IsDaemonLoaded(string label) // `launchctl print system/<label>` exits 0 only when launchd manages that daemon (the installer's KeepAlive=true means loaded == running); anything else takes the re-exec branch (self-update) or the ensure-start branch (#304)
     {
         try
         {
-            // #245 bounded: a hung launchctl must read as "not loaded" (→ re-exec branch), never as a stalled self-update install
-            return CommandRunner.Run("launchctl", ["print", $"system/{label}"], ProbeTimeout).ExitCode == 0;
+            // #245 bounded: a hung launchctl must read as "not loaded" (→ re-exec branch), never as a stalled self-update install.
+            // #304: through the Runner seam, so install-service probes and writes ride the same injectable runner.
+            return Runner.Run("launchctl", ["print", $"system/{label}"], ProbeTimeout).ExitCode == 0;
         }
         catch { return false; } // no launchctl at all (not on macOS) → re-exec branch
     }
@@ -751,6 +752,14 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
 
     private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
 
+    /// <summary>Pause between the teardown polls of <see cref="WaitDaemonGone"/> — production 200 ms, tests pause nowhere
+    /// (the house seam of Windows' StopPause / the server's WaitPause).</summary>
+    internal Action? DaemonGonePause { get; set; }
+
+    /// <summary>The LaunchDaemon's loaded state, install-side: the SAME probe seam self-update uses
+    /// (<see cref="DaemonActiveProbe"/> over <see cref="IsDaemonLoaded"/>) — #304: no parallel probe.</summary>
+    private bool DaemonLoaded(string label) => (DaemonActiveProbe ?? IsDaemonLoaded)(label);
+
     private string StateDirectory => (StateDirectoryProvider ?? (() => ConfigPaths.Directory))();
 
     private string CurrentVersion => (CurrentVersionProvider ?? (() => AppVersion.Current))();
@@ -781,7 +790,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
             ExecArgs = serviceArgs,
             StandardOutPath = "/var/log/idnet-client-mac.out.log",
             StandardErrorPath = "/var/log/idnet-client-mac.err.log",
-            ExitTimeOut = 10,
+            ExitTimeOut = ExitTimeOutSeconds,
         };
         var plistText = LaunchDaemon.RenderPlist(descriptor);
         var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
@@ -804,6 +813,11 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
             }
 
             plan.Add($"+ launchctl bootout system/{label} (best effort) && launchctl bootstrap system {plistPath}");
+            if (File.Exists(plistPath) && !DaemonLoaded(label))
+            {
+                plan.Add($"+ ensure started: {label} is not loaded — the bootstrap above starts it"); // #304: the plan names the ensure-start step
+            }
+
             return Task.FromResult(ServiceInstallResult.Success([.. plan]));
         }
 
@@ -827,8 +841,23 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
 
                 if (installed is not null && comparison == 0 && !o.Force)
                 {
+                    // #304: same version is not the same as RUNNING — probe launchd before claiming anything,
+                    // and never print a success line that leaves a down daemon down.
+                    if (DaemonLoaded(label))
+                    {
+                        return Task.FromResult(ServiceInstallResult.Success(
+                            $"already up to date (v{installed}) — service is running",
+                            $"status: sudo launchctl print system/{label}"));
+                    }
+
+                    var ensureError = BootstrapVerified(label);
+                    if (ensureError is not null)
+                    {
+                        return Task.FromResult(ServiceInstallResult.Fail(ensureError));
+                    }
+
                     return Task.FromResult(ServiceInstallResult.Success(
-                        $"already up to date (v{installed}) — nothing to do",
+                        $"already up to date (v{installed}) — service was not loaded; started it",
                         $"status: sudo launchctl print system/{label}"));
                 }
 
@@ -837,6 +866,16 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
                 if (stopError is not null)
                 {
                     lines.Add($"note: {stopError} — continuing");
+                }
+
+                // #304: bootout is asynchronous — bootstrap while the old instance still runs its graceful teardown answers
+                // "Bootstrap failed: 5" and leaves the node offline on the new binary. Wait out the plist's own ExitTimeOut.
+                var gone = WaitDaemonGone(label);
+                if (!gone)
+                {
+                    // The bound is a poll budget (DaemonGoneWaitAttempts × DaemonGonePollMs, each probe its own ProbeTimeout),
+                    // so the note names what actually ran out, never a wall clock it cannot promise.
+                    lines.Add($"note: {label} was still registered after {DaemonGoneWaitAttempts} launchctl probes — continuing");
                 }
 
                 var replaceError = SelfInstall.ReplaceExecutable(source, target);
@@ -849,10 +888,12 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
                     return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
                 }
 
-                var bootstrapError = Bootstrap(label);
+                var bootstrapError = BootstrapVerified(label);
                 if (bootstrapError is not null)
                 {
-                    return Task.FromResult(ServiceInstallResult.Fail(bootstrapError));
+                    return Task.FromResult(ServiceInstallResult.Fail(gone
+                        ? bootstrapError
+                        : $"{label} was still registered after {DaemonGoneWaitAttempts} launchctl probes; {bootstrapError}"));
                 }
 
                 var exitError = EnsureExitNodePersistence(o.ExitNode);
@@ -1003,6 +1044,49 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
 
         var load = RunServiceTool("launchctl", ["load", "-w", plistPath]);
         return load is null ? null : $"{bootstrap}; legacy fallback: {load}";
+    }
+
+    /// <summary>The launchd teardown grace written into every plist — and the bound <see cref="WaitDaemonGone"/> mirrors (#304).</summary>
+    private const int ExitTimeOutSeconds = 10;
+
+    /// <summary>One teardown poll's interval (cf. the server's <c>WaitActive</c>: 10 × 200 ms).</summary>
+    private const int DaemonGonePollMs = 200;
+
+    /// <summary>The wait's poll budget, counted from the plist's own <c>ExitTimeOut</c>: that many seconds worth of 200 ms
+    /// probes. A poll count, not a wall clock — every probe carries its own <c>ProbeTimeout</c> (#304).</summary>
+    private const int DaemonGoneWaitAttempts = ExitTimeOutSeconds * 1000 / DaemonGonePollMs;
+
+    /// <summary>Waits (bounded) for launchd to let go of a booted-out job before it is bootstrapped again (#304) —
+    /// a still-registered job answers <c>Bootstrap failed: 5</c>. False means the deadline passed with launchd still
+    /// holding it: the caller proceeds anyway and reports that honestly (cf. Windows' <c>WaitServiceStopped</c>).</summary>
+    private bool WaitDaemonGone(string label)
+    {
+        for (var attempt = 0; attempt < DaemonGoneWaitAttempts; attempt++)
+        {
+            if (!DaemonLoaded(label))
+            {
+                return true;
+            }
+
+            (DaemonGonePause ?? (() => Thread.Sleep(DaemonGonePollMs)))();
+        }
+
+        return !DaemonLoaded(label); // one last look: the job may have left during the final pause
+    }
+
+    /// <summary><see cref="Bootstrap"/> plus the state probe (#304): only when launchd reports the job loaded afterwards.
+    /// The error carries the failed call's detail AND the exact manual command the operator can run.</summary>
+    private string? BootstrapVerified(string label)
+    {
+        var error = Bootstrap(label);
+        if (error is not null)
+        {
+            return $"{error} — run 'sudo launchctl bootstrap system {PlistFor(label)}'";
+        }
+
+        return DaemonLoaded(label)
+            ? null
+            : $"launchd still reports system/{label} not loaded after bootstrap — run 'sudo launchctl bootstrap system {PlistFor(label)}'";
     }
 
     private string? ReadInstalledVersion(string path)

@@ -20,13 +20,20 @@ public class ServiceInstallLinuxTests : IDisposable
 
     private sealed class RecordingRunner : IProcessRunner
     {
-        public List<(string File, string[] Args)> Calls { get; } = [];
+        // The bound each call ran under (#304: the ensure-start must carry ServiceLifecycleTimeout) — null = default.
+        public List<(string File, string[] Args, TimeSpan? Timeout)> Calls { get; } = [];
 
         public Func<string, IReadOnlyList<string>, ProcessResult?>? Respond { get; set; }
 
         public ProcessResult Run(string fileName, IReadOnlyList<string> args, string? standardInput = null)
+            => Record(fileName, args, null, standardInput);
+
+        public ProcessResult Run(string fileName, IReadOnlyList<string> args, TimeSpan timeout, string? standardInput = null)
+            => Record(fileName, args, timeout, standardInput);
+
+        private ProcessResult Record(string fileName, IReadOnlyList<string> args, TimeSpan? timeout, string? standardInput)
         {
-            Calls.Add((fileName, [.. args]));
+            Calls.Add((fileName, [.. args], timeout));
             return Respond?.Invoke(fileName, args) ?? new ProcessResult(0, "", "");
         }
 
@@ -36,6 +43,10 @@ public class ServiceInstallLinuxTests : IDisposable
 
         public IReadOnlyList<string> SystemctlVerbs() =>
             Systemctl().Select(a => a.Length > 0 ? a[0] : "").ToList();
+
+        /// <summary>The bound the first <c>systemctl &lt;verb&gt;</c> call ran under (#304).</summary>
+        public TimeSpan? TimeoutOf(string verb) =>
+            Calls.FirstOrDefault(c => c.File == "systemctl" && c.Args.Length > 0 && c.Args[0] == verb).Timeout;
     }
 
     private string Prefix()
@@ -118,7 +129,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Equal("tun\n", File.ReadAllText(platform.ModulesLoadPath));
 
         var calls = runner.Systemctl();
-        Assert.Equal(["daemon-reload", "enable"], calls.Select(c => c[0]));
+        Assert.Equal(["daemon-reload", "enable", "is-active"], calls.Select(c => c[0]));
         Assert.Equal(["--now", LinuxPlatform.InstalledBinaryName + ".service"], calls[1].Skip(1));
         Assert.Contains(result.Lines, l => l.Contains("web ui", StringComparison.Ordinal));
     }
@@ -150,7 +161,7 @@ public class ServiceInstallLinuxTests : IDisposable
         unit = File.ReadAllText(UnitFile(prefix));
         Assert.DoesNotContain("--config", unit, StringComparison.Ordinal);
         Assert.Contains($"ExecStart={Target(prefix)} --web 8788", unit, StringComparison.Ordinal); // every surviving argument byte-identical
-        Assert.Equal(["daemon-reload", "enable", "daemon-reload"], runner.SystemctlVerbs()); // the rewrite makes systemd re-read the unit (#277)
+        Assert.Equal(["daemon-reload", "enable", "is-active", "daemon-reload"], runner.SystemctlVerbs()); // the rewrite makes systemd re-read the unit (#277)
         if (!OperatingSystem.IsWindows())
         {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(UnitFile(prefix))); // the rewrite stays 0600
@@ -191,7 +202,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.DoesNotContain("--config", unit, StringComparison.Ordinal);
         Assert.DoesNotContain("tokenish", unit, StringComparison.Ordinal); // flag AND value gone — the burned token stops sitting on disk
         Assert.Contains($"ExecStart={Target(prefix)} --web 8788", unit, StringComparison.Ordinal); // every surviving argument byte-identical
-        Assert.Equal(["daemon-reload", "enable", "daemon-reload"], runner.SystemctlVerbs()); // the rewrite makes systemd re-read the unit (#277)
+        Assert.Equal(["daemon-reload", "enable", "is-active", "daemon-reload"], runner.SystemctlVerbs()); // the rewrite makes systemd re-read the unit (#277)
         Assert.Equal(foreignUnitBefore, File.ReadAllText(foreignUnitPath)); // runs another binary — its --config is none of our business
     }
 
@@ -228,13 +239,14 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.True(result.Ok, result.Error);
         Assert.Equal("new-binary", File.ReadAllText(Target(prefix)));
         Assert.Equal(pinnedUnit, File.ReadAllText(UnitFile(prefix)));
-        Assert.Equal(["stop", "start"], runner.SystemctlVerbs());
+        Assert.Equal(["stop", "start", "is-active"], runner.SystemctlVerbs()); // #304: the start is verified with is-active before the "restarted" line
         Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Same_version_reports_up_to_date_and_does_nothing()
+    public async Task Same_version_active_unit_reports_running_and_issues_no_start()
     {
+        // #304 AC1: the binary matches AND the unit is up — say so, never issue a start.
         var prefix = Prefix();
         Directory.CreateDirectory(Path.Combine(_dir, "units"));
         File.WriteAllText(UnitFile(prefix), "[Service]\n");
@@ -244,16 +256,232 @@ public class ServiceInstallLinuxTests : IDisposable
         {
             Respond = (file, args) => args.Contains("--version")
                 ? new ProcessResult(0, "idnet-client-linux v2026.11.15.160000\n", "")
-                : new ProcessResult(0, "", ""),
+                : new ProcessResult(0, "", ""), // is-active --quiet exits 0 = the unit is running
         };
         var platform = Platform(runner);
 
         var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
 
-        Assert.True(result.Ok);
-        Assert.Contains(result.Lines, l => l.Contains("already up to date", StringComparison.Ordinal));
+        Assert.True(result.Ok, result.Error);
+        Assert.Contains(result.Lines, l => l.Contains("already up to date (v2026.11.15.160000) — service is running", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Lines, l => l.Contains("nothing to do", StringComparison.Ordinal));
         Assert.Equal("old-binary", File.ReadAllText(Target(prefix)));
-        Assert.Empty(runner.Systemctl());
+        Assert.Equal(["is-active"], runner.SystemctlVerbs()); // a probe, but never a start
+    }
+
+    [Fact]
+    public async Task Same_version_inactive_unit_is_started_and_verified()
+    {
+        // #304 AC2: the binary matches but the unit is down — start it (with the service-lifecycle bound), then only
+        // claim "started it" once the active probe confirms it came up.
+        var prefix = Prefix();
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        File.WriteAllText(UnitFile(prefix), "[Service]\n");
+        File.WriteAllText(Target(prefix), "old-binary");
+
+        var started = false;
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-linux v2026.11.15.160000\n", "");
+                }
+
+                if (file == "systemctl" && args.Count > 0 && args[0] == "start")
+                {
+                    started = true;
+                    return new ProcessResult(0, "", "");
+                }
+
+                if (file == "systemctl" && args.Count > 0 && args[0] == "is-active")
+                {
+                    return started ? new ProcessResult(0, "", "") : new ProcessResult(3, "", "inactive");
+                }
+
+                return new ProcessResult(0, "", "");
+            },
+        };
+        var platform = Platform(runner);
+        platform.WaitPause = () => Task.CompletedTask;
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Contains(result.Lines, l => l.Contains("already up to date (v2026.11.15.160000) — service was not running; started it", StringComparison.Ordinal));
+        var start = runner.Systemctl().Single(a => a.Length > 0 && a[0] == "start");
+        Assert.Equal($"start {LinuxPlatform.InstalledBinaryName}.service", string.Join(' ', start));
+        Assert.Equal(ProcessRunner.ServiceLifecycleTimeout, runner.TimeoutOf("start")); // the start carries the lifecycle bound
+        Assert.Equal(["is-active", "start", "is-active"], runner.SystemctlVerbs()); // #304: the state DECISION is one probe; only the start is verified with the bounded wait
+        Assert.DoesNotContain(result.Lines, l => l.Contains("nothing to do", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Same_version_start_failure_fails_and_names_the_manual_start()
+    {
+        // #304 AC3 (start fails): never print a success line — the failure carries the manual start command.
+        var prefix = Prefix();
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        File.WriteAllText(UnitFile(prefix), "[Service]\n");
+        File.WriteAllText(Target(prefix), "old-binary");
+
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-linux v2026.11.15.160000\n", "");
+                }
+
+                if (file == "systemctl" && args.Count > 0 && args[0] == "start")
+                {
+                    return new ProcessResult(1, "", "Failed to start idnet-client-linux.service");
+                }
+
+                if (file == "systemctl" && args.Count > 0 && args[0] == "is-active")
+                {
+                    return new ProcessResult(3, "", "inactive");
+                }
+
+                return new ProcessResult(0, "", "");
+            },
+        };
+        var platform = Platform(runner);
+        platform.WaitPause = () => Task.CompletedTask;
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains($"systemctl start {LinuxPlatform.InstalledBinaryName}.service", result.Error!, StringComparison.Ordinal);
+        Assert.Empty(result.Lines);
+    }
+
+    [Fact]
+    public async Task Same_version_start_accepted_but_never_active_fails()
+    {
+        // #304 AC3 (probe never goes active): systemd accepts the start, but the unit never comes up — Fail, not a false success.
+        var prefix = Prefix();
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        File.WriteAllText(UnitFile(prefix), "[Service]\n");
+        File.WriteAllText(Target(prefix), "old-binary");
+
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-linux v2026.11.15.160000\n", "");
+                }
+
+                if (file == "systemctl" && args.Count > 0 && args[0] == "is-active")
+                {
+                    return new ProcessResult(3, "", "inactive"); // start "succeeds" but the unit never reports active
+                }
+
+                return new ProcessResult(0, "", "");
+            },
+        };
+        var platform = Platform(runner);
+        platform.WaitPause = () => Task.CompletedTask;
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains($"systemctl start {LinuxPlatform.InstalledBinaryName}.service", result.Error!, StringComparison.Ordinal);
+        Assert.DoesNotContain("started it", result.Error!, StringComparison.Ordinal);
+        Assert.Single(runner.Systemctl(), a => a.Length > 0 && a[0] == "start"); // exactly one start, then the bounded probes
+    }
+
+    [Fact]
+    public async Task Update_started_but_never_active_fails_and_names_the_manual_start()
+    {
+        // #304 AC4: the "updated … and restarted" line only prints after the active probe confirms; a unit that never
+        // comes up is a Fail carrying the manual start command, never the success line.
+        var prefix = Prefix();
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        File.WriteAllText(UnitFile(prefix), "[Service]\n");
+        File.WriteAllText(Target(prefix), "old-binary");
+
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-linux v2026.11.14.000000\n", ""); // older → update path, no downgrade guard
+                }
+
+                if (file == "systemctl" && args.Count > 0 && args[0] == "is-active")
+                {
+                    return new ProcessResult(3, "", "inactive"); // start accepted, unit never active
+                }
+
+                return new ProcessResult(0, "", "");
+            },
+        };
+        var platform = Platform(runner);
+        platform.WaitPause = () => Task.CompletedTask;
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains($"systemctl start {LinuxPlatform.InstalledBinaryName}.service", result.Error!, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Lines, l => l.Contains("updated to", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task First_install_started_but_never_active_fails_and_names_the_manual_start()
+    {
+        // #304 AC5: "installed … and started" is only honest once the active probe confirms the enable --now brought it up.
+        var prefix = Prefix();
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+                file == "systemctl" && args.Count > 0 && args[0] == "is-active"
+                    ? new ProcessResult(3, "", "inactive")
+                    : new ProcessResult(0, "", ""),
+        };
+        var platform = Platform(runner);
+        platform.WaitPause = () => Task.CompletedTask;
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains($"systemctl start {LinuxPlatform.InstalledBinaryName}.service", result.Error!, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Lines, l => l.Contains("and started", StringComparison.Ordinal));
+        Assert.Contains(runner.SystemctlVerbs(), v => v == "is-active"); // the probe ran before the verdict
+    }
+
+    [Fact]
+    public async Task Dry_run_names_the_ensure_start_step_only_when_the_installed_unit_is_down()
+    {
+        // #304 AC6: re-running install-service against an installed-but-stopped unit — the plan names the ensure-start
+        // step; an active unit does not. The probe is read-only (is-active only).
+        var prefix = Prefix();
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        File.WriteAllText(UnitFile(prefix), "[Service]\n");
+        File.WriteAllText(Target(prefix), "old-binary");
+
+        var down = new RecordingRunner
+        {
+            Respond = (file, args) =>
+                file == "systemctl" && args.Count > 0 && args[0] == "is-active"
+                    ? new ProcessResult(3, "", "inactive")
+                    : new ProcessResult(0, "", ""),
+        };
+        var downResult = await Platform(down).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, DryRun = true }, CancellationToken.None);
+        Assert.True(downResult.Ok);
+        Assert.Contains(downResult.Lines, l => l.Contains($"ensure {LinuxPlatform.InstalledBinaryName}.service is running", StringComparison.Ordinal) && l.Contains("systemctl start", StringComparison.Ordinal));
+        Assert.Equal(["is-active"], down.SystemctlVerbs()); // dry-run probes once, mutates nothing
+
+        var up = new RecordingRunner(); // default 0 = active
+        var upResult = await Platform(up).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, DryRun = true }, CancellationToken.None);
+        Assert.True(upResult.Ok);
+        Assert.DoesNotContain(upResult.Lines, l => l.Contains("ensure", StringComparison.Ordinal));
+        Assert.Equal(["is-active"], up.SystemctlVerbs());
     }
 
     [Fact]
@@ -280,7 +508,7 @@ public class ServiceInstallLinuxTests : IDisposable
         var forced = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, Force = true }, CancellationToken.None);
         Assert.True(forced.Ok, forced.Error);
         Assert.Equal("new-binary", File.ReadAllText(Target(prefix)));
-        Assert.Equal(["stop", "start"], runner.SystemctlVerbs());
+        Assert.Equal(["stop", "start", "is-active"], runner.SystemctlVerbs());
     }
 
     [Fact]
@@ -320,7 +548,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_dir, "units", "custom.service")));
         var unit = File.ReadAllText(Path.Combine(_dir, "units", "custom.service"));
         Assert.Contains("--web off", unit, StringComparison.Ordinal);
-        Assert.Equal(["daemon-reload", "enable"], runner.SystemctlVerbs());
+        Assert.Equal(["daemon-reload", "enable", "is-active"], runner.SystemctlVerbs());
         Assert.Contains("custom.service", runner.Systemctl()[1][^1]);
     }
 

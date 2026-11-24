@@ -593,6 +593,13 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// <summary>The pause between STOPPED polls — replaced with a no-op in tests.</summary>
     internal Action? StopPause { get; set; }
 
+    /// <summary>How many RUNNING polls a verified start waits for (#304 — the start-side twin of
+    /// <see cref="StopWaitAttempts"/>; 30 × 500 ms ≈ 15 s in production, pinned low in tests).</summary>
+    internal Func<int>? StartWaitAttempts { get; set; }
+
+    /// <summary>The pause between RUNNING polls — replaced with a no-op in tests.</summary>
+    internal Action? StartPause { get; set; }
+
     /// <summary>Where the single-file host extracted native libraries (production: the AppContext data; tests inject a
     /// temp dir). Used to locate <c>wintun.dll</c> for the copy beside the installed exe.</summary>
     internal Func<IEnumerable<string>>? NativeSearchDirectoriesProvider { get; set; }
@@ -620,6 +627,9 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
         if (o.DryRun)
         {
+            // #304: the plan names the ensure-start step only when the probe says the service is not up — and the
+            // probe is a read-only `sc.exe query`, so the dry run still writes nothing and spawns no writer.
+            var alreadyRunning = IsServiceRunning();
             var plan = new List<string>
             {
                 $"+ copy '{source}' -> '{target}'",
@@ -629,7 +639,11 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                 $"+ {ScLine(CreateArguments(target))}",
                 $"+ {ScLine(SplitArguments(RecoveryFailureArguments(ServiceName)))}",
                 $"+ {ScLine(SplitArguments(RecoveryFailureFlagArguments(ServiceName)))}",
-                $"+ sc.exe start {ServiceName}",
+                // Plan-line marker convention: `+` names an action the dry run would take; `=` is the informational
+                // "nothing to do" marker — a `+` here would advertise a start step the plan does not take.
+                alreadyRunning
+                    ? $"= ensure-start: the probe says {ServiceName} is already running — no start step; the create lines above are the fresh-registration plan"
+                    : $"+ sc.exe start {ServiceName} (ensure-start: the probe says it is not running)",
             };
             return Task.FromResult(ServiceInstallResult.Success([.. plan]));
         }
@@ -658,7 +672,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                     CopyWintunBeside(source, installDir);
                     RunSc(SplitArguments(RecoveryFailureArguments(ServiceName)), bestEffort: true);
                     RunSc(SplitArguments(RecoveryFailureFlagArguments(ServiceName)), bestEffort: true);
-                    var repairStart = RunSc(["start", ServiceName]);
+                    var repairStart = StartService();
                     if (repairStart is not null)
                     {
                         return Task.FromResult(ServiceInstallResult.Fail(repairStart));
@@ -679,8 +693,25 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
                 if (installed is not null && comparison == 0 && !o.Force)
                 {
+                    // #304: same version is NOT "nothing to do" until the SCM says the service is up — the operator's
+                    // whole reason for re-running the installer is that they suspect the service is down. Running is a
+                    // true no-op (no start issued); down goes through the verified start; a service that cannot be
+                    // brought up fails with the manual command instead of printing a success line.
+                    if (IsServiceRunning())
+                    {
+                        return Task.FromResult(ServiceInstallResult.Success(
+                            $"already up to date (v{installed}) — service is running",
+                            $"status: sc.exe query {ServiceName}"));
+                    }
+
+                    var ensureStartError = StartService();
+                    if (ensureStartError is not null)
+                    {
+                        return Task.FromResult(ServiceInstallResult.Fail(ensureStartError));
+                    }
+
                     return Task.FromResult(ServiceInstallResult.Success(
-                        $"already up to date (v{installed}) — nothing to do",
+                        $"already up to date (v{installed}) — service was not running; started it",
                         $"status: sc.exe query {ServiceName}"));
                 }
 
@@ -708,7 +739,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                 }
 
                 var wintun = CopyWintunBeside(source, installDir);
-                var startError = RunSc(["start", ServiceName]);
+                var startError = StartService(); // #304: the success line below may only print once the RUNNING probe agrees
                 if (startError is not null)
                 {
                     return Task.FromResult(ServiceInstallResult.Fail(startError));
@@ -746,7 +777,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                 lines.Add($"note: {flagError} — the service will not auto-restart after a self-update");
             }
 
-            var startError2 = RunSc(["start", ServiceName]);
+            var startError2 = StartService(); // #304: "installed and started" is only true once the RUNNING probe says so
             if (startError2 is not null)
             {
                 return Task.FromResult(ServiceInstallResult.Fail(startError2));
@@ -877,8 +908,12 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     internal static IReadOnlyList<string> SplitArguments(string arguments) =>
         ProcessRunner.SplitArguments(arguments);
 
-    /// <summary>Whether the SCM reports the service RUNNING right now (a missing/stopped service answers false).</summary>
-    private bool IsServiceRunning()
+    /// <summary>Whether the SCM reports the service RUNNING right now (a missing/stopped service answers false).
+    /// <see cref="ServiceRunningProbe"/> overrides it wholesale (the self-update path's seam); the default is the real
+    /// <c>sc.exe query</c> through <see cref="Runner"/>, which is the seam the install tests record against.</summary>
+    private bool IsServiceRunning() => (ServiceRunningProbe ?? IsServiceRunningFromScm)();
+
+    private bool IsServiceRunningFromScm()
     {
         try
         {
@@ -889,6 +924,54 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         {
             return false;
         }
+    }
+
+    /// <summary>Waits (bounded) for the SCM to report RUNNING after a start request (#304 — the start-side twin of
+    /// <see cref="WaitServiceStopped"/>). A success line may only print once this says the service is actually up;
+    /// false on timeout is reported as a failure carrying the manual start command, never folded into success (#245).</summary>
+    private bool WaitServiceRunning()
+    {
+        var attempts = StartWaitAttempts?.Invoke() ?? 30;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (IsServiceRunning())
+            {
+                return true;
+            }
+
+            (StartPause ?? (() => Thread.Sleep(500)))();
+        }
+
+        return IsServiceRunning();
+    }
+
+    /// <summary>The <c>sc.exe start</c> exit code that says the service was already up — for an idempotent
+    /// ensure-start that is the same success as 0 (#304: a re-run must not die on "already running").</summary>
+    private const int AlreadyRunningExitCode = 1056; // ERROR_SERVICE_ALREADY_RUNNING (winerror.h) — sc.exe surfaces the SCM error code as its exit code
+
+    /// <summary>The verified start every install/update/repair path goes through (#304): <c>sc.exe start</c> — where
+    /// 1056 (<see cref="AlreadyRunningExitCode"/>, already running) is success — followed by the bounded RUNNING
+    /// probe. Returns the error to report, null when the service is confirmed running; the caller prints nothing
+    /// until this says so, and a <c>null</c> answer is the only thing that may precede a success line.</summary>
+    private string? StartService()
+    {
+        try
+        {
+            var start = Runner.Run("sc.exe", ["start", ServiceName]);
+            if (start.ExitCode != 0 && start.ExitCode != AlreadyRunningExitCode)
+            {
+                var detail = string.IsNullOrWhiteSpace(start.StandardError) ? start.StandardOutput.Trim() : start.StandardError.Trim();
+                return $"sc.exe start {ServiceName} failed: {detail} — start it with 'sc.exe start {ServiceName}'";
+            }
+        }
+        catch (Exception ex)
+        {
+            return $"sc.exe failed: {ex.Message} — start the service with 'sc.exe start {ServiceName}'";
+        }
+
+        return WaitServiceRunning()
+            ? null
+            : $"{ServiceName} did not report RUNNING after 'sc.exe start {ServiceName}' — start it with 'sc.exe start {ServiceName}'";
     }
 
     /// <summary>Waits (bounded) for the SCM to report STOPPED after a stop request — a running exe image cannot be
