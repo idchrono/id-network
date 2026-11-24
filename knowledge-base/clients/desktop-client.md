@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T19:30:00+05:00 }
 sources:
+  - id: issue-306
+    resource: https://github.com/idchrono/id-network/issues/306
+    title: 'Presence liveness cycles in the lab — the control heartbeat is unconditional per PingInterval, so the hero ping badge stays fresh on a busy session'
   - id: issue-300
     resource: https://github.com/idchrono/id-network/issues/300
     title: 'Route trace in Diagnostics — POST /api/diag/trace + GET /api/diag/trace/report, SSE trace-progress, /api/state platform.routeTrace / routeTraceReason, the Diagnostics → Route trace sub-tab (#/diagnostics/trace, desktop-only), demo switch IDNET_UI_DEMO_TRACE'
@@ -729,8 +732,8 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   the hero itself never reads it (isolation pinned by `__tests__/render-isolation.test.tsx` alongside the rates case).
   Mono badge `id="hero-ping"`: `42 ms` while only the last sample exists, `42 ms · avg 45 ±3` once the average/jitter
   exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
-  (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire only after 15 s of
-  control silence, a session busy with constant traffic keeps showing the LAST measured value with its age (accepted).
+  (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire every 15 s
+  regardless of inbound control traffic (#306), the sample stays fresh even on a session busy with constant traffic.
 - **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from the kit `ApplyBadge` (`@idnet/ui` since #66 P3; `data-apply` + per-kind classes stay as CSS/test hooks) — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers: `live` (DNS observation / observe-only capture, auto-update), `next connect` (transport, DNS card), `on save` (the Traffic rules draft — the ordered `rules` rows AND the toolbar's Default select, folded into the one Save since plan [#283](https://github.com/idchrono/id-network/issues/283) AC4: a Save PUT carries `default` only when the select moved, mirroring `routing-settings.md`; the Connection page's target picker is what PUTs `{default}` on the spot, and the live session reads the swapped table on the next packet)). Saving a next-connect setting while connected
   records a reconnect reason; the `ReconnectBanner` in `App.tsx` — the kit `Banner` strip (`role="status"`) plus the app's reasons and action — then shows "settings changed — reconnect to apply (…)" listing
   the reasons (`DNS`, `transport` — plan [#283](https://github.com/idchrono/id-network/issues/283) retired `subnets` with the LAN list, its behavior now a rule row) with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →

@@ -315,8 +315,9 @@ internal sealed class ControlPlaneLink(
     internal void ForceReconnect() { Diag?.Invoke("network change reported — dropping control socket for immediate reconnect"); try { _control?.Dispose(); } catch { /* already gone; supervisor will notice */ } }
 
     /// <summary>Owns the control channel for our lifetime: reads directory updates until the link dies, then reconnects
-    /// with capped exponential backoff. Between frames it pings to refresh NAT state and watches for silence — a
-    /// half-open TCP (blackholed by NAT) never errors on its own; only missed Pong replies reveal that it is gone.</summary>
+    /// with capped exponential backoff. It pings on a fixed <see cref="_pingInterval"/> cadence — independent of inbound
+    /// frames, #306 — to refresh NAT state and watches for silence: a half-open TCP (blackholed by NAT) never errors on
+    /// its own; only missed Pong replies reveal that it is gone.</summary>
     internal async Task RunAsync(CancellationToken ct)
     {
         var backoff = TimeSpan.FromSeconds(1);
@@ -340,20 +341,32 @@ internal sealed class ControlPlaneLink(
 
                 // Exactly one read is ever in flight per stream: starting a second would corrupt the length-prefixed framing.
                 var pendingRead = StartPendingRead(liveStream, ct);
+                // #306: the heartbeat cadence is a wall clock, NOT an idle timer restarted by every received frame. The
+                // server refreshes our LastSeenUtc only on INBOUND frames, so a received frame is no liveness evidence
+                // toward it: gating the ping on "one interval with no inbound frame at all" let any peer flapping faster
+                // than PingInterval keep us silent through its PeerJoined/PeerLeft storm — the presence reaper then
+                // evicted and closed us, and the rejoin fed the next round (the lab's self-sustaining ~60 s cycle).
+                var nextPingAt = DateTime.UtcNow + _pingInterval;
                 while (!ct.IsCancellationRequested)
                 {
-                    var woke = await Task.WhenAny(pendingRead, Task.Delay(_pingInterval), rekeyFailed.Task).ConfigureAwait(false);
-                    if (woke == rekeyFailed.Task)
+                    Task? woke = null; // null: the ping deadline elapsed while we were handling the previous frame
+                    var untilPing = nextPingAt - DateTime.UtcNow;
+                    if (untilPing > TimeSpan.Zero)
                     {
-                        var why = rekeyFailed.Task.Result;
-                        NoteLinkLost("rekey-timeout", why);
-                        SafeDiag($"control: {why} — reconnecting with a full handshake");
-                        break;
+                        woke = await Task.WhenAny(pendingRead, Task.Delay(untilPing), rekeyFailed.Task).ConfigureAwait(false);
+                        if (woke == rekeyFailed.Task)
+                        {
+                            var why = rekeyFailed.Task.Result;
+                            NoteLinkLost("rekey-timeout", why);
+                            SafeDiag($"control: {why} — reconnecting with a full handshake");
+                            break;
+                        }
                     }
 
                     if (woke != pendingRead)
                     {
-                        // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
+                        // Ping interval elapsed: heartbeat out, and check whether replies have stopped coming back.
+                        nextPingAt = DateTime.UtcNow + _pingInterval; // the next tick counts from THIS ping — inbound frames must never push the cadence out again (#306)
                         bool pingFailed = false;
                         using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         pingCts.CancelAfter(PingWriteTimeout); // a stalled write must not starve the liveness check below — see PingWriteTimeout
