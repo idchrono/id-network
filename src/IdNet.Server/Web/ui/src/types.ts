@@ -41,7 +41,7 @@ export interface JoinLinkStatus {
 }
 
 // GET /api/server/address — `host` is absent (null-omission) while nothing is detected, source then "none".
-// Source tokens (PublicAddress): "pin" (a set pin wins) | "http" (IP echo) | "observed" (client UDP source).
+// Source tokens (PublicAddress): "pin" (a set pin wins) | "http" (IP echo) | "none" (nothing known).
 export interface ServerAddress {
     host?: string | null;
     source: string;

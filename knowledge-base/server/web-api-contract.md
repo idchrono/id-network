@@ -5,8 +5,14 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-20T21:35:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
 sources:
+  - id: spec-315
+    resource: https://github.com/idchrono/id-network/issues/315
+    title: 'Server safety — GET /api/server/address sources pin | http | none (no address from client traffic); public /downloads/{version}/{file} serves only catalog-listed artifacts; backup/downloads/data directory rules (PATCH /api/backups/config 400, POST /api/backups 409, PUT /api/downloads/config 400); DELETE /api/clients/{id} refuses the embedded server node (409)'
+  - id: directory-overlap
+    resource: src/IdNet.Server/Maintenance/DirectoryOverlap.cs
+    title: DirectoryOverlap — the #315 directory rules between the data, downloads and backup dirs (CheckBackupDir / CheckDownloadsDir / Describe)
   - id: spec-279
     resource: https://github.com/idchrono/id-network/issues/279
     title: 'Baseline security headers — every response of both embedded web servers (server surface incl. the mesh host and the client web UI) carries X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy: same-origin; deliberately no CSP (single-file SPA bundles), edge hardening stays the reverse proxy'
@@ -209,7 +215,10 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - **Public downloads are public** (issue #40): `GET /downloads/` (index page),
   `GET /downloads/manifest.json` and `GET /downloads/{version}/{file}` are mapped on both hosts (loopback and mesh) and
   take **no** credential in either 2FA state — they never match the gated `/api/` prefix. Read-only, served from
-  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. While downloads are off the routes stay
+  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. An artifact is served only when the
+  catalog lists that exact `(version, file)` pair ([#315](https://github.com/idchrono/id-network/issues/315)):
+  `.staging-<version>/` uploads, any other subfolder of `<dl-dir>` and an unlisted file in a published version folder
+  answer `404` even though the file exists. While downloads are off the routes stay
   mapped and answer `404` (the live toggle of #236 — enabling is a per-request gate flip, not a re-map).
   Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
@@ -371,23 +380,26 @@ surfaces the endpoint's 409 explanation as the error toast).
 
 The server's best-known public IPv4 — the address stamped into new client configs (their `server` field; join links
 follow the request origin instead) (plan
-auto-server-address), so the operator never types the server's public address. Resolution order:
+auto-server-address), so the operator never types the server's public address. Two sources, by priority:
 1. **pin** — `IDNET_PUBLIC_IP` (env) or the Web UI pin (`PUT /api/settings/public-ip`, persisted as the `publicIpPin` settings key — a runtime PUT even overrides an env pin for the running process; the env re-seeds at the next boot); always wins (the escape hatch for tunneled egress / CGNAT / multiple-egress
-   setups, where auto-detection cannot work — a pin may be any IPv4, including a CGNAT one);
+   setups and hosts without egress internet, where auto-detection cannot work — a pin may be any IPv4, including a
+   CGNAT one);
 2. **http** — an IP-echo probe (`https://ifconfig.me/ip`, fallback `https://api.ipify.org`) at startup, refreshed
-   ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value);
-3. **observed** — the UDP source of a client datagram as seen by the server (by definition the endpoint clients
-   dial), accepted only as a public IPv4 (LAN / Docker-bridge / loopback / link-local / CGNAT are filtered) and only
-   while nothing better is known. A source is observed strictly **after authentication** (#212): only a datagram that
-   opened under some member's live session reveals its source, so unauthenticated traffic never feeds this tier.
+   ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value).
+
+Client traffic is never a source ([#315](https://github.com/idchrono/id-network/issues/315)): the source address of a
+client datagram is the client's address, not the server's.
 
 ```json
 { "host": "203.0.113.7", "source": "http" }
 ```
 
-`source` is `pin` | `http` | `observed`; when nothing is detected, `host` is **absent** (null-omission convention)
+`source` is `pin` | `http` | `none`. When nothing is detected, `host` is **absent** (null-omission convention)
 and `source` is `none` — the POST above then falls back to the request's `Host` header and the UI shows a yellow
-warning. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
+warning. A server with no pin and no egress internet stays at `none` until the operator sets the pin. When the
+first refresh pass at startup ends with no pin and no http result, the server logs exactly one Warn:
+`public address: unknown — set the public IP on the Server access card (or IDNET_PUBLIC_IP); new join links fall back to the address you browse from`;
+later passes log no further Warn. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
 event on `GET /api/events`.
 
 ### GET /api/server/mesh — the embedded node's status (admin)
@@ -543,6 +555,13 @@ Marks the record revoked and evicts the live session (the server closes the cont
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
 
+The server's **embedded server node** cannot be revoked ([#315](https://github.com/idchrono/id-network/issues/315)).
+The route uses the same match as the join-link route's #197 guard: record name `server`, the collision self-name
+`server-<8 hex>`, or the node id behind `WebOptions.ServerNodeId`. A match → `409` "the server's embedded node is not
+a device — it cannot be revoked". The check runs before `RevokeClient`, so the record stays unrevoked and no session
+is evicted. Revocation cannot be undone, and revoking that node would stop the mesh listener and the mesh downloads
+address for good.
+
 ### PATCH /api/clients/{clientId} — rename / gateway approval (IClientAdmin.RenameClient + SetApprovedGateway; plan #83, #213)
 
 Rename a device's **label** — control-plane metadata only. Request `{ "name": "laptop-2" }` (the only field, trimmed
@@ -675,7 +694,21 @@ out from under the manifest drops out of the list.
 Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"? }`.
 Out of range → `400` (`intervalHours` 1..8760, `keep` 1..100, `directory` must be absolute when non-empty) with the
 reason as `error`; a missing/malformed body (absent Content-Type included) → `400 "a JSON body with the backup
-settings is required"` instead of a raw 500 (plan admin-public-exposure-hardening task 03). The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
+settings is required"` instead of a raw 500 (plan admin-public-exposure-hardening task 03).
+
+The `directory` also has to follow the directory rules of
+[#315](https://github.com/idchrono/id-network/issues/315) (`DirectoryOverlap.CheckBackupDir`). The resulting backup
+dir (an empty value means `<data>/backups`) may not be the data dir or one of its parents, and may not overlap the
+downloads dir: it may not be that dir, a dir inside it or a parent of it. A violation → `400` with
+`'directory' rejected: <reason>`, for example
+`'directory' rejected: the backup dir '<path>' is the data dir or one of its parents — every archive would be empty` or
+`'directory' rejected: the backup dir '<path>' overlaps the downloads dir '<path>' — archives would sit under the public /downloads route, or the release artifacts would be archived`.
+The downloads dir is the runtime's configured dir, whether downloads are enabled or not; without a web host there is
+no downloads dir and only the data-dir rule applies. A backup dir **inside** the data dir (such as `<data>/mybackups`)
+stays allowed. Every check runs before anything is applied, so a rejection leaves `backups.json` unchanged. Paths are
+compared as full paths (case-insensitive on Windows); symlinks are not resolved.
+
+The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
 change up on its next pass. The admin SPA pre-validates the same bounds inline before sending (whole 1..8760 / whole
 1..100 / directory empty or absolute — the number inputs' min/max don't fire outside a `<form>`), so the 400 text
 stays the server's last resort rather than the operator's first message (plan #82); since plan #84 its body is a
@@ -687,6 +720,13 @@ server's value) — and an unchanged form toasts **nothing to save** without a r
 Runs a snapshot synchronously (single-flight): `201 { "backup": { …the list row… } }` when it finishes, `409`
 "a backup is already running" while one is in flight (scheduled or manual). A large data dir can take a while —
 the request stays open until the archive is written and recorded.
+
+A backup dir that breaks the [#315](https://github.com/idchrono/id-network/issues/315) directory rules (see
+`PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it, or the
+downloads dir was moved onto it later. The run then fails before any archive or `.part` file is written, and the
+route answers `409` with the reason: `backup dir rejected: <reason>` (the same reason texts as the PATCH `400`). The
+failed run is logged at Error (`[backup] backup failed: …`) and the SSE `backup` event reports `failed`. A scheduled
+run fails the same way and also logs `[backup] scheduled run failed: …` at Warn.
 
 ### GET /api/backups/{fileName} — download the archive
 
@@ -851,7 +891,7 @@ The Downloads card's switch + dir field. `GET` → `{ "enabled": true, "dir": "/
 `"downloads are not wired on this server"` when no `DownloadsRuntime` exists (a host without `--web-port` — there is
 no card to serve). `PUT { "enabled": <bool>, "dir": <string> }` — at least one field (`400` `"a JSON body with
 \"enabled\" (bool) and/or \"dir\" (string) is required"`; `bad 'enabled' — expected true|false`, `bad 'dir' —
-expected a non-empty path string`; a path-invalid string (a NUL riding in the JSON) is caught before anything moves — `400 "bad 'dir' — not a valid path"`, store and live dir untouched). **LIVE effects, no restart** — dir applies BEFORE the toggle, so a two-field body
+expected a non-empty path string`; a path-invalid string (a NUL riding in the JSON) is caught before anything moves — `400 "bad 'dir' — not a valid path"`, store and live dir untouched). A `dir` that breaks the directory rules of [#315](https://github.com/idchrono/id-network/issues/315) is refused the same way, before `SetDir` or any settings write (`DownloadsRuntime.CheckDir` → `DirectoryOverlap.CheckDownloadsDir`): the downloads dir may not overlap the data dir (it may not be the data dir, a dir inside it such as `<data>/dl`, or a parent of it), and may not overlap the effective backup dir (`BackupService.EffectiveDirectoryPath`). A violation → `400 "bad 'dir' — <reason>"`, for example `bad 'dir' — the downloads dir '<path>' overlaps the data dir '<path>' — artifacts would be archived into every backup, or data would sit under the public /downloads route`, or `bad 'dir' — the backup dir '<path>' overlaps the downloads dir '<path>' — …`. The whole body is refused, an `enabled` field in it included; `settings.json` and the live dir stay untouched. The rule applies even when the body repeats the current dir. **LIVE effects, no restart** — dir applies BEFORE the toggle, so a two-field body
 starts the NEW dir's catalog: enabling loads the catalog holder + publisher and mints `<data>/update-sign-key.json`
 **if absent — never overwriting** an existing key (a corrupt key file answers `500 "cannot enable downloads: …"` and
 downloads stay off); disabling flips the gate (public `/downloads/*` → `404`, write routes → `503`, the registration
@@ -1073,16 +1113,16 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
 | POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
-| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session) |
+| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session); `IsEmbeddedServerNode` refuses the server node on DELETE (#315) and on the join-link route (#197) with `409` |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
-| GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → observed UDP source; `SetPin` raises `Changed` → SSE `address`) |
+| GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source (#315); `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
 | GET /api/server/mesh | `ServerNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
-| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rules via `DirectoryOverlap.CheckBackupDir` against `BackupService.DownloadsDirectory` (`() => dlRuntime?.Dir`) — `UpdateConfig` throws `ArgumentException` (→ 400), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` (→ 409 on create; any other run failure, `InvalidDataException` from a corrupt interval/keep or an archive write included, stays a 500) |
 | GET /api/downloads | live `DownloadsRuntime` (`WebOptions.Downloads`) for `enabled`/`dir`/catalog `Current` per request (falls back to the boot snapshot fields without one) + static `ReleasePublisher.EnumerateStaging(dir)` for the `staging` array (works with no publisher wired) + `ReleasePublisher.Undeleted` for the `undeleted` array (#236) |
-| GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
+| GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards; `/downloads/{version}/{file}` additionally requires the `(version, file)` pair in the live catalog (`DownloadsState.Current`), else in a fresh `DownloadsCatalog.LoadQuiet(dir)` (silent: no Warn per anonymous request) — unlisted → `404` (#315) |
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.Downloads?.Source` — exists whenever the web host runs; 503 follows the runtime's LIVE enable flag): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
-| GET/PUT /api/downloads/config | `DownloadsRuntime` (`WebOptions.Downloads`, #236): `Enabled`/`Dir` + `Enable` (publisher + `UpdateSigningKeyStore.LoadOrMint`, never overwrite) / `Disable` / `SetDir` (`DownloadsState.Migrate`); persists `downloadsEnabled`/`downloadsDir` to `SettingsStore` |
+| GET/PUT /api/downloads/config | `DownloadsRuntime` (`WebOptions.Downloads`, #236): `Enabled`/`Dir` + `Enable` (publisher + `UpdateSigningKeyStore.LoadOrMint`, never overwrite) / `Disable` / `SetDir` (`DownloadsState.Migrate`); persists `downloadsEnabled`/`downloadsDir` to `SettingsStore`; `CheckDir` (the #315 directory rules against the data dir and `backups.EffectiveDirectoryPath`) runs before `SetDir` |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
  `ReleasePublisher` (stage → atomic move + per-platform retention + manifest merge trimmed to surviving files → rollback; `409` nothing-changed / stale-stamp rejects since plan #132; reloads `DownloadsState` on success; plan release-upload-web-ui) |

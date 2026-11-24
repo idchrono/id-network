@@ -198,7 +198,7 @@ function TrustProxySection() {
 
 // ---- public-IP pin ---------------------------------------------------------------------------------------------
 // GET/PUT /api/settings/public-ip (the pin itself) beside GET /api/server/address (the EFFECTIVE host + how it was
-// found: pin | http | observed | none) — the same answer the add-device card reads. PUT applies live (join links and
+// found: pin | http | none) — the same answer the add-device card reads. PUT applies live (join links and
 // new configs carry the pin from the response on); clearing hands the address back to auto-detection, and the hint
 // says so before the operator presses clear.
 function PublicIpSection() {
