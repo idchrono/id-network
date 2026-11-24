@@ -234,7 +234,17 @@ public sealed class IdNetVpnService : VpnService
             .SetContentIntent(pending)
             .Build();
 
-        StartForeground(1, notif, (Android.Content.PM.ForegroundService)(1 << 30));
+        // The 3-arg overload with the specialUse type is API 29+ (Android 14 requires the service type); on API 26-28
+        // it doesn't exist at runtime and the call is a NoSuchMethodError that kills the service (#305) — there the
+        // 2-arg overload is the only one the OS has.
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            StartForeground(1, notif, (Android.Content.PM.ForegroundService)(1 << 30));
+        }
+        else
+        {
+            StartForeground(1, notif);
+        }
     }
 }
 
