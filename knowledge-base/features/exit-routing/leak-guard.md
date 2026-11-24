@@ -4,8 +4,11 @@ title: Leak guard (OS internet block while the tunnel is the intended path)
 description: "OS kill switch — while a full-tunnel connect desire stands, the OS blocks plain internet egress (LAN and the tunnel stay open): desktop firewall blocks (iptables/pf/WFP) and Android's blocking VpnService stub; armed at the Connect press, released only by an explicit Disconnect; the doctor's first layer and the hero's blocked wording."
 tags: [client, firewall, leak-guard, linux, macos, windows, android, kill-switch]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T18:25:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T02:24:00+05:00 }
 sources:
+  - id: issue-322
+    resource: https://github.com/idchrono/id-network/issues/322
+    title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the DNS redirect leaves pf, so only the guard and exit-NAT anchors share PfAnchor (the retired DNS anchor is flushed through it)'
   - id: issue-245
     resource: https://github.com/idchrono/id-network/issues/245
     title: 'Every external host command needs a timeout; iptables -w waits unbounded and hangs Connect — the availability fallback is a bounded `iptables -w 5` and every guard command runs through the bounded ProcessRunner (tree kill + ProcessTimeoutException on expiry)'
@@ -164,4 +167,4 @@ Suite probes are deliberately originated BY the client process — the guard's m
 * LAN truth is computed by the caller (`DesktopApp`): interface-table CIDRs (overlay space skipped) ∪ the [routing.json](routing-settings.md) table's local rows (`Plan().DirectCidrs`); server addresses resolved NUMERIC (hostnames never reach a rule; resolution failure keeps the guard on its process exemption alone).
 * Interaction with the session shape: the guard follows [full tunnel](full-tunnel.md) — a tunnel-target session arms, the "this device" target never does — and since [#172](https://github.com/idchrono/id-network/issues/172) it *yields to* it: the local target also actively restores plain internet from any earlier tunnel-target block (press / routing event / start).
 * The convergence trigger for idle target moves is the `RoutingSettings.Changed` event (plan #172): fires at the store's persist choke point and after a successful hot reload — never at construction, never on a corrupt read; an in-process save normally double-fires (own write re-read by the watcher), so subscribers must be idempotent (see [routing-settings](routing-settings.md)).
-* The macOS guard, DNS redirect and exit NAT share `PfAnchor` (`src/IdNet.Core/Net/PfAnchor.cs`) — one home for the `com.apple/000.*` anchor names, the 0600 temp rule file, the load + `-s rules`/`-s nat` read-back and the flush; `PfDnsRedirect.EnsurePfEnabled` is their shared pf enable probe (`pfctl -s info`; `pfctl -E` only when disabled).
+* The macOS guard and exit NAT share `PfAnchor` (`src/IdNet.Core/Net/PfAnchor.cs`) — one home for the `com.apple/000.*` anchor names, the 0600 temp rule file, the load + `-s rules`/`-s nat` read-back and the flush; the retired DNS anchor is only flushed through it (the DNS redirect is no longer pf, [macOS override](../system-dns/pf-dns-redirect.md)). `PfDnsRedirect.EnsurePfEnabled` is their shared pf enable probe (`pfctl -s info`; `pfctl -E` only when disabled).

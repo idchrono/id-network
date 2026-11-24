@@ -603,6 +603,156 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
+    // ---- macOS system-resolver override (spec #322): loopback :53 + the system DNS pointing at it -------------
+
+    [Fact]
+    public async Task Mac_Override_Binds_The_Chosen_Loopback_And_Is_Proven_Through_The_System_Resolver()
+    {
+        // Spec #322 AC1: an observation-wanted dns-forwarding session on a system-override platform binds the bind
+        // ladder's pick and hands the SAME address to the platform; a fresh probe resolved through the system resolver
+        // (here: a scripted sender aimed at that resolver) raises the counter → proven → observation live.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        var chosen = Ip("127.0.0.2"); // every OS routes 127/8 to loopback: the resolver really binds it, no :53, no alias
+        var selectedPorts = new List<int>();
+        engine.ResolverBindSelector = port => { lock (selectedPorts) { selectedPorts.Add(port); } return new Core.Net.WinResolverBind.Selection(chosen, IsMarkerAlias: false, ReuseAddress: false); };
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null); // ≥1 domain row ⇒ observation wished
+        engine.SystemDnsProbeSender = (name, ct) => SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationActive: true }, cts.Token, 15_000);
+
+            var st = engine.DnsStatus!;
+            Assert.Equal("doh", st.Mode);
+            Assert.Equal(chosen.ToString(), st.BindAddress);                          // the resolver bound the ladder's pick…
+            Assert.Contains(platform.RedirectServerAddresses(), a => chosen.Equals(a)); // …and the system DNS points at exactly it
+            Assert.Equal(engine.DnsBindPort, Assert.Single(selectedPorts));           // the ladder ran at the resolver's own port
+            Assert.Equal(1, platform.Count("dns-redirect"));                          // proven on the first try — no retry
+            Assert.Equal(0, platform.Count("teardown-dns-redirect"));
+            Assert.Contains("system DNS redirected through the local DoH resolver", AppLog.Snapshot());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Mac_System_Resolver_Probe_Miss_Restores_The_Previous_Servers_And_Degrades() // spec #322 AC2
+    {
+        // The override is installed and the OS resolver's answer never reaches us: no retry can change that, so the
+        // previous servers go back AT ONCE (the install's own reverse) and the session degrades with the layer word.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(Ip("127.0.0.2"), IsMarkerAlias: false, ReuseAddress: false);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        engine.SystemDnsProbeSender = (_, _) => Task.CompletedTask; // the system resolver answered somewhere else — the name never reached us
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.DnsStatus is { DnsMode: "system", ObservationInertReason: { } why }
+                && why.Contains("system DNS does not reach the session resolver", StringComparison.Ordinal), cts.Token, 20_000);
+
+            var st = engine.DnsStatus!;
+            Assert.False(st.ObservationActive);
+            Assert.False(st.RedirectInstalled);                                          // the unproven override was taken back out
+            Assert.Contains("system DNS does not reach the session resolver", st.ObservationInertReason); // the failing layer, verbatim
+            Assert.Equal(1, platform.Count("dns-redirect"));                              // a system-path miss is a verdict, not a transient fault
+            Assert.Equal(1, platform.Count("teardown-dns-redirect"));                     // the previous servers were restored immediately
+            Assert.Contains("falls back to system DNS", AppLog.Snapshot());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Mac_Override_Expands_The_System_Entry_From_The_Real_Servers_Never_Its_Own()
+    {
+        // Spec #322 AC3: the chain's `system` entry holds what the machine really resolves with — expanded from the
+        // pre-override detection — and can never contain the loopback address the override points the system at.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform
+        {
+            SystemResolverOverride = true,
+            SystemDns = [new SystemDnsServer("1.1.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")],
+        };
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler> { ["https://one.test/dns-query"] = new ScriptedProvider(_ => Ip("198.51.100.1")) };
+        var engine = NewMultiEngine(platform, providers, _ => [Ip("203.0.113.53")]);
+        var chosen = Ip("127.0.0.2"); // the loopback alias this host really binds (MacResolverBindTests' own surface is the ladder)
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(chosen, IsMarkerAlias: false, ReuseAddress: false);
+        engine.SystemDnsProbeSender = (name, ct) => SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["https://one.test/dns-query", "system"]));
+            await WaitUntilAsync(() => engine.DnsStatus is { ObservationActive: true, DnsProviders: ["https://one.test/dns-query", "1.1.1.1", "8.8.8.8"] }, cts.Token, 15_000);
+
+            Assert.Equal(1, platform.SystemDnsCalls); // one snapshot per connect — the expansion never re-reads the live (overridden) answer
+            Assert.DoesNotContain(chosen.ToString(), engine.DnsStatus!.DnsProviders!); // the chain never dials the resolver it expands into
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Mac_Ladder_With_Loopback_Held_Moves_The_Resolver_And_The_System_Dns_To_The_Next_Alias()
+    {
+        // Spec #322 AC6 (first half): with 127.0.0.1:<port> held, the real MacResolverBind ladder takes 127.0.0.2 — the
+        // resolver binds there and the platform's override points the system at it. A test port keeps the suite off :53.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        using var blocker = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); // a local DNS service squatting plain loopback
+        var port = ((IPEndPoint)blocker.Client.LocalEndPoint!).Port;
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.DnsBindPort = port;
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        var moved = Ip("127.0.0.2");
+        engine.SystemDnsProbeSender = (name, ct) => SendProbeAsync(moved, port, name, ct);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.DnsStatus is { Mode: "doh", ObservationActive: true }, cts.Token, 15_000);
+
+            Assert.Equal(moved.ToString(), engine.DnsStatus!.BindAddress);                // the ladder skipped the held address
+            Assert.Contains(platform.RedirectServerAddresses(), a => moved.Equals(a));     // and the system DNS points at the alias
+            Assert.DoesNotContain(platform.RedirectServerAddresses(), a => IPAddress.Loopback.Equals(a));
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Mac_Ladder_With_Every_Alias_Held_Changes_No_Dns_And_Degrades_With_The_Named_Reason()
+    {
+        // Spec #322 AC6 (second half): the ladder reports every candidate taken, so there is no loopback address left to
+        // point the system at. The session must NOT install an override it cannot prove — no DNS is changed — and the
+        // degrade quotes the ladder's own word. (The ladder's nine-attempt throw itself is MacResolverBindTests'; this pins
+        // the ENGINE's contract on it, with the selector seam, so no test here depends on this host's loopback aliases.)
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var port = TakeFreeUdpPort();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.DnsBindPort = port;
+        engine.ResolverBindSelector = _ => throw new Exception($"loopback :{port} is taken on every alias — tried: 127.0.0.1:{port} (in use); 127.0.0.2:{port} (in use)");
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => AppLog.Snapshot().Contains($"loopback :{port} is taken on every alias", StringComparison.Ordinal), cts.Token, 20_000);
+
+            Assert.Equal(0, platform.Count("dns-redirect")); // nothing was pointed at a resolver that cannot exist
+            var log = AppLog.Snapshot();
+            Assert.Contains("taken on every alias", log);   // the named reason
+            Assert.Contains("falls back to system DNS", log);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     [Fact]
     public async Task Busy_Resolver_Port_Degrades_The_Session_To_System()
     {
@@ -1205,6 +1355,14 @@ public sealed class ClientDnsModesTests
         }
     }
 
+    /// <summary>The macOS system-path proof's scripted sender (spec #322): the OS resolver would put the name on the wire —
+    /// here the query goes straight to the resolver the engine bound, so the engine's own counter check is the proof.</summary>
+    private static async Task SendProbeAsync(IPAddress bind, int port, string name, CancellationToken ct)
+    {
+        using var udp = new UdpClient();
+        await udp.SendAsync(DnsWire.BuildQuery((ushort)Random.Shared.Next(1, ushort.MaxValue), name, DnsWire.TypeA), new IPEndPoint(bind, port), ct);
+    }
+
     private static async Task<(int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers)> QueryAsync(int port, string name)
     {
         using var udp = new UdpClient();
@@ -1334,6 +1492,23 @@ public sealed class ClientDnsModesTests
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+
+        /// <summary>Spec #322: the platform's redirect is a SYSTEM-resolver override (macOS), so the engine must bind at the
+        /// ladder's pick and prove the install through the system resolver. Off by default — every other test keeps the
+        /// install-as-proof / #312 behaviour.</summary>
+        public bool SystemResolverOverride;
+
+        public bool DnsRedirectUsesSystemResolver => SystemResolverOverride;
+
+        /// <summary>The machine's DNS as this fake reports it (the `system` alias expansion, spec #322 AC3).</summary>
+        public IReadOnlyList<SystemDnsServer> SystemDns { get; set; } = [];
+        public int SystemDnsCalls;
+
+        public IReadOnlyList<SystemDnsServer> DetectSystemDns()
+        {
+            Interlocked.Increment(ref SystemDnsCalls);
+            return SystemDns;
+        }
         public void SetupFullTunnel(TunnelRouting r) => Log("setup-full-tunnel");
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";

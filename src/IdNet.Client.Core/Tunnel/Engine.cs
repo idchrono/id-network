@@ -276,6 +276,14 @@ public sealed class Engine
     /// inert case. See <see cref="ProveLoopbackRedirect"/>.</summary>
     internal Func<IPEndPoint, string, CancellationToken, Task>? LoopbackProbeSender { get; set; }
 
+    /// <summary>Test seam for the SYSTEM-resolver proof (spec #322, Approach §3 — the macOS form of the self-test): the
+    /// sender that resolves one fresh probe name through the OS's own resolver. Production keeps it null and calls
+    /// <see cref="System.Net.Dns.GetHostAddressesAsync"/> (mDNSResponder on macOS); a scripted sender aimed at the session
+    /// resolver proves the wiring, one that drops the name is the inert case — the same posture as
+    /// <see cref="LoopbackProbeSender"/>. Only consulted on a platform whose redirect IS a system-resolver override
+    /// (<see cref="IClientPlatform.DnsRedirectUsesSystemResolver"/>). See <see cref="ProveSystemDnsRedirect"/>.</summary>
+    internal Func<string, CancellationToken, Task>? SystemDnsProbeSender { get; set; }
+
     // ---- client DNS egress seams (plan dns-two-mode-unification) — production keeps the defaults; tests script them -------
 
     /// <summary>Pre-resolves the DoH provider host at connect time (before any TUN/routing/redirection exists). Null = plain
@@ -1338,15 +1346,23 @@ public sealed class Engine
             return false; // nothing to do — except a redirection that still needs installing or retrying after an earlier failure
         }
 
-        // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So whenever the override will be live (dns-forwarding), this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below — a doh session then degrades to system). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never needs port 53.
-        var overridePort = OperatingSystem.IsWindows() && wantRedirect && DnsBindPort == LocalDnsPort;
-        var dnsPort = overridePort ? WinDnsOverride.OverridePort : DnsBindPort;
-        // Loopback :53 is commonly squatted (ICS svchost on 0.0.0.0:53, Win11's dnscache stub on 127.0.0.53:53) — plan
-        // windows-exit-rules-dns-observation: a fallback chain picks the address the resolver CAN actually hold (plain →
-        // SO_REUSEADDR → 127.0.0.5x marker alias), the resolver binds exactly that, and the override below points the
-        // adapters at the same address instead of assuming 127.0.0.1. A test-injected selector exercises the identical
-        // wiring at DnsBindPort, so CI never touches netsh or port 53.
-        var needBindSelect = wantRedirect && (ResolverBindSelector is not null || overridePort);
+        // A system-DNS override — an interface/service DNS list has no per-server port: apps always ask <server>:53 — puts
+        // the redirecting resolver on loopback:53. Windows does it through its adapters (plan
+        // windows-exit-rules-dns-observation), macOS through the ACTIVE network service (spec #322); a busy :53 moves the
+        // resolver down the platform's alias ladder, and an exhausted ladder fails the build below (a doh session then
+        // degrades to system). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never
+        // binds :53.
+        var systemResolverOverride = wantRedirect && _platform.DnsRedirectUsesSystemResolver; // #322: the platform points the OS resolver at us
+        var overridePort = wantRedirect && DnsBindPort == LocalDnsPort && (OperatingSystem.IsWindows() || systemResolverOverride);
+        var dnsPort = overridePort
+            ? (OperatingSystem.IsWindows() ? WinDnsOverride.OverridePort : MacDnsOverride.OverridePort)
+            : DnsBindPort;
+        // Loopback :53 is commonly squatted (ICS svchost on 0.0.0.0:53, Win11's dnscache stub on 127.0.0.53:53, and on
+        // macOS mDNSResponder owns 127.0.0.53) — plan windows-exit-rules-dns-observation + spec #322: a fallback chain
+        // picks the address the resolver CAN actually hold, the resolver binds exactly that, and the override below points
+        // the system at the same address instead of assuming 127.0.0.1. A test-injected selector exercises the identical
+        // wiring at DnsBindPort, so CI never touches netsh, port 53 or a real network service.
+        var needBindSelect = wantRedirect && (ResolverBindSelector is not null || overridePort || systemResolverOverride);
 
         try
         {
@@ -1360,13 +1376,20 @@ public sealed class Engine
                     // Runs AFTER the old resolver is disposed (its socket must not falsify the probes) and INSIDE the try:
                     // a selection failure throws into the existing failure path below — doh ⇒ degrade to system. The
                     // selection survives on the Session: rebuilt resolvers reuse it (the alias, once added, is this
-                    // session's address until teardown).
-                    var selection = (ResolverBindSelector ?? WinResolverBind.Select)(dnsPort);
+                    // session's address until teardown). macOS walks its own ladder (#322: no alias is created — 127/8 all
+                    // reaches lo0 — so the pick is plain loopback or 127.0.0.2..9).
+                    Func<int, WinResolverBind.Selection> selectBind = ResolverBindSelector
+                        ?? (systemResolverOverride ? MacResolverBind.Select : WinResolverBind.Select);
+                    var selection = selectBind(dnsPort);
                     s.DnsBindAddress = selection.Address;
                     s.DnsBindReuse = selection.ReuseAddress;
                     if (selection.IsMarkerAlias)
                     {
                         AppLog.Info($"dns: loopback :{dnsPort} is held by another service — the resolver took the marker alias {selection.Address}:{dnsPort} (system DNS will point at it; teardown removes the alias)");
+                    }
+                    else if (!selection.Address.Equals(IPAddress.Loopback))
+                    {
+                        AppLog.Info($"dns: loopback :{dnsPort} is held by another service — the resolver took {selection.Address}:{dnsPort} (the system DNS override will point at it)");
                     }
                 }
 
@@ -1437,27 +1460,34 @@ public sealed class Engine
         {
             const int maxAttempts = 3; // a kernel not ready yet (nft at boot) heals within seconds — cover that in place…
             Exception? lastError = null;
+            var systemProofMissed = false; // #322: the system resolver did not reach us — a verdict, not a transient fault
             for (var attempt = 1; attempt <= maxAttempts && !(s.DnsRedirectInstalled && s.DnsRedirectProven) && !s.Cts.IsCancellationRequested; attempt++)
             {
+                var installedNow = false;
                 try
                 {
                     if (s.DohProviders?.Any(ps => ps.IsPlain) == true)
                     {
-                        _platform.SetupDnsRedirectWithPlainEscape(liveDns.Port, s.DnsBindAddress); // mixed list (plan dns-forwarding #135): macOS excludes our plain dials' source range from the rdr
+                        _platform.SetupDnsRedirectWithPlainEscape(liveDns.Port, s.DnsBindAddress); // mixed list (plan dns-forwarding #135): the plain-forwarder source-port escape (a pf rdr concern); macOS has no rdr left (#322) and takes the same service override
                     }
                     else
                     {
                         _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
                     }
-                    s.DnsRedirectInstalled = true; // the kernel took the rule — whether it TRANSLATES anything is what the proof below decides (spec #312)
-                    ProveLoopbackRedirect(s, liveDns); // throws "loopback redirect inert (self-test not seen)" when the resolver never counts it
+                    s.DnsRedirectInstalled = true; // the platform took the change — whether anything REACHES the resolver is what the proof below decides (spec #312 / #322)
+                    installedNow = true;
+                    ProveRedirect(s, liveDns); // throws with the failing layer's own word when the resolver never counts a fresh query
                     AppLog.Info(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})");
                 }
-                catch (Exception ex) { lastError = ex; }
-
-                if ((s.DnsRedirectInstalled && s.DnsRedirectProven) || s.Cts.IsCancellationRequested)
+                catch (Exception ex)
                 {
-                    break; // installed and proven, or the session is going away — teardown owns what exists
+                    lastError = ex;
+                    systemProofMissed = installedNow && _platform.DnsRedirectUsesSystemResolver; // installed, yet the OS resolver answered elsewhere
+                }
+
+                if ((s.DnsRedirectInstalled && s.DnsRedirectProven) || s.Cts.IsCancellationRequested || systemProofMissed)
+                {
+                    break; // installed and proven, the session is going away, or the system-resolver proof missed (nothing to retry)
                 }
 
                 if (attempt < maxAttempts)
@@ -1471,6 +1501,18 @@ public sealed class Engine
             {
                 if (kind == ResolverKind.Doh)
                 {
+                    if (systemProofMissed)
+                    {
+                        // Spec #322, Approach §3: the override is installed and the OS resolver still does not ask us — the
+                        // machine is either answering elsewhere or caching the name. Retrying the same install cannot change
+                        // that, so hand the service its previous servers back AT ONCE (the install's own reverse) and degrade
+                        // the session with the layer word, exactly like a kernel redirection that was never translated.
+                        var detail = lastError?.Message ?? "the system resolver did not reach the bound resolver";
+                        RemoveRedirect(s, "dns: system DNS redirection removed (system DNS does not reach the session resolver)");
+                        s.DnsRedirectFailure = $"{SystemDnsProofLayerWord} ({detail})"; // survives into the degraded frame's inert reason
+                        return DegradeToSystem(s, $"{SystemDnsProofLayerWord} ({detail})");
+                    }
+
                     s.DnsRedirectFailure = lastError!.Message; // the failing layer's own word survives into the degraded frame (spec #312 AC2) — a rule that was not proven is not observation
                     return DegradeToSystem(s, $"system DNS could not be redirected through the local resolver after {maxAttempts} attempts ({lastError.Message})"); // nothing points at the DoH resolver — system DNS is the working path; reconnect retries
                 }
@@ -1560,8 +1602,79 @@ public sealed class Engine
     /// own redirect mapping (<see cref="IClientDiagnostics.DnsRedirectProbe"/> answers null there — pf's maps are not
     /// readable), so the behavioural proof is the only evidence macOS can have. Windows reads its adapter lists, Linux its
     /// nft chain and Android answers on the tunnel fd — those keep their own proofs (the install itself). The sender seam
-    /// arms the proof on any host, so no test double has to pass for macOS and the suite never dials the host's stub.</summary>
-    private bool ProvesLoopbackRedirect => LoopbackProbeSender is not null || (OperatingSystem.IsMacOS() && _platform is IClientDiagnostics);
+    /// arms the proof on any host, so no test double has to pass for macOS and the suite never dials the host's stub.
+    /// <para/>Spec #322: the real macOS host no longer takes this path at all — its redirect is a system-resolver override
+    /// (<see cref="ProveSystemDnsRedirect"/>), and <see cref="IClientPlatform.DnsRedirectUsesSystemResolver"/> decides first.</summary>
+    private bool ProvesLoopbackRedirect => LoopbackProbeSender is not null || (OperatingSystem.IsMacOS() && _platform is IClientDiagnostics && !_platform.DnsRedirectUsesSystemResolver);
+
+    /// <summary>The layer word a failed system-path proof is recorded with (spec #322, Approach §3): quoted verbatim on the
+    /// degraded frame and in the log, so the reader knows it is the OS→resolver hop that is missing — not the install.</summary>
+    private const string SystemDnsProofLayerWord = "system DNS does not reach the session resolver";
+
+    /// <summary>How long the system-path self-test waits for the session resolver to COUNT the fresh query (spec #322,
+    /// Approach §3: bounded and short — the query has to leave the OS cache and reach us, which takes milliseconds).</summary>
+    private static readonly TimeSpan SystemDnsProbeBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>Proves the install the way THIS platform's redirect actually works: a system-resolver override is proven by
+    /// a query through the OS's own resolver (spec #322), every kernel redirection by #312's loopback-stub dial (or by the
+    /// install itself where the platform can read its own state back). Caller holds <c>_dnsGate</c>.</summary>
+    private void ProveRedirect(Session s, DnsServer liveDns)
+    {
+        if (_platform.DnsRedirectUsesSystemResolver)
+        {
+            ProveSystemDnsRedirect(s, liveDns);
+            return;
+        }
+
+        ProveLoopbackRedirect(s, liveDns);
+    }
+
+    /// <summary>Proves a system-resolver override THROUGH the system resolver (spec #322, Approach §3 — the macOS form,
+    /// replacing #312's loopback dial there): a fresh <c>idnet-probe-&lt;16 hex&gt;.invalid</c> resolved by the OS's own
+    /// resolver (mDNSResponder — <see cref="System.Net.Dns"/>, never this process's socket) must raise
+    /// <see cref="DnsServer.Counters.Queries"/> within <see cref="SystemDnsProbeBudget"/>. A counter, not a successful
+    /// answer: NXDOMAIN, REFUSED and a forwarded answer all count. A miss throws with
+    /// <see cref="SystemDnsProofLayerWord"/>, which the caller restores the previous servers and degrades on. Sets
+    /// <see cref="Session.DnsRedirectProven"/> on success. Caller holds <c>_dnsGate</c>.</summary>
+    private void ProveSystemDnsRedirect(Session s, DnsServer liveDns)
+    {
+        var before = liveDns.Counters.Queries;
+        var name = $"idnet-probe-{Guid.NewGuid().ToString("N")[..16]}.invalid"; // fresh every attempt: no cache may answer for us
+        var deadline = DateTime.UtcNow + SystemDnsProbeBudget;
+        try
+        {
+            // Bounded twice: the OS lookup itself (a wedged mDNSResponder must not park the gate) and the counter wait below.
+            // A failing lookup is not a failure of the proof — the resolver's counter is the evidence.
+            var lookup = (SystemDnsProbeSender ?? SendSystemProbeAsync)(name, s.Cts.Token);
+            try { lookup.Wait(SystemDnsProbeBudget); } catch (AggregateException) { /* NXDOMAIN / refused / no resolver — the counter decides */ }
+            while (liveDns.Counters.Queries == before)
+            {
+                s.Cts.Token.ThrowIfCancellationRequested(); // the session is going away — do not hold the gate for the rest of the budget
+                if (DateTime.UtcNow > deadline)
+                {
+                    throw new TimeoutException($"the session resolver never counted the query within {SystemDnsProbeBudget.TotalSeconds:0.#} s");
+                }
+
+                Thread.Sleep(25); // the DNS gate's thread, not the control plane — the install already blocks here
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"{SystemDnsProofLayerWord} — a fresh {name} resolved through the system resolver did not reach {liveDns.Port}'s resolver ({ex.Message})", ex);
+        }
+
+        s.DnsRedirectProven = true;
+    }
+
+    /// <summary>The production sender of <see cref="ProveSystemDnsRedirect"/>: the OS resolver, not this process's socket —
+    /// <see cref="System.Net.Dns.GetHostAddressesAsync"/> is what mDNSResponder answers on macOS. Any answer or failure is
+    /// irrelevant: a REFUSED/NXDOMAIN reply still proves the query arrived, and the resolver's counter is the proof.</summary>
+    private static async Task SendSystemProbeAsync(string name, CancellationToken ct)
+    {
+        try { await System.Net.Dns.GetHostAddressesAsync(name, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { throw; } // the session is going away — the caller's guard owns it
+        catch { /* the counter decides; a resolution failure is not a wiring failure */ }
+    }
 
     /// <summary>Proves the installed redirection behaviourally (spec #312, Approach §1.4): one UDP query for a fresh
     /// <c>idnet-probe-&lt;16 hex&gt;.invalid</c> name leaves an ephemeral source port for the OS stub

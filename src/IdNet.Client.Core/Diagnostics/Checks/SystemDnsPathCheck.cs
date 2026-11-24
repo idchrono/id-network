@@ -14,9 +14,12 @@ namespace IdNet.Client.Diagnostics.Checks;
 /// OS actually still send system DNS to that resolver (Linux chain/jump/guard via <see cref="IClientDiagnostics.DnsRedirectProbe"/>,
 /// Windows adapter lists): an absent or stale redirect means apps silently use the machine's DNS again — lookups "work" but
 /// bypass the tunnel, and a guard without its loopback ACCEPT twin eats the redirected packets (the pre-#147 shape).
-/// A platform with no in-process capture (macOS reads no pf maps — spec #312) is judged by the session's own BEHAVIOURAL
-/// proof instead: the stats frame says whether a fresh query through <c>127.0.0.53:53</c> was counted by this resolver at
-/// install, and a frame that never saw one fails naming the layer rather than passing as an honest unknown.
+/// A platform with no in-process capture of its redirect (macOS) is judged by the session's own BEHAVIOURAL proof instead
+/// (spec #312, mechanism replaced by #322): the stats frame carries the address:port the resolver is bound to and whether a
+/// fresh name resolved through the SYSTEM resolver reached it at install (<see cref="Engine.DnsObservationStatus.ObservationActive"/>),
+/// with the failing layer's own word when it did not — a frame that never saw one fails naming that layer rather than passing
+/// as an honest unknown. A frame with observation off and no failing layer is deliberate (an exit-node session applies no
+/// routing rules to its own traffic): it skips, never fails.
 /// Non-gate by design: a dead local DNS does not make the data-plane checks meaningless — the peer paths ride TCP, not DNS.
 /// Every Fail/Warn also lands in <c>AppLog</c> as ONE <c>dns-path:</c> evidence line so the saved diagnostic report carries
 /// the counters (receivedErrors, cache hits, last forwarder error) even when the doctor is closed again.</summary>
@@ -24,9 +27,6 @@ public sealed class SystemDnsPathCheck : IDiagCheck
 {
     /// <summary>The probe name carries no zone, can never resolve for real, and is distinguishable in any upstream log.</summary>
     private const string ProbeName = "idnet-path-probe.invalid";
-
-    /// <summary>The OS stub macOS sends ordinary lookups to — the path a loopback redirect must translate (spec #312).</summary>
-    private const string LoopbackStub = "127.0.0.53:53";
 
     public string Id => "system-dns-path";
 
@@ -41,6 +41,8 @@ public sealed class SystemDnsPathCheck : IDiagCheck
         // 1. Mode gate — in system mode idnet deliberately never touches the system resolver: nothing here is broken,
         //    it simply does not exist. Same egress read as doh-reachability (its DegradedToSystem Warn covers the
         //    configured-forwarding/running-system split; reaching here with effective=system means plain system mode).
+        //    An exit-node session also lands here by construction: the engine forces its effective mode to system, because
+        //    the routing rules do not apply to a session that forwards other members' traffic (spec #322).
         var egress = ctx.DnsEgressProvider?.Invoke()
             ?? (ctx.Settings as RoutingSettings is { } routing
                 ? new DiagDnsEgress(routing.DnsMode.ToWire(), routing.DnsMode.ToWire(), [.. routing.DnsProviders])
@@ -62,7 +64,7 @@ public sealed class SystemDnsPathCheck : IDiagCheck
         var (alive, rcode, silentDetail) = await ProbeResolverAsync(endpoint, ct).ConfigureAwait(false);
         var expectedAddress = frame?.BindAddress ?? endpoint.Address.ToString();
         var redirect = (ctx.Platform as IClientDiagnostics)?.DnsRedirectProbe(expectedAddress, endpoint.Port);
-        var redirectTail = redirect?.Detail ?? "the loopback redirect is proven at install by the session's own self-test";
+        var redirectTail = redirect?.Detail ?? "system DNS on this platform is proven by a fresh name resolved through the system resolver";
 
         if (alive is null)
         {
@@ -85,33 +87,37 @@ public sealed class SystemDnsPathCheck : IDiagCheck
         // 3. Redirection reality — only meaningful while the resolver itself answers.
         if (redirect is null)
         {
-            // This platform offers no in-process capture of its redirect (macOS: pf's translation maps are not readable, so
-            // DnsRedirectProbe answers null). Spec #312: there the proof is BEHAVIOURAL — a fresh query through the OS stub
-            // (127.0.0.53:53) must be counted by the session resolver at install time, and the frame carries that verdict plus
-            // the failing layer's own word. The check reads that proof and keeps its own liveness probe, so a frame that never
-            // observed a fresh name is never reported healthy — the reporting host's `pass` + "not probeable" was exactly the lie.
+            // This platform offers no in-process capture of its redirect (macOS: DnsRedirectProbe answers null). Spec #322:
+            // there the redirect IS the system resolver — the active network service's DNS points at the address this
+            // session's resolver is bound to on loopback:53 — and the install-time proof is a fresh name resolved THROUGH
+            // the system resolver, counted by our resolver. The frame carries both the bound address:port and the verdict
+            // plus the failing layer's own word; the check quotes them instead of guessing a layer.
+            var path = frame is null ? $"{expectedAddress}:{endpoint.Port}" : $"{frame.BindAddress ?? expectedAddress}:{frame.Port}";
+
             if (frame is null)
             {
-                return Warn($"the session resolver answered {rcode} at {endpoint} — but no live stats frame proves the loopback redirect, so a working redirect cannot be told from an inert one",
-                    "reconnect, then re-run the doctor: the install-time loopback self-test is the proof this platform has",
-                    egress, null, "loopback redirect unproven");
+                return Warn($"the session resolver answered {rcode} at {endpoint} — but no live stats frame carries the system-path proof, so a system resolver that reaches us cannot be told from one that answers elsewhere",
+                    "reconnect, then re-run the doctor: the install-time proof through the system resolver is what this platform has",
+                    egress, null, "system-path proof unproven");
             }
 
-            if (!frame.RedirectInstalled)
+            if (!frame.ObservationActive && frame.ObservationInertReason is null)
             {
-                return Fail($"system DNS redirection is not installed — apps' lookups never reach this session's resolver ({endpoint}); {LayerWord(frame)}",
-                    "reconnect (the redirection reinstalls with the session); until then per-domain rows cannot match anything",
-                    egress, frame, "redirection absent");
+                // ObservationActive also requires the session to APPLY the routing rules (spec #322): an exit-node session
+                // never does — its own traffic goes straight out — so the engine forces system DNS egress and records no
+                // inert reason when no rule asked for observation. False-without-a-reason is therefore a deliberate shape,
+                // not a fault: nothing here is inert and there is nothing for a domain row to steer.
+                return Result(DiagStatus.Skip, $"resolver answered {rcode} at {endpoint}; DNS observation is off for this session and the engine named no failing layer — the routing rules do not apply in an exit-node session, so there is nothing for the system-path proof to steer", null);
             }
 
             if (!frame.ObservationActive)
             {
-                return Fail($"the loopback redirect is inert — a fresh name sent through {LoopbackStub} never reached the session resolver; {LayerWord(frame)}",
-                    "reconnect to retry the redirect; the named layer is the proof that failed (pf disabled, the main ruleset's com.apple anchor point, the anchor read-back, or the loopback self-test)",
-                    egress, frame, "loopback redirect inert");
+                return Fail($"the system-path proof missed — a fresh name resolved through the system resolver never reached the resolver bound at {path}; the engine's own word: {LayerWord(frame)}",
+                    "reconnect to retry the install; a miss means the OS resolver answered somewhere else (the service override did not take, or another resolver owns the name) — the named layer is the proof that failed",
+                    egress, frame, "system DNS does not reach the resolver");
             }
 
-            return Result(DiagStatus.Pass, $"resolver answered {rcode} at {endpoint}; loopback redirect proven — a fresh query through {LoopbackStub} was counted by this resolver at install", null);
+            return Result(DiagStatus.Pass, $"resolver answered {rcode} at {endpoint}; system DNS reaches the session resolver — the system resolver's DNS points at {path} and a fresh name resolved through it was counted by this resolver at install", null);
         }
 
         if (!redirect.ChainPresent)
@@ -213,8 +219,8 @@ public sealed class SystemDnsPathCheck : IDiagCheck
             $" · queries fwd={frame?.ForwardedQueries ?? 0} fail={frame?.FailedForwards ?? 0} cache={frame?.CacheHits ?? 0} received-errors={frame?.ReceiveErrors?.ToString() ?? "?"}" +
             $" · last {frame?.DoH?.LastErrorMessage ?? "none"}");
 
-    /// <summary>The failing layer word the engine's own proof left on the frame (spec #312) — quoted verbatim, never guessed;
-    /// a frame that carries no reason still says which shape it is, so "inert" is never a bare word.</summary>
+    /// <summary>The failing layer word the engine's own proof left on the frame (spec #312 / #322) — quoted verbatim, never
+    /// guessed; a frame that carries no reason still says which shape it is, so "inert" is never a bare word.</summary>
     private static string LayerWord(Engine.DnsObservationStatus frame) =>
         frame.ObservationInertReason ?? $"the session recorded no failing layer (mode {frame.Mode}, redirect installed={(frame.RedirectInstalled ? "yes" : "no")})";
 
