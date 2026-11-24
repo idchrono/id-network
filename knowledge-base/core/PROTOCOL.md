@@ -4,8 +4,11 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
 tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T17:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T19:30:00+05:00 }
 sources:
+  - id: spec-306
+    resource: https://github.com/idchrono/id-network/issues/306
+    title: 'Presence liveness cycles in the lab — the control ping is a fixed 15 s cadence, not a silence timer: a received frame never delays the next ping'
   - id: spec-242
     resource: https://github.com/idchrono/id-network/issues/242
     title: "Presence reaper evicts a just-re-registered member (remove-by-id TOCTOU)"
@@ -221,7 +224,7 @@ Inner framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object 
  The required `registered.DataToken` field (lowercase hex of 32 random bytes) is the credential that opens a TCP data-link (see [TCP data-link](#tcp-data-link-optional-data-plane-transport)). Both `register` and each peer entry (`PeerEntry`) may carry an optional `lanAddresses`: up to 8 `"ip:port"` strings, RFC1918 only, canonicalized and deduped by the server before redistribution (`LanEndpoints.Sanitize`) — the member's LAN-direct candidate endpoints (plan #178). Absent or empty means the member publishes none (its client has `direct = off` or no LAN interface). This is the only peer address the directory has ever carried since #15 removed `endpoints`. `register` and `PeerEntry` also take an optional `Transport` (plan #186): only the literal `"tcp"` is ever written (the routing.json shape) — the data transport the member declared at registration, stored and echoed verbatim by the server, updated on re-registration when a member reconnects on the other transport; absent means udp, so an old member reads as udp. Directory readers grey the LAN badge on it (the direct copy is UDP-only, so either tcp side rules a direct path out by design) — a display fact only, routing never consults it.
  The gateway role is a **server-approved property** since [#213](https://github.com/idchrono/id-network/issues/213): `register.Gateway` stays a claim, and the directory's `PeerEntry.Gateway` publishes the effective conjunction (claim && the record's `approvedGateway`) — an unapproved claim reads as a plain member everywhere, receivers included. `registered` answers a claim with the optional boolean `GatewayApproved` (written only when the registration declared `gateway: true`; `WhenWritingNull`) — true = role effective, false = awaiting approval, absent = no claim or a pre-#213 server. Both directions stay back-compatible: old clients ignore the field, old servers never send it.
 
-Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the link dead after 60 s without any inbound frame; server evicts members silent >45 s (authoritative presence) — each eviction targets exactly the registration (member object + control connection) the stale snapshot captured, so a re-registration that lands between snapshot and eviction survives: its registration frame already re-stamped the liveness clock and the sweep finds a foreign socket (#242). Server closes all control connections on shutdown so clients observe EOF immediately.
+Liveness contract: node sends `"t":"ping"` every 15 s regardless of inbound traffic — the cadence is fixed, a received frame NEVER delays the next ping, because only frames the server RECEIVES feed its presence clock (#306) — and treats the link dead after 60 s without any inbound frame; server evicts members silent >45 s (authoritative presence) — each eviction targets exactly the registration (member object + control connection) the stale snapshot captured, so a re-registration that lands between snapshot and eviction survives: its registration frame already re-stamped the liveness clock and the sweep finds a foreign socket (#242). Server closes all control connections on shutdown so clients observe EOF immediately.
 
 ## UDP data plane envelope (`Wire.cs`)
 
