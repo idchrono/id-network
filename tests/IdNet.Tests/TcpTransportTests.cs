@@ -66,6 +66,15 @@ public class TcpTransportTests
     private static byte[] Hello(SessionCipher tx, string nodeIdHex, string token) =>
         DataLinkFraming.SealOpening(tx, new DataLinkHello { NodeIdHex = nodeIdHex, Token = token });
 
+    /// <summary>The sealed body (no length prefix) of a DataLinkHello carrying an extra <paramref name="extraChars"/>-char
+    /// field — still a valid hello once opened (unknown JSON fields are ignored), but far bigger than a real one.</summary>
+    private static byte[] PaddedHelloBody(SessionCipher tx, string nodeIdHex, string token, int extraChars)
+    {
+        var json = System.Text.Json.Nodes.JsonNode.Parse(ControlFraming.Serialize(new DataLinkHello { NodeIdHex = nodeIdHex, Token = token }))!.AsObject();
+        json["pad"] = new string('x', extraChars);
+        return tx.Seal(System.Text.Encoding.UTF8.GetBytes(json.ToJsonString()));
+    }
+
     /// <summary>Sends <paramref name="hello"/> as the first frame of a fresh connection and asserts the server closes it
     /// without writing a single byte (no accept, no error — a silent refusal).</summary>
     private static async Task AssertClosedSilentlyAsync(CoordinationServer server, byte[] hello, CancellationToken ct)
@@ -226,6 +235,43 @@ public class TcpTransportTests
         Assert.IsType<DataLinkAccepted>(DataLinkFraming.OpenOpening(a.Conn.LinkRx, reply!));
 
         await AssertClosedSilentlyAsync(fx.Server, hello, cts.Token); // the same bytes again: the session's replay window refuses them
+    }
+
+    [Fact]
+    public void Oversized_Opening_Is_Not_Opened_And_Leaves_The_Replay_Window_Untouched()
+    {
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        using var bigTx = SessionCipher.ForDatagrams(key);
+        using var smallTx = SessionCipher.ForDatagrams(key); // a second sender on the same key: its first seal takes the same seq
+        using var rx = SessionCipher.ForDatagrams(key);
+        var oversized = PaddedHelloBody(bigTx, "node", "token", 5_000);
+        Assert.True(oversized.Length > DataLinkFraming.MaxOpening);
+        using (var probe = SessionCipher.ForDatagrams(key))
+        {
+            Assert.True(probe.TryOpen(oversized, out _)); // validly sealed — only its size refuses it
+        }
+
+        Assert.Null(DataLinkFraming.OpenOpening(rx, oversized));
+        var legal = DataLinkFraming.SealOpening(smallTx, new DataLinkHello { NodeIdHex = "node", Token = "token" });
+        Assert.IsType<DataLinkHello>(DataLinkFraming.OpenOpening(rx, legal.AsSpan(4))); // same seq: the refusal never marked the window
+    }
+
+    [Fact]
+    public async Task Oversized_Hello_Under_The_Right_Key_Is_Closed_Silently()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        using var a = await RegisterAsync(fx, cts.Token);
+
+        var body = PaddedHelloBody(a.Conn.LinkTx, a.Id, a.Reg.DataToken!, 5_000); // right key, node and token — only the size is wrong
+        var frame = new byte[4 + body.Length];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(frame, body.Length);
+        body.CopyTo(frame.AsSpan(4));
+        await AssertClosedSilentlyAsync(fx.Server, frame, cts.Token);
+        Assert.Equal("udp", TransportOf(fx, a));
+
+        using var ok = await OpenLinkAsync(fx.Server, a, cts.Token); // a normal hello on a new connection still binds
+        Assert.NotNull(ok);
     }
 
     [Fact]
