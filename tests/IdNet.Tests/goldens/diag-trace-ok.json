@@ -31,7 +31,8 @@
       "probedAddress": "203.0.113.10",
       "observedDomains": [
         "www.example.com"
-      ]
+      ],
+      "mappedBefore": true
     },
     "predicted": {
       "layer": "tunnel",

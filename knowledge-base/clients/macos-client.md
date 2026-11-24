@@ -1,11 +1,14 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, runtime pf anchors (leak guard, DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
+description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, runtime pf anchors (leak guard, DNS redirect proven by an ordered pf proof + loopback self-test before use, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T11:00:00+05:00}
+generated: { by: agent/deepseek-flash, at: 2026-11-25T01:13:07+05:00 }
 sources:
+  - id: issue-312
+    resource: https://github.com/idchrono/id-network/issues/312
+    title: 'macOS: domain traffic rules are silently inert while route trace and the observation panel report ok — the DNS redirect is installed only after an ordered pf proof (enabled, main-ruleset anchor points, read-back) and a loopback self-test, degrading with the failing layer named'
   - id: issue-304
     resource: https://github.com/idchrono/id-network/issues/304
     title: 'install-service on this platform: an equal-version re-run probes launchd and ensures the job is loaded; bootout → bounded wait → replace → verified bootstrap'
@@ -218,9 +221,16 @@ rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port
 
   One `rdr` captures every loopback-bound DNS query (apps asking the OS stub resolver — macOS always fronts DNS with
   mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
-  regenerates that file on network churn; a pf rule survives it). The install is proven, not assumed: `pfctl -sn`
-  must show the redirect target (`-> 127.0.0.1 port <localPort>`) and `127.0.0.0/8` before the session counts on it.
-  Loop avoidance needs no clause at all now: the
+  regenerates that file on network churn; a pf rule survives it). The install is proven, not assumed: `pfctl -s info` must
+  report `Status: Enabled`, the live main ruleset (`pfctl -s rules`) must attach both stock `com.apple/*` anchor points
+  (`rdr-anchor` and `anchor`), the anchor read-back (`pfctl -sn`) must show the redirect target (`-> 127.0.0.1 port
+  <localPort>`) and `127.0.0.0/8`, and — the behavioural proof (#312) — a fresh
+  `idnet-probe-<16 hex>.invalid` query sent from an ephemeral source port to `127.0.0.53:53` must be **counted** by the
+  session resolver within ~1 s. The first three prove the kernel stored a rule; the last proves it translates something.
+  Any missing proof stops the install with that layer named (`pf disabled: …`, `main ruleset has no com.apple anchor
+  point — …`, the #254 read-back failure, `loopback redirect inert (self-test not seen) — …`), the session degrades to
+  `system` and reports `observationActive: false` with the layer in `observationInertReason`; `domain` rows then say they
+  are inert instead of silently doing nothing. Loop avoidance needs no clause at all now: the
   resolver sends nothing to udp/53 (its only egress is DoH on 443), so nothing of ours can match the rule and loop
   back, so the rule needs no sender exclusion and works on any host — UNLESS the list carries a plain entry, in which
   case the block gains a leading `no rdr on lo0 … from any port 53500:53515 …` escape ahead of the `rdr` (translation
@@ -229,7 +239,10 @@ rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port
   [pf-dns-redirect](../features/system-dns/pf-dns-redirect.md)). Every dns-forwarding failure degrades the session to
   `system` with a loud log line. The anchor is flushed on disconnect and by `cleanup-routing`; any pre-#254 marker
   block in `/etc/pf.conf` is stripped there too. The client writes no `/etc/resolver` file; the pf anchor is the only
-  DNS redirection.
+  DNS redirection. If a host proves the pf layers but ordinary lookups still bypass them, the next step is the documented
+  Windows-style SystemConfiguration fallback (resolver on `127.0.0.1:53`, the service's DNS servers pointed at it) —
+  decided in #312, **not implemented**; browser-internal DoH (Chrome/Firefox) bypasses any OS-level redirect and is a
+  known limitation.
 
 ## The pf blocks
 
@@ -241,7 +254,7 @@ pf is enabled through the shared `PfDnsRedirect.EnsurePfEnabled()`:
 | block | anchor (legacy markers) | when | content |
 |---|---|---|---|
 | `PfLeakGuard` | `com.apple/000.idnet` (`# idnet leak guard begin/end`) | a full-tunnel connect desire — armed at the Connect press | the egress block of [leak-guard](../features/exit-routing/leak-guard.md): INPUT/reply passes, LAN/broadcast/multicast/DHCP/DNS-shaped allows, the `<idnetguard>`/`<idnetguard_doh>` const tables and the catch-all `block drop out quick all` |
-| `PfDnsRedirect` | `com.apple/000.idnet-dns` (`# idnet dns redirect begin/end`) | DNS mode `dns-forwarding` | one `rdr` — plus a leading `no rdr` source-port escape with a plain entry live, never a negated `rdr` ([DNS](#dns-pf-rdr-anchor), #295) |
+| `PfDnsRedirect` | `com.apple/000.idnet-dns` (`# idnet dns redirect begin/end`) | DNS mode `dns-forwarding` | one `rdr` — plus a leading `no rdr` source-port escape with a plain entry live, never a negated `rdr` ([DNS](#dns-pf-rdr-anchor), #295); installed only after the ordered proof (pf enabled, live main ruleset's anchor points, anchor read-back) plus the Engine's loopback self-test (#312) |
 | `PfNat` | `com.apple/000.idnet-nat` (`# idnet exit node begin/end`) | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick` ([pf-nat](../features/exit-routing/pf-nat.md)) |
 | `PfAppDirect` | `# idnet app direct begin/end` only | never installed any more — cleanup only | the userspace termination relay (issue #19) needs **no pf rule**; what survives of this block is its marker pair plus `StripBlock`/`Remove`, so a pair an older version wrote (its two halves: a `no rdr` + `rdr on lo0 … -> 127.0.0.1 port <relay>` translation half + a `pass … route-to (lo0 127.0.0.1)` filter half) is stripped by app-mode teardown and `cleanup-routing` byte-for-byte; a surviving pair is a **stale run** the doctor reports, never a live session ([below](#app-groups-app-identity-and-the-local-relay)) |
 
@@ -252,7 +265,9 @@ catch-all deny, the broadcast allow and the tunnel pass when a session has one; 
 destination and the plain source-port escape when configured; NAT: the pool target and the overlay pass source. A
 missing signature flushes the anchor best-effort and throws. The `000.` prefix sorts each anchor before Apple's own
 children (guard first, then DNS, then NAT); an anchor the live main ruleset does not attach is inert, which is why the
-doctor reads `pfctl -sr` too. A reconnect converges because the anchor load replaces its previous content. The only
+doctor reads `pfctl -sr` too, and since #312 the DNS install refuses to load at all when the live main ruleset does not
+carry the stock `com.apple/*` anchor points — a loaded anchor proves nothing if nothing reaches it. A reconnect converges
+because the anchor load replaces its previous content. The only
 file mutation left on this platform is the one-time legacy strip: flush the anchor, remove only that block's own
 pre-#254 marker pair, reload `/etc/pf.conf` only when the strip changed it — and if macOS 26 refuses that whole-file
 reload, the strip is on disk while the old kernel block survives until reboot.

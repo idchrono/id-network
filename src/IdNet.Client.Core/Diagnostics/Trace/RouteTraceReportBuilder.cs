@@ -83,6 +83,7 @@ public static class RouteTraceReportBuilder
         Kv(sb, "addresses", t.Dns.Addresses.Count > 0 ? string.Join(", ", t.Dns.Addresses) : "(none)");
         Kv(sb, "probedAddress", t.Dns.ProbedAddress ?? "(none)");
         Kv(sb, "observedDomains", t.Dns.ObservedDomains.Count > 0 ? string.Join(", ", t.Dns.ObservedDomains) : "(none)");
+        Kv(sb, "mappedBefore", t.Dns.MappedBefore ? "yes" : "no"); // spec #312: no = this trace's own lookup created the mapping
         Kv(sb, "systemDns", snap?.SystemDns is { Count: > 0 } sys ? string.Join(", ", sys) : "(not detected)");
         Kv(sb, "error", t.Dns.Error ?? "(none)");
 

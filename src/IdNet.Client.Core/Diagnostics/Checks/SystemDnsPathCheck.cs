@@ -14,6 +14,9 @@ namespace IdNet.Client.Diagnostics.Checks;
 /// OS actually still send system DNS to that resolver (Linux chain/jump/guard via <see cref="IClientDiagnostics.DnsRedirectProbe"/>,
 /// Windows adapter lists): an absent or stale redirect means apps silently use the machine's DNS again — lookups "work" but
 /// bypass the tunnel, and a guard without its loopback ACCEPT twin eats the redirected packets (the pre-#147 shape).
+/// A platform with no in-process capture (macOS reads no pf maps — spec #312) is judged by the session's own BEHAVIOURAL
+/// proof instead: the stats frame says whether a fresh query through <c>127.0.0.53:53</c> was counted by this resolver at
+/// install, and a frame that never saw one fails naming the layer rather than passing as an honest unknown.
 /// Non-gate by design: a dead local DNS does not make the data-plane checks meaningless — the peer paths ride TCP, not DNS.
 /// Every Fail/Warn also lands in <c>AppLog</c> as ONE <c>dns-path:</c> evidence line so the saved diagnostic report carries
 /// the counters (receivedErrors, cache hits, last forwarder error) even when the doctor is closed again.</summary>
@@ -21,6 +24,9 @@ public sealed class SystemDnsPathCheck : IDiagCheck
 {
     /// <summary>The probe name carries no zone, can never resolve for real, and is distinguishable in any upstream log.</summary>
     private const string ProbeName = "idnet-path-probe.invalid";
+
+    /// <summary>The OS stub macOS sends ordinary lookups to — the path a loopback redirect must translate (spec #312).</summary>
+    private const string LoopbackStub = "127.0.0.53:53";
 
     public string Id => "system-dns-path";
 
@@ -56,7 +62,7 @@ public sealed class SystemDnsPathCheck : IDiagCheck
         var (alive, rcode, silentDetail) = await ProbeResolverAsync(endpoint, ct).ConfigureAwait(false);
         var expectedAddress = frame?.BindAddress ?? endpoint.Address.ToString();
         var redirect = (ctx.Platform as IClientDiagnostics)?.DnsRedirectProbe(expectedAddress, endpoint.Port);
-        var redirectTail = redirect is null ? "redirect state not probeable on this platform" : redirect.Detail;
+        var redirectTail = redirect?.Detail ?? "the loopback redirect is proven at install by the session's own self-test";
 
         if (alive is null)
         {
@@ -79,8 +85,33 @@ public sealed class SystemDnsPathCheck : IDiagCheck
         // 3. Redirection reality — only meaningful while the resolver itself answers.
         if (redirect is null)
         {
-            return Result(DiagStatus.Pass,
-                $"resolver answered {rcode} at {endpoint}; {redirectTail}", null); // macOS posture: honest unknown, never a silent Pass-as-healthy
+            // This platform offers no in-process capture of its redirect (macOS: pf's translation maps are not readable, so
+            // DnsRedirectProbe answers null). Spec #312: there the proof is BEHAVIOURAL — a fresh query through the OS stub
+            // (127.0.0.53:53) must be counted by the session resolver at install time, and the frame carries that verdict plus
+            // the failing layer's own word. The check reads that proof and keeps its own liveness probe, so a frame that never
+            // observed a fresh name is never reported healthy — the reporting host's `pass` + "not probeable" was exactly the lie.
+            if (frame is null)
+            {
+                return Warn($"the session resolver answered {rcode} at {endpoint} — but no live stats frame proves the loopback redirect, so a working redirect cannot be told from an inert one",
+                    "reconnect, then re-run the doctor: the install-time loopback self-test is the proof this platform has",
+                    egress, null, "loopback redirect unproven");
+            }
+
+            if (!frame.RedirectInstalled)
+            {
+                return Fail($"system DNS redirection is not installed — apps' lookups never reach this session's resolver ({endpoint}); {LayerWord(frame)}",
+                    "reconnect (the redirection reinstalls with the session); until then per-domain rows cannot match anything",
+                    egress, frame, "redirection absent");
+            }
+
+            if (!frame.ObservationActive)
+            {
+                return Fail($"the loopback redirect is inert — a fresh name sent through {LoopbackStub} never reached the session resolver; {LayerWord(frame)}",
+                    "reconnect to retry the redirect; the named layer is the proof that failed (pf disabled, the main ruleset's com.apple anchor point, the anchor read-back, or the loopback self-test)",
+                    egress, frame, "loopback redirect inert");
+            }
+
+            return Result(DiagStatus.Pass, $"resolver answered {rcode} at {endpoint}; loopback redirect proven — a fresh query through {LoopbackStub} was counted by this resolver at install", null);
         }
 
         if (!redirect.ChainPresent)
@@ -165,11 +196,27 @@ public sealed class SystemDnsPathCheck : IDiagCheck
     /// the doctor page closed. Nulls print as ? — the line stays greppable when no session frame exists.</summary>
     private DiagCheckResult Fail(string detail, string hint, DiagDnsEgress egress, Engine.DnsObservationStatus? frame, string verdict)
     {
+        Evidence(egress, frame, verdict);
+        return Result(DiagStatus.Fail, detail, hint);
+    }
+
+    /// <summary>A <c>Warn</c> verdict with the same one-line evidence as <see cref="Fail"/>: the check has no contradictory
+    /// fact (a live frame, or one that named a failing layer), only the absence of the proof.</summary>
+    private DiagCheckResult Warn(string detail, string hint, DiagDnsEgress egress, Engine.DnsObservationStatus? frame, string verdict)
+    {
+        Evidence(egress, frame, verdict);
+        return Result(DiagStatus.Warn, detail, hint);
+    }
+
+    private static void Evidence(DiagDnsEgress egress, Engine.DnsObservationStatus? frame, string verdict) =>
         AppLog.Warn($"dns-path: {verdict} · mode {egress.ConfiguredMode}/{egress.EffectiveMode} · chain {egress.DnsProviders?.Count ?? 0} · pinned {frame?.DnsPinned?.Sum(p => p.Count) ?? 0}" +
             $" · queries fwd={frame?.ForwardedQueries ?? 0} fail={frame?.FailedForwards ?? 0} cache={frame?.CacheHits ?? 0} received-errors={frame?.ReceiveErrors?.ToString() ?? "?"}" +
             $" · last {frame?.DoH?.LastErrorMessage ?? "none"}");
-        return Result(DiagStatus.Fail, detail, hint);
-    }
+
+    /// <summary>The failing layer word the engine's own proof left on the frame (spec #312) — quoted verbatim, never guessed;
+    /// a frame that carries no reason still says which shape it is, so "inert" is never a bare word.</summary>
+    private static string LayerWord(Engine.DnsObservationStatus frame) =>
+        frame.ObservationInertReason ?? $"the session recorded no failing layer (mode {frame.Mode}, redirect installed={(frame.RedirectInstalled ? "yes" : "no")})";
 
     private DiagCheckResult Result(DiagStatus status, string detail, string? hint)
         => new(Id, Layer, Title, status, detail, hint, 0); // the runner stamps DurationMs, not the checks

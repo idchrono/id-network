@@ -516,6 +516,94 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
+    public async Task Inert_Loopback_Redirect_Degrades_And_Names_The_Layer() // spec #312 AC1: a rule the kernel stored but never translates is not observation
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null); // ≥1 domain row ⇒ observation wished, so the inert reason is reported
+        engine.LoopbackProbeSender = (_, _, _) => Task.CompletedTask; // the OS stub path swallows the query — the resolver never counts it
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system", ObservationInertReason: { } why }
+                && why.Contains("loopback redirect inert", StringComparison.Ordinal), cts.Token, 90_000);
+
+            var st = engine.DnsStatus!;
+            Assert.False(st.ObservationActive);                                       // no ObservationActive claim on the stats frame
+            Assert.Contains("loopback redirect inert (self-test not seen)", st.ObservationInertReason); // the failing layer, verbatim
+            Assert.False(st.RedirectInstalled);                                       // the unproven redirect was taken back out
+            Assert.Contains("system DNS could not be redirected", AppLog.Snapshot());
+            Assert.Equal(1, AppLog.Entries().Count(e => e.Level == IdNet.Core.Logging.LogLevel.Warn
+                && e.Message.StartsWith("routing rules inert", StringComparison.Ordinal)
+                && e.Message.Contains("loopback redirect inert", StringComparison.Ordinal))); // one line per apply, not per attempt
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Proven_Loopback_Redirect_Keeps_Observation_Active() // spec #312 AC2: a probe the resolver sees IS the proof
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        // The self-test's sender delivers the query to the session resolver the engine bound — exactly what pf's rdr rule is
+        // supposed to do with a query that arrives at the OS stub. The engine's own counter check is the proof.
+        engine.LoopbackProbeSender = async (_, name, ct) =>
+        {
+            using var udp = new UdpClient();
+            await udp.SendAsync(DnsWire.BuildQuery((ushort)Random.Shared.Next(1, ushort.MaxValue), name, DnsWire.TypeA),
+                new IPEndPoint(IPAddress.Loopback, engine.DnsBindPort), ct);
+        };
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationActive: true }, cts.Token, 15_000);
+
+            var st = engine.DnsStatus!;
+            Assert.True(st.RedirectInstalled);
+            Assert.Null(st.ObservationInertReason);   // observation live ⇒ no fault to report
+            Assert.Equal("doh", st.Mode);
+            Assert.Equal(1, platform.Count("dns-redirect")); // the first proof passed — no retry
+            Assert.Contains("system DNS redirected through the local DoH resolver", AppLog.Snapshot());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Pf_Layer_Failure_Degrades_With_That_Layer_Wording() // spec #312 AC1: task 01's layer word reaches the frame, not a bare "system"
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        const string layer = "main ruleset has no com.apple anchor point — `pfctl -s rules` does not attach rdr-anchor \"com.apple/*\" and anchor \"com.apple/*\"; com.apple/000.idnet-dns is inert";
+        var platform = new RecordingPlatform { FailRedirect = true, RedirectFailure = layer };
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        engine.LoopbackProbeSender = (_, _, _) => Task.CompletedTask; // never reached — the install throws before the self-test
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.DnsStatus is { DnsMode: "system", ObservationInertReason: { } why }
+                && why.Contains("com.apple anchor point", StringComparison.Ordinal), cts.Token, 15_000);
+
+            var st = engine.DnsStatus!;
+            Assert.False(st.ObservationActive);
+            Assert.Contains(layer, st.ObservationInertReason);  // the layer the proof failed at, quoted in full
+            Assert.Contains("main ruleset has no com.apple anchor point", AppLog.Snapshot()); // …and in the retry/degrade lines
+            Assert.Equal(1, AppLog.Entries().Count(e => e.Level == IdNet.Core.Logging.LogLevel.Warn
+                && e.Message.StartsWith("routing rules inert", StringComparison.Ordinal)
+                && e.Message.Contains("com.apple anchor point", StringComparison.Ordinal))); // one "routing rules inert" line
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
     public async Task Busy_Resolver_Port_Degrades_The_Session_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1239,6 +1327,9 @@ public sealed class ClientDnsModesTests
         private readonly List<string> _calls = [];
         public bool FailAdds;
         public bool FailRedirect;
+        /// <summary>The message <see cref="SetupDnsRedirect"/> throws while <see cref="FailRedirect"/> is set — tests script
+        /// task 01's layer wording here (spec #312).</summary>
+        public string RedirectFailure = "scripted redirect failure";
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
@@ -1247,7 +1338,7 @@ public sealed class ClientDnsModesTests
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";
         public void SetupExitNodeNat() => throw new NotSupportedException();
-        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { if (FailRedirect) { throw new Exception("scripted redirect failure"); } Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}"); }
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { if (FailRedirect) { throw new Exception(RedirectFailure); } Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}"); }
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
         public string? LocalExitUnsupported => null;
         public void SetupLocalExitBase(TunnelRouting r) => Log("setup-local-exit-base");

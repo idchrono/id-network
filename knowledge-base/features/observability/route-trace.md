@@ -1,23 +1,26 @@
 ---
 type: Component
 title: Route trace (Diagnostics → Route trace)
-description: 'Request one http(s) URL through the live desktop session and show the path its packets took — the resolver that answered, the kernel layer and table row that decided, the exit node the engine really used (one-shot flow tap) against the prediction from the packet path''s own walk, and whether the site answered; POST /api/diag/trace, SSE trace-progress, a secret-free Markdown report, the SPA sub-tab.'
+description: 'Request one http(s) URL through the live desktop session and show the path its packets took — the resolver that answered, the kernel layer and table row that decided, the exit node the engine really used (one-shot flow tap) against the prediction from the packet path''s own walk, whether the site answered, whether DNS observation is proven, and whether the mapping predates the trace''s own lookup (mappedBefore); POST /api/diag/trace, SSE trace-progress, a secret-free Markdown report, the SPA sub-tab.'
 tags: [diagnostics, routing, dns, web-api, ui, client]
 status: stable
-generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T01:13:07+05:00 }
 sources:
+  - id: issue-312
+    resource: https://github.com/idchrono/id-network/issues/312
+    title: 'macOS: domain traffic rules are silently inert while route trace and the observation panel report ok — the trace checks observation before the prediction, TraceDns.MappedBefore keeps its own lookup from earning an ok, and the rule/exit hops name why a matched domain row is not proof of ordinary traffic'
   - id: issue-300
     resource: https://github.com/idchrono/id-network/issues/300
     title: 'Route trace in Diagnostics: request a URL through the live session and show the path its packets took'
   - id: tracer
     resource: src/IdNet.Client.Core/Diagnostics/Trace/RouteTracer.cs
-    title: RouteTracer — refusals, single flight, DNS → prediction → tap + probe → verdict, hops, progress steps, the last trace + its snapshot
+    title: RouteTracer — refusals, single flight, DNS → prediction → tap + probe → verdict, hops, progress steps, the last trace + its snapshot; #312 observation check before the prediction and the MappedBefore rule/exit warnings
   - id: trace-records
     resource: src/IdNet.Client.Core/Diagnostics/Trace/RouteTrace.cs
-    title: RouteTraceTarget (URL parse + query elision) and the API records RouteTrace / TraceSession / TraceDns / TracePrediction / TraceStep / TraceObservation / TraceProbe / TraceHop / TraceVerdict
+    title: RouteTraceTarget (URL parse + query elision) and the API records RouteTrace / TraceSession / TraceDns (incl. MappedBefore) / TracePrediction / TraceStep / TraceObservation / TraceProbe / TraceHop / TraceVerdict
   - id: trace-host
     resource: src/IdNet.Client.Core/Diagnostics/Trace/RouteTraceHost.cs
-    title: IRouteTraceHost seam + AppRouteTraceHost (engine pass-throughs, the desktop-only gate, the table fingerprint)
+    title: IRouteTraceHost seam + AppRouteTraceHost (engine pass-throughs, the desktop-only gate, the table fingerprint, the live DnsObservationStatus facts and the observation ring read before the trace's own lookup)
   - id: trace-probe
     resource: src/IdNet.Client.Core/Diagnostics/Trace/RouteTraceProbe.cs
     title: IRouteTraceProbe + HttpRouteTraceProbe — one GET over an unmarked IPv4 socket bound before connect, headers only, no redirects
@@ -108,9 +111,9 @@ Only the last completed trace is kept (`RouteTracer.Last`), together with a `Rou
 | any other name, effective DNS mode `dns-forwarding` | `forwarder` | `DnsServer.ResolveAsync` — `answeredBy` names the forwarder entry, `fromCache` marks a cache hit |
 | any other name, `system` mode (or a zone-only / absent session resolver) | `os` | `Dns.GetHostAddressesAsync`; `answeredBy` lists the detected system servers (`DetectSystemDns`, "system DNS (servers not detected)" when detection fails) |
 
-`DnsServer.ResolveAsync(name, ct)` is the in-process twin of a UDP query. It builds an A query and runs it through `AnswerAsync`, the path the UDP handler itself now uses: count the query, answer `*.idnet` from the directory, forward everything else through the `DnsForwarder`, and on success feed the observation sink (`NoteForwardedAnswer` → `onForwardedAnswer` → the session's IP→domain map). A trace's lookup therefore records the name→IP mapping **exactly as a browser's lookup would**, and domain rows can match the probe's flow. See [client DNS modes](../system-dns/client-dns-modes.md) for the resolver itself. The forwarder's provenance comes from `DnsForwarder.ForwardTracedAsync`, described there.
+`DnsServer.ResolveAsync(name, ct)` is the in-process twin of a UDP query. It builds an A query and runs it through `AnswerAsync`, the path the UDP handler itself now uses: count the query, answer `*.idnet` from the directory, forward everything else through the `DnsForwarder`, and on success feed the observation sink (`NoteForwardedAnswer` → `onForwardedAnswer` → the session's IP→domain map). A trace's lookup therefore records the name→IP mapping **exactly as a browser's lookup would**, and domain rows can match the probe's flow — which is also why the trace can earn a false `ok`: it feeds the map it then predicts from (#312). See [client DNS modes](../system-dns/client-dns-modes.md) for the resolver itself. The forwarder's provenance comes from `DnsForwarder.ForwardTracedAsync`, described there.
 
-The resolution has an 8 s cap (`DnsBudget`). Every address is listed in answer order (`dns.addresses`). The **first IPv4** address is the one probed (`dns.probedAddress`). `dns.observedDomains` are the names the session's observation maps that address to, which is what domain rows match on. Two cases are problems, and no connection is attempted in either: a failure (`DNS failure: <error>`, for example NXDOMAIN, an exhausted chain or a timeout), and an answer without an A record (`no IPv4 address — the data plane is IPv4`).
+The resolution has an 8 s cap (`DnsBudget`). Every address is listed in answer order (`dns.addresses`). The **first IPv4** address is the one probed (`dns.probedAddress`). `dns.observedDomains` are the names the session's observation maps that address to, which is what domain rows match on. `dns.mappedBefore` (#312) says whether that mapping **predates the trace's own lookup**: it is decided against the observation ring captured when the trace started (`TraceSessionFacts.ObservationBefore`, read before `ResolveAsync` can feed the same map), requires an entry naming the very address whose name is still live for it and no older than the map's TTL cap (`IpDomainMap.DefaultMaxTtlSeconds`) — a mapping only the latest `IpDomainMap.RecentLimit` observations ride reads `false`, because the trace must under-claim rather than earn an `ok` from its own lookup. Two cases are problems, and no connection is attempted in either: a failure (`DNS failure: <error>`, for example NXDOMAIN, an exhausted chain or a timeout), and an answer without an A record (`no IPv4 address — the data plane is IPv4`).
 
 ## 2. Prediction: one walk
 
@@ -128,6 +131,8 @@ The tracer adds the **kernel layer** (`predicted.layer`):
 - `tunnel` otherwise, and `none` when there was no IPv4 address to route.
 
 The tracer also adds two session steps to `predicted.steps`. On the `os` resolver it adds `dns mode <mode>` → "domain rows inert in this mode — the OS resolver answers, idnet observes no names". When the table has enabled app rows it adds `app rows` → "not evaluated — the probe carries no app identity".
+
+Before the walk, the tracer checks **observation** (#312): when the table has at least one enabled `domain` row and the live `DnsObservationStatus.ObservationActive` is false, the prediction adds the problem `DNS observation is not running — a domain row cannot match ordinary traffic`, with the live `ObservationInertReason` in parentheses when the session recorded one (for example `(loopback redirect inert (self-test not seen) — …)`), and the `route` progress step reports `fail`. The walk still runs so the rest of the path is described. This is **not** the DNS-mode wording: `domain rows inert in this mode` describes an `os` resolver by design; this problem says the resolver looks right but the session cannot prove that ordinary lookups reach it — the reporting host's exact shape. An `ip` row or a table without domain rows never triggers it (`observationInert` is false), because it needs no DNS observation.
 
 ## 3. Observation: the one-shot flow tap
 
@@ -164,7 +169,7 @@ Whatever the OS did, the tap shows it: when the flow never enters the tunnel, `o
 
 `verdict.status` is one of three values:
 
-- **`ok`**: the observation agrees with the prediction and the destination answered.
+- **`ok`**: the observation agrees with the prediction and the destination answered. A `domain` row that decided the walk while DNS observation is not proven makes the trace a `problem` instead (#312); one decided by the trace's own lookup (`mappedBefore: false`) keeps the verdict but warns the rule and exit hops.
 - **`blocked`**: a block was predicted and the engine `refused` the flow. This is an expected refusal and is shown, but it is not a problem, and a missing answer is not added as one.
 - **`problem`**: one or more of the problems below, each in words in `verdict.problems`.
 
@@ -183,6 +188,7 @@ A tunnel-layer prediction the engine never saw is "…but the engine never saw t
 
 - `no answer: <probe error>`
 - `DNS failure: …`
+- `DNS observation is not running — a domain row cannot match ordinary traffic (<ObservationInertReason>)` (#312; an enabled domain row while observation is not proven)
 - `no IPv4 address — the data plane is IPv4`
 - `the routing table changed during the trace — re-run it` (the fingerprints differ)
 - `the session ended during the trace`
@@ -197,6 +203,8 @@ A tunnel-layer prediction the engine never saw is "…but the engine never saw t
 3. `layer`: "tunnel", "mesh" or "kernel: out this device". It fails when the engine's view contradicts the layer.
 4. `rule`: `<source> → <target>`. It warns when a row's gateway was skipped as offline, naming that row. There is no rule hop for mesh destinations.
 5. `exit`: for `gateway`, the node, with a warn naming the fallback when a row's gateway is offline and a fail on a mismatch. For `local` it is "this device", and for `none` it is "no exit node" (fail).
+
+Since #312 both hops also say when a **`domain` row** decided the walk on evidence that does not prove ordinary traffic (#312's `mappedBefore`). When the deciding row is a `domain` row and `dns.mappedBefore` is false, the detail reads `the trace's own lookup created this mapping — not proof that ordinary traffic takes the row`; when observation is not proven at all it reads `DNS observation is not proven — this row cannot match ordinary traffic`. Both hops are then `warn`, never a clean `pass` — the verdict can still be `ok` when observation is proven and the destination answered, because the hops describe **how** the row matched, not whether the probe's flow worked. A row decided by an app or ip row, or a domain row with `mappedBefore: true`, keeps the ordinary pass/warn logic.
 6. `destination`: `host:port`, with `HTTP <status> [→ Location (not followed)] in N ms`. A missing answer is a fail, except after an expected refusal, where the hop is `skip`.
 
 When DNS gave no address, the path stops after the `dns` hop with a skipped destination.
@@ -218,7 +226,7 @@ When DNS gave no address, the path stops after the `dns` hop with a skipped dest
 { traceId, startedUtc, durationMs,
   target:    { scheme, host, port, path, display },
   session:   { dnsMode, transport, preferredGateway?, default?, policyFingerprintBefore, policyFingerprintAfter },
-  dns:       { resolver: mesh-directory|forwarder|os|literal, answeredBy?, fromCache, durationMs, addresses[], probedAddress?, observedDomains[], error? },
+  dns:       { resolver: mesh-directory|forwarder|os|literal, answeredBy?, fromCache, durationMs, addresses[], probedAddress?, observedDomains[], mappedBefore, error? },
   predicted: { layer: kernel-local|tunnel|mesh|none, action: gateway|local|block|none|mesh,
                source: row|preferred|default|anchor|first-available|none|overlay, rowIndex?, nodeId?, nodeName?,
                steps: [{ rowIndex?, what, outcome }] },
@@ -235,7 +243,7 @@ When DNS gave no address, the path stops after the `dns` hop with a skipped dest
 While `POST /api/diag/trace` runs, `DesktopApp.TraceProgressChanged(step, status)` fires once per step change. `EventStreams` bridges it onto `/api/events` as `event: trace-progress`, data `{step, status}`. The steps are `dns`, `route`, `probe` and `verdict`, in that order, and each goes `running`, then one of `pass | warn | fail | skip`:
 
 - `dns` fails without a probed address.
-- `route` warns when a row's gateway was skipped as offline. It and `probe` are `skip` when DNS gave no address.
+- `route` warns when a row's gateway was skipped as offline, and **fails** when an enabled domain row meets unproven DNS observation (#312). It and `probe` are `skip` when DNS gave no address.
 - `probe` passes on any HTTP status.
 - `verdict` reports `ok` as pass, `blocked` as warn and `problem` as fail.
 
@@ -252,7 +260,7 @@ The report is one UTF-8 Markdown file with LF line endings, rendered from the ty
 - **header**: trace id, start, duration and verdict.
 - **Session**: version, OS, profile, server host, state, transport, DNS mode + chain, preferred gateway, `Default`, and the table fingerprint, marked `CHANGED during the trace` when it moved. It also carries the "app rows are not evaluated" note.
 - **Target**: url, host, port.
-- **DNS**: resolver, answeredBy, cache, addresses, probed address, observed domains, system DNS servers, error.
+- **DNS**: resolver, answeredBy, cache, addresses, probed address, observed domains, `mappedBefore` (yes/no — whether the mapping predates the trace), system DNS servers, error.
 - **Routing table**: every row as `#N [on|off] kind `match` → action node-name`, plus the `Default` and the preferred gateway.
 - **Gateways**: name · node id · online/offline · last seen · approved/not advertised.
 - **Prediction**: layer, action, source, node and the steps.
@@ -287,16 +295,16 @@ The demo scripts the `trace-progress` frames, keeps the last trace for `GET /api
 # Dependencies
 
 - Core gains no Client dependency. The seams live in `IdNet.Core` and the tracer in `IdNet.Client.Core`: `MeshNode.ExplainRoute` / `ArmFlowTap` (`Mesh/RouteTrace.cs`, `Mesh/FlowTap.cs`), `DnsServer.ResolveAsync` + `DnsResolution` and `DnsForwarder.ForwardTracedAsync` (internal).
-- `Engine` exposes the live, not-torn-down session read-only. `ExplainRoute`, `ArmFlowTap` and `ResolveAsync` return null while idle, `ObservedDomainsFor` returns empty, and the other two members are `PreferredGatewayNodeId` and `KernelLocalReason`.
+- `Engine` exposes the live, not-torn-down session read-only. `ExplainRoute`, `ArmFlowTap` and `ResolveAsync` return null while idle, `ObservedDomainsFor` returns empty, and the other two members are `PreferredGatewayNodeId` and `KernelLocalReason`. `AppRouteTraceHost.SessionFacts()` also reads the live `DnsStatus` — `ObservationActive`, `ObservationInertReason` and the `Recent` observation ring — the last **before** any trace lookup can feed the same map (#312).
 - The trace uses no existing doctor check; it shares the doctor's conventions: single flight with 409, per-step SSE progress, the pass/warn/fail/skip vocabulary, a typed secret-free report input ([diagnostics](diagnostics-doctor.md)).
 
 # Tests
 
-- `RouteTracerTests` (over the fake host, probe and clock) covers every verdict. That includes the online and offline row gateway, a mismatch, a kernel-local carve held or missing, no answer, any HTTP status, a redirect not followed, several A records, no A record, a DNS failure, forwarder provenance and cache, a zone-only fallback, `system` mode, a mesh name, an expected block and a table edited mid-trace. It also covers progress order, every refusal, single flight, the real HTTP probe binding its port before connect, and URL parsing and elision.
+- `RouteTracerTests` (over the fake host, probe and clock) covers every verdict. That includes the online and offline row gateway, a mismatch, a kernel-local carve held or missing, no answer, any HTTP status, a redirect not followed, several A records, no A record, a DNS failure, forwarder provenance and cache, a zone-only fallback, `system` mode, a mesh name, an expected block and a table edited mid-trace. It also covers progress order, every refusal, single flight, the real HTTP probe binding its port before connect, and URL parsing and elision. For #312 it pins a domain row as a `problem` naming DNS observation (not the DNS mode) with the `route` step `fail` and warn rule/exit hops, a matched domain row with `mappedBefore: false` warning both hops while the verdict stays `ok`, an observation older than the map's TTL not counting as `mappedBefore`, and an `ip` row with unproven observation staying `ok`.
 - `RouteExplainTests`: walk parity, where `ExplainRoute` names the same node and source as the packet path for every tail source and for an offline row gateway falling through. It also checks a walk without a recorder allocates nothing, and on a live session matches real packets.
 - `FlowTapTests`: the tap reports only its own flow's verdict and counters; one tap at a time; the TTL disarm; no allocation on the packet path while disarmed.
 - `DnsResolveProvenanceTests`: the entry named and a cache hit on repeat; the observation recorded; a mesh name without the forwarder; a zone-only resolver handing back to the OS; an exhausted chain.
 - `RouteTraceApiTests` checks the API answers: 400 for an unusable URL, 409 when disconnected, on an exit node, during a concurrent trace or without the desktop seam, and 200 with progress frames and a downloadable report, including a blocked trace.
-- `RouteTraceReportTests`: section order, query values never reaching the report or the JSON, the log window and budget, a blocked trace, no snapshot, `Location` elision.
+- `RouteTraceReportTests`: section order, query values never reaching the report or the JSON, the log window and budget, a blocked trace, no snapshot, `Location` elision, and #312's `mappedBefore: yes|no` line plus the observation problem landing in the verdict block with its reason.
 - `ApiContractGoldenTests`: the goldens `diag-trace-ok` and `diag-trace-problem`.
 - `__tests__/trace-panel.test.tsx`: the boot onto `#/diagnostics/trace`, the live SSE steps (an unknown step dropped), an ok and a problem result with the ghost or primary download, a 409 shown inline, and the absent sub-tab on Android.

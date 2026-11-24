@@ -1,11 +1,14 @@
 ---
 type: Domain
 title: Client DNS modes (dns-forwarding / system)
-description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
+description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up. DNS observation counts only a resolved name behind a PROVEN redirect, so an unproven one degrades with the failing layer named.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T01:13:07+05:00 }
 sources:
+  - id: issue-312
+    resource: https://github.com/idchrono/id-network/issues/312
+    title: 'macOS: domain traffic rules are silently inert while route trace and the observation panel report ok — ObservationActive requires a proven redirect (DnsRedirectProven), the inert-reason layer words, the loopback self-test, and the deferred SystemConfiguration fallback'
   - id: issue-300
     resource: https://github.com/idchrono/id-network/issues/300
     title: 'Route trace in Diagnostics — DnsServer.ResolveAsync (the in-process twin of a UDP query over the shared AnswerAsync path, observation included) + DnsForwarder.ForwardTracedAsync (answering entry, cache flag)'
@@ -416,8 +419,8 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `TunDnsResponder` (Core) | ctor `onForwardedAnswer: Action<string, IReadOnlyList<IPAddress>, int>? = null` | plan #160: forwarded NOERROR A answers (name, IPs, longest A TTL — the desktop `DnsServer` hook's semantics; zone/pinned/SERVFAIL answers never fire it, observer faults are swallowed) go to the session's observation sink; the engine gates recording on the live wish |
 | `Engine` | `DnsObservationStatus.DnsMode` / `DnsProviders` / `DnsPinned` (per entry, aligned) / `DoH` / `CacheHits` / `StaleHits` / `ProviderForwards` | effective mode (`"dns-forwarding"` | `"system"` — a degraded session reports `system`, empty list); the frame's entry list carries the stored text (a plain entry's "pin" is its own address); `Mode` stays `"doh"` or `"zone-only"`; the counter tail is the 1 Hz stats frame's |
 | `Engine` | `DnsObservationStatus.ReceiveErrors` / `BindAddress` (#171) | resolver health tail: receive-loop failures since process start + the socket's actual bind address (a Windows marker alias like `127.0.0.54` when :53 is taken elsewhere); wire keys `receiveErrors`/`bindAddress` in the frame's `dns` object — typed and reported (diagnostic report, `DnsStatus`), deliberately not rendered in the SPA |
-| `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health: whether resolved names are actually reaching the routing table, and — when the wish wants them but nothing observes — the reason the once-per-apply `routing rules inert: …` log line quoted (Routing page's amber label) |
-| `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself |
+| `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health: whether resolved names are actually reaching the routing table — a DoH resolver behind a redirect that was not **proven** (macOS's loopback self-test, #312) counts as not observing — and, when the wish wants them but nothing observes, the reason the once-per-apply `routing rules inert: …` log line quoted (Routing page's amber label) |
+| `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath`, `LoopbackProbeSender` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself. `LoopbackProbeSender(stub, name, ct)` (#312) scripts the install-time self-test — a delivered query proves the wiring, a swallowed one is the inert case — and its presence arms the proof on any host, so no test dials the machine's stub |
 | `TunDnsResponder` (Core) | ctor `providerPins: IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>` | per-provider pre-resolved pins (empty set → SERVFAIL for that provider's host; a non-A query for a pinned host answers NODATA) |
 
 # Status / UI
@@ -436,6 +439,18 @@ this device's resolver — list below". The frame also carries the chain (`dnsPr
 A `system` session reports `dnsMode: "system"`, `dnsProviders: []`, `dnsPinned: []` —
 and the Connection card prints no dns line for it at all (`dnsModeLineView` returns null without DoH errors). The Routing page's observation panel understands the `doh` resolver.
 
+# Observation contract (#312)
+
+`DnsObservationStatus.ObservationActive` is the honest answer to "can a `domain` row match ordinary app traffic": it requires `RulesApply` (a full-tunnel, non-exit-node session), a DoH resolver (`DnsKind != ZoneOnly`), a redirect that is **installed** (`DnsRedirectInstalled`) **and proven** (`DnsRedirectProven`). The third flag is new in #312: on macOS the kernel storing a `rdr` in an attached anchor proves neither that pf translates nor that a lookup reaches us (the reporting host passed all of that while every domain row was inert), so the session's own loopback self-test is the proof — see [pf-dns-redirect](pf-dns-redirect.md). Platforms that prove another way — the Linux nat chain, the Windows adapter lists, Android's in-tunnel responder (no redirect to install) — mark it proven at install, so their contract is unchanged.
+
+A `dns-forwarding` session on macOS runs the ordered proof (pf enabled → live main ruleset's `com.apple` anchor points → anchor read-back → loopback self-test), retries a failed install up to 3 times, and on failure **degrades to `system`** — `DegradeToSystem` flips the session's mode and the re-run removes the redirect (`redirectInstalled: false`), while `Session.DnsRedirectFailure` keeps the failing layer, which becomes the frame's reason. The reason is never the bare mode:
+
+- `DNS mode 'system' — this machine's lookups are not forwarded or observed` — the user chose `system`; nothing is forwarded by design.
+- `the system DNS redirection is not proven: <layer word>` — a `dns-forwarding` session whose redirect could not be proven. The layer word is the failing proof's own text: `pf disabled: …`, `main ruleset has no com.apple anchor point — …`, the anchor read-back failure (`the loaded rules are not verified present …`, #254), `loopback redirect inert (self-test not seen) — …`, or `could not enable pf: …`.
+- A resolver that could not bind or a zone-only session keeps its own reason (Windows bind chain, upstream capture empty).
+
+`ObservationInertReason` is null when observation is live or when no rule asked for it (observe-only capture with zero domain rows stays silent). It reaches the 1 Hz stats frame's `dns.observationActive` / `dns.observationInertReason`, the once-per-apply `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` warn line, and the Routing page's amber panel, which prints the layer words with no layout change. The route trace reads the same two fields, and the doctor's `system-dns-path` reads them on a session that still reports `dns-forwarding` — a session already degraded to `system` is skipped there (the deliberate system-mode posture) and surfaced by `doh-reachability`, with the layer word riding `observationInertReason` ([diagnostics](../observability/diagnostics-doctor.md), [route trace](../observability/route-trace.md)).
+
 # Verification
 
 Automated (`ClientDnsModesTests`, recording platform + real `CoordinationServer`, no root; forwarder internals in
@@ -448,7 +463,10 @@ exclusion, multi-provider failover / dead-at-connect drop / all-dead degrade to 
 end state (an old-shape file reads as never-set, is left byte-intact on load and dropped by the next save; #134), and the engine matrix (dns-forwarding with host routes, Linux direct without routes, system = no redirect and no
 pre-resolution, degrade to system on pre-resolution and on redirect failure, observation fed by DoH answers, re-pin over
 DoH moving routes, and `system`: no pin/routes/redirect + zone-only, the dedicated inert reason with rules, never
-degrades). The settings surface lives in `RoutingSettingsTests` (default chain, `SetDns` validation/merge incl. removed-name
+degrades), and #312's proof matrix — a swallowed loopback self-test degrades with `loopback redirect inert (self-test
+not seen)` on the frame, `ObservationActive: false`, the redirect taken back out and exactly one `routing rules inert`
+line; a delivered one keeps observation active with no reason; a platform-reported pf layer failure reaches the reason
+verbatim. The settings surface lives in `RoutingSettingsTests` (default chain, `SetDns` validation/merge incl. removed-name
 rejection and per-entry provider garbage, list file shape, retired scalar key ignored) plus the `/api/routing` slot
 roundtrip, the strict `dnsProviders` 400s and the retired-name 400s in `DesktopWebApiTests`; Android's responder in
 `TunDnsResponderTests` (codec/checksums, zone/NXDOMAIN/DoH/SERVFAIL,
@@ -480,6 +498,14 @@ stub hosts, macOS multiple resolvers, Windows multi-NIC, an API 31+ phone vs And
   leave untranslated; without plain entries the block is byte-identical to the old one (`PfDnsRedirectTests` pins both
   shapes). The escape is a rule of its own because Darwin's pf rejects every `port ! …` form — the negated `rdr` it
   replaces was a `syntax error` that failed the anchor load and silently inerted every `domain` row (#295).
+  Since #312 "works on any host" is a claim the install has to **prove**: pf enabled, the live main ruleset's
+  `com.apple` anchor points, the anchor read-back and a loopback self-test (a fresh `idnet-probe-<16 hex>.invalid` query
+  from an ephemeral port to `127.0.0.53:53` counted by the session resolver within ~1 s). Any missing proof degrades to
+  `system` with that layer named on the frame. If a host proves the pf layer but ordinary lookups still bypass it, the
+  documented next step is the Windows-style fallback — resolver bound on `127.0.0.1:53` plus the service's DNS servers
+  pointed at it through SystemConfiguration — **decided but not implemented**; it is chosen by that real-host evidence,
+  not assumed. Browser-internal DoH (Chrome/Firefox) bypasses any OS-level redirect and is not interceptable client-side
+  — it is a known limitation, not a redirect fault.
 - Windows: a busy loopback:53 runs the bind-fallback chain (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias);
   only when EVERY step fails does a DoH session degrade to `system`. The override covers every UP DNS-carrying adapter
   ([win-dns-override](win-dns-override.md)).

@@ -83,10 +83,12 @@ public class DiagChecksSystemDnsPathTests
             => LastProbeResult = observed;
     }
 
-    private static Engine.DnsObservationStatus Frame(int port, long receiveErrors = 0) =>
-        new(Port: port, Mode: "doh", RedirectInstalled: true, ForwardedQueries: 42, FailedForwards: 2, AnsweredLocal: 7, MappedNames: 1, Recent: [], CapturedDomainCount: 3,
+    private static Engine.DnsObservationStatus Frame(int port, long receiveErrors = 0,
+        bool observation = false, string? observationReason = null, bool redirectInstalled = true) =>
+        new(Port: port, Mode: "doh", RedirectInstalled: redirectInstalled, ForwardedQueries: 42, FailedForwards: 2, AnsweredLocal: 7, MappedNames: 1, Recent: [], CapturedDomainCount: 3,
             DnsMode: ClientDnsModes.DnsForwarding, DnsProviders: ["https://cloudflare.example/dns-query"], DnsPinned: [["203.0.113.53"]],
-            DoH: new DohStats(DateTime.UnixEpoch, 4, "upstream timeout"), ReceiveErrors: receiveErrors, BindAddress: "127.0.0.1");
+            DoH: new DohStats(DateTime.UnixEpoch, 4, "upstream timeout"), ReceiveErrors: receiveErrors, BindAddress: "127.0.0.1",
+            ObservationActive: observation, ObservationInertReason: observationReason);
 
     private static StatsSnapshot Stats(Engine.DnsObservationStatus? frame) => new(0, 0, null, null!, [], [], Dns: frame);
 
@@ -208,11 +210,63 @@ public class DiagChecksSystemDnsPathTests
     }
 
     [Fact]
-    public async Task macOS_Posture_Passes_With_An_Honest_Unknown()
+    public async Task Fail_When_The_Loopback_Redirect_Is_Inert_Naming_The_Layer()
     {
-        var result = await WithRedirectAsync(null); // platform implements no probe — unknown must never read as broken
+        // spec #312: macOS has no in-process redirect capture — the frame's own proof (a fresh stub query counted by the
+        // resolver) and its failing layer word decide, and an inert redirect is a FAIL, not an honest unknown.
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var frame = Frame(responder.Endpoint.Port, observation: false,
+            observationReason: "the system DNS redirection is not proven: loopback redirect inert (self-test not seen) — a fresh query to 127.0.0.53:53 did not reach the session resolver");
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, stats: Stats(frame), platform: new StubPlatform(null)),
+            CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Contains("loopback redirect is inert", result.Detail);
+        Assert.Contains("loopback redirect inert (self-test not seen)", result.Detail); // the layer, quoted verbatim
+        Assert.DoesNotContain("not probeable", result.Detail);
+        Assert.True(Logged("loopback redirect inert")); // machine evidence survives into the report's log tail
+    }
+
+    [Fact]
+    public async Task Fail_When_The_MacOS_Redirection_Is_Not_Installed()
+    {
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, stats: Stats(Frame(responder.Endpoint.Port, redirectInstalled: false)), platform: new StubPlatform(null)),
+            CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Contains("redirection is not installed", result.Detail);
+        Assert.DoesNotContain("not probeable", result.Detail);
+    }
+
+    [Fact]
+    public async Task macOS_Proven_Loopback_Redirect_Passes()
+    {
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, stats: Stats(Frame(responder.Endpoint.Port, observation: true)), platform: new StubPlatform(null)),
+            CancellationToken.None);
+
         Assert.Equal(DiagStatus.Pass, result.Status);
-        Assert.Contains("not probeable", result.Detail);
+        Assert.Contains("loopback redirect proven", result.Detail);
+        Assert.Contains("127.0.0.53:53", result.Detail); // the path the proof went through, not the in-process resolver
+        Assert.DoesNotContain("not probeable", result.Detail);
+    }
+
+    [Fact]
+    public async Task macOS_Without_A_Stats_Frame_Warns_Instead_Of_Claiming_Health()
+    {
+        // No frame ⇒ no record of any fresh name being received: a warn naming the unknown, never a pass.
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, platform: new StubPlatform(null)),
+            CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Warn, result.Status);
+        Assert.Contains("no live stats frame proves the loopback redirect", result.Detail);
+        Assert.DoesNotContain("not probeable", result.Detail);
     }
 
     [Fact]

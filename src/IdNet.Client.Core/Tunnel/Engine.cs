@@ -96,6 +96,15 @@ public sealed class Engine
         public DomainCaptureLog? Capture;
         public ResolverKind DnsKind;       // what the CURRENT local resolver is built as (hot-swap marker)
         public bool DnsRedirectInstalled;
+        /// <summary>Whether the installed redirection was proven BEHAVIOURALLY (spec #312) — on macOS a fresh query sent to
+        /// the OS stub must have reached this session's resolver; on every other platform the install itself is the proof.
+        /// Kept apart from <see cref="DnsRedirectInstalled"/> on purpose: "the kernel stored the rule" is exactly the claim
+        /// that turned out to be false on the reporting host.</summary>
+        public bool DnsRedirectProven;
+        /// <summary>Why this session gave up on a redirection the kernel layer reported installed (spec #312): the failing
+        /// proof's own layer word, kept for the session so the degraded frame's inert reason names the layer that failed
+        /// instead of only "mode system".</summary>
+        public string? DnsRedirectFailure;
 
         /// <summary>The Windows bind-fallback selection (plan windows-exit-rules-dns-observation): the loopback address
         /// this session's redirecting resolver actually holds — plain 127.0.0.1, or a 127.0.0.5x marker alias added via
@@ -259,6 +268,13 @@ public sealed class Engine
     /// <c>serverAddress</c> — at <see cref="DnsBindPort"/>, so CI never touches netsh or port 53 and a scripted throw
     /// exercises the selection-failure degrade path.</summary>
     internal Func<int, WinResolverBind.Selection>? ResolverBindSelector { get; set; }
+
+    /// <summary>Test seam for the loopback redirect self-test (spec #312): the sender that puts one fresh query on the OS
+    /// stub's path — production keeps it null and sends a real datagram from an ephemeral port to
+    /// <c>127.0.0.53:53</c>. Its presence also arms the proof on any host, so the suite never depends on the machine's
+    /// mDNSResponder: a scripted sender aimed at the session resolver proves the wiring, one that drops the query is the
+    /// inert case. See <see cref="ProveLoopbackRedirect"/>.</summary>
+    internal Func<IPEndPoint, string, CancellationToken, Task>? LoopbackProbeSender { get; set; }
 
     // ---- client DNS egress seams (plan dns-two-mode-unification) — production keeps the defaults; tests script them -------
 
@@ -545,10 +561,11 @@ public sealed class Engine
                 DnsProviders: s.DnsMode.IsForwarding() ? (s.DohProviders ?? []).Select(ps => ps.Url).ToList() : null,
                 DnsPinned: !s.DnsMode.IsForwarding() ? [] : (s.DohProviders ?? []).Select(ps => (IReadOnlyList<string>)ps.Pins.Select(ip => ip.ToString()).ToList()).ToList(),
                 DoH: s.DnsKind == ResolverKind.Doh ? s.Forwarder?.Stats : null,
-                // A DoH resolver behind a LIVE redirection IS observation; a zone-only resolver (nothing to forward to) or
-                // a missing redirection is not. The reason is the one this apply's "routing rules inert" line quoted — null
-                // when no rule asked to observe, so a deliberately zone-only session reports no fault.
-                ObservationActive: s.Params.RulesApply && s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled, // plan route-mode-selector: only a full-tunnel session's DoH resolver records (plan full-tunnel-app-domain-rules)
+                // A DoH resolver behind a LIVE, PROVEN redirection IS observation; a zone-only resolver (nothing to forward to),
+                // a missing redirection or one the install-time self-test never saw (spec #312 — the reporting host's anchor was
+                // loaded and inert) is not. The reason is the one this apply's "routing rules inert" line quoted — null when no
+                // rule asked to observe, so a deliberately zone-only session reports no fault.
+                ObservationActive: s.Params.RulesApply && s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled && s.DnsRedirectProven, // plan route-mode-selector: only a full-tunnel session's DoH resolver records (plan full-tunnel-app-domain-rules)
                 ObservationInertReason: s.DnsInertReason,
                 CacheHits: s.Forwarder?.CacheHits, StaleHits: s.Forwarder?.StaleHits,
                 // plan dns-doh-failover-cache: cache + per-provider counters ride the same 1 Hz frame — no new endpoint
@@ -1304,14 +1321,17 @@ public sealed class Engine
         // provisional, and a provisional shape must not cry "inert" — the apply right after routing exists (still within
         // the same connect) is the one that decides.
         var rulesInert = wished && s.DnsRoutingReady && (ExitRouting?.Plan().HasDomainRows ?? false); // plan one-routing-table #283: domain rows are what DNS observation steers
-        // Zone-only while rules want observation means either the user chose 'system' (nothing is forwarded by design) or
-        // the doh session degraded (the bind and install failures are discovered further down).
+        // Zone-only while rules want observation means either the user chose 'system' (nothing is forwarded by design), the
+        // doh session degraded (the bind and install failures are discovered further down) or a redirection the install-time
+        // self-test never saw was given up on — then the session carries that proof's own layer word (spec #312), so the
+        // frame names the layer that failed instead of the bare mode.
         var inertReason = !rulesInert ? null
-            : systemMode ? SystemModeInertReason
+            : systemMode ? (s.DnsRedirectFailure is { } failed ? $"the system DNS redirection is not proven: {failed}" : SystemModeInertReason)
             : null;
 
         var resolverMatches = s.Dns is not null && s.DnsKind == kind;
-        if (resolverMatches && !(wantRedirect && !s.DnsRedirectInstalled))
+        var redirectProven = s.DnsRedirectInstalled && s.DnsRedirectProven;
+        if (resolverMatches && !(wantRedirect && !redirectProven))
         {
             // The steady state counts as an apply too: a rule that keeps not matching keeps being explained, once per apply.
             NoteObservationInert(s, rulesInert, inertReason);
@@ -1413,11 +1433,11 @@ public sealed class Engine
         // DoH resolver exists to receive into; removed again when it goes away or the session ends. A failed install is
         // NOT converged: retry it here (bounded backoff — this method runs off the control path) and again on every later call, so
         // one transient kernel fault cannot leave system DNS unredirected for the whole session.
-        if (wantRedirect && s.Dns is { } liveDns && !s.DnsRedirectInstalled)
+        if (wantRedirect && s.Dns is { } liveDns && !redirectProven)
         {
             const int maxAttempts = 3; // a kernel not ready yet (nft at boot) heals within seconds — cover that in place…
             Exception? lastError = null;
-            for (var attempt = 1; attempt <= maxAttempts && !s.DnsRedirectInstalled && !s.Cts.IsCancellationRequested; attempt++)
+            for (var attempt = 1; attempt <= maxAttempts && !(s.DnsRedirectInstalled && s.DnsRedirectProven) && !s.Cts.IsCancellationRequested; attempt++)
             {
                 try
                 {
@@ -1429,14 +1449,15 @@ public sealed class Engine
                     {
                         _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
                     }
-                    s.DnsRedirectInstalled = true;
+                    s.DnsRedirectInstalled = true; // the kernel took the rule — whether it TRANSLATES anything is what the proof below decides (spec #312)
+                    ProveLoopbackRedirect(s, liveDns); // throws "loopback redirect inert (self-test not seen)" when the resolver never counts it
                     AppLog.Info(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})");
                 }
                 catch (Exception ex) { lastError = ex; }
 
-                if (s.DnsRedirectInstalled || s.Cts.IsCancellationRequested)
+                if ((s.DnsRedirectInstalled && s.DnsRedirectProven) || s.Cts.IsCancellationRequested)
                 {
-                    break; // installed, or the session is going away — teardown owns what exists
+                    break; // installed and proven, or the session is going away — teardown owns what exists
                 }
 
                 if (attempt < maxAttempts)
@@ -1446,11 +1467,12 @@ public sealed class Engine
                 }
             }
 
-            if (!s.DnsRedirectInstalled && !s.Cts.IsCancellationRequested)
+            if (!(s.DnsRedirectInstalled && s.DnsRedirectProven) && !s.Cts.IsCancellationRequested)
             {
                 if (kind == ResolverKind.Doh)
                 {
-                    return DegradeToSystem(s, $"system DNS could not be redirected through the local resolver after {maxAttempts} attempts ({lastError!.Message})"); // nothing points at the DoH resolver — system DNS is the working path; reconnect retries
+                    s.DnsRedirectFailure = lastError!.Message; // the failing layer's own word survives into the degraded frame (spec #312 AC2) — a rule that was not proven is not observation
+                    return DegradeToSystem(s, $"system DNS could not be redirected through the local resolver after {maxAttempts} attempts ({lastError.Message})"); // nothing points at the DoH resolver — system DNS is the working path; reconnect retries
                 }
             }
         }
@@ -1520,8 +1542,74 @@ public sealed class Engine
         try { _platform.TeardownDnsRedirect(); AppLog.Info(logLine); }
         catch (Exception ex) { AppLog.Warn($"dns: could not remove system-DNS redirection: {ex.Message} — cleanup-routing will retry"); }
         s.DnsRedirectInstalled = false;
+        s.DnsRedirectProven = false;
         s.DnsBindAddress = null;
         s.DnsBindReuse = false;
+    }
+
+    /// <summary>The loopback stub macOS points ordinary lookups at (spec #312): the pf <c>rdr</c> must TRANSLATE a query
+    /// arriving here into the session resolver — a rule that is merely loaded proves nothing, which is the whole issue.</summary>
+    private static readonly IPEndPoint LoopbackStubEndpoint = new(IPAddress.Parse("127.0.0.53"), 53);
+
+    /// <summary>How long the self-test waits for the session resolver to COUNT the fresh query (spec #312, Approach §1.4:
+    /// ~1 s).</summary>
+    private static readonly TimeSpan LoopbackProbeBudget = TimeSpan.FromSeconds(1);
+
+    /// <summary>Whether this install must be proved by a live loopback query (spec #312). Only macOS redirects through the
+    /// loopback pf anchor, and only its real adapter is a <see cref="IClientDiagnostics"/> host that still cannot read its
+    /// own redirect mapping (<see cref="IClientDiagnostics.DnsRedirectProbe"/> answers null there — pf's maps are not
+    /// readable), so the behavioural proof is the only evidence macOS can have. Windows reads its adapter lists, Linux its
+    /// nft chain and Android answers on the tunnel fd — those keep their own proofs (the install itself). The sender seam
+    /// arms the proof on any host, so no test double has to pass for macOS and the suite never dials the host's stub.</summary>
+    private bool ProvesLoopbackRedirect => LoopbackProbeSender is not null || (OperatingSystem.IsMacOS() && _platform is IClientDiagnostics);
+
+    /// <summary>Proves the installed redirection behaviourally (spec #312, Approach §1.4): one UDP query for a fresh
+    /// <c>idnet-probe-&lt;16 hex&gt;.invalid</c> name leaves an ephemeral source port for the OS stub
+    /// (<c>127.0.0.53:53</c>) and the session resolver must COUNT it within <see cref="LoopbackProbeBudget"/> — a counter,
+    /// not a successful forward (an NXDOMAIN answer or a forwarded one both count). A miss throws with the
+    /// <c>loopback redirect inert (self-test not seen)</c> word, which the caller degrades on exactly like a failed install.
+    /// Sets <see cref="Session.DnsRedirectProven"/> on success; platforms that prove their redirect another way get it
+    /// immediately. Caller holds <c>_dnsGate</c>.</summary>
+    private void ProveLoopbackRedirect(Session s, DnsServer liveDns)
+    {
+        if (!ProvesLoopbackRedirect)
+        {
+            s.DnsRedirectProven = true; // an install this platform can read back itself (Linux nft / Windows adapters) is its own proof
+            return;
+        }
+
+        var before = liveDns.Counters.Queries;
+        var name = $"idnet-probe-{Guid.NewGuid().ToString("N")[..16]}.invalid"; // fresh per attempt: a cached answer must not answer for us
+        try
+        {
+            (LoopbackProbeSender ?? SendLoopbackProbeAsync)(LoopbackStubEndpoint, name, s.Cts.Token).GetAwaiter().GetResult();
+            var deadline = DateTime.UtcNow + LoopbackProbeBudget;
+            while (liveDns.Counters.Queries == before)
+            {
+                if (DateTime.UtcNow > deadline)
+                {
+                    throw new TimeoutException($"the session resolver never counted the query within {LoopbackProbeBudget.TotalSeconds:0.#} s");
+                }
+
+                Thread.Sleep(25); // the DNS gate's thread, not the control plane — the install retries already block here
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"loopback redirect inert (self-test not seen) — a fresh query to {LoopbackStubEndpoint} did not reach the session resolver ({ex.Message})", ex);
+        }
+
+        s.DnsRedirectProven = true;
+    }
+
+    /// <summary>The production sender of <see cref="ProveLoopbackRedirect"/>: one A-query datagram from a fresh ephemeral UDP
+    /// port (a sticky source port can be answered from a cache). Nothing is awaited — the proof is the resolver's counter,
+    /// and the stub may answer this socket or stay silent.</summary>
+    private static async Task SendLoopbackProbeAsync(IPEndPoint stub, string name, CancellationToken ct)
+    {
+        using var udp = new System.Net.Sockets.UdpClient(stub.AddressFamily);
+        var id = (ushort)Random.Shared.Next(1, ushort.MaxValue);
+        await udp.SendAsync(DnsWire.BuildQuery(id, name, DnsWire.TypeA), stub, ct).ConfigureAwait(false);
     }
 
     /// <summary>Flips THIS session to system DNS (plan dns-two-mode-unification): logs why, drops the provider routes (handing
@@ -2183,6 +2271,7 @@ public sealed class Engine
                         try { _platform.TeardownDnsRedirect(); AppLog.Info("dns: system DNS redirection removed"); }
                         catch { /* best effort — cleanup-routing retries on the next start */ }
                         s.DnsRedirectInstalled = false;
+                        s.DnsRedirectProven = false;
                         s.DnsBindAddress = null;
                         s.DnsBindReuse = false;
                     }
