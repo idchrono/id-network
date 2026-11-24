@@ -17,7 +17,7 @@ namespace IdNet.Tests;
 /// through the live trust snapshot. The loopback-bind wrinkle is designed around by choosing trust
 /// lists relative to the TEST peer (always 127.0.0.1): untrusted scenario trusts only 10.9.9.9 so the real peer falls
 /// outside the list, trusted scenario trusts the CIDR 127.0.0.0/8 so it matches via KnownIPNetworks. The observable for
-/// "which address keys the bucket" is SecurityService.IsLockedOut per key — forged XFF values either appear as locked
+/// "which address keys the bucket" is whether SecurityService.TryBeginLogin refuses a key — forged XFF values either appear as locked
 /// sources or don't, deterministically, without any log introspection. Plus one end-to-end live-swap case: a saved list
 /// rekeys the bucket on the very NEXT request.</summary>
 [Collection("web-env")] // the snapshot is process-wide and the env override is read live — serialized against ServerSettingsWebApiTests' env window (spec #236).
@@ -105,7 +105,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
     }
 
     /// <summary>POSTs a login with an optional X-Forwarded-For header and returns the status. Wrong token + TOTP off hits
-    /// the uniform failure path (RecordFailureAsync → 1 s delay — tests budget ~5 s per lockout drive).</summary>
+    /// the uniform failure path (EndLoginFailedAsync → 1 s delay — tests budget ~5 s per lockout drive).</summary>
     private static async Task<HttpStatusCode> LoginAsync(HttpClient http, string token, string? xff = null)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
@@ -121,6 +121,20 @@ public sealed class TrustProxyTests : IAsyncLifetime
         return res.StatusCode;
     }
 
+    /// <summary>Whether the lockout bucket keyed <paramref name="source"/> refuses a login right now, probed through the
+    /// atomic admission API. An admitted probe is released as a success, which wipes that key's history — so each key is
+    /// probed only once its history no longer matters to the test.</summary>
+    private static bool IsRefused(SecurityService svc, string source)
+    {
+        if (!svc.TryBeginLogin(source))
+        {
+            return true;
+        }
+
+        svc.EndLogin(source, success: true);
+        return false;
+    }
+
     [Fact]
     public async Task Untrusted_Peer_Forged_Xff_Mints_No_Buckets_And_Cannot_Hide_The_Source()
     {
@@ -134,10 +148,10 @@ public sealed class TrustProxyTests : IAsyncLifetime
         }
 
         // …all counted in ONE bucket keyed on the TRUE peer, and no forged value ever became a source of its own.
-        Assert.True(svc.IsLockedOut(IPAddress.Loopback.ToString()));
+        Assert.True(IsRefused(svc, IPAddress.Loopback.ToString()));
         foreach (var spoofed in new[] { "203.0.113.1", "203.0.113.5" })
         {
-            Assert.False(svc.IsLockedOut(spoofed));
+            Assert.False(IsRefused(svc, spoofed));
         }
 
         Assert.Equal(HttpStatusCode.TooManyRequests, await LoginAsync(http, Token));          // shared bucket ⇒ correct credentials locked out too…
@@ -155,8 +169,8 @@ public sealed class TrustProxyTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Unauthorized, await LoginAsync(http, "wrong-token-" + i, xff: "203.0.113.1"));
         }
 
-        Assert.True(svc.IsLockedOut("203.0.113.1"));                                          // failures followed the FORWARDED address…
-        Assert.False(svc.IsLockedOut(IPAddress.Loopback.ToString()));                         // …not the proxy's own socket
+        Assert.True(IsRefused(svc, "203.0.113.1"));                                          // failures followed the FORWARDED address…
+        Assert.False(IsRefused(svc, IPAddress.Loopback.ToString()));                         // …not the proxy's own socket
         Assert.Equal(HttpStatusCode.TooManyRequests, await LoginAsync(http, Token, xff: "203.0.113.1")); // that client is locked out…
         Assert.Equal(HttpStatusCode.OK, await LoginAsync(http, Token, xff: "203.0.113.2"));   // …while a different forwarded IP keeps its full budget
     }
@@ -257,7 +271,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         Assert.NotNull(state);
 
         Assert.Equal(HttpStatusCode.Unauthorized, await LoginAsync(http, "wrong", xff: "203.0.113.66"));
-        Assert.False(svc.IsLockedOut("203.0.113.66")); // the forged value was stripped, nothing keyed on it
+        Assert.False(IsRefused(svc, "203.0.113.66")); // the forged value was stripped, nothing keyed on it
 
         // …PUT /api/settings/trust-proxy saves ["127.0.0.0/8"] and swaps the shared snapshot (no restart, no rebind)…
         using var put = new HttpRequestMessage(HttpMethod.Put, "/api/settings/trust-proxy")
@@ -275,7 +289,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Unauthorized, await LoginAsync(http, "wrong-token-" + i, xff: "203.0.113.77"));
         }
 
-        Assert.True(svc.IsLockedOut("203.0.113.77"));                    // forwarded address now owns the bucket…
-        Assert.False(svc.IsLockedOut(IPAddress.Loopback.ToString()));    // …not the proxy's own socket
+        Assert.True(IsRefused(svc, "203.0.113.77"));                    // forwarded address now owns the bucket…
+        Assert.False(IsRefused(svc, IPAddress.Loopback.ToString()));    // …not the proxy's own socket
     }
 }

@@ -10,11 +10,12 @@ namespace IdNet.Server;
 
 /// <summary>Single owner of web-admin 2FA state (plan server-web-2fa-totp), consumed by the web layer's auth endpoints:
 /// the TOTP secret lifecycle (setup → confirm → enabled → disable) persisted in security.json, the in-memory session
-/// store that short-lived bearer sessions live in, and per-source login lockout. Like <c>ClientStore</c>:
-/// one lock guards all mutable state, persistence is an atomic tmp+move rewrite — and because this file holds the TOTP
-/// secret it is created 0600 on Unix and neither the secret nor any session token ever reaches a log line or an HTTP
-/// response body outside <see cref="Setup"/>. Sessions and lockout counters are deliberately RAM-only: a restart forcing
-/// every operator to re-login is a feature, not a bug. The clock is injectable so tests slide TTLs and windows without
+/// store that short-lived bearer sessions live in, the TOTP replay guard and server-wide code budget (#314), and the
+/// atomic per-source login lockout. Like <c>ClientStore</c>: one lock guards all mutable state, persistence is an
+/// atomic tmp+move rewrite — and because this file holds the TOTP secret it is created 0600 on Unix and neither the
+/// secret nor any session token ever reaches a log line or an HTTP response body outside <see cref="Setup"/>. Sessions,
+/// lockout counters, the code budget and the last used TOTP step are deliberately RAM-only: a restart forcing every
+/// operator to re-login is a feature, not a bug. The clock is injectable so tests slide TTLs and windows without
 /// sleeping; no API here mentions any HTTP type — the web layer maps results onto status codes.</summary>
 public sealed class SecurityService : IDisposable
 {
@@ -27,11 +28,12 @@ public sealed class SecurityService : IDisposable
     public const int MaxSessions = 1000;
 
     /// <summary>A failed login is answered only after this delay (slows down guessing). The caller awaits
-    /// <see cref="RecordFailureAsync"/> or delays itself; the delay must be uniform across wrong-token and wrong-code
+    /// <see cref="EndLoginFailedAsync"/> or delays itself; the delay must be uniform across wrong-token and wrong-code
     /// failures so neither response leaks which half missed.</summary>
     public static readonly TimeSpan FailedLoginDelay = TimeSpan.FromSeconds(1);
 
-    /// <summary>This many failures from one source within <see cref="LockoutWindow"/> lock the source out.</summary>
+    /// <summary>This many failures from one source within <see cref="LockoutWindow"/> lock the source out; failures in the
+    /// window plus logins still in flight never exceed it, so concurrent requests cannot outrun the count.</summary>
     public const int LockoutFailures = 5;
 
     /// <summary>Counting window for <see cref="LockoutFailures"/>.</summary>
@@ -42,7 +44,22 @@ public sealed class SecurityService : IDisposable
     /// per-failure delay keeps any online guessing impractical regardless (task 02 spec fixes this value).</summary>
     public static readonly TimeSpan LockoutDuration = TimeSpan.FromSeconds(60);
 
+    /// <summary>Server-wide budget (#314): this many logins with the CORRECT admin token but a wrong (or replayed) code
+    /// within <see cref="CodeFailureWindow"/> suspend every code check for <see cref="CodeSuspension"/>. Only a token
+    /// holder can spend it, so anonymous floods never lock the operator out, while a leaked token guessing codes across
+    /// many sources gets about 960 guesses a day and is named in the log.</summary>
+    public const int CodeFailureBudget = 10;
+
+    /// <summary>Sliding counting window for <see cref="CodeFailureBudget"/>.</summary>
+    public static readonly TimeSpan CodeFailureWindow = TimeSpan.FromMinutes(15);
+
+    /// <summary>How long code checks stay suspended (every login refused) once the budget is spent.</summary>
+    public static readonly TimeSpan CodeSuspension = TimeSpan.FromMinutes(15);
+
     private const string LogPrefix = "[security]";
+
+    // Stand-in key so a login while 2FA is off still runs the same TOTP scan (uniform timing); its result is ignored.
+    private static readonly byte[] TimingOnlySecret = new byte[Totp.SecretLength];
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
@@ -58,12 +75,13 @@ public sealed class SecurityService : IDisposable
 
     private sealed record Session(DateTimeOffset ExpiresAtUtc, string RemoteIp);
 
-    // Per-source login-failure bookkeeping: a sliding queue of failure times
-    // plus the lockout deadline a full window sets.
+    // Per-source login bookkeeping: a sliding queue of failure times, the lockout deadline a full window sets, and the
+    // logins admitted but not yet finished (counted against the window so concurrent attempts cannot all get past it).
     private sealed class SourceState
     {
         public Queue<DateTimeOffset> Failures { get; } = new();
         public DateTimeOffset LockedUntil { get; set; }
+        public int InFlight { get; set; }
     }
 
     private readonly object _gate = new();
@@ -78,6 +96,10 @@ public sealed class SecurityService : IDisposable
     private byte[]? _pendingSecret;  // minted by Setup, never persisted: restarting mid-setup simply discards it
     private readonly Dictionary<string, Session> _sessions = new(); // key: lowercase hex SHA-256 of the token — never the token itself
     private readonly Dictionary<string, SourceState> _sources = new();
+    private long _lastUsedStep = long.MinValue;                   // RFC 6238 §5.2: newest TOTP step a login used (reset by confirm and disable)
+    private readonly Queue<DateTimeOffset> _codeFailures = new(); // correct-token, wrong-code logins inside the budget window
+    private DateTimeOffset _codeSuspendedUntil;                   // every login refused until then once the budget is spent
+    private long _sessionEpoch;                                   // bumped by Confirm and Disable: a login accepted before either mints no session after it
 
     /// <param name="path">Where to persist (security.json); null keeps everything in memory (tests).</param>
     /// <param name="clock">Time source; defaults to UTC wall clock. Tests inject a controllable one to test sliding TTL,
@@ -142,7 +164,10 @@ public sealed class SecurityService : IDisposable
 
     /// <summary>Validates <paramref name="code"/> once against the pending secret; on success promotes it to the active
     /// secret, flips enabled and persists — security.json appears with the secret at exactly this moment. A wrong code
-    /// leaves everything unchanged so the operator can retry within their authenticator's window.</summary>
+    /// leaves everything unchanged so the operator can retry within their authenticator's window. Enabling drops every
+    /// session (#314): one minted on the token alone while 2FA was off must not outlive the gate going up. The confirm
+    /// code's step is NOT recorded as used — the request already carries the admin token, so replaying the code gives an
+    /// observer nothing, and the operator's sign-in right after enabling must not fail.</summary>
     public bool Confirm(string? code)
     {
         lock (_gate)
@@ -155,20 +180,25 @@ public sealed class SecurityService : IDisposable
             _secret = _pendingSecret;
             _pendingSecret = null;
             _enabled = true;
+            _lastUsedStep = long.MinValue;
+            _sessions.Clear();
+            _sessionEpoch++; // a token-only login accepted before this instant can no longer mint its session
             PersistLocked();
             Log(LogLevel.Info, $"{LogPrefix} two-factor authentication enabled"); // lifecycle only — no secret material
             return true;
         }
     }
 
-    /// <summary>Turns 2FA off: requires a currently-valid code (proving the operator still holds the device), then clears
-    /// the flag, erases the secret from RAM and file, and drops every session — sessions exist because of 2FA, so none
-    /// outlive it. Unknown/wrong codes change nothing.</summary>
+    /// <summary>Turns 2FA off: requires a currently-valid code (proving the operator still holds the device) from a step
+    /// newer than any a login already used (a sniffed login code cannot be replayed here), then clears the flag, erases
+    /// the secret from RAM and file, and drops every session — sessions exist because of 2FA, so none outlive it.
+    /// Unknown/wrong/replayed codes change nothing. Outside the code budget: the caller already holds a live session.</summary>
     public bool Disable(string? code)
     {
         lock (_gate)
         {
-            if (!_enabled || _secret is null || !Totp.Verify(_secret, code, _now().ToUnixTimeSeconds()))
+            if (!_enabled || _secret is null
+                || !Totp.TryVerify(_secret, code, _now().ToUnixTimeSeconds(), out var step) || step <= _lastUsedStep)
             {
                 return false;
             }
@@ -176,21 +206,52 @@ public sealed class SecurityService : IDisposable
             _enabled = false;
             _secret = null;
             _pendingSecret = null;
+            _lastUsedStep = long.MinValue; // the used step belonged to the erased secret; the next confirm starts fresh
             _sessions.Clear();
+            _sessionEpoch++;
             PersistLocked();
             Log(LogLevel.Info, $"{LogPrefix} two-factor authentication disabled");
             return true;
         }
     }
 
-    /// <summary>Validates <paramref name="code"/> once against the ACTIVE secret (post-<see cref="Confirm"/>) without
-    /// touching any state — the second-factor seam the web login endpoint uses (plan server-web-2fa-totp task 03), so the
-    /// secret itself never leaves this class. False while disabled (no active secret) or on any non-matching/malformed code.</summary>
-    public bool VerifyCode(string? code)
+    /// <summary>The login verdict for the second factor (#314), given whether the caller's constant-time admin-token
+    /// compare matched — the seam the web login endpoint uses, so the secret itself never leaves this class. The TOTP scan
+    /// always runs, for uniform timing. While 2FA is off the token alone decides. While the code budget is spent every
+    /// login is refused. With the correct token, a wrong code or one from an already used step (RFC 6238 §5.2 replay
+    /// guard) spends one unit of the server-wide budget and is refused; otherwise the step is recorded as used and the
+    /// login accepted. A wrong token never touches the used step or the budget, so anonymous guessing can neither burn a
+    /// live code nor lock the operator out.</summary>
+    public bool TryAcceptLoginCode(string? code, bool tokenOk) => TryAcceptLoginCode(code, tokenOk, out _);
+
+    /// <summary><see cref="TryAcceptLoginCode(string?, bool)"/> that also returns the session epoch the verdict was made
+    /// under; the login endpoint hands it to <see cref="TryCreateSession"/> so a login accepted before a
+    /// <see cref="Confirm"/> or <see cref="Disable"/> cannot mint its session after it.</summary>
+    public bool TryAcceptLoginCode(string? code, bool tokenOk, out long epoch)
     {
         lock (_gate)
         {
-            return _enabled && _secret is not null && Totp.Verify(_secret, code, _now().ToUnixTimeSeconds());
+            epoch = _sessionEpoch;
+            var now = _now();
+            bool codeOk = Totp.TryVerify(_secret ?? TimingOnlySecret, code, now.ToUnixTimeSeconds(), out var step);
+            if (!_enabled || _secret is null)
+            {
+                return tokenOk;
+            }
+
+            if (_codeSuspendedUntil > now || !tokenOk)
+            {
+                return false;
+            }
+
+            if (!codeOk || step <= _lastUsedStep)
+            {
+                RecordCodeFailureLocked(now);
+                return false;
+            }
+
+            _lastUsedStep = step;
+            return true;
         }
     }
 
@@ -218,9 +279,25 @@ public sealed class SecurityService : IDisposable
     /// hashes. Sweeps first, then evicts earliest-expiry entries at cap so RAM stays bounded.</summary>
     public (string Token, DateTimeOffset ExpiresAt) CreateSession(string remoteIp)
     {
+        lock (_gate)
+        {
+            return TryCreateSession(remoteIp, _sessionEpoch)!.Value; // the current epoch always matches under the lock
+        }
+    }
+
+    /// <summary><see cref="CreateSession"/> for a login accepted under <paramref name="epoch"/> (from
+    /// <see cref="TryAcceptLoginCode(string?, bool, out long)"/>): null, and nothing minted, when a <see cref="Confirm"/>
+    /// or <see cref="Disable"/> ran in between (#314) — the caller then fails the login like any other.</summary>
+    public (string Token, DateTimeOffset ExpiresAt)? TryCreateSession(string remoteIp, long epoch)
+    {
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         lock (_gate)
         {
+            if (epoch != _sessionEpoch)
+            {
+                return null;
+            }
+
             var now = _now();
             SweepExpiredSessionsLocked(now);
             while (_sessions.Count >= MaxSessions)
@@ -290,77 +367,143 @@ public sealed class SecurityService : IDisposable
 
     // ---- per-source login lockout ---------------------------------------------------------------
 
-    /// <summary>True while this source sits in its lockout period: the web layer must answer 401 without even comparing
-    /// token or code, so a locked-out client cannot probe either half.</summary>
-    public bool IsLockedOut(string remoteIp)
+    /// <summary>Atomic admission for one login attempt from <paramref name="source"/> (the web layer's source key): refused
+    /// while the source sits in its lockout period, or while its failures inside <see cref="LockoutWindow"/> plus its
+    /// attempts still in flight already reach <see cref="LockoutFailures"/> — so a burst of concurrent requests gets at
+    /// most that many evaluated. A refused attempt must be answered without comparing token or code; every admitted one
+    /// must be paired with exactly one <see cref="EndLogin"/> (or <see cref="EndLoginFailedAsync"/>).</summary>
+    public bool TryBeginLogin(string source)
     {
         lock (_gate)
         {
-            return _sources.TryGetValue(remoteIp, out var state) && state.LockedUntil > _now();
+            var now = _now();
+            PruneStaleSourcesLocked(now);
+            if (!_sources.TryGetValue(source, out var state))
+            {
+                state = new SourceState();
+                _sources[source] = state;
+            }
+
+            if (state.LockedUntil > now)
+            {
+                return false;
+            }
+
+            DropExpiredFailures(state, now);
+            if (state.Failures.Count + state.InFlight >= LockoutFailures)
+            {
+                return false;
+            }
+
+            state.InFlight++;
+            return true;
         }
     }
 
-    /// <summary>Counts one failed login for this source (sliding window): past failures
-    /// outside <see cref="LockoutWindow"/> are dropped before counting, and reaching <see cref="LockoutFailures"/> trips
-    /// the lockout — clearing the queue so exactly one warn fires per lockout episode. Callers should apply
-    /// <see cref="FailedLoginDelay"/> before responding (or use <see cref="RecordFailureAsync"/>).</summary>
-    public void RecordFailure(string remoteIp)
+    /// <summary>Finishes an attempt admitted by <see cref="TryBeginLogin"/>. A success wipes the source's history
+    /// (reset-on-success: lockout punishes attack bursts, not an operator who returns with valid credentials) but keeps
+    /// the entry while other attempts from the source are still in flight, so they stay counted. A failure
+    /// joins the sliding window, and reaching <see cref="LockoutFailures"/> trips the lockout — clearing the queue so
+    /// exactly one warn fires per lockout episode. Callers apply <see cref="FailedLoginDelay"/> before answering a failure
+    /// (or use <see cref="EndLoginFailedAsync"/>).</summary>
+    public void EndLogin(string source, bool success)
     {
         lock (_gate)
         {
-            PruneStaleSourcesLocked(_now());
-            if (!_sources.TryGetValue(remoteIp, out var state))
+            if (success)
             {
-                state = new SourceState();
-                _sources[remoteIp] = state;
+                if (_sources.TryGetValue(source, out var done))
+                {
+                    if (done.InFlight > 0)
+                    {
+                        done.InFlight--;
+                    }
+
+                    if (done.InFlight == 0)
+                    {
+                        _sources.Remove(source);
+                    }
+                    else
+                    {
+                        done.Failures.Clear(); // concurrent attempts keep their in-flight count; only the history goes
+                        done.LockedUntil = default;
+                    }
+                }
+
+                return;
             }
 
             var now = _now();
+            if (!_sources.TryGetValue(source, out var state))
+            {
+                state = new SourceState(); // the entry is gone (defensive): this failure still counts
+                _sources[source] = state;
+            }
+
+            if (state.InFlight > 0)
+            {
+                state.InFlight--;
+            }
+
             if (state.LockedUntil > now)
             {
                 return; // already locked: don't extend, don't double-warn
             }
 
             state.Failures.Enqueue(now);
-            while (state.Failures.TryPeek(out var first) && now - first > LockoutWindow)
-            {
-                state.Failures.Dequeue();
-            }
-
+            DropExpiredFailures(state, now);
             if (state.Failures.Count >= LockoutFailures)
             {
                 state.Failures.Clear();
                 state.LockedUntil = now + LockoutDuration;
-                Log(LogLevel.Warn, $"{LogPrefix} {remoteIp} locked out for {LockoutDuration.TotalSeconds:0} s after {LockoutFailures} failed logins");
+                Log(LogLevel.Warn, $"{LogPrefix} {source} locked out for {LockoutDuration.TotalSeconds:0} s after {LockoutFailures} failed logins");
             }
         }
     }
 
-    /// <summary>Records the failure and waits out <see cref="FailedLoginDelay"/> — the uniform cost every rejected login
-    /// pays so wrong-token and wrong-code responses are indistinguishable. Tests use the synchronous
-    /// <see cref="RecordFailure"/> to stay delay-free under a fake clock.</summary>
-    public async Task RecordFailureAsync(string remoteIp, CancellationToken ct = default)
+    /// <summary>Ends the attempt as a failure, then waits out <see cref="FailedLoginDelay"/> — the uniform cost every
+    /// rejected login pays so wrong-token and wrong-code responses are indistinguishable. Tests use the synchronous
+    /// <see cref="EndLogin"/> to stay delay-free under a fake clock.</summary>
+    public async Task EndLoginFailedAsync(string source, CancellationToken ct = default)
     {
-        RecordFailure(remoteIp);
+        EndLogin(source, success: false);
         await Task.Delay(FailedLoginDelay, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>A successful login wipes this source's failure history (reset-on-success): lockout punishes attack bursts,
-    /// not an operator who returns later with valid credentials.</summary>
-    public void RecordSuccess(string remoteIp)
-    {
-        lock (_gate)
-        {
-            _sources.Remove(remoteIp);
-        }
     }
 
     // ---- internals (callers hold _gate unless noted) ----------------------------------------------
 
+    private static void DropExpiredFailures(SourceState state, DateTimeOffset now)
+    {
+        while (state.Failures.TryPeek(out var first) && now - first > LockoutWindow)
+        {
+            state.Failures.Dequeue();
+        }
+    }
+
+    /// <summary>Spends one unit of the server-wide code budget; reaching <see cref="CodeFailureBudget"/> inside the window
+    /// clears the queue, suspends code checks and logs exactly one warn naming the likely token leak — never a code.</summary>
+    private void RecordCodeFailureLocked(DateTimeOffset now)
+    {
+        _codeFailures.Enqueue(now);
+        while (_codeFailures.TryPeek(out var first) && now - first > CodeFailureWindow)
+        {
+            _codeFailures.Dequeue();
+        }
+
+        if (_codeFailures.Count >= CodeFailureBudget)
+        {
+            _codeFailures.Clear();
+            _codeSuspendedUntil = now + CodeSuspension;
+            Log(LogLevel.Warn, $"{LogPrefix} {CodeFailureBudget} logins with the correct admin token but a wrong code within {CodeFailureWindow.TotalMinutes:0} min"
+                + $" — code checks suspended for {CodeSuspension.TotalMinutes:0} min; the admin token is likely compromised:"
+                + " rotate it (<data>/web-token or IDNET_WEB_TOKEN) and restart");
+        }
+    }
+
     private static string TokenHash(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
 
-    /// <summary>Drops expired sessions and sources with neither a live lockout nor a failure inside the window, keeping
-    /// both tables bounded. Public so tests can force it; runs on the 60 s timer too.</summary>
+    /// <summary>Drops expired sessions and sources with no live lockout, no failure inside the window and no attempt in
+    /// flight, keeping both tables bounded. Public so tests can force it; runs on the 60 s timer too.</summary>
     public void Sweep()
     {
         lock (_gate)
@@ -397,7 +540,7 @@ public sealed class SecurityService : IDisposable
         foreach (var (ip, state) in _sources)
         {
             var recent = state.Failures.TryPeek(out _) && now - state.Failures.Last() <= LockoutWindow;
-            if (state.LockedUntil <= now && !recent)
+            if (state.LockedUntil <= now && !recent && state.InFlight == 0) // an attempt still in flight keeps its entry
             {
                 (stale ??= []).Add(ip);
             }
