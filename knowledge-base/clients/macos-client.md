@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, runtime pf anchors (leak guard, DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-22T16:50:56+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T11:00:00+05:00}
 sources:
+  - id: issue-304
+    resource: https://github.com/idchrono/id-network/issues/304
+    title: 'install-service on this platform: an equal-version re-run probes launchd and ensures the job is loaded; bootout → bounded wait → replace → verified bootstrap'
   - id: issue-254
     resource: https://github.com/idchrono/id-network/issues/254
     title: 'macOS 26 leak guard: the guard, DNS redirect and exit NAT load runtime pf anchors under the stock com.apple/* wildcard instead of rewriting/reloading /etc/pf.conf'
@@ -378,9 +381,24 @@ The client installs itself: `idnet-client-mac install-service [--join URL|FILE]`
 `ProgramArguments = [idnet-client-mac, --join…]` (the join link becomes `--config` in the daemon's arguments),
 `ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. The plist
 carries **no admin token** (#211) — the token comes from the daemon's own state/console log. A re-run updates the
-binary in place (bootout → replace → bootstrap) and never rewrites the plist; `--exit-node` appends
-`net.inet.ip.forwarding=1` to `/etc/sysctl.conf` once; `uninstall-service [--purge-data]` boots it out and removes the
-plist. See [install and update](../features/client-updates/install-service.md).
+binary in place and never rewrites the plist, and since #304 that flow is
+`launchctl bootout system/<label>` → **wait (bounded) for the job to leave launchd's registry** → replace the bytes →
+**verified** `launchctl bootstrap system <plist>`: `bootout` is asynchronous, and bootstrapping while the old instance
+is still tearing down its pf/route state answers `Bootstrap failed: 5: Input/output error` and leaves the new binary
+installed with NO registered job (the incident behind #304). The wait is a poll budget, not a wall clock — 50 probes of
+`launchctl print system/<label>` with 200 ms pauses (the count mirrors the same `ExitTimeOutSeconds` constant that
+writes the plist's `ExitTimeOut`), each probe carries its own `ProbeTimeout` (10 s), plus one final look — and
+`BootstrapVerified` only reports success once that same probe says the job is loaded; anything else is a failure
+carrying
+`sudo launchctl bootstrap system /Library/LaunchDaemons/network.idnet.mac.plist`. Re-running the **same
+version** probes first and says what it found: loaded ⇒ `already up to date (vX) — service is running` with no
+launchd write at all; not loaded ⇒ bootstrap + the post-probe ⇒
+`already up to date (vX) — service was not loaded; started it`; cannot be brought up ⇒ exit 1 with the manual command
+(#304). `--dry-run` names the ensure-start step only when the read-only probe says the job is not loaded. The probe is
+the one self-update already uses (`launchctl print system/<label>` exits 0; `KeepAlive=true` makes loaded ==
+running) — no second state check. `--exit-node` appends `net.inet.ip.forwarding=1` to `/etc/sysctl.conf` once;
+`uninstall-service [--purge-data]` boots it out and removes the plist. Full contract:
+[install and update](../features/client-updates/install-service.md).
 
 The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
 `idnet-client-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or

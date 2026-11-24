@@ -7,10 +7,11 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The Windows side of the self-installing client (spec #215), proved off-Windows with temp dirs and a recording
-/// <c>sc.exe</c>: the argument file round-trips through the service's own <see cref="ServiceArgs.Load"/>, the pinned
-/// <c>sc.exe create</c>/<c>failure</c>/<c>failureflag</c> argv, the stop → replace → start update that keeps
-/// <c>service-args.json</c> intact, the version guard and purge. The real-host SCM smoke stays on the manual-checks list.</summary>
+/// <summary>The Windows side of the self-installing client (spec #215), proved off-Windows with temp dirs and a fake
+/// <c>sc.exe</c> that carries the SCM's state: the argument file round-trips through the service's own
+/// <see cref="ServiceArgs.Load"/>, the pinned <c>sc.exe create</c>/<c>failure</c>/<c>failureflag</c> argv, the stop →
+/// replace → verified start that keeps <c>service-args.json</c> intact, the equal-version branch that ensures the
+/// service is running (#304), the version guard and purge. The real-host SCM smoke stays on the manual-checks list.</summary>
 [Collection("secret-acl")] // #277: swaps the process-wide WindowsSecretAcl.ApplierOverride — serializes with WindowsSecretAclTests
 public class ServiceInstallWindowsTests : IDisposable
 {
@@ -38,6 +39,76 @@ public class ServiceInstallWindowsTests : IDisposable
         public IReadOnlyList<string[]> Sc() =>
             Calls.Where(c => c.File == "sc.exe").Select(c => c.Args).ToList();
     }
+
+    /// <summary>A fake SCM behind the recording runner: <c>sc.exe query</c> answers with sc.exe's real STATE line and
+    /// the verbs move its state (<c>create</c> registers, <c>stop</c> parks, <c>start</c> brings it up), so the
+    /// bounded STOPPED/RUNNING waits converge the way they do on a host instead of burning their whole attempt budget.
+    /// <see cref="StartExitCode"/> answers a start with an SCM error code (1056 = <c>ERROR_SERVICE_ALREADY_RUNNING</c>)
+    /// and <see cref="StartBringsItUp"/> = false is the start request that never comes up — the case #304 says must
+    /// never be reported as success. Tests use it instead of touching a live SCM.</summary>
+    private sealed class FakeScm
+    {
+        public bool Exists { get; set; }
+        public bool Running { get; set; }
+        public string? InstalledVersion { get; set; }
+        public int StartExitCode { get; set; }
+        public bool StartBringsItUp { get; set; } = true;
+        public bool StopTakesItDown { get; set; } = true;
+
+        public ProcessResult? Answer(string file, IReadOnlyList<string> args)
+        {
+            if (args.Contains("--version"))
+            {
+                return new ProcessResult(0, InstalledVersion is null ? "" : $"idnet-client-win v{InstalledVersion}\n", "");
+            }
+
+            if (file != "sc.exe" || args.Count == 0)
+            {
+                return null;
+            }
+
+            return args[0] switch
+            {
+                "query" => Exists
+                    ? new ProcessResult(0, Running ? "STATE : 4  RUNNING" : "STATE : 1  STOPPED", "")
+                    : new ProcessResult(1, "", "The specified service does not exist"),
+                "create" => Register(),
+                "start" => Start(),
+                "stop" => Stop(),
+                _ => new ProcessResult(0, "[SC] ChangeServiceConfig2 SUCCESS", ""),
+            };
+        }
+
+        private ProcessResult Register()
+        {
+            Exists = true;
+            return new ProcessResult(0, "[SC] CreateService SUCCESS", "");
+        }
+
+        private ProcessResult Start()
+        {
+            if (StartExitCode is 0 or 1056)
+            {
+                Running = StartBringsItUp; // 1056 is the SCM saying it is already up — same state as a 0 that lands
+            }
+
+            return StartExitCode == 0
+                ? new ProcessResult(0, "\nSTART_PENDING\n", "")
+                : new ProcessResult(StartExitCode, "", StartExitCode == 1056 ? "The service is already running." : "The service could not be started.");
+        }
+
+        private ProcessResult Stop()
+        {
+            if (StopTakesItDown)
+            {
+                Running = false;
+            }
+
+            return new ProcessResult(0, "", "");
+        }
+    }
+
+    private static RecordingRunner ScmRunner(FakeScm scm) => new() { Respond = scm.Answer };
 
     private string Source()
     {
@@ -70,12 +141,9 @@ public class ServiceInstallWindowsTests : IDisposable
         NativeSearchDirectoriesProvider = () => [], // isolate from the test host's own single-file layout
     };
 
-    private static RecordingRunner FreshRunner() => new()
-    {
-        Respond = (file, args) => file == "sc.exe" && args.Count > 0 && args[0] == "query"
-            ? new ProcessResult(1, "", "The specified service does not exist")
-            : new ProcessResult(0, "", ""),
-    };
+    /// <summary>A host with no idnet service yet: <c>query</c> refuses until <c>create</c> registers it, and the
+    /// verified start then brings it up (#304: the fake keeps the state the RUNNING probe looks for).</summary>
+    private static RecordingRunner FreshRunner() => ScmRunner(new FakeScm());
 
     private static RecordingRunner ExistingRunner() => new();
 
@@ -84,7 +152,7 @@ public class ServiceInstallWindowsTests : IDisposable
     [Fact]
     public async Task Dry_run_prints_the_sc_plan_and_writes_nothing()
     {
-        var runner = new RecordingRunner();
+        var runner = new RecordingRunner(); // query exits 0 with no STATE line: the service is there but not running
         var platform = Platform(runner);
         var dir = InstallDir();
 
@@ -94,15 +162,33 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("sc.exe create idnet-client-win binPath=", StringComparison.Ordinal));
         Assert.Contains(result.Lines, l => l.Contains("wintun.dll", StringComparison.Ordinal));
         Assert.Contains(result.Lines, l => l.Contains("sc.exe failure idnet-client-win reset= 86400", StringComparison.Ordinal));
-        Assert.Contains(result.Lines, l => l.Contains("sc.exe start idnet-client-win", StringComparison.Ordinal));
-        Assert.Empty(runner.Calls);
+        Assert.Contains(result.Lines, l => l.Contains("sc.exe start idnet-client-win", StringComparison.Ordinal)); // #304: the plan names the ensure-start step the probe says is needed
+        Assert.Equal(["query"], runner.Sc().Select(c => c[0])); // the state comes from a read-only query — no writer is ever spawned for a dry run
+        Assert.False(File.Exists(Target(dir)));
+    }
+
+    [Fact]
+    public async Task Dry_run_of_a_running_service_names_no_start_step_and_still_writes_nothing()
+    {
+        var scm = new FakeScm { Exists = true, Running = true };
+        var runner = ScmRunner(scm);
+        var platform = Platform(runner);
+        var dir = InstallDir();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { DryRun = true }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.DoesNotContain(result.Lines, l => l.Contains("sc.exe start", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains("ensure-start: the probe says idnet-client-win is already running — no start step", StringComparison.Ordinal)); // #304: the line speaks about the ensure-start decision only, not the create lines beside it
+        Assert.DoesNotContain(runner.Sc(), c => c[0] is "create" or "start" or "stop" or "delete");
         Assert.False(File.Exists(Target(dir)));
     }
 
     [Fact]
     public async Task Fresh_install_writes_the_args_file_and_registers_the_service()
     {
-        var runner = FreshRunner();
+        var scm = new FakeScm(); // nothing installed yet
+        var runner = ScmRunner(scm);
         var platform = Platform(runner);
         var dir = InstallDir();
 
@@ -120,6 +206,8 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Single(sc, c => c[0] == "failure" && c[2] == "reset=");
         Assert.Single(sc, c => c[0] == "failureflag" && c[1] == "idnet-client-win");
         Assert.Contains(sc, c => c[0] == "start" && c[1] == "idnet-client-win");
+        Assert.Equal("query", sc[^1][0]); // #304: the last thing the install does is ask the SCM whether the service is up
+        Assert.True(scm.Running); // ...and "installed ... and started" only prints once that says RUNNING
         Assert.Contains(result.Lines, l => l.Contains("LocalSystem", StringComparison.Ordinal));
     }
 
@@ -127,18 +215,12 @@ public class ServiceInstallWindowsTests : IDisposable
     public async Task Update_stops_replaces_and_starts_keeping_the_args_file()
     {
         var dir = InstallDir();
-        var platform = Platform(new RecordingRunner());
+        var scm = new FakeScm { Exists = true, Running = true, InstalledVersion = "2026.11.14.000000" };
+        var runner = ScmRunner(scm);
+        var platform = Platform(runner);
         File.WriteAllText(Target(dir), "old-win");
         var pinned = """["--web","9001"]""";
         File.WriteAllText(Path.Combine(dir, "service-args.json"), pinned);
-
-        var runner = new RecordingRunner
-        {
-            Respond = (file, args) => args.Contains("--version")
-                ? new ProcessResult(0, "idnet-client-win v2026.11.14.000000\n", "")
-                : new ProcessResult(0, "", ""),
-        };
-        platform.ServiceRunner = runner;
 
         var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
 
@@ -146,7 +228,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal("win-binary", File.ReadAllText(Target(dir)));
         Assert.Equal(pinned, File.ReadAllText(Path.Combine(dir, "service-args.json")));
         var verbs = runner.Sc().Select(c => c[0]).ToList();
-        Assert.Equal(["query", "stop", "query", "start"], verbs); // query = the bounded STOPPED wait
+        Assert.Equal(["query", "stop", "query", "start", "query"], verbs); // query = the STOPPED wait, then start + the RUNNING wait (#304)
         Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000", StringComparison.Ordinal));
     }
 
@@ -156,35 +238,23 @@ public class ServiceInstallWindowsTests : IDisposable
         var dir = InstallDir();
         File.WriteAllText(Target(dir), "old-win");
         File.WriteAllText(Path.Combine(dir, "service-args.json"), "[]");
-        var queries = 0;
-        var runner = new RecordingRunner
+        var scm = new FakeScm
         {
-            Respond = (file, args) =>
-            {
-                if (file == "sc.exe" && args.Count > 0 && args[0] == "query")
-                {
-                    queries++;
-                    return queries <= 2
-                        ? new ProcessResult(0, "STATE : 4  RUNNING", "")
-                        : new ProcessResult(0, "STATE : 1  STOPPED", "");
-                }
-
-                if (args.Contains("--version"))
-                {
-                    return new ProcessResult(0, "idnet-client-win v2026.11.14.000000\n", "");
-                }
-
-                return new ProcessResult(0, "", "");
-            },
+            Exists = true,
+            Running = true,
+            InstalledVersion = "2026.11.14.000000",
+            StopTakesItDown = false, // the graceful teardown is slow: the SCM keeps answering RUNNING for a while
         };
+        var runner = ScmRunner(scm);
         var platform = Platform(runner);
         platform.StopWaitAttempts = () => 5;
         platform.StopPause = () => { };
 
         var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
 
-        Assert.True(result.Ok, result.Error);
-        Assert.Equal(["query", "stop", "query", "query", "start"], runner.Sc().Select(c => c[0])); // never replace a running image
+        Assert.True(result.Ok, result.Error); // bounded: the wait ends at its deadline and the run reports what it did
+        Assert.Contains(result.Lines, l => l.Contains("did not report STOPPED in time", StringComparison.Ordinal));
+        Assert.Equal(["query", "stop", "query", "query", "query", "query", "query", "query", "start", "query"], runner.Sc().Select(c => c[0])); // never replace a running image: 5 polls + the verdict poll, then the verified start
     }
 
     [Fact]
@@ -192,12 +262,8 @@ public class ServiceInstallWindowsTests : IDisposable
     {
         var dir = InstallDir();
         File.WriteAllText(Target(dir), "win-binary");
-        var runner = new RecordingRunner
-        {
-            Respond = (file, args) => file == "sc.exe" && args.Count > 0 && args[0] == "query"
-                ? new ProcessResult(0, "STATE : 1  STOPPED", "")
-                : new ProcessResult(0, "", ""),
-        };
+        var scm = new FakeScm { Exists = true, Running = false };
+        var runner = ScmRunner(scm);
         var platform = Platform(runner);
 
         var result = await platform.InstallServiceAsync(new ServiceInstallOptions { WebPort = 9001 }, CancellationToken.None);
@@ -206,7 +272,8 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal(["--web", "9001"], ServiceArgs.Load(Path.Combine(dir, "service-args.json")));
         var verbs = runner.Sc().Select(c => c[0]).ToList();
         Assert.DoesNotContain("create", verbs);
-        Assert.Contains("start", verbs);
+        Assert.Equal(["query", "failure", "failureflag", "start", "query"], verbs); // #304: the repair's start is verified by the RUNNING probe, so "repaired ... and started" is true
+        Assert.True(scm.Running);
         Assert.Contains("repaired", result.Lines[0], StringComparison.Ordinal);
     }
 
@@ -231,12 +298,7 @@ public class ServiceInstallWindowsTests : IDisposable
             var dir2 = Path.Combine(_dir, "repair");
             Directory.CreateDirectory(dir2);
             File.WriteAllText(Path.Combine(dir2, WinPlatform.InstalledName), "win-binary"); // service installed, args file gone
-            var repairRunner = new RecordingRunner
-            {
-                Respond = (file, args) => file == "sc.exe" && args.Count > 0 && args[0] == "query"
-                    ? new ProcessResult(0, "STATE : 1  STOPPED", "")
-                    : new ProcessResult(0, "", ""),
-            };
+            var repairRunner = ScmRunner(new FakeScm { Exists = true, Running = false });
             var repair = Platform(repairRunner);
             repair.InstallDirectoryOverride = dir2;
             Assert.True((await repair.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None)).Ok);
@@ -291,12 +353,7 @@ public class ServiceInstallWindowsTests : IDisposable
         File.WriteAllText(Path.Combine(dir, "wintun.dll"), "old-wintun");
         var source = Source();
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(source)!, "wintun.dll"), "new-wintun");
-        var runner = new RecordingRunner
-        {
-            Respond = (file, args) => args.Contains("--version")
-                ? new ProcessResult(0, "idnet-client-win v2026.11.14.000000\n", "")
-                : new ProcessResult(0, "", ""),
-        };
+        var runner = ScmRunner(new FakeScm { Exists = true, Running = true, InstalledVersion = "2026.11.14.000000" });
         var platform = Platform(runner);
 
         var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
@@ -306,34 +363,121 @@ public class ServiceInstallWindowsTests : IDisposable
     }
 
     [Fact]
-    public async Task Same_version_is_up_to_date_and_a_downgrade_refuses()
+    public async Task Same_version_and_a_running_service_is_a_true_no_op_and_a_downgrade_refuses()
     {
         var dir = InstallDir();
         File.WriteAllText(Target(dir), "old-win");
         File.WriteAllText(Path.Combine(dir, "service-args.json"), "[]");
-        var runner = new RecordingRunner
-        {
-            Respond = (file, args) => args.Contains("--version")
-                ? new ProcessResult(0, "idnet-client-win v2026.11.15.160000\n", "")
-                : new ProcessResult(0, "", ""),
-        };
+        var scm = new FakeScm { Exists = true, Running = true, InstalledVersion = "2026.11.15.160000" };
+        var runner = ScmRunner(scm);
         var platform = Platform(runner);
 
         var same = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
-        Assert.True(same.Ok);
-        Assert.Contains(same.Lines, l => l.Contains("already up to date", StringComparison.Ordinal));
-        Assert.DoesNotContain(runner.Sc(), c => c[0] == "stop");
+        Assert.True(same.Ok, same.Error);
+        Assert.Contains(same.Lines, l => l.Contains("already up to date (v2026.11.15.160000) — service is running", StringComparison.Ordinal));
+        Assert.DoesNotContain(runner.Sc(), c => c[0] is "start" or "stop"); // #304: running is a no-op — the SCM is only read, never written
+        Assert.Equal("old-win", File.ReadAllText(Target(dir)));
 
-        var newerRunner = new RecordingRunner
-        {
-            Respond = (file, args) => args.Contains("--version")
-                ? new ProcessResult(0, "idnet-client-win v2026.12.01.000000\n", "")
-                : new ProcessResult(0, "", ""),
-        };
+        var newerRunner = ScmRunner(new FakeScm { Exists = true, Running = true, InstalledVersion = "2026.12.01.000000" });
         var refused = await Platform(newerRunner).InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
         Assert.False(refused.Ok);
         Assert.Contains("refusing to downgrade", refused.Error!, StringComparison.Ordinal);
         Assert.DoesNotContain(newerRunner.Sc(), c => c[0] == "stop");
+    }
+
+    [Fact]
+    public async Task Same_version_with_the_service_down_starts_it_and_only_then_says_started_it()
+    {
+        // The incident's shape (#304): the artifact is current but the service is not up — the re-run has to bring it
+        // up and only call it started once the SCM agrees.
+        var dir = InstallDir();
+        File.WriteAllText(Target(dir), "old-win");
+        File.WriteAllText(Path.Combine(dir, "service-args.json"), "[]");
+        var scm = new FakeScm { Exists = true, Running = false, InstalledVersion = "2026.11.15.160000" };
+        var runner = ScmRunner(scm);
+        var platform = Platform(runner);
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(["query", "query", "start", "query"], runner.Sc().Select(c => c[0])); // exists probe, state probe, start, the bounded RUNNING probe
+        Assert.Contains(result.Lines, l => l.Contains("already up to date (v2026.11.15.160000) — service was not running; started it", StringComparison.Ordinal));
+        Assert.Equal("old-win", File.ReadAllText(Target(dir))); // an in-place run still never rewrites the binary (#215)
+    }
+
+    [Fact]
+    public async Task A_start_the_scm_answers_1056_already_running_counts_as_success()
+    {
+        var dir = InstallDir();
+        File.WriteAllText(Target(dir), "old-win");
+        File.WriteAllText(Path.Combine(dir, "service-args.json"), "[]");
+        var scm = new FakeScm { Exists = true, Running = false, InstalledVersion = "2026.11.15.160000", StartExitCode = 1056 };
+        var runner = ScmRunner(scm);
+        var platform = Platform(runner);
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error); // 1056 = ERROR_SERVICE_ALREADY_RUNNING: the service is up, which is what the run wanted
+        Assert.Equal(["query", "query", "start", "query"], runner.Sc().Select(c => c[0])); // the "already running" answer did not abort the verified start
+        Assert.Contains(result.Lines, l => l.Contains("service was not running; started it", StringComparison.Ordinal));
+        Assert.True(scm.Running);
+    }
+
+    [Fact]
+    public async Task Same_version_with_a_service_that_never_comes_up_fails_with_the_manual_start_command()
+    {
+        var dir = InstallDir();
+        File.WriteAllText(Target(dir), "old-win");
+        File.WriteAllText(Path.Combine(dir, "service-args.json"), "[]");
+        var scm = new FakeScm { Exists = true, Running = false, InstalledVersion = "2026.11.15.160000", StartBringsItUp = false };
+        var runner = ScmRunner(scm);
+        var platform = Platform(runner);
+        platform.StartWaitAttempts = () => 2; // the bounded wait ends at its deadline — it never hangs (#245)
+        platform.StartPause = () => { };
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("did not report RUNNING", result.Error!, StringComparison.Ordinal);
+        Assert.Contains("sc.exe start idnet-client-win", result.Error!, StringComparison.Ordinal); // the command the operator runs by hand
+    }
+
+    [Fact]
+    public async Task Update_prints_the_success_line_only_once_the_service_reports_running()
+    {
+        // The binary is already replaced by the time the start is asked for, so a service that stays down is a Fail
+        // carrying the manual start — never an "updated to vX and restarted" line (#304).
+        var dir = InstallDir();
+        File.WriteAllText(Target(dir), "old-win");
+        File.WriteAllText(Path.Combine(dir, "service-args.json"), "[]");
+        var scm = new FakeScm { Exists = true, Running = true, InstalledVersion = "2026.11.14.000000", StartBringsItUp = false };
+        var runner = ScmRunner(scm);
+        var platform = Platform(runner);
+        platform.StartWaitAttempts = () => 2;
+        platform.StartPause = () => { };
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("sc.exe start idnet-client-win", result.Error!, StringComparison.Ordinal);
+        Assert.Empty(result.Lines); // no "updated to v… and restarted …" line
+        Assert.Equal("win-binary", File.ReadAllText(Target(dir))); // the new binary IS in place — the honest answer is the manual start
+    }
+
+    [Fact]
+    public async Task First_install_that_cannot_bring_the_service_up_reports_the_manual_start_not_a_success_line()
+    {
+        var scm = new FakeScm { StartBringsItUp = false };
+        var runner = ScmRunner(scm);
+        var platform = Platform(runner);
+        platform.StartWaitAttempts = () => 2;
+        platform.StartPause = () => { };
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions(), CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("sc.exe start idnet-client-win", result.Error!, StringComparison.Ordinal);
+        Assert.Contains(runner.Sc(), c => c[0] == "create"); // the service IS registered — what failed is the verified start
     }
 
     [Fact]

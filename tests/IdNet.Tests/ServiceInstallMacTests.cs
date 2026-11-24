@@ -7,7 +7,8 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The macOS side of the self-installing client (spec #215): plist rendering without a token, first install,
-/// in-place update, the version guard, non-root refusal, dry run and uninstall — temp dirs plus a recording runner, so
+/// in-place update with the #304 teardown wait and verified bootstrap, the ensure-running equal-version re-run,
+/// the version guard, non-root refusal, dry run and uninstall — temp dirs plus a recording runner, so
 /// launchd is never touched off a Mac.</summary>
 public class ServiceInstallMacTests : IDisposable
 {
@@ -95,6 +96,23 @@ public class ServiceInstallMacTests : IDisposable
     }
 
     [Fact]
+    public async Task Dry_run_names_the_ensure_start_step_when_the_service_is_not_running()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>"); // an installed service...
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => new ProcessResult(1, "", "Could not find service"), // ...whose job is absent (#304)
+        };
+
+        var result = await Platform(runner).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, DryRun = true }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Contains(result.Lines, l => l.Contains("ensure started", StringComparison.Ordinal));
+        Assert.Equal(["print"], runner.Launchctl().Select(c => c[0])); // the dry-run probe READS launchd, it never writes it
+    }
+
+    [Fact]
     public async Task Fresh_install_writes_the_tokenless_plist_copies_the_binary_and_bootstraps()
     {
         var runner = new RecordingRunner();
@@ -127,11 +145,30 @@ public class ServiceInstallMacTests : IDisposable
         File.WriteAllText(PlistPath(), pinned);
         File.WriteAllText(Target(prefix), "old-mac");
 
+        var loadedInLaunchd = true; // the old job is registered; bootout releases it, bootstrap brings it back — the probes must see exactly that (#304)
         var runner = new RecordingRunner
         {
-            Respond = (file, args) => args.Contains("--version")
-                ? new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "")
-                : new ProcessResult(0, "", ""),
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "");
+                }
+
+                switch (args[0])
+                {
+                    case "bootout":
+                        loadedInLaunchd = false;
+                        return new ProcessResult(0, "", "");
+                    case "bootstrap":
+                        loadedInLaunchd = true;
+                        return new ProcessResult(0, "", "");
+                    case "print":
+                        return new ProcessResult(loadedInLaunchd ? 0 : 1, "", "");
+                    default:
+                        return new ProcessResult(0, "", "");
+                }
+            },
         };
         platform.ServiceRunner = runner;
 
@@ -140,7 +177,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.True(result.Ok, result.Error);
         Assert.Equal("mac-binary", File.ReadAllText(Target(prefix)));
         Assert.Equal(pinned, File.ReadAllText(PlistPath()));
-        Assert.Equal(["bootout", "bootstrap"], runner.Launchctl().Select(c => c[0]));
+        Assert.Equal(["bootout", "print", "bootstrap", "print"], runner.Launchctl().Select(c => c[0])); // the wait poll sits between bootout and bootstrap, the post-probe after it (#304)
         Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000", StringComparison.Ordinal));
     }
 
@@ -155,14 +192,14 @@ public class ServiceInstallMacTests : IDisposable
         {
             Respond = (file, args) => args.Contains("--version")
                 ? new ProcessResult(0, "idnet-client-mac v2026.11.15.160000\n", "")
-                : new ProcessResult(0, "", ""),
+                : new ProcessResult(0, "", ""), // `launchctl print` exits 0 → the job is loaded
         };
         var platform = Platform(runner);
 
         var same = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
         Assert.True(same.Ok);
-        Assert.Contains(same.Lines, l => l.Contains("already up to date", StringComparison.Ordinal));
-        Assert.Empty(runner.Launchctl());
+        Assert.Contains(same.Lines, l => l.Contains("already up to date (v2026.11.15.160000) — service is running", StringComparison.Ordinal)); // #304: the probe confirms, not just the version
+        Assert.DoesNotContain(runner.Launchctl(), c => c[0] is "bootout" or "bootstrap"); // a running service: no launchctl write at all
 
         var newerRunner = new RecordingRunner
         {
@@ -174,6 +211,73 @@ public class ServiceInstallMacTests : IDisposable
         Assert.False(refused.Ok);
         Assert.Contains("refusing to downgrade", refused.Error!, StringComparison.Ordinal);
         Assert.Empty(newerRunner.Launchctl());
+    }
+
+    [Fact]
+    public async Task Same_version_with_the_job_absent_bootstraps_once_and_says_it_started_it()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "old-mac");
+
+        var loadedInLaunchd = false; // the #304 incident shape: plist present, job gone — the probe says so until a bootstrap lands
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-mac v2026.11.15.160000\n", "");
+                }
+
+                if (args[0] == "bootstrap")
+                {
+                    loadedInLaunchd = true;
+                }
+
+                return args[0] == "print"
+                    ? new ProcessResult(loadedInLaunchd ? 0 : 1, "", loadedInLaunchd ? "" : "Could not find service")
+                    : new ProcessResult(0, "", "");
+            },
+        };
+
+        var result = await Platform(runner).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Contains(result.Lines, l => l.Contains("already up to date (v2026.11.15.160000) — service was not loaded; started it", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains("status: sudo launchctl print system/network.idnet.mac", StringComparison.Ordinal));
+        Assert.Equal("old-mac", File.ReadAllText(Target(prefix))); // equal version never re-installs the binary
+        Assert.Equal(["print", "bootstrap", "print"], runner.Launchctl().Select(c => c[0])); // exactly one bootstrap, bracketed by the probe
+        Assert.Equal(["bootstrap", "system", PlistPath()], Assert.Single(runner.Launchctl(), c => c[0] == "bootstrap"));
+    }
+
+    [Fact]
+    public async Task Same_version_with_the_job_absent_and_a_failing_bootstrap_fails_with_the_manual_command()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "old-mac");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-mac v2026.11.15.160000\n", "")
+                : args[0] switch
+                {
+                    "print" => new ProcessResult(1, "", "Could not find service \"network.idnet.mac\" in domain for system"),
+                    "bootstrap" => new ProcessResult(1, "", "Bootstrap failed: 5: Input/output error"),
+                    "load" => new ProcessResult(1, "", "Load failed: 5: Input/output error"), // the legacy fallback fails too
+                    _ => new ProcessResult(0, "", ""),
+                },
+        };
+
+        var result = await Platform(runner).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok); // the CLI's exit 1
+        Assert.Contains("launchctl bootstrap system", result.Error!, StringComparison.Ordinal);
+        Assert.Contains("Bootstrap failed: 5", result.Error!, StringComparison.Ordinal);
+        Assert.Contains($"run 'sudo launchctl bootstrap system {PlistPath()}'", result.Error!, StringComparison.Ordinal);
+        Assert.Empty(result.Lines); // never a success line
+        Assert.Equal("old-mac", File.ReadAllText(Target(prefix)));
     }
 
     [Fact]
@@ -205,7 +309,9 @@ public class ServiceInstallMacTests : IDisposable
         {
             Respond = (file, args) => args.Contains("--version")
                 ? new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "")
-                : new ProcessResult(0, "", ""),
+                : args[0] == "print"
+                    ? new ProcessResult(1, "", "Could not find service") // the bootout completed — the teardown wait ends at its first poll (#304)
+                    : new ProcessResult(0, "", ""),
         };
         platform.ServiceRunner = runner;
         File.SetUnixFileMode(prefix, UnixFileMode.UserRead | UnixFileMode.UserExecute);
@@ -215,13 +321,111 @@ public class ServiceInstallMacTests : IDisposable
 
             Assert.False(result.Ok);
             Assert.Contains("daemon was restarted", result.Error!, StringComparison.Ordinal);
-            Assert.Equal(["bootout", "bootstrap"], runner.Launchctl().Select(c => c[0]));
+            Assert.Equal(["bootout", "print", "bootstrap"], runner.Launchctl().Select(c => c[0]));
             Assert.Equal("old-mac", File.ReadAllText(Target(prefix)));
         }
         finally
         {
             File.SetUnixFileMode(prefix, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
+    }
+
+    [Fact]
+    public async Task Update_waits_until_launchd_has_released_the_old_job_before_bootstrapping()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "old-mac");
+
+        const int registeredPolls = 3; // bootout is only a request: the old daemon runs its graceful teardown and stays registered this many polls (#304)
+        var polls = 0;
+        var bootstrapped = false;
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "");
+                }
+
+                if (args[0] == "print")
+                {
+                    return new ProcessResult(bootstrapped || polls++ < registeredPolls ? 0 : 1, "", "");
+                }
+
+                if (args[0] == "bootstrap")
+                {
+                    bootstrapped = true;
+                }
+
+                return new ProcessResult(0, "", "");
+            },
+        };
+        var platform = Platform(runner);
+        platform.DaemonGonePause = () => { }; // seam for the production 200 ms pause — the fake answers instantly, CI never sleeps
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000 and restarted network.idnet.mac", StringComparison.Ordinal));
+        Assert.Equal(["bootout", "print", "print", "print", "print", "bootstrap", "print"], runner.Launchctl().Select(c => c[0])); // polls until the job is gone, bootstraps exactly once — AFTER it
+    }
+
+    [Fact]
+    public async Task Update_with_a_bootstrap_that_leaves_the_job_absent_fails_with_the_exact_manual_command()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "old-mac");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "")
+                : args[0] == "print"
+                    ? new ProcessResult(1, "", "Could not find service") // gone for the teardown wait, STILL gone after the exiting bootstrap — launchd never took the job
+                    : new ProcessResult(0, "", ""),
+        };
+
+        var result = await Platform(runner).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains($"run 'sudo launchctl bootstrap system {PlistPath()}'", result.Error!, StringComparison.Ordinal);
+        Assert.Empty(result.Lines); // no "updated to vX and restarted" line — the post-probe refused it
+        Assert.Equal("mac-binary", File.ReadAllText(Target(prefix))); // the replacement happened — the error line is the operator's map to finishing it
+        Assert.Equal(["bootout", "print", "bootstrap", "print"], runner.Launchctl().Select(c => c[0])); // one verified bootstrap, no retry storm
+    }
+
+    [Fact]
+    public async Task Update_with_a_teardown_that_never_completes_still_bootstraps_once_and_fails_honestly()
+    {
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "old-mac");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args.Contains("--version")
+                ? new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "")
+                : args[0] switch
+                {
+                    "print" => new ProcessResult(0, "", ""), // launchd never lets the job go — the wait must end at its deadline, never hang
+                    "bootstrap" => new ProcessResult(1, "", "Bootstrap failed: 5: Input/output error"), // the incident's real answer while the old instance is still exiting
+                    "load" => new ProcessResult(1, "", "Load failed: 5: Input/output error"),
+                    _ => new ProcessResult(0, "", ""),
+                },
+        };
+        var platform = Platform(runner);
+        platform.DaemonGonePause = () => { };
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        var verbs = runner.Launchctl().Select(c => c[0]).ToList();
+        Assert.Equal(51, verbs.TakeWhile(v => v != "bootstrap").Count(v => v == "print")); // the bounded poll budget (50 × 200 ms probes + one last look) — not one poll more
+        Assert.Contains("was still registered after 50 launchctl probes", result.Error!, StringComparison.Ordinal); // the abandoned wait is named by what ran out — the probe count, never a wall-clock promise
+        Assert.Contains("Bootstrap failed: 5", result.Error!, StringComparison.Ordinal);
+        Assert.Contains($"run 'sudo launchctl bootstrap system {PlistPath()}'", result.Error!, StringComparison.Ordinal);
+        Assert.Equal("mac-binary", File.ReadAllText(Target(prefix)));
     }
 
     [Fact]

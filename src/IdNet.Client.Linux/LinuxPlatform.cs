@@ -627,7 +627,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     }
 
     /// <inheritdoc />
-    public Task<ServiceInstallResult> InstallServiceAsync(ServiceInstallOptions o, CancellationToken ct)
+    public async Task<ServiceInstallResult> InstallServiceAsync(ServiceInstallOptions o, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var prefix = string.IsNullOrWhiteSpace(o.Prefix) ? "/usr/local/bin" : o.Prefix!;
@@ -653,7 +653,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (source is null || !File.Exists(source))
         {
-            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads"));
+            return ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads");
         }
 
         if (o.DryRun)
@@ -671,12 +671,19 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             }
 
             plan.Add($"+ systemctl daemon-reload && systemctl enable --now {unitFile}");
-            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+            // #304: re-running install-service against a unit that is already installed but down — the plan names the
+            // ensure-start step it would take. Read-only probe: an absent unit reads as "nothing to ensure".
+            if (File.Exists(unitPath) && !IsActive(unitFile))
+            {
+                plan.Add($"+ ensure {unitFile} is running: systemctl start {unitFile}");
+            }
+
+            return ServiceInstallResult.Success([.. plan]);
         }
 
         if (!(IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
         {
-            return Task.FromResult(ServiceInstallResult.Fail("must run as root (use sudo), or --dry-run to preview."));
+            return ServiceInstallResult.Fail("must run as root (use sudo), or --dry-run to preview.");
         }
 
         var lines = new List<string>();
@@ -690,14 +697,35 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                 var comparison = installed is null ? 1 : AppVersion.Compare(CurrentVersion, installed);
                 if (installed is not null && comparison < 0 && !o.Force)
                 {
-                    return Task.FromResult(ServiceInstallResult.Fail($"refusing to downgrade: the installed client is v{installed}, this binary is v{CurrentVersion} — pass --force to reinstall"));
+                    return ServiceInstallResult.Fail($"refusing to downgrade: the installed client is v{installed}, this binary is v{CurrentVersion} — pass --force to reinstall");
                 }
 
                 if (installed is not null && comparison == 0 && !o.Force)
                 {
-                    return Task.FromResult(ServiceInstallResult.Success(
-                        $"already up to date (v{installed}) — nothing to do",
-                        $"unit: sudo systemctl status {unitFile}"));
+                    // #304: "already up to date" only means the binary matches — a downed unit must be started and verified,
+                    // never reported as if the install were a no-op success while the service sits stopped. The decision is
+                    // ONE probe (the house pattern, cf. the dry run's IsActive); only the start that follows is verified bounded.
+                    if (IsActive(unitFile))
+                    {
+                        return ServiceInstallResult.Success(
+                            $"already up to date (v{installed}) — service is running",
+                            $"unit: sudo systemctl status {unitFile}");
+                    }
+
+                    var ensureStart = RunServiceTool("systemctl", ["start", unitFile], timeout: ProcessRunner.ServiceLifecycleTimeout);
+                    if (ensureStart is not null)
+                    {
+                        return ServiceInstallResult.Fail($"{ensureStart} — the service is not running, start it manually: systemctl start {unitFile}");
+                    }
+
+                    if (!await WaitActive(unitFile))
+                    {
+                        return ServiceInstallResult.Fail($"the service did not become active — start it manually: systemctl start {unitFile}");
+                    }
+
+                    return ServiceInstallResult.Success(
+                        $"already up to date (v{installed}) — service was not running; started it",
+                        $"unit: sudo systemctl status {unitFile}");
                 }
 
                 lines.Add($"stopping {unitFile}");
@@ -714,13 +742,20 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                     var suffix = restartAfterFailure is null
                         ? "the previous binary was kept and the service was restarted."
                         : $"the service could not be restarted — run 'systemctl start {unitFile}'.";
-                    return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
+                    return ServiceInstallResult.Fail($"{replaceError} — {suffix}");
                 }
 
                 var startError = RunServiceTool("systemctl", ["start", unitFile], timeout: ProcessRunner.ServiceLifecycleTimeout);
                 if (startError is not null)
                 {
-                    return Task.FromResult(ServiceInstallResult.Fail(startError));
+                    return ServiceInstallResult.Fail(startError);
+                }
+
+                // #304: the "restarted" line is only true once the unit is actually up — a start that systemd accepts but
+                // the process then crashes out of must fail, carrying the manual start command.
+                if (!await WaitActive(unitFile))
+                {
+                    return ServiceInstallResult.Fail($"the service did not become active after the update — start it manually: systemctl start {unitFile}");
                 }
 
                 var exitError = EnsureExitNodePersistence(o.ExitNode);
@@ -730,7 +765,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                 }
 
                 lines.Add($"updated to v{CurrentVersion} and restarted {unitFile}.");
-                return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+                return ServiceInstallResult.Success([.. lines]);
             }
 
             // First install.
@@ -741,28 +776,78 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             var exitPersistError = EnsureExitNodePersistence(o.ExitNode);
             if (exitPersistError is not null)
             {
-                return Task.FromResult(ServiceInstallResult.Fail(exitPersistError));
+                return ServiceInstallResult.Fail(exitPersistError);
             }
 
             var reloadError = RunServiceTool("systemctl", ["daemon-reload"]);
             if (reloadError is not null)
             {
-                return Task.FromResult(ServiceInstallResult.Fail(reloadError));
+                return ServiceInstallResult.Fail(reloadError);
             }
 
             var enableError = RunServiceTool("systemctl", ["enable", "--now", unitFile]);
             if (enableError is not null)
             {
-                return Task.FromResult(ServiceInstallResult.Fail(enableError));
+                return ServiceInstallResult.Fail(enableError);
+            }
+
+            // #304: "installed … and started" is only honest once the unit is up — verify before the success line.
+            if (!await WaitActive(unitFile))
+            {
+                return ServiceInstallResult.Fail($"the service did not become active after install — start it manually: systemctl start {unitFile}");
             }
 
             lines.Add($"installed {target} and started {unitFile} as root.");
             lines.AddRange(NextSteps(unitFile, o.WebPort));
-            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+            return ServiceInstallResult.Success([.. lines]);
         }
         catch (Exception ex)
         {
-            return Task.FromResult(ServiceInstallResult.Fail($"install failed: {ex.Message}"));
+            return ServiceInstallResult.Fail($"install failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The pause between active polls — a completed task in tests (the production default is 200 ms), mirroring
+    /// the server installer's <c>WaitPause</c>.</summary>
+    internal Func<Task>? WaitPause { get; set; }
+
+    private static Task StaticWaitPause() => Task.Delay(200);
+
+    /// <summary>How many times the install path re-probes before giving up — the server installer's bound.</summary>
+    private const int ActiveProbeAttempts = 10;
+
+    /// <summary>Waits (bounded) until systemd reports the unit active — the install-path twin of the server's
+    /// <c>WaitActive</c> (#304). Returns whether the unit got active within the bound. A REAL probe through the
+    /// service runner: <c>is-active --quiet</c> exits 0 only when the unit is up, so a nonzero exit or a failed spawn
+    /// reads "not active" — never the silent pass a best-effort <see cref="RunServiceTool"/> (null on failure) would give.
+    /// The first poll is immediate, so an already-running unit costs one probe.</summary>
+    private async Task<bool> WaitActive(string unitFile)
+    {
+        for (var attempt = 0; attempt < ActiveProbeAttempts; attempt++)
+        {
+            if (IsActive(unitFile))
+            {
+                return true;
+            }
+
+            await (WaitPause ?? StaticWaitPause)();
+        }
+
+        return false;
+    }
+
+    /// <summary>One <c>systemctl is-active --quiet {unit}</c> check through the service runner (tests record it): true
+    /// only on exit 0. No systemctl at all (container, non-systemd host) reads "not active", so the install only ever
+    /// upgrades toward an honest failure, never a false success line.</summary>
+    private bool IsActive(string unitFile)
+    {
+        try
+        {
+            return Runner.Run("systemctl", ["is-active", "--quiet", unitFile], ProbeTimeout).ExitCode == 0;
+        }
+        catch
+        {
+            return false;
         }
     }
 
