@@ -66,6 +66,8 @@ public sealed class UpdateService
     private string? _downloadingPath; // in-flight download target (spec #237 S1) — non-null ⇔ IsDownloading
     private UpdateAnnouncement? _lastAnnouncement; // the connected server's latest announcement — recorded only, never an offer (plan #38)
     private LastCheck? _lastCheck;    // outcome of the last check (spec #301) — null until one ran, cleared on reset; part of the StateChanged snapshot
+    private bool _errorFromRejection; // spec #316: the standing Error came from the #210 gate (RejectOffer), not from a failed download — a late download must never clear it; LandOffer / Reset clear the flag
+    private volatile bool _lastDownloadDiscarded; // spec #316: the last DownloadAsync finished after its offer was withdrawn/replaced and threw its file away
 
     /// <param name="currentVersion">The build stamp announcements are compared against (<see cref="AppVersion.Current"/> by default). Tests pin a known value so the newer/equal/older matrix is deterministic.</param>
     public UpdateService(string? currentVersion = null) => _currentVersion = string.IsNullOrWhiteSpace(currentVersion) ? AppVersion.Current : currentVersion;
@@ -98,6 +100,19 @@ public sealed class UpdateService
     /// <summary>True while a download is in flight (spec #237 S1) — the web card renders the busy label from it and
     /// <see cref="SnapshotLocked"/> dedups <see cref="StateChanged"/> on this flip alongside the offer state.</summary>
     public bool IsDownloading => Volatile.Read(ref _downloadingPath) is not null;
+
+    /// <summary>Spec #316: true when the last <see cref="DownloadAsync"/> verified its artifact but its offer had been rejected,
+    /// reset or replaced in the meantime, so the file was deleted and nothing was staged; false after every other download
+    /// outcome. The download route maps a null result with this set to its "withdrawn or replaced" answer instead of a failure.</summary>
+    internal bool LastDownloadDiscarded => _lastDownloadDiscarded;
+
+    /// <summary>Spec #316: whether two offers name the same artifact — same version (ordinal) and same sha256 (trimmed, case
+    /// ignored — the comparison the download's hash check uses). URL and Size are not identity: the hash pins the bytes, so a
+    /// mirror moving the URL of identical bytes is still the same artifact.</summary>
+    private static bool SameArtifact(Available? a, Available? b) =>
+        a is not null && b is not null
+        && string.Equals(a.Version, b.Version, StringComparison.Ordinal)
+        && string.Equals(a.Sha256.Trim(), b.Sha256.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The file-name prefix <see cref="DownloadAsync"/> writes every artifact under (spec #237 S3): the one name
     /// of this debris class, exposed so the storage panel, the start sweep (<see cref="SelfInstall.SweepUpdateArtifacts"/>)
@@ -174,6 +189,28 @@ public sealed class UpdateService
     internal Func<string, Task<string?>>? Installer { get; set; }
 
     private bool _autoRunning; // one unattended pipeline at a time — repeated announcements while one runs must not stack downloads
+
+    private readonly SemaphoreSlim _pipelineGate = new(1, 1); // spec #316: ONE apply gate per service — the /api/update/download and /api/update/run presses (incl. the IClientUpdateHost branch) and the unattended run all hold it, so two installs of the same artifact can never overlap
+
+    /// <summary>Spec #316: claims the one apply gate without waiting — false while another pipeline (a press or the unattended run)
+    /// holds it, so the caller answers its in-progress 409 instead of queueing a second pipeline. Every true is paired with exactly
+    /// one <see cref="ExitPipeline"/>.</summary>
+    internal bool TryEnterPipeline() => _pipelineGate.Wait(0);
+
+    /// <summary>Spec #316: releases the gate a <see cref="TryEnterPipeline"/> took, then re-kicks <see cref="TryStartAutoApply"/>
+    /// (a no-op with auto-update off): an offer that landed while a manual press held the gate had its unattended run turned away
+    /// silently, and this is where it gets its turn. The unattended run releases through its own path and re-kicks only after its
+    /// download was discarded (the offer changed mid-stream), so a failed unattended run cannot loop into another one.
+    /// <paramref name="rekick"/> false skips the re-kick — the /run press after a successful install, whose standing offer must not
+    /// start a second install.</summary>
+    internal void ExitPipeline(bool rekick = true)
+    {
+        _pipelineGate.Release();
+        if (rekick)
+        {
+            TryStartAutoApply();
+        }
+    }
 
     private readonly SemaphoreSlim _downloadGate = new(1, 1); // spec #237 S1: single-flight DownloadAsync — at most one HTTP fetch of the offer at a time; a caller that arrives mid-flight waits it out and reads back the staged artifact instead of re-fetching
 
@@ -267,9 +304,9 @@ public sealed class UpdateService
     /// Android's APK flow, which runs the same hash cross-check (plan #38).</summary>
     public UpdateAnnouncement? LastAnnouncement { get { lock (_gate) { return _lastAnnouncement; } } }
 
-    /// <summary>The landing core: swap in the new offer — invalidating any previously staged artifact — move "latest", record the
-    /// check's <c>ok</c> outcome, raise StateChanged on a real snapshot change and kick the unattended auto-apply, all outside
-    /// <c>_gate</c>.</summary>
+    /// <summary>The landing core: swap in the new offer — invalidating a previously staged artifact unless the new offer is the
+    /// same artifact (spec #316) — move "latest", record the check's <c>ok</c> outcome, raise StateChanged on a real snapshot
+    /// change and kick the unattended auto-apply, all outside <c>_gate</c>.</summary>
     private void LandOffer(string version, string sha256, string url, long size)
     {
         bool changed = false;
@@ -277,15 +314,17 @@ public sealed class UpdateService
         {
             var before = SnapshotLocked();
             NoteLatestLocked(version, ref _latestVersion);
-            if (_stagedFile is { } stale) // an offer that no longer stands invalidates any previously staged artifact (a different version, or a rollback) — never leave it behind
+            var offer = new Available(version, sha256, url, size);
+            if (_stagedFile is { } stale && !SameArtifact(_available, offer)) // spec #316: a re-landing of the SAME artifact (every reconnect / timer check) keeps the verified file; any other offer (a different version, a rollback, another hash) invalidates it — never leave it behind
             {
                 try { File.Delete(stale); } catch { /* best effort */ }
+                _stagedFile = null;
             }
 
             _status = Status.UpdateAvailable;
-            _available = new Available(version, sha256, url, size);
+            _available = offer;
             _error = null;
-            _stagedFile = null;
+            _errorFromRejection = false;
             _lastCheck = new LastCheck(DateTimeOffset.UtcNow, OutcomeOk, version); // spec #301: the offer and its outcome arrive as ONE change (recorded before the snapshot comparison below)
             AppLog.Info($"update available: v{version} (this client is v{CurrentVersion})");
             changed = !before.Equals(SnapshotLocked()); // a content-equal repeat lands on the same snapshot — silent, cf. MeshNode.SetUpdate's dedup
@@ -473,6 +512,7 @@ public sealed class UpdateService
         {
             var before = SnapshotLocked();
             SetErrorLocked(message); // deletes a staged artifact
+            _errorFromRejection = true; // spec #316: a download finishing after this must not flip the rejection back to UpdateAvailable
             _available = null;
             _lastCheck = new LastCheck(DateTimeOffset.UtcNow, OutcomeRejected, null); // spec #301: the rejected outcome — the wording already rides Error
             changed = !before.Equals(SnapshotLocked()); // the Error transition and/or the new outcome — includes a repeat rejection, whose fresh stamp is still one frame
@@ -527,8 +567,10 @@ public sealed class UpdateService
     /// <summary>The task-12 trigger: when auto-update is ON and an offer stands (state UpdateAvailable), run the full pipeline
     /// UNATTENDED — download → verify → install/restart through <see cref="Installer"/> — no user action. Every step logs to AppLog;
     /// any failure lands in Error state + log WITHOUT touching the tunnel/session or exiting. One run at a time: while one is in
-    /// flight (or none applies) this is a silent no-op, so repeated announcements never stack pipelines. Called on every offer landing
-    /// and when the web toggle flips auto-update ON over a live offer.</summary>
+    /// flight (or none applies) this is a silent no-op, so repeated announcements never stack pipelines. The run holds the one apply
+    /// gate (spec #316) for its whole length; while a manual press holds it this is a silent no-op too, and the press's
+    /// <see cref="ExitPipeline"/> calls back here. Called on every offer landing, when the web toggle flips auto-update ON over a live
+    /// offer, when a press releases the gate, and when an unattended run's download was discarded for a newer offer.</summary>
     public void TryStartAutoApply()
     {
         if (!IsAutoUpdateOn)
@@ -543,6 +585,11 @@ public sealed class UpdateService
                 return; // already running, or there is no live offer to apply (UpToDate / Error without a retryable offer landing right now)
             }
 
+            if (!_pipelineGate.Wait(0))
+            {
+                return; // spec #316: a manual press holds the apply gate — its ExitPipeline re-kicks this once it is done, so the run follows it instead of overlapping it
+            }
+
             _autoRunning = true;
         }
 
@@ -551,17 +598,24 @@ public sealed class UpdateService
 
     private async Task RunUnattendedAsync() // one unattended pipeline run — every failure path ends in Error state + log, never an exit and never a tunnel teardown
     {
+        var discarded = false; // spec #316: this run's download was thrown away because the offer changed mid-stream — the only case that follows up with another run
         try
         {
             var offer = Update;
             var staged = StagedFile; // spec #237 S1: an artifact the operator already downloaded is applied directly — the unattended run never re-fetches a standing offer
+            if (staged is not null && !File.Exists(staged))
+            {
+                staged = null; // spec #316: a staged file that vanished from disk is not staged — DownloadAsync re-fetches it (the same File.Exists check it and the /run route make)
+            }
+
             if (staged is null)
             {
                 AppLog.Info($"update(auto): applying v{offer?.Version} — download started from {offer?.Url}"); // step 1: the run begins (bytes/hash-ok are logged by DownloadAsync itself)
                 staged = await DownloadAsync().ConfigureAwait(false); // streams + verifies against the offer's own hash (from the selected source's manifest); a mismatch aborts, deletes the temp file and sets Error with the reason already logged
                 if (staged is null)
                 {
-                    return; // failure: state is Error with an actionable message — tunnel/session untouched, no exit; the offer survives for a retry on the next announcement/reconnect
+                    discarded = LastDownloadDiscarded;
+                    return; // either a failure (state Error with an actionable message — tunnel/session untouched, no exit; the offer survives for a retry on the next announcement/reconnect) or, spec #316, a discard (the offer was rejected/reset/replaced mid-download — the state is what that change set)
                 }
             }
             else
@@ -592,7 +646,16 @@ public sealed class UpdateService
         }
         finally
         {
-            lock (_gate) { _autoRunning = false; } // free the slot so a later announcement (or toggle) can retry after a failure
+            lock (_gate) // free the slot so a later announcement (or toggle) can retry after a failure
+            {
+                _autoRunning = false;
+                _pipelineGate.Release(); // spec #316: the gate TryStartAutoApply took, released together with the slot (TryStartAutoApply checks both under _gate) so no landing can fall between the two steps
+            }
+
+            if (discarded)
+            {
+                TryStartAutoApply(); // spec #316: the offer changed mid-download and its landing was turned away by this run — follow up now. A discard only follows an offer change, so this cannot loop; a failed run (Error) never re-kicks
+            }
         }
     }
 
@@ -652,6 +715,7 @@ public sealed class UpdateService
         _latestVersion = null;
         _stagedFile = null;
         _lastCheck = null; // spec #301: the recorded outcome belonged to the source that was replaced
+        _errorFromRejection = false;
     }
 
     private bool SetErrorLocked(string message) // caller holds _gate — the offer itself stays in _available so a failed run can be retried; returns whether the observable snapshot changed (the caller raises StateChanged OUTSIDE the gate via FailWith's pattern)
@@ -696,12 +760,15 @@ public sealed class UpdateService
     /// why (a hash mismatch aborts and deletes the temp file). Single-flight: with a verified artifact already staged on disk this returns
     /// it without any HTTP fetch, and concurrent callers queue on <see cref="_downloadGate"/> so exactly one fetch of the offer runs at a
     /// time (the second one reads back what the first staged). <see cref="StateChanged"/> fires on the downloading flip at the start and on
-    /// the staged flip at the end. A caller cancellation propagates as OperationCanceledException.</summary>
+    /// the staged flip at the end. Spec #316: a verified artifact whose offer was rejected, reset or replaced while it streamed is
+    /// deleted instead of staged — null with <see cref="LastDownloadDiscarded"/> set and the state left as that change set it.
+    /// A caller cancellation propagates as OperationCanceledException.</summary>
     public async Task<string?> DownloadAsync(CancellationToken ct = default)
     {
         await _downloadGate.WaitAsync(ct).ConfigureAwait(false); // single-flight (spec #237 S1): mid-flight a repeat waits it out and gets the staged artifact, never a second fetch
         try
         {
+            _lastDownloadDiscarded = false; // spec #316: only the discard path below sets it — every other outcome of this run reads false
             Available? target;
             string? alreadyStaged;
             lock (_gate) { target = _available; alreadyStaged = _stagedFile; } // retryable from Error state: the offer outlives a failed run
@@ -777,14 +844,30 @@ public sealed class UpdateService
                         return null; // finally deletes tempPath below — an unverified artifact must not survive on disk
                     }
 
+                    bool committed;
                     lock (_gate)
                     {
-                        _stagedFile = tempPath;
-                        if (_status == Status.Error)
+                        // Spec #316: commit only while the offer this run fetched still stands — a reject (#210), a Reset (source
+                        // changed) or a newer landing during the (up to 10 min) download means the file belongs to no offer.
+                        committed = SameArtifact(_available, target) && !(_status == Status.Error && _errorFromRejection);
+                        if (committed)
                         {
-                            _status = Status.UpdateAvailable; // a successful run clears the previous failure — the offer is live again, now with a verified artifact staged
-                            _error = null;
+                            _stagedFile = tempPath;
+                            if (_status == Status.Error)
+                            {
+                                _status = Status.UpdateAvailable; // a successful run clears the previous DOWNLOAD failure on this same offer — the offer is live again, now with a verified artifact staged
+                                _error = null;
+                            }
                         }
+                    }
+
+                    if (!committed)
+                    {
+                        Volatile.Write(ref _downloadingPath, null);
+                        _lastDownloadDiscarded = true;
+                        AppLog.Info($"update: v{target.Version} downloaded after its offer was withdrawn/replaced — discarded");
+                        StateChanged?.Invoke(); // downloading flipped true→false; the rest of the state is what the reject / reset / new offer set, so no FailWith
+                        return null; // succeeded stays false: the finally deletes tempPath
                     }
 
                     Volatile.Write(ref _downloadingPath, null);

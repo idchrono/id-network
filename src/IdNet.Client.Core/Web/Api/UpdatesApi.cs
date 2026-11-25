@@ -10,8 +10,8 @@ namespace IdNet.Client.Web.Api;
 /// POST /api/update/download runs the fetch half — download + SHA-256 verification against the announcement hash via
 /// UpdateService, staging the artifact and answering the snapshot with <c>staged:true</c>; POST /api/update/run is install-only —
 /// it hands the staged artifact to <c>IClientPlatform.InstallSelfUpdateAsync</c> and refuses (409) until one stands. One pipeline
-/// at a time per <see cref="DesktopApp"/> (both routes share the run gate): a repeat press while one is in flight gets an
-/// immediate 409 (the ApiResults conflict convention), never a queued second download. On success the process replaces
+/// at a time per <see cref="UpdateService"/> (spec #316: both routes and the unattended auto-update run share its apply gate): a
+/// press while any pipeline is in flight gets an immediate 409 (the ApiResults conflict convention), never a queued second one. On success the process replaces
 /// its own binary and restarts, so that HTTP response may or may not reach the caller — the SPA toasts accordingly.
 /// POST /api/update/settings persists the autoUpdate switch to update-settings.json ONLY (a CLI/env override still wins
 /// at runtime) and answers with the stored state. POST /api/update/check (plan #28) runs one immediate off-mesh check when
@@ -19,12 +19,7 @@ namespace IdNet.Client.Web.Api;
 /// plan #53 retires the source-editing routes; the source becomes the connected server's announcement.</summary>
 internal static class UpdatesApi
 {
-    // One pipeline per DesktopApp at a time — shared by the download and the run press (spec #237 S1), so a Download during an
-    // in-flight Install (and vice versa) is the same immediate 409 a repeat press always was. Pre-migration this was a closure inside UpdatesEndpoints.Map ("per-server" gate); with the
-    // route table now built once, the gate lives here keyed by app instance — strictly safer than before: two surfaces over ONE app used
-    // to be able to start two pipelines against the same UpdateService, which is exactly what the gate exists to prevent. Distinct apps in
-    // one process (test fixtures) stay independent.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DesktopApp, SemaphoreSlim> RunGates = new();
+    private const string InProgress = "an update is already being applied — wait for it to finish"; // the apply gate's 409 (spec #316) — one wording for every route it turns away
 
     /// <summary>This area's routes in their original registration order.</summary>
     public static IReadOnlyList<ApiClientRoute> Routes { get; } =
@@ -70,18 +65,24 @@ internal static class UpdatesApi
         // POST /api/update/download — the fetch half of the two-step flow (spec #237 S1): downloads the offer + verifies it against
         // the ANNOUNCEMENT hash and stages the artifact; installs nothing — that is the /run press. Answers the GET snapshot verbatim,
         // now with staged:true / stagedBytes. Single-flight inside UpdateService (a repeat press reads the staged artifact back, no
-        // second fetch); the shared run gate above turns a press colliding with a running pipeline into the same immediate 409.
+        // second fetch); UpdateService's apply gate (spec #316) turns a press colliding with a running pipeline — another press or the
+        // unattended run — into the same immediate 409. A download whose offer was withdrawn or replaced while it streamed stages
+        // nothing and is a 409 too (the state is already what the reject / reset / new offer set); 502 stays for real failures.
         new("POST", "/api/update/download", async (_, app) =>
         {
-            var runGate = RunGates.GetValue(app, _ => new SemaphoreSlim(1, 1));
-            if (!await runGate.WaitAsync(0)) // never queue a second pipeline — the caller gets the in-progress answer and polls GET /api/update
+            if (!app.Updates.TryEnterPipeline()) // never queue a second pipeline — the caller gets the in-progress answer and polls GET /api/update
             {
-                return ApiResponse.Err("an update is already being applied — wait for it to finish", ApiStatus.Conflict);
+                return ApiResponse.Err(InProgress, ApiStatus.Conflict);
             }
 
             try
             {
                 var staged = await app.Updates.DownloadAsync(); // no request cancellation token: a closed browser tab must not abort a half-received artifact mid-stream (the fetch carries its own bounded budget inside UpdateService)
+                if (staged is null && app.Updates.LastDownloadDiscarded) // read under the gate: no other pipeline can start a download in between
+                {
+                    return ApiResponse.Err("the update offer was withdrawn or replaced during the download — nothing was staged", ApiStatus.Conflict);
+                }
+
                 return staged is null
                     ? ApiResponse.Err(app.Updates.Error ?? "update download failed", ApiStatus.BadGateway) // upstream fetch/verification failure, actionable message verbatim
                     : ApiResponse.Ok(Snapshot(app)); // staged:true — the card swaps the Download button for Install
@@ -94,7 +95,7 @@ internal static class UpdatesApi
             }
             finally
             {
-                runGate.Release();
+                app.Updates.ExitPipeline(); // exactly once per entered press — and with auto-update on, an offer that landed meanwhile gets its unattended run now
             }
         }),
 
@@ -104,17 +105,17 @@ internal static class UpdatesApi
         // request cancellation token: a closed browser tab must not abort a half-applied update mid-install.
         new("POST", "/api/update/run", async (req, app) =>
         {
-            var runGate = RunGates.GetValue(app, _ => new SemaphoreSlim(1, 1));
-            if (!await runGate.WaitAsync(0)) // never queue a second pipeline — the caller gets the in-progress answer and polls GET /api/update
+            if (!app.Updates.TryEnterPipeline()) // never queue a second pipeline (spec #316: an unattended install in flight included) — the caller gets the in-progress answer and polls GET /api/update
             {
-                return ApiResponse.Err("an update is already being applied — wait for it to finish", ApiStatus.Conflict);
+                return ApiResponse.Err(InProgress, ApiStatus.Conflict);
             }
 
+            var installed = false; // set on the install-success path only — that exit must not re-kick the unattended run over the still-standing offer
             try
             {
                 // Host capability override (plan android-web-ui-parity task 09): on Android "apply" hands the hash-verified staged
                 // APK to the system package-installer prompt — there is no running executable to replace. Same response contract:
-                // { ok:true } when the install flow started, an actionable error otherwise; the run gate above still serializes presses.
+                // { ok:true } when the install flow started, an actionable error otherwise; the apply gate above still serializes it.
                 if (app.UpdateHost is { } updateHost)
                 {
                     return await updateHost.RunAsync(app);
@@ -137,6 +138,7 @@ internal static class UpdatesApi
                 }
 
                 app.Updates.ClearStagedFile(); // consumed — the snapshot must stop reporting staged even though the offer stands (the new binary takes over from here)
+                installed = true;
                 return ApiResponse.Ok(new { ok = true });
             }
             catch (Exception e)
@@ -151,7 +153,7 @@ internal static class UpdatesApi
             }
             finally
             {
-                runGate.Release(); // a successful install restarts the process anyway; every other path frees the gate for a retry
+                app.Updates.ExitPipeline(rekick: !installed); // a successful install restarts the process anyway (spec #316: and must not re-kick an unattended re-install of the standing offer); every other path frees the gate for a retry and re-kicks
             }
         }),
     ];

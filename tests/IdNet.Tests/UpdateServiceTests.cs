@@ -29,12 +29,12 @@ public class UpdateServiceTests
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     /// <summary>Lands an offer the production way (plan #38): <paramref name="sourceRoot"/> is the selected source and its manifest lists
-    /// <see cref="Newer"/> for linux-x64 with <paramref name="sha256"/>.</summary>
-    private static async Task SeedOfferAsync(UpdateService svc, string sourceRoot, string sha256)
+    /// <paramref name="version"/> (default <see cref="Newer"/>) for linux-x64 with <paramref name="sha256"/>.</summary>
+    private static async Task SeedOfferAsync(UpdateService svc, string sourceRoot, string sha256, string version = Newer)
     {
         svc.SourceProvider = () => sourceRoot;
         svc.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifest must vouch — the signature layer with the shared test key
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", UpdateService.FileNameForRid("linux-x64"), sha256)));
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(version, ("linux-x64", UpdateService.FileNameForRid("linux-x64"), sha256)));
         await svc.CheckAsync();
     }
 
@@ -174,10 +174,10 @@ public class UpdateServiceTests
 
     // ---- download pipeline against a local HttpListener on an ephemeral port ---------------------------------
 
-    private static byte[] Payload() // 300 KB of deterministic pseudo-random bytes — larger than the read buffer, so several chunks flow through
+    private static byte[] Payload(int seed = 42) // 300 KB of deterministic pseudo-random bytes — larger than the read buffer, so several chunks flow through; another seed = another artifact
     {
         var p = new byte[300_000];
-        new Random(42).NextBytes(p);
+        new Random(seed).NextBytes(p);
         return p;
     }
 
@@ -190,18 +190,26 @@ public class UpdateServiceTests
         return port;
     }
 
-    /// <summary>Loopback HttpListener serving the /downloads layout — stands in for the server's public endpoint (plan client-auto-update).</summary>
+    /// <summary>Loopback HttpListener serving the /downloads layout — stands in for the server's public endpoint (plan client-auto-update).
+    /// With <paramref name="hold"/> (spec #316) a 200 response waits for that task before anything (headers included) is written, and
+    /// <see cref="BodyHeld"/> completes once a request has reached that point — a deterministic "download in flight" window.</summary>
     private sealed class DownloadServer : IDisposable
     {
         private readonly System.Net.HttpListener _listener = new();
         private readonly Func<string, (int Status, byte[]? Body)> _handler;
+        private readonly Task? _hold;
+        private readonly TaskCompletionSource _bodyHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>The announcement-shaped root: http://127.0.0.1:&lt;port&gt;/downloads/ — the server's endpoint always ends with /downloads/.</summary>
         public string BaseUrl { get; }
 
-        public DownloadServer(Func<string, (int Status, byte[]? Body)> handler)
+        /// <summary>Completes when a request has reached the hold point (only with a hold).</summary>
+        public Task BodyHeld => _bodyHeld.Task;
+
+        public DownloadServer(Func<string, (int Status, byte[]? Body)> handler, Task? hold = null)
         {
             _handler = handler;
+            _hold = hold;
             var port = FreePort();
             BaseUrl = $"http://127.0.0.1:{port}/downloads/";
             _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -216,6 +224,13 @@ public class UpdateServiceTests
                     var (status, body) = _handler(ctx.Request.Url!.AbsolutePath);
                     if (body is not null && status == 200)
                     {
+                        if (_hold is not null)
+                        {
+                            _bodyHeld.TrySetResult();
+                            try { await _hold.WaitAsync(TimeSpan.FromSeconds(30)); }
+                            catch (TimeoutException) { /* a failed test never released — serve anyway rather than hang the listener */ }
+                        }
+
                         ctx.Response.StatusCode = status;
                         await ctx.Response.OutputStream.WriteAsync(body);
                     }
@@ -607,5 +622,170 @@ public class UpdateServiceTests
             Assert.Equal((false, false), seen[^1]);
         }
         finally { Directory.Delete(tempDir, true); }
+    }
+
+    // ---- spec #316: the staged artifact belongs to exactly one offer ------------------------------------------------
+
+    private const string V1 = "2098.06.01.120000"; // newer than Current, older than Newer — the "v1 then v2" pair is V1 → Newer
+
+    private static string ArtifactPath(string version) => $"/downloads/{version}/{UpdateService.FileNameForRid("linux-x64")}";
+
+    [Fact]
+    public async Task A_Re_Check_Of_The_Same_Offer_Keeps_The_Staged_File()
+    {
+        // The field case: Download pressed, then a reconnect/timer check re-lands the unchanged manifest before Install.
+        var payload = Payload();
+        using var server = new DownloadServer(p => p == ArtifactPath(V1) ? (200, payload) : (404, null));
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload), V1);
+            var staged = await svc.DownloadAsync();
+            Assert.NotNull(staged);
+
+            await svc.CheckAsync(); // same manifest — the same artifact lands again
+
+            Assert.Equal(staged, svc.StagedFile);
+            Assert.True(File.Exists(staged));
+            Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+
+    [Theory]
+    [InlineData(true)]  // a newer version lands
+    [InlineData(false)] // the same version re-published with another sha256
+    public async Task A_Re_Check_Landing_A_Different_Artifact_Drops_The_Staged_File(bool newerVersion)
+    {
+        var payload = Payload();
+        using var server = new DownloadServer(p => p == ArtifactPath(V1) ? (200, payload) : (404, null));
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload), V1);
+            var staged = await svc.DownloadAsync();
+            Assert.NotNull(staged);
+
+            if (newerVersion)
+            {
+                await SeedOfferAsync(svc, server.BaseUrl, Sha(payload), Newer);
+            }
+            else
+            {
+                await SeedOfferAsync(svc, server.BaseUrl, Sha(Payload(7)), V1);
+            }
+
+            Assert.Null(svc.StagedFile);         // the file no longer matches the standing offer…
+            Assert.False(File.Exists(staged));   // …so it is gone from disk, not just forgotten
+            Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+
+    [Fact]
+    public async Task A_Download_Whose_Offer_Is_Rejected_Mid_Flight_Is_Discarded_And_The_Rejection_Stands()
+    {
+        var payload = Payload();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new DownloadServer(p => p == ArtifactPath(Newer) ? (200, payload) : (404, null), hold.Task);
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload));
+            var download = svc.DownloadAsync();
+            await server.BodyHeld.WaitAsync(TimeSpan.FromSeconds(15)); // the fetch is in flight
+
+            svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", UpdateService.FileNameForRid("linux-x64"), Sha(payload)))); // unsigned under a pin: the #210 gate rejects it
+            await svc.CheckAsync();
+            Assert.Equal(UpdateService.Status.Error, svc.State);
+            var rejection = svc.Error;
+            Assert.Contains("rejected", rejection);
+
+            hold.SetResult();
+            Assert.Null(await download);                // the verified bytes belong to a distrusted source — never staged
+
+            Assert.Null(svc.StagedFile);
+            Assert.Empty(Directory.GetFiles(tempDir, UpdateService.ArtifactPrefix + "*"));
+            Assert.Equal(UpdateService.Status.Error, svc.State); // a late commit must not flip the rejection back to UpdateAvailable…
+            Assert.Equal(rejection, svc.Error);                  // …nor replace its message
+        }
+        finally
+        {
+            hold.TrySetResult();
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task A_Download_In_Flight_During_A_Reset_Is_Discarded()
+    {
+        var payload = Payload();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new DownloadServer(p => p == ArtifactPath(Newer) ? (200, payload) : (404, null), hold.Task);
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload));
+            var download = svc.DownloadAsync();
+            await server.BodyHeld.WaitAsync(TimeSpan.FromSeconds(15));
+
+            svc.Reset(); // the operator switched the update source mid-download
+
+            hold.SetResult();
+            Assert.Null(await download);
+            Assert.Equal(UpdateService.Status.UpToDate, svc.State);
+            Assert.Null(svc.StagedFile);
+            Assert.Null(svc.Error);                  // a discard is not a failure — no error replaces the reset state
+            Assert.True(svc.LastDownloadDiscarded);  // what the download route maps to its "withdrawn or replaced" answer
+            Assert.False(svc.IsDownloading);
+            Assert.Empty(Directory.GetFiles(tempDir, UpdateService.ArtifactPrefix + "*"));
+        }
+        finally
+        {
+            hold.TrySetResult();
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task A_Download_Overtaken_By_A_Newer_Offer_Is_Discarded_And_The_Next_Download_Fetches_The_New_One()
+    {
+        var v1Payload = Payload();
+        var v2Payload = Payload(7);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new DownloadServer(
+            p => p == ArtifactPath(V1) ? (200, v1Payload) : p == ArtifactPath(Newer) ? (200, v2Payload) : (404, null), hold.Task);
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(v1Payload), V1);
+            var download = svc.DownloadAsync();
+            await server.BodyHeld.WaitAsync(TimeSpan.FromSeconds(15));
+
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(v2Payload), Newer); // v2 is published while v1 streams
+
+            hold.SetResult();
+            Assert.Null(await download);           // v1 would make the card show v2 while Install applies v1 — discarded
+            Assert.Null(svc.StagedFile);
+            Assert.Equal(Newer, svc.Update!.Version);
+            Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
+
+            var staged = await svc.DownloadAsync(); // the next press fetches the standing offer
+            Assert.NotNull(staged);
+            Assert.Equal(v2Payload, File.ReadAllBytes(staged!));
+            Assert.Equal(staged, svc.StagedFile);
+            Assert.False(svc.LastDownloadDiscarded);
+            Assert.Single(Directory.GetFiles(tempDir, UpdateService.ArtifactPrefix + "*")); // v1's file did not survive next to it
+        }
+        finally
+        {
+            hold.TrySetResult();
+            Directory.Delete(tempDir, true);
+        }
     }
 }
