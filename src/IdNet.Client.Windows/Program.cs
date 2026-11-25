@@ -21,7 +21,7 @@ const string Usage = """
       idnet-client-win --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure); a bare
                                            argument works too, which is how the idnet:// URL scheme hands it over
-      idnet-client-win cleanup-routing            remove the full-tunnel /1 routes, restore any adapter-DNS override and drop per-destination exit routes left behind by a killed process (crash recovery; run elevated)
+      idnet-client-win cleanup-routing            remove the full-tunnel /1 routes, restore any adapter-DNS override, drop per-destination exit routes and lift any standing leak-guard block left behind by a killed process (crash recovery; run elevated); [--keep-leak-guard] drains the routing only and keeps the block
       idnet-client-win peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
       idnet-client-win doctor [--json]        run the layered connectivity checklist on the running instance's

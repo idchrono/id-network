@@ -23,6 +23,7 @@ namespace IdNet.Tests;
 /// session re-converges with the live TUN interface name the arm could not know; a live target switch off the tunnel
 /// path lifts it. (Task 08 notes the manual live-OS counterparts.)
 /// </summary>
+[Collection("engine-session")] // #319: the start-lift test asserts process-wide AppLog lines — serialized with the other AppLog-reading classes so no concurrent Engine can log into the read window
 public sealed class LeakGuardLifecycleTests
 {
     /// <summary>One DesktopApp per test on isolated files, with the supervisor's backoff parked far out: this class
@@ -65,6 +66,15 @@ public sealed class LeakGuardLifecycleTests
             NodeKeyHex = new string('b', 64),
             Network = "default",
         });
+
+        /// <summary>Spec #319 tests: a process restart on the SAME on-disk state and the SAME platform recorder — the
+        /// connection desire and the profile store persist, the guard lifecycle fields do not (the OS block does), so
+        /// the new app's start-time reconcile sees exactly what a real service restart sees.</summary>
+        public DesktopApp Restart() =>
+            new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
+                desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
 
         public bool LeakGuardFlag() => JsonSerializer.SerializeToElement(App.GetState()).GetProperty("leakGuard").GetBoolean();
         public string Status() => JsonSerializer.SerializeToElement(App.GetState()).GetProperty("status").GetString()!;
@@ -362,5 +372,46 @@ public sealed class LeakGuardLifecycleTests
         Assert.Null(fx.App.RequestConnect(p));
         Assert.Equal(2, fx.Platform.Installs);
         Assert.Equal(0, fx.Platform.Removes);
+    }
+
+    // ---- spec #319: the start-time reconcile keys on the DESIRE, not just the target -------------------------------
+
+    [Fact]
+    public void Restart_With_A_Wanted_Tunnel_Connection_Keeps_The_Standing_Block()
+    {
+        // AC: a service start with a wanted connection and the tunnel target never calls the guard's Remove() — the
+        // block that stands is that desire's own (the #148 posture), the restart's reconcile touches NOTHING.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // the previous process's life: block armed, desire persisted
+
+        var app2 = fx.Restart(); // same store: the desire stands on disk, the OS block still stands on the seam
+        app2.ReconcileLeakGuardForLocalTarget();
+
+        Assert.Equal(0, fx.Platform.Removes); // the exact AC: no Remove() for a wanted tunnel connection
+        app2.Engine.Shutdown();
+        app2.Dispose();
+    }
+
+    [Fact]
+    public async Task Restart_Without_A_Connect_Desire_Lifts_The_Standing_Block_Once()
+    {
+        // AC: ConnectionState.ConnectOnStart == false while a block stands → one Remove() + the reason line. Real
+        // sequence: the desired profile was deleted (that clears the desire but never touches the OS block — the gap
+        // #319 closes), so the next start finds a block nobody wants and drains it, once.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // block armed + desire stands
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles (delete refuses while the tunnel lives)
+        Assert.True(fx.App.DeleteProfile(p.Id)); // desire cleared with the profile…
+        Assert.Equal(0, fx.Platform.Removes);    // …and the delete alone never lifts the block
+
+        var app2 = fx.Restart(); // new process: no desire on disk, the block outlived it
+        app2.ReconcileLeakGuardForLocalTarget();
+
+        Assert.Equal(1, fx.Platform.Removes); // exactly one Remove() for the debris
+        Assert.Contains(AppLog.Entries(), e => e.Message.Contains("no standing connect desire found a standing block", StringComparison.Ordinal)); // and it says WHY in the log
+        app2.Engine.Shutdown();
+        app2.Dispose();
     }
 }

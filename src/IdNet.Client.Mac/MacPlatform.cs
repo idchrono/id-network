@@ -56,6 +56,21 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
 
     public string Name => "macOS";
 
+    /// <summary>Spec #319: launchd runs the LaunchDaemon as a direct child of PID 1 (launchd IS PID 1) — the service
+    /// start-time routing drain keys on this once #277 scrubbed the <c>--config</c> argument from the plist. A
+    /// <c>sudo</c> start from a terminal has the shell as its parent, so it never drains a live daemon's state.</summary>
+    public bool IsServiceProcess => (ParentPidProvider ?? GetParentPid)() == 1;
+
+    /// <summary>Test seam (house style): the parent PID probe; null = the libc call.</summary>
+    internal Func<int>? ParentPidProvider { get; set; }
+
+    private static int GetParentPid()
+    {
+        try { return GetParentPidNative(); } catch { return 0; } // a probe that cannot run reads as "not the service" — the drain then stays --config-gated, never a false service start
+    }
+
+    [DllImport("libc", EntryPoint = "getppid")] private static extern int GetParentPidNative(); // getppid(2): 1 when launchd started us as the daemon
+
     public ITun CreateTun()
     {
         try
@@ -632,12 +647,15 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         (DnsOverrideRemover ?? MacDnsOverride.Remove)(DnsOverrideStatePath);
     }
 
-    /// <summary>Everything <see cref="CleanupRouting"/> drained before spec #322 — the routing rules, the pf NAT / app-direct /
-    /// leak-guard blocks and the per-destination, provider and direct host routes.</summary>
-    private void CleanupHostState() { NetConfig.CleanupRouting(); PfNat.Remove(); PfAppDirect.Remove(); PfLeakGuard.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (exit-node NAT, app-direct relay — plan macos-app-groups — + the leak guard, plan leak-guard-desktop) and per-destination host routes (plan local-exit-node)
+    /// <summary>Everything <see cref="CleanupRouting"/> drained before spec #322 minus the leak guard — the routing rules,
+    /// the pf NAT / app-direct blocks and the per-destination, provider and direct host routes. Spec #319: the guard's
+    /// marker block is NOT removed here — every automatic drain runs through CleanupRouting, and a standing block belongs
+    /// to a standing connect desire; the manual cleanup-routing lifts it via <see cref="Remove"/> (the
+    /// <see cref="IClientPlatform.CleanupLeakGuardDebris"/> default).</summary>
+    private void CleanupHostState() { NetConfig.CleanupRouting(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (exit-node NAT, app-direct relay — plan macos-app-groups) and per-destination host routes (plan local-exit-node)
 
     // ---- leak guard (plan leak-guard-desktop): the pf marker block in /etc/pf.conf. Install throws (and restores the file)
-    // on validation failure; Remove is the drain (also called by CleanupRouting); GuardInstalled is the marker read.
+    // on validation failure; Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled is the marker read.
     public void Install(GuardPolicy policy) => PfLeakGuard.Install(policy);
     public void Refresh(GuardPolicy policy) => PfLeakGuard.Install(policy); // strip-first rewrite — the utun name follows the live session
     public void Remove() => PfLeakGuard.Remove();
@@ -921,6 +939,20 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     /// <summary>The runner behind every launchctl/helper call — tests record instead of executing.</summary>
     internal IProcessRunner? ServiceRunner { get; set; }
 
+    /// <summary>The uninstall's best-effort host-state drain (#319): production <see cref="DrainUninstallRouting"/>
+    /// (routing/DNS half, then the pf leak-guard lift — never throws); tests record the call instead of touching the
+    /// machine's routing and firewall state (cf. the Linux/Windows installers' <c>RoutingDrain</c> seam).</summary>
+    internal Action? RoutingDrain { get; set; }
+
+    /// <summary>The production <see cref="RoutingDrain"/> body: <see cref="CleanupRouting"/> drains the routing/DNS
+    /// state first, then the pf guard goes — uninstall ends the connect desire, so the standing block leaves with the
+    /// service, exactly like the manual <c>cleanup-routing</c> remedy (#319).</summary>
+    private void DrainUninstallRouting()
+    {
+        CleanupRouting();
+        Remove(); // ILeakGuard.Remove → PfLeakGuard.Remove(): best effort by contract, never throws
+    }
+
     private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
 
     /// <summary>Pause between the teardown polls of <see cref="WaitDaemonGone"/> — production 200 ms, tests pause nowhere
@@ -1124,6 +1156,8 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
             var plan = new List<string>
             {
                 $"+ launchctl bootout system/{label} (best effort)",
+                "+ cleanup-routing + pf leak-guard removal (drain the routing/DNS host state this service owns, then lift the standing block — #319)",
+                $"+ strip the idnet-marked exit-node block from {SysctlConfPath} + sysctl -w net.inet.ip.forwarding=0 (only the marked block — an unmarked forwarding line is kept, #319)",
                 $"+ rm -f {plistPath}",
                 $"+ rm -f {target}",
                 o.PurgeData ? $"+ rm -rf {EtcIdnetDirectory} {StateDirectory}" : $"+ keep {StateDirectory} (pass --purge-data to delete it)",
@@ -1140,6 +1174,24 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         try
         {
             RunServiceTool("launchctl", ["bootout", $"system/{label}"], bestEffort: true);
+
+            // #319: the drain must not run while the old daemon is still dialing — wait out the plist's own
+            // ExitTimeOut first, the same bounded teardown wait the update path learned in #304.
+            if (!WaitDaemonGone(label))
+            {
+                lines.Add($"note: {label} was still registered after {DaemonGoneWaitAttempts} launchctl probes — continuing");
+            }
+
+            // #319: uninstall ends the connect desire — drain the routing/DNS state the service owns and lift the
+            // standing pf guard before anything is deleted. Best effort by contract (the seam's production body never
+            // throws): uninstall must not leave the host blocked or routed through a gone binary.
+            (RoutingDrain ?? DrainUninstallRouting)();
+            lines.Add("drained the routing/DNS state and removed the leak guard (cleanup-routing + pf guard block).");
+
+            // #319: the exit-gateway's persisted forwarding leaves with the product — but ONLY the block this
+            // installer marked; an unmarked line is somebody else's host policy and is kept untouched.
+            RevertExitNodeForwarding(lines);
+
             if (File.Exists(plistPath))
             {
                 File.Delete(plistPath);
@@ -1170,9 +1222,19 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         }
     }
 
-    /// <summary>Persists IPv4 forwarding for the exit-gateway role (<c>--exit-node</c>): appends the line to the shared
-    /// <c>/etc/sysctl.conf</c> once (macOS has no sysctl.d) and applies it at runtime, best effort — what the retired
-    /// installer did.</summary>
+    /// <summary>The ownership mark <see cref="EnsureExitNodePersistence"/> writes above the forwarding line — the only
+    /// proof <c>uninstall-service</c> has that the setting is idnet's and may be reverted (#319: never undo an admin's
+    /// own line). Tests read the constant for the exact bytes.</summary>
+    internal const string ExitNodeSysctlMarker = "# idnet exit-node — managed by idnet-client-mac install-service";
+
+    /// <summary>The exit-gateway's persisted forwarding line (<see cref="EnsureExitNodePersistence"/>).</summary>
+    internal const string ExitNodeForwardingLine = "net.inet.ip.forwarding=1";
+
+    /// <summary>Persists IPv4 forwarding for the exit-gateway role (<c>--exit-node</c>): appends the marked block —
+    /// <see cref="ExitNodeSysctlMarker"/> + <see cref="ExitNodeForwardingLine"/> — to the shared
+    /// <c>/etc/sysctl.conf</c> (macOS has no sysctl.d), once and never next to an unmarked forwarding line, then
+    /// applies it at runtime, best effort — what the retired installer did (#319: the mark is what makes the
+    /// uninstall's revert ownership-gated).</summary>
     private string? EnsureExitNodePersistence(bool exitNode)
     {
         if (!exitNode)
@@ -1183,7 +1245,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         try
         {
             var existing = File.Exists(SysctlConfPath) ? File.ReadAllText(SysctlConfPath) : "";
-            if (!existing.Split('\n').Any(l => l.Trim() == "net.inet.ip.forwarding=1"))
+            if (ShouldAppendExitNodeBlock(existing))
             {
                 var dir = Path.GetDirectoryName(SysctlConfPath);
                 if (!string.IsNullOrEmpty(dir))
@@ -1191,7 +1253,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
                     Directory.CreateDirectory(dir);
                 }
 
-                File.AppendAllText(SysctlConfPath, "net.inet.ip.forwarding=1\n");
+                File.AppendAllText(SysctlConfPath, $"{ExitNodeSysctlMarker}\n{ExitNodeForwardingLine}\n");
             }
         }
         catch (Exception ex)
@@ -1201,6 +1263,87 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
 
         RunServiceTool("sysctl", ["-w", "net.inet.ip.forwarding=1"], bestEffort: true);
         return null;
+    }
+
+    /// <summary>Pure append decision (#319): the marked block goes in exactly ONCE (idnet's mark already present → no
+    /// second block) and NEVER next to an UNMARKED forwarding line — that line is another owner's setting; a second
+    /// one would double the file and make the uninstall's revert ambiguous.</summary>
+    private static bool ShouldAppendExitNodeBlock(string text) =>
+        !text.Split('\n').Any(l => l.Trim() == ExitNodeSysctlMarker) && !HasUnmarkedForwardingLine(text);
+
+    /// <summary>Whether the file holds a <see cref="ExitNodeForwardingLine"/> that does NOT sit directly below
+    /// idnet's mark — an admin's (or an older build's) own line.</summary>
+    private static bool HasUnmarkedForwardingLine(string text)
+    {
+        var lines = text.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].Trim() == ExitNodeForwardingLine && (i == 0 || lines[i - 1].Trim() != ExitNodeSysctlMarker))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Pure half of <see cref="RevertExitNodeForwarding"/>: drops idnet's marked pair — the mark line and the
+    /// forwarding line directly below it — and keeps everything else byte-for-byte, including any unmarked copy of
+    /// the forwarding line. The text is returned with its line structure intact (trailing newline preserved).</summary>
+    private static (string Text, bool RemovedMarkedBlock) RemoveMarkedExitNodeBlock(string text)
+    {
+        var input = text.Split('\n');
+        var kept = new List<string>(input.Length);
+        var removed = false;
+        for (var i = 0; i < input.Length; i++)
+        {
+            if (input[i].Trim() == ExitNodeSysctlMarker)
+            {
+                removed = true;
+                if (i + 1 < input.Length && input[i + 1].Trim() == ExitNodeForwardingLine)
+                {
+                    i++; // the marked pair leaves together
+                }
+
+                continue;
+            }
+
+            kept.Add(input[i]);
+        }
+
+        return (string.Join("\n", kept), removed);
+    }
+
+    /// <summary>#319: the ownership-gated inverse of <see cref="EnsureExitNodePersistence"/> at uninstall — removes
+    /// the marked pair from <see cref="SysctlConfPath"/> and only then calls <c>sysctl -w net.inet.ip.forwarding=0</c>;
+    /// an unmarked forwarding line is another owner's host policy, so it is kept with a note and forwarding is NOT
+    /// touched. Never throws — a failing rewrite is reported as a note, uninstall still proceeds.</summary>
+    private void RevertExitNodeForwarding(List<string> lines)
+    {
+        try
+        {
+            if (!File.Exists(SysctlConfPath))
+            {
+                return;
+            }
+
+            var text = File.ReadAllText(SysctlConfPath);
+            var (keptText, removedMarked) = RemoveMarkedExitNodeBlock(text);
+            if (removedMarked)
+            {
+                File.WriteAllText(SysctlConfPath, keptText);
+                RunServiceTool("sysctl", ["-w", "net.inet.ip.forwarding=0"], bestEffort: true);
+                lines.Add($"removed the idnet exit-node block from {SysctlConfPath} and reverted net.inet.ip.forwarding.");
+            }
+            else if (HasUnmarkedForwardingLine(text))
+            {
+                lines.Add($"note: {SysctlConfPath} holds net.inet.ip.forwarding=1 without an idnet mark — kept it, forwarding left as its owner set it.");
+            }
+        }
+        catch (Exception ex)
+        {
+            lines.Add($"note: could not rewrite {SysctlConfPath}: {ex.Message}");
+        }
     }
 
     /// <summary>Bootstraps the daemon, falling back to the legacy <c>launchctl load -w</c> (the old installer's chain).</summary>

@@ -217,6 +217,100 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Equal(expected is null ? null : expected + "\n", LinuxPlatform.StripConfigArg(unitLine + "\n"));
     }
 
+    // ---- #319: the stop hook is quoted and keeps the guard; installed units migrate at service start ----------------
+
+    /// <summary>A pre-#319 unit: the unquoted legacy stop hook <c>ExecStopPost=&lt;self&gt; cleanup-routing</c>.</summary>
+    private static string LegacyUnit(string target) =>
+        "[Unit]\nDescription=idnet desktop client (local web UI + mesh tunnel)\n\n[Service]\nType=simple\n"
+        + $"ExecStart={target} --web 8788\nExecStopPost={target} cleanup-routing\nRestart=always\nRestartSec=3\n"
+        + "User=root\nGroup=root\nKillSignal=SIGINT\nTimeoutStopSec=10\n\n[Install]\nWantedBy=multi-user.target\n";
+
+    [Fact]
+    public async Task The_stop_hook_is_quoted_and_keeps_the_leak_guard()
+    {
+        var runner = new RecordingRunner();
+        var plain = Prefix();
+        var plainResult = await Platform(runner).InstallServiceAsync(new ServiceInstallOptions { Prefix = plain }, CancellationToken.None);
+        Assert.True(plainResult.Ok, plainResult.Error);
+        Assert.Contains($"ExecStopPost={Target(plain)} cleanup-routing --keep-leak-guard\n", File.ReadAllText(UnitFile(plain)), StringComparison.Ordinal);
+
+        // --prefix "/opt/my dir": the stop hook quotes the path like ExecStart does — it used to render it raw (#319)
+        var runner2 = new RecordingRunner();
+        var spaced = Path.Combine(_dir, "opt", "my dir");
+        Directory.CreateDirectory(spaced);
+        var spacedResult = await Platform(runner2).InstallServiceAsync(new ServiceInstallOptions { Prefix = spaced, UnitOverride = "spaced" }, CancellationToken.None);
+        Assert.True(spacedResult.Ok, spacedResult.Error);
+        Assert.Contains($"ExecStopPost=\"{Target(spaced)}\" cleanup-routing --keep-leak-guard\n", File.ReadAllText(Path.Combine(_dir, "units", "spaced.service")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Service_start_migrates_a_legacy_stop_hook_and_idempotently_afterwards()
+    {
+        var prefix = Prefix();
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        platform.ExecutablePathProvider = () => Target(prefix); // the converge runs inside the INSTALLED service binary (#319)
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        var unitPath = UnitFile(prefix);
+        File.WriteAllText(unitPath, LegacyUnit(Target(prefix)));
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(unitPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead); // world-readable, like the old build's write
+        }
+
+        platform.ConvergeServiceArtifacts();
+
+        var migrated = File.ReadAllText(unitPath);
+        Assert.Contains($"ExecStopPost={Target(prefix)} cleanup-routing --keep-leak-guard\n", migrated, StringComparison.Ordinal);
+        Assert.DoesNotContain($"ExecStopPost={Target(prefix)} cleanup-routing\n", migrated, StringComparison.Ordinal);
+        var before = LegacyUnit(Target(prefix)).Split('\n');
+        var after = migrated.Split('\n');
+        Assert.Equal(before.Length, after.Length);
+        for (var i = 0; i < before.Length; i++)
+        {
+            if (!before[i].StartsWith("ExecStopPost=", StringComparison.Ordinal))
+            {
+                Assert.Equal(before[i], after[i]); // ONLY the stop hook line moves — everything else byte-identical
+            }
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(unitPath)); // rewritten through WriteSecretFile — 0600 (#277)
+        }
+
+        Assert.Equal(["daemon-reload"], runner.SystemctlVerbs()); // exactly ONE reload — systemd re-reads the rewritten unit (#277 precedent)
+
+        var runner2 = new RecordingRunner();
+        var platform2 = Platform(runner2);
+        platform2.ExecutablePathProvider = () => Target(prefix);
+        platform2.ConvergeServiceArtifacts(); // a second start: the line already carries the flag — no rewrite, no reload churn
+        Assert.Equal(migrated, File.ReadAllText(unitPath));
+        Assert.Empty(runner2.Calls);
+    }
+
+    [Fact]
+    public void Service_start_migration_leaves_foreign_and_hand_edited_units_untouched()
+    {
+        var prefix = Prefix();
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        platform.ExecutablePathProvider = () => Target(prefix);
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+
+        var foreignPath = Path.Combine(_dir, "units", "foreign.service"); // runs ANOTHER binary — its stop hook is none of our business (#277 precedent)
+        File.WriteAllText(foreignPath, LegacyUnit("/opt/other/idnet-client-linux"));
+        var handEdited = LegacyUnit(Target(prefix)).Replace("ExecStopPost=", "ExecStopPost=/usr/bin/env "); // our binary, but the admin edited the stop hook — not migrated (#319's stated risk)
+        var handEditedPath = Path.Combine(_dir, "units", "hand-edited.service");
+        File.WriteAllText(handEditedPath, handEdited);
+
+        platform.ConvergeServiceArtifacts();
+
+        Assert.Equal(LegacyUnit("/opt/other/idnet-client-linux"), File.ReadAllText(foreignPath));
+        Assert.Equal(handEdited, File.ReadAllText(handEditedPath)); // extra argv on the stop hook = hand-edited: untouched
+        Assert.Empty(runner.Calls); // nothing rewritten — not even a daemon-reload
+    }
+
     [Fact]
     public async Task Update_stops_replaces_starts_and_never_rewrites_the_unit()
     {
@@ -626,6 +720,36 @@ public class ServiceInstallLinuxTests : IDisposable
     }
 
     [Fact]
+    public async Task Uninstall_drains_the_guard_lift_between_disable_and_the_unit_delete()
+    {
+        // #319 AC: disable --now → routing drain + guard lift → unit delete → daemon-reload. The seam stands in for
+        // the real iptables/ip drain (house rule: no firewall state is touched from tests), pinned by its position.
+        var prefix = Prefix();
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        Directory.CreateDirectory(Path.Combine(_dir, "units"));
+        File.WriteAllText(UnitFile(prefix), "[Service]\n");
+        File.WriteAllText(Target(prefix), "binary");
+        var callsAtDrain = -1;
+        var unitPresentAtDrain = false;
+        platform.RoutingDrain = () =>
+        {
+            callsAtDrain = runner.Calls.Count; // everything the service manager did BEFORE the drain
+            unitPresentAtDrain = File.Exists(UnitFile(prefix));
+        };
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(["disable", "daemon-reload"], runner.SystemctlVerbs());
+        Assert.Equal(1, callsAtDrain); // right after `disable --now` …
+        Assert.Equal("daemon-reload", runner.Calls[callsAtDrain].Args[0]); // … and everything else lands after the drain
+        Assert.True(unitPresentAtDrain); // the unit is deleted only once the host state is drained
+        Assert.False(File.Exists(UnitFile(prefix)));
+        Assert.Contains(result.Lines, l => l.Contains("leak guard", StringComparison.Ordinal)); // the drain is reported, not silent
+    }
+
+    [Fact]
     public async Task Uninstall_dry_run_prints_and_changes_nothing()
     {
         var platform = Platform(new RecordingRunner());
@@ -635,9 +759,14 @@ public class ServiceInstallLinuxTests : IDisposable
 
         Assert.True(result.Ok);
         Assert.Contains(result.Lines, l => l.Contains("systemctl disable --now", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains("cleanup-routing", StringComparison.Ordinal) && l.Contains("guard", StringComparison.Ordinal)); // #319: the plan lists the drain + guard lift
         Assert.Contains(result.Lines, l => l.Contains("90-idnet.conf", StringComparison.Ordinal) && l.Contains("ip_forward=0", StringComparison.Ordinal)); // #247: the host-state half is planned too
         Assert.Contains(result.Lines, l => l.Contains("IDNET/IDFWD", StringComparison.Ordinal));
         var lines = result.Lines.ToList();
+        var drainAt = lines.FindIndex(l => l.Contains("cleanup-routing", StringComparison.Ordinal));
+        var disableAt = lines.FindIndex(l => l.Contains("systemctl disable --now", StringComparison.Ordinal));
+        var unitRmAt = lines.FindIndex(l => l == $"+ rm -f {UnitFile(prefix)}");
+        Assert.True(disableAt >= 0 && disableAt < drainAt && drainAt < unitRmAt); // #319: the drain is planned exactly where the run performs it — after the stop, before the unit delete
         var dropAt = lines.FindIndex(l => l.Contains("90-idnet.conf", StringComparison.Ordinal));
         var natAt = lines.FindIndex(l => l.Contains("IDNET/IDFWD", StringComparison.Ordinal));
         var targetAt = lines.FindIndex(l => l == $"+ rm -f {Target(prefix)}");

@@ -736,19 +736,33 @@ public sealed class DesktopApp
     /// guard-less hosts (the CI fake): the check Skips rather than guessing.</summary>
     public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy, _guardArmError);
 
-    /// <summary>Plan leak-guard-yields-this-device #172: the client-start entry — the OS block survives process death
-    /// (Windows survives reboot), and only the <c>--config</c> service start drained anything before (plan #148). When
-    /// the effective unmatched-traffic target is "this device", any block standing at start is debris by definition and
-    /// gets drained before anything else runs; with a tunnel intent standing NOTHING is touched — the block is the
-    /// desire's own, and only Disconnect / cleanup-routing may lift it. Never throws.</summary>
+    /// <summary>Plan leak-guard-yields-this-device #172 under spec #319: the client-start entry — the OS block survives
+    /// process death (Windows survives reboot), and only the <c>--config</c> service start drained anything before (plan #148).
+    /// A standing block belongs to a standing connect DESIRE, so the start lifts it when the desire says it is debris: the
+    /// effective unmatched-traffic target is "this device" (the target never guards), or no connect is wanted at all
+    /// (<see cref="ConnectionStateStore.ConnectOnStart"/> false — the desire was cleared around a crash, or the desired
+    /// profile deleted, and the block outlived it). With a wanted connection on the tunnel target NOTHING is touched —
+    /// the block is that desire's own, and only Disconnect / cleanup-routing may lift it. Never throws.</summary>
     public void ReconcileLeakGuardForLocalTarget()
     {
-        if (Guard is null || LeakGuardQualifies())
+        if (Guard is null)
         {
-            return; // no seam, or the tunnel intent stands — the block (if any) is wanted
+            return; // no seam on this platform
         }
 
-        LiftLeakGuardBlock("start with the 'this device' target found a standing block");
+        if (!LeakGuardQualifies())
+        {
+            LiftLeakGuardBlock("start with the 'this device' target found a standing block");
+            return;
+        }
+
+        if (!ConnectionState.ConnectOnStart)
+        {
+            // #319: a tunnel target with NO standing desire — nothing wants the tunnel, yet a block stands (a cleared
+            // desire that outlived its removal, a deleted desired profile): it holds the host's internet for no intent,
+            // so it is debris and goes.
+            LiftLeakGuardBlock("start with no standing connect desire found a standing block");
+        }
     }
 
     /// <summary>Arm the block at the Connect press, before the dial (the decision record: NOT first-Connected — between

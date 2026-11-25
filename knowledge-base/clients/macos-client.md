@@ -431,7 +431,9 @@ launchd write at all; not loaded ⇒ bootstrap + the post-probe ⇒
 `already up to date (vX) — service was not loaded; started it`; cannot be brought up ⇒ exit 1 with the manual command
 (#304). `--dry-run` names the ensure-start step only when the read-only probe says the job is not loaded. The probe is
 the one self-update already uses (`launchctl print system/<label>` exits 0; `KeepAlive=true` makes loaded ==
-running) — no second state check. `--exit-node` appends `net.inet.ip.forwarding=1` to `/etc/sysctl.conf` once;
+running) — no second state check. `--exit-node` appends `net.inet.ip.forwarding=1` to `/etc/sysctl.conf` once, under
+idnet's #319 mark — a gateway installed before #319 carries that line UNMARKED, and the ownership-gated uninstall
+revert keeps an unmarked line, so such a leftover must be removed by hand;
 `uninstall-service [--purge-data]` boots it out and removes the plist. Full contract:
 [install and update](../features/client-updates/install-service.md).
 

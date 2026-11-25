@@ -1,4 +1,5 @@
 using System.IO;
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Client.Windows;
@@ -11,18 +12,33 @@ namespace IdNet.Tests;
 /// <c>sc.exe</c> that carries the SCM's state: the argument file round-trips through the service's own
 /// <see cref="ServiceArgs.Load"/>, the pinned <c>sc.exe create</c>/<c>failure</c>/<c>failureflag</c> argv, the stop →
 /// replace → verified start that keeps <c>service-args.json</c> intact, the equal-version branch that ensures the
-/// service is running (#304), the version guard and purge. The real-host SCM smoke stays on the manual-checks list.</summary>
-[Collection("secret-acl")] // #277: swaps the process-wide WindowsSecretAcl.ApplierOverride — serializes with WindowsSecretAclTests
+/// service is running (#304), the version guard and purge. #319 adds the state-dir drains (uninstall / cleanup-routing)
+/// and the install-dir DACL. The real-host SCM smoke stays on the manual-checks list.</summary>
+[Collection("config-paths")] // #319: swaps the process-wide ConfigPaths.OverrideDirectory (the drains name the caller's state dir) AND both WindowsSecretAcl seams — the serialized config-paths collection (cf. ConfigPathsTests)
 public class ServiceInstallWindowsTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-install-win-").FullName;
+    private readonly string? _prevConfigDir = ConfigPaths.OverrideDirectory;
 
-    private static readonly Action<string> NoDrain = _ => { }; // the RoutingDrain default: a silent no-op keeps the host firewall untouched from tests
+    private static readonly Action<IReadOnlyList<string>> NoDrain = _ => { }; // the RoutingDrain default: a silent no-op keeps the host firewall untouched from tests
+
+    public ServiceInstallWindowsTests()
+    {
+        // #319: the drains drain the INVOKING USER's state dir = ConfigPaths.Directory — redirect it into the fixture
+        // so a test can never sweep the real config dir of the machine running the suite.
+        ConfigPaths.OverrideDirectory = CallerStateDir();
+    }
 
     public void Dispose()
     {
+        ConfigPaths.OverrideDirectory = _prevConfigDir; // a fact that threw must not leave the process-wide override swapped
+        WindowsSecretAcl.ApplierOverride = null;
+        WindowsSecretAcl.InstallDirApplierOverride = null;
         try { Directory.Delete(_dir, true); } catch { /* best effort */ }
     }
+
+    /// <summary>The fixture's stand-in for the invoking user's state dir (<c>%LOCALAPPDATA%\idnet</c>).</summary>
+    private string CallerStateDir() => Path.Combine(_dir, "caller-state");
 
     private sealed class RecordingRunner : IProcessRunner
     {
@@ -129,13 +145,13 @@ public class ServiceInstallWindowsTests : IDisposable
         return p;
     }
 
-    private WinPlatform Platform(RecordingRunner runner, string version = "2026.11.15.160000", Action<string>? routingDrain = null) => new()
+    private WinPlatform Platform(RecordingRunner runner, string version = "2026.11.15.160000", Action<IReadOnlyList<string>>? routingDrain = null) => new()
     {
         InstallDirectoryOverride = InstallDir(),
         LocalSystemStateDirectoryOverride = Path.Combine(_dir, "local-system-state"),
         IsAdminProbe = () => true,
         ServiceRunner = runner,
-        RoutingDrain = routingDrain ?? NoDrain, // #247: the uninstall's host-state drain stays a recorded no-op here too — no firewall tool is ever spawned from tests
+        RoutingDrain = routingDrain ?? NoDrain, // #247/#319: the uninstall's host-state drain stays a recorded no-op here too — no firewall tool is ever spawned from tests
         CurrentVersionProvider = () => version,
         ExecutablePathProvider = () => Source(),
         NativeSearchDirectoriesProvider = () => [], // isolate from the test host's own single-file layout
@@ -160,6 +176,7 @@ public class ServiceInstallWindowsTests : IDisposable
 
         Assert.True(result.Ok);
         Assert.Contains(result.Lines, l => l.Contains("sc.exe create idnet-client-win binPath=", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains("protected DACL", StringComparison.Ordinal)); // #319: the plan names the install-dir grant that lands before the first copy
         Assert.Contains(result.Lines, l => l.Contains("wintun.dll", StringComparison.Ordinal));
         Assert.Contains(result.Lines, l => l.Contains("sc.exe failure idnet-client-win reset= 86400", StringComparison.Ordinal));
         Assert.Contains(result.Lines, l => l.Contains("sc.exe start idnet-client-win", StringComparison.Ordinal)); // #304: the plan names the ensure-start step the probe says is needed
@@ -521,38 +538,266 @@ public class ServiceInstallWindowsTests : IDisposable
     }
 
     [Fact]
-    public async Task Uninstall_drains_guard_state_after_the_stop_and_before_the_deletes()
+    public async Task Uninstall_with_a_confirmed_stop_drains_both_state_dirs_before_sc_delete_and_purges_after()
     {
-        // AC3: uninstall after a crash with the guard armed clears the profile block BEFORE deleting the binary —
-        // the recorded seam proves the order: after sc stop (+ the STOPPED wait), before sc delete and the file
-        // deletes — and records what the seam saw: the guard snapshot path inside the SERVICE (LocalSystem) state
-        // dir, where the crashed guarded service left it — not the elevated user's own dir, which would leave the
-        // service's block standing after the drain deleted the guard's allow rules.
+        // #319 AC: STOPPED confirmed → the drain seam receives BOTH state dirs — the caller's own, and the LocalSystem
+        // dir holding a crashed guarded service's four state files + guard snapshot — after sc stop (+ the STOPPED
+        // query), before sc delete and the file deletes; --purge-data only deletes that dir AFTER the drain has been
+        // handed it (the drain restores the firewall block from the snapshot before the snapshot is purged).
         var dir = InstallDir();
         File.WriteAllText(Target(dir), "win-binary");
         var serviceState = Path.Combine(_dir, "local-system-state");
         Directory.CreateDirectory(serviceState);
-        File.WriteAllText(Path.Combine(serviceState, "leak-guard.json"), """{"FirewallPolicy":"BlockInbound,AllowOutbound"}""");
+        foreach (var name in new[] { "dns-override.json", "local-exit-routes.json", "doh-provider-routes.json", "mesh-direct-routes.json", "leak-guard.json" })
+        {
+            File.WriteAllText(Path.Combine(serviceState, name), "{}");
+        }
+
         var runner = new RecordingRunner();
         var steps = new List<string>();
-        var seenServiceSnapshots = new List<string>();
+        var drainedDirs = new List<IReadOnlyList<string>>();
         var binaryThereAtDrain = false;
-        var platform = Platform(runner, routingDrain: serviceGuardStatePath =>
+        var stateIntactAtDrain = false;
+        var platform = Platform(runner, routingDrain: dirs =>
         {
             steps.Add("drain");
             steps.AddRange(runner.Sc().Select(c => c[0]));
-            binaryThereAtDrain = File.Exists(Target(dir));
-            seenServiceSnapshots.Add(serviceGuardStatePath);
+            binaryThereAtDrain = File.Exists(Target(dir)); // the drain runs while the only tool that could clear the block still exists
+            stateIntactAtDrain = File.Exists(Path.Combine(serviceState, "leak-guard.json"));
+            drainedDirs.Add(dirs.ToList());
         });
+
+        var purged = await platform.UninstallServiceAsync(new ServiceUninstallOptions { PurgeData = true }, CancellationToken.None);
+
+        Assert.True(purged.Ok, purged.Error);
+        Assert.True(binaryThereAtDrain && stateIntactAtDrain);
+        Assert.Equal(["drain", "stop", "query"], steps); // after the stop + STOPPED query, before sc delete
+        Assert.Equal(["stop", "query", "delete"], runner.Sc().Select(c => c[0]));
+        Assert.Single(drainedDirs);
+        Assert.Equal([CallerStateDir(), serviceState], drainedDirs[0]); // both dirs, caller first — one drain
+        Assert.False(File.Exists(Target(dir)));
+        Assert.False(Directory.Exists(serviceState)); // the purge deleted it only after the drain
+    }
+
+    [Fact]
+    public async Task Uninstall_without_a_confirmed_stop_never_drains_the_service_dir_and_notes_the_remedy()
+    {
+        // #247 H1 under #319: WaitServiceStopped timing out must never hand the live service's state to the drain —
+        // the caller's dir still drains, and exactly one note line names cleanup-routing as the remedy.
+        var dir = InstallDir();
+        File.WriteAllText(Target(dir), "win-binary");
+        var scm = new FakeScm { Exists = true, Running = true, StopTakesItDown = false }; // the SCM keeps answering RUNNING past the deadline
+        var runner = ScmRunner(scm);
+        var drained = new List<IReadOnlyList<string>>();
+        var platform = Platform(runner, routingDrain: dirs => drained.Add(dirs.ToList()));
+        platform.StopWaitAttempts = () => 3;
+        platform.StopPause = () => { };
 
         var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions(), CancellationToken.None);
 
         Assert.True(result.Ok, result.Error);
-        Assert.True(binaryThereAtDrain); // the drain runs while the only tool that could clear the block still exists
-        Assert.Equal(["drain", "stop", "query"], steps); // after the stop + STOPPED query, before sc delete
-        Assert.Equal(["stop", "query", "delete"], runner.Sc().Select(c => c[0]));
-        Assert.Equal([Path.Combine(serviceState, "leak-guard.json")], seenServiceSnapshots); // one drain, pointed at the service's snapshot
-        Assert.False(File.Exists(Target(dir)));
+        Assert.Single(drained);
+        Assert.Equal([CallerStateDir()], drained[0]); // no LocalSystem drain while the SCM still says RUNNING
+        Assert.Equal(1, result.Lines.Count(l => l.Contains("cleanup-routing", StringComparison.Ordinal))); // exactly one note line
+        Assert.Contains(result.Lines, l => l.StartsWith("note:", StringComparison.Ordinal) && l.Contains("did not report STOPPED", StringComparison.Ordinal));
+    }
+
+    // ---- #319: cleanup-routing drains BOTH state dirs once the service is confirmed stopped --------------------------
+    // The drain is observed through the real per-dir bodies: each router deletes its state file (best-effort,
+    // never throws off-Windows), so the files' presence afterwards says exactly which dirs went through.
+    // The real-adapter / firewall effect stays on the Windows-host manual list.
+
+    private static void WriteRouterStateFiles(string stateDir)
+    {
+        Directory.CreateDirectory(stateDir);
+        File.WriteAllText(Path.Combine(stateDir, "local-exit-routes.json"), """{"Direct":[],"Tunnel":[]}"""); // empty route lists: the sweep just clears the file
+        File.WriteAllText(Path.Combine(stateDir, "doh-provider-routes.json"), """{"Providers":[]}""");
+        File.WriteAllText(Path.Combine(stateDir, "mesh-direct-routes.json"), """{"Peers":[]}""");
+    }
+
+    private static List<string> SurvivingRouterStateFiles(string stateDir) =>
+        new[] { "local-exit-routes.json", "doh-provider-routes.json", "mesh-direct-routes.json" }
+            .Select(name => Path.Combine(stateDir, name)).Where(File.Exists).ToList();
+
+    /// <summary>The AppLog lines written since the baseline (the ring is process-wide — cf. the AutoUpdatePathTests pattern).</summary>
+    private static string NewLogLines(string[] baseline) =>
+        string.Join('\n', AppLog.Snapshot().Split('\n').Where(l => !baseline.Contains(l)));
+
+    [Fact]
+    public void CleanupRouting_elevated_non_service_with_the_service_stopped_drains_both_state_dirs()
+    {
+        var caller = CallerStateDir();
+        var serviceState = Path.Combine(_dir, "local-system-state");
+        WriteRouterStateFiles(caller);
+        WriteRouterStateFiles(serviceState);
+        var platform = Platform(ExistingRunner());
+        platform.IsAdminProbe = () => true;
+        platform.ServiceRunningProbe = () => false;
+        var baseline = AppLog.Snapshot().Split('\n');
+
+        platform.CleanupRouting();
+
+        Assert.Empty(SurvivingRouterStateFiles(caller));
+        Assert.Empty(SurvivingRouterStateFiles(serviceState)); // the crashed service's dir drains too
+        Assert.DoesNotContain("cleanup-routing", NewLogLines(baseline)); // drained both — no note
+    }
+
+    [Fact]
+    public void CleanupRouting_elevated_non_service_with_the_service_running_drains_only_the_callers_dir_and_notes()
+    {
+        // #247 H1: the live service's routing/DNS state belongs to its live session — a manual cleanup-routing must
+        // not tear it down; the note names the command to re-run once the service is down.
+        var caller = CallerStateDir();
+        var serviceState = Path.Combine(_dir, "local-system-state");
+        WriteRouterStateFiles(caller);
+        WriteRouterStateFiles(serviceState);
+        var platform = Platform(ExistingRunner());
+        platform.IsAdminProbe = () => true;
+        platform.ServiceRunningProbe = () => true;
+        var baseline = AppLog.Snapshot().Split('\n');
+
+        platform.CleanupRouting();
+
+        Assert.Empty(SurvivingRouterStateFiles(caller));
+        Assert.NotEmpty(SurvivingRouterStateFiles(serviceState)); // untouched
+        Assert.Contains("cleanup-routing", NewLogLines(baseline)); // the note naming the remedy
+    }
+
+    [Fact]
+    public void CleanupRouting_not_elevated_never_touches_the_local_system_dir()
+    {
+        var caller = CallerStateDir();
+        var serviceState = Path.Combine(_dir, "local-system-state");
+        WriteRouterStateFiles(caller);
+        WriteRouterStateFiles(serviceState);
+        var platform = Platform(ExistingRunner());
+        platform.IsAdminProbe = () => false; // a plain user's run: its own dir only
+        platform.ServiceRunningProbe = () => false;
+
+        platform.CleanupRouting();
+
+        Assert.Empty(SurvivingRouterStateFiles(caller));
+        Assert.NotEmpty(SurvivingRouterStateFiles(serviceState)); // the LocalSystem profile is not this process's to read
+    }
+
+    // ---- #319: CleanupLeakGuardDebris lifts the guard per state dir under the SAME stop rule ------------------------
+    // The real WinLeakGuard.Remove is OS-gated by its own contract (off-Windows a no-op — the real WFP restore stays on
+    // the Windows-host manual list), so the observation is the GuardDebrisRemover seam recording WHICH guard snapshot
+    // the confirmed-stop rule let through — the same posture as the router state files above, same caller-first order.
+
+    private static void WriteGuardSnapshot(string stateDir)
+    {
+        Directory.CreateDirectory(stateDir);
+        File.WriteAllText(Path.Combine(stateDir, WinPlatform.GuardStateFileName), """{"FirewallPolicy":"BlockInbound,AllowOutbound"}"""); // a guarded run's restore point, as a crash leaves it
+    }
+
+    [Fact]
+    public void CleanupLeakGuardDebris_elevated_non_service_with_the_service_stopped_lifts_the_guard_in_both_state_dirs()
+    {
+        var caller = CallerStateDir();
+        var serviceState = Path.Combine(_dir, "local-system-state");
+        WriteGuardSnapshot(caller);
+        WriteGuardSnapshot(serviceState); // the crashed guarded SERVICE run parked its snapshot here (#247)
+        var lifted = new List<string>();
+        var platform = Platform(ExistingRunner());
+        platform.IsAdminProbe = () => true;
+        platform.ServiceRunningProbe = () => false;
+        platform.GuardDebrisRemover = lifted.Add;
+
+        platform.CleanupLeakGuardDebris();
+
+        Assert.Equal([Path.Combine(caller, WinPlatform.GuardStateFileName), Path.Combine(serviceState, WinPlatform.GuardStateFileName)], lifted); // both dirs, caller first — the routing drain's rule and order, for the guard's own half
+    }
+
+    [Fact]
+    public void CleanupLeakGuardDebris_elevated_non_service_with_the_service_running_lifts_only_the_callers_dir_and_the_command_notes()
+    {
+        // #247 H1: the running service's snapshot belongs to its live guarded session — the guard half stays quiet and
+        // the caller's dir is the only lift; the command's routing half (which the command always runs first) is what
+        // notes the remedy, pinned here exactly like the CleanupRouting tests above read the same note.
+        var caller = CallerStateDir();
+        var serviceState = Path.Combine(_dir, "local-system-state");
+        WriteGuardSnapshot(caller);
+        WriteGuardSnapshot(serviceState);
+        var lifted = new List<string>();
+        var platform = Platform(ExistingRunner());
+        platform.IsAdminProbe = () => true;
+        platform.ServiceRunningProbe = () => true;
+        platform.GuardDebrisRemover = lifted.Add;
+        var baseline = AppLog.Snapshot().Split('\n');
+
+        platform.CleanupRouting(); // the manual command's first half — the one that speaks about the running service
+        platform.CleanupLeakGuardDebris(); // the guard half: the caller's snapshot only
+
+        Assert.Equal([Path.Combine(caller, WinPlatform.GuardStateFileName)], lifted); // the live service's restore point untouched
+        Assert.Contains("cleanup-routing", NewLogLines(baseline)); // the note naming the re-run-once-stopped remedy
+    }
+
+    // ---- #319: the install dir carries a protected DACL before any binary write -------------------------------------
+    // The seam records the dir AND what sat at the installed-exe path at the moment of the call, proving the grant
+    // lands BEFORE the copy / ReplaceExecutable on every path. The real icacls check stays a Windows-host manual.
+
+    [Fact]
+    public async Task The_install_dir_grant_lands_on_the_prefix_before_any_binary_write_first_update_repair()
+    {
+        var calls = new List<(string Dir, string? BinaryAtCall)>();
+        WindowsSecretAcl.InstallDirApplierOverride = d =>
+        {
+            var target = Path.Combine(d, WinPlatform.InstalledName);
+            calls.Add((d, File.Exists(target) ? File.ReadAllText(target) : null));
+            return true;
+        };
+        try
+        {
+            // first install into a --prefix that does not exist yet: no binary sits there when the grant lands
+            var fresh = Path.Combine(_dir, "prefix-fresh");
+            Assert.True((await Platform(FreshRunner()).InstallServiceAsync(new ServiceInstallOptions { Prefix = fresh }, CancellationToken.None)).Ok);
+            Assert.Equal((fresh, (string?)null), calls[0]);
+            Assert.Equal("win-binary", File.ReadAllText(Path.Combine(fresh, WinPlatform.InstalledName))); // copied only after the grant
+
+            // update in place: the grant lands while the OLD binary still sits at the target
+            var updated = InstallDir();
+            File.WriteAllText(Target(updated), "old-win");
+            File.WriteAllText(Path.Combine(updated, "service-args.json"), "[]");
+            var updateRunner = ScmRunner(new FakeScm { Exists = true, Running = true, InstalledVersion = "2026.11.14.000000" });
+            Assert.True((await Platform(updateRunner).InstallServiceAsync(new ServiceInstallOptions { Prefix = updated }, CancellationToken.None)).Ok);
+            Assert.Equal((updated, (string?)"old-win"), calls[^1]);
+            Assert.Equal("win-binary", File.ReadAllText(Target(updated))); // ReplaceExecutable ran only after the grant
+
+            // repair: the dir is re-granted before the rebuilt argument/token/wintun writes
+            var repair = Path.Combine(_dir, "prefix-repair");
+            Directory.CreateDirectory(repair);
+            File.WriteAllText(Target(repair), "win-binary"); // service installed, args file gone
+            var repairRunner = ScmRunner(new FakeScm { Exists = true, Running = false });
+            Assert.True((await Platform(repairRunner).InstallServiceAsync(new ServiceInstallOptions { Prefix = repair }, CancellationToken.None)).Ok);
+            Assert.Contains((repair, (string?)"win-binary"), calls);
+        }
+        finally
+        {
+            WindowsSecretAcl.InstallDirApplierOverride = null;
+        }
+    }
+
+    [Fact]
+    public async Task A_failed_install_dir_grant_fails_the_install_and_writes_no_binary()
+    {
+        // Spec #319's decision: an escalation-exposed install is worse than none — a seam failure is a failed install.
+        var fresh = Path.Combine(_dir, "prefix-denied");
+        var runner = FreshRunner();
+        WindowsSecretAcl.InstallDirApplierOverride = _ => false;
+        try
+        {
+            var result = await Platform(runner).InstallServiceAsync(new ServiceInstallOptions { Prefix = fresh }, CancellationToken.None);
+            Assert.False(result.Ok);
+            Assert.Contains("could not restrict the ACL", result.Error!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            WindowsSecretAcl.InstallDirApplierOverride = null;
+        }
+
+        Assert.False(File.Exists(Path.Combine(fresh, WinPlatform.InstalledName))); // nothing was copied…
+        Assert.DoesNotContain(runner.Sc(), c => c[0] == "create"); // …and the service was never registered
     }
 
     [Fact]

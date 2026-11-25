@@ -70,10 +70,12 @@ public static class CliUsage
         [
             "remove the service and binary; --purge-data also deletes this client's state",
         ]),
-        (false, "cleanup-routing",
+        (false, "cleanup-routing [--keep-leak-guard]",
         [
-            "remove full-tunnel / proxy-mode ip rules and the DNS-redirection iptables",
-            "chain left behind (crash recovery)",
+            "remove full-tunnel / proxy-mode ip rules, the DNS-redirection iptables",
+            "chain AND a standing leak-guard block left behind (crash recovery);",
+            "--keep-leak-guard drains the routing only and keeps the block (the",
+            "service stop hook: a wanted connection still owns it)",
         ]),
         (false, "peers [--web-port N] [--web-token T]",
         [

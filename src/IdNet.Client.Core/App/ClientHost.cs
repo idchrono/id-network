@@ -57,16 +57,29 @@ public static class ClientHost
             switch (args[0])
             {
                 case "cleanup-routing":
+                    // Spec #319: the command is drain + guard lift — CleanupRouting() itself never touches the guard
+                    // anymore (the service stop hook and the start-time drain call ONLY that half), so the guard's
+                    // debris removal is this command's own second call. --keep-leak-guard skips it: the standing block
+                    // belongs to a still-wanted connection, only the routing/DNS debris goes.
+                    var keepLeakGuard = args.Length > 1 && args[1..].Contains("--keep-leak-guard", StringComparer.Ordinal);
                     o.Platform.CleanupRouting();
+                    if (!keepLeakGuard)
+                    {
+                        o.Platform.CleanupLeakGuardDebris();
+                    }
+
                     // Task 04: the teardown is best-effort — verify it actually drained what idnet owns, so an
-                    // unprivileged run says so (exit 1 + the sudo hint) instead of claiming "removed.".
-                    if (o.Platform.RoutingLeftoversPresent())
+                    // unprivileged run says so (exit 1 + the sudo hint) instead of claiming "removed.". The guard
+                    // chains are markers only when this run was allowed to lift them (#319).
+                    if (o.Platform.RoutingLeftoversPresent(includeLeakGuard: !keepLeakGuard))
                     {
                         Console.Error.WriteLine($"error: idnet routing rules are still present — the best-effort teardown was not permitted; re-run with sudo: sudo {o.Binary} cleanup-routing");
                         return 1;
                     }
 
-                    Console.WriteLine("full-tunnel routing rules and any system-DNS redirection left behind removed.");
+                    Console.WriteLine(keepLeakGuard
+                        ? "full-tunnel routing rules and any system-DNS redirection left behind removed (the leak guard was kept — --keep-leak-guard)."
+                        : "full-tunnel routing rules and any system-DNS redirection left behind removed.");
                     return 0;
 
                 // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) -----------------
@@ -232,17 +245,23 @@ public static class ClientHost
         // start would resurrect a profile the user deleted (and burn a one-time join link again) on every restart,
         // self-update or reboot. Reconnect on later starts is the desired-state restore below.
         var configBootstrapped = false; // this start imported --config and requested its connect — the restore must not dial a second one
-        if (opts.ConfigPath is not null)
+        if (opts.ConfigPath is not null || o.Platform.IsServiceProcess)
         {
-            // Plan service-start-cleanup-drain (#148): the docs (deploy-run §cleanup-routing, leak-guard debris table) promise that
-            // cleanup-routing runs on every service start before connecting — routing debris a killed previous run left (a stale
-            // prio-100 catch-all included) must never be connected on top of. The one-shot command above was the only call site;
-            // the single-instance guard has already run, so whatever is here is debris, never a live session's rules. Every
-            // platform's CleanupRouting is best-effort by contract (never throws), so a start can never fail over the drain.
-            // Runs on every service start (plan #205 lifted it out of the import branch): the restore below may dial too.
+            // Plan service-start-cleanup-drain (#148) under spec #319: the docs (deploy-run §cleanup-routing, leak-guard
+            // debris table) promise that cleanup-routing runs on EVERY service start before connecting — routing debris
+            // a killed previous run left (a stale prio-100 catch-all included) must never be connected on top of. It used
+            // to key on --config, but #277 scrubs that argument after the first boot, so the service shape is what counts:
+            // --config still present (first boot), the Windows SCM entry, or a Unix service parent — see IClientPlatform.IsServiceProcess.
+            // The single-instance guard has already run, so whatever is here is debris, never a live interactive session's rules.
+            // Every platform's CleanupRouting is best-effort by contract (never throws), so a start can never fail over the drain —
+            // and it never lifts the leak guard (#319): a standing block belongs to the connect desire the restore below re-dials.
+            o.Platform.ConvergeServiceArtifacts(); // #319: the installed unit/plist/service-args converge onto this binary's contract (Linux migrates legacy ExecStopPost lines) — best effort, never throws, default no-op
             o.Platform.CleanupRouting();
             AppLog.Info("service start: drained any routing leftovers a previous run left (best effort)");
+        }
 
+        if (opts.ConfigPath is not null)
+        {
             if (app.HasStoredProfiles)
             {
                 AppLog.Info("--config present but the profile store is not empty — bootstrap already done, profiles.json is authoritative; skipping re-import");

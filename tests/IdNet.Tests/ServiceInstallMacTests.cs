@@ -281,8 +281,10 @@ public class ServiceInstallMacTests : IDisposable
     }
 
     [Fact]
-    public async Task Exit_node_appends_ip_forwarding_once_and_applies_it()
+    public async Task Exit_node_applies_forwarding_but_never_appends_next_to_an_unmarked_line()
     {
+        // #319: an unmarked net.inet.ip.forwarding=1 is another owner's setting — the marked block must not pile up
+        // next to it (that would double the file and make the uninstall's ownership-gated revert ambiguous).
         var prefix = Prefix();
         File.WriteAllText(Path.Combine(_dir, "sysctl.conf"), "net.inet.ip.forwarding=1\n");
         var runner = new RecordingRunner();
@@ -291,9 +293,54 @@ public class ServiceInstallMacTests : IDisposable
         var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, ExitNode = true }, CancellationToken.None);
 
         Assert.True(result.Ok, result.Error);
-        Assert.Equal("net.inet.ip.forwarding=1\n", File.ReadAllText(Path.Combine(_dir, "sysctl.conf"))); // appended once, not duplicated
-        Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.Contains("net.inet.ip.forwarding=1"));
+        Assert.Equal("net.inet.ip.forwarding=1\n", File.ReadAllText(Path.Combine(_dir, "sysctl.conf"))); // kept as-is — no marked block appended
+        Assert.DoesNotContain("idnet", File.ReadAllText(Path.Combine(_dir, "sysctl.conf")), StringComparison.Ordinal);
+        Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.Contains("net.inet.ip.forwarding=1")); // runtime apply still runs, best effort
         Assert.Contains("<string>--exit-node</string>", File.ReadAllText(PlistPath()), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Exit_node_writes_the_marked_block_once_even_across_an_update()
+    {
+        // #319: the persistence step re-runs on every update path — the marked pair goes in exactly once.
+        var prefix = Prefix();
+        var loadedInLaunchd = false;
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) =>
+            {
+                if (args.Contains("--version"))
+                {
+                    return new ProcessResult(0, "idnet-client-mac v2026.11.14.000000\n", "");
+                }
+
+                switch (args[0])
+                {
+                    case "bootout":
+                        loadedInLaunchd = false;
+                        return new ProcessResult(0, "", "");
+                    case "bootstrap":
+                        loadedInLaunchd = true;
+                        return new ProcessResult(0, "", "");
+                    case "print":
+                        return new ProcessResult(loadedInLaunchd ? 0 : 1, "", "");
+                    default:
+                        return new ProcessResult(0, "", "");
+                }
+            },
+        };
+        var platform = Platform(runner);
+        platform.DaemonGonePause = () => { };
+
+        var fresh = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, ExitNode = true }, CancellationToken.None);
+        Assert.True(fresh.Ok, fresh.Error); // the plist is absent → the fresh-install path persisted the block
+        Assert.Equal($"{MacPlatform.ExitNodeSysctlMarker}\nnet.inet.ip.forwarding=1\n", File.ReadAllText(Path.Combine(_dir, "sysctl.conf"))); // the exact marked pair
+
+        var updated = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, ExitNode = true }, CancellationToken.None);
+        Assert.True(updated.Ok, updated.Error); // the update path re-ran the persistence step
+        var lines = File.ReadAllText(Path.Combine(_dir, "sysctl.conf")).Split('\n');
+        Assert.Equal(1, lines.Count(l => l == MacPlatform.ExitNodeSysctlMarker)); // still exactly one marked block
+        Assert.Equal(1, lines.Count(l => l == "net.inet.ip.forwarding=1")); // … and one forwarding line
     }
 
     [Fact]
@@ -452,8 +499,14 @@ public class ServiceInstallMacTests : IDisposable
         File.WriteAllText(Target(prefix), "mac-binary");
         Directory.CreateDirectory(Path.Combine(_dir, "state"));
         Directory.CreateDirectory(Path.Combine(_dir, "etc-idnet"));
-        var runner = new RecordingRunner();
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args[0] == "print"
+                ? new ProcessResult(1, "", "Could not find service") // bootout released the job — the #319 teardown wait ends at its first poll
+                : new ProcessResult(0, "", ""),
+        };
         var platform = Platform(runner);
+        platform.RoutingDrain = () => { }; // stands in for the real route/pfctl drain — no host state is touched from tests (#319)
 
         var kept = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
         Assert.True(kept.Ok, kept.Error);
@@ -467,6 +520,92 @@ public class ServiceInstallMacTests : IDisposable
         Assert.True(purged.Ok, purged.Error);
         Assert.False(Directory.Exists(Path.Combine(_dir, "state")));
         Assert.False(Directory.Exists(Path.Combine(_dir, "etc-idnet")));
+    }
+
+    [Fact]
+    public async Task Uninstall_drains_and_reverts_marked_forwarding_before_the_deletes()
+    {
+        // #319 AC: bootout → WaitDaemonGone → drain seam → deletes; the marked sysctl pair leaves with the product
+        // and only then is forwarding reverted. The seam stands in for the real route/pfctl drain (house rule: no
+        // firewall state is touched from tests), pinned by its position.
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Target(prefix), "mac-binary");
+        File.WriteAllText(Path.Combine(_dir, "sysctl.conf"), $"net.local.foo=bar\n{MacPlatform.ExitNodeSysctlMarker}\nnet.inet.ip.forwarding=1\n");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args[0] == "print"
+                ? new ProcessResult(1, "", "Could not find service") // the teardown wait's first probe finds launchd done (#304's wait)
+                : new ProcessResult(0, "", ""),
+        };
+        var platform = Platform(runner);
+        var callsAtDrain = -1;
+        var daemonPresentAtDrain = false;
+        platform.RoutingDrain = () =>
+        {
+            callsAtDrain = runner.Calls.Count; // everything launchctl did BEFORE the drain
+            daemonPresentAtDrain = File.Exists(PlistPath()) && File.Exists(Target(prefix));
+        };
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(["bootout", "print"], runner.Launchctl().Select(c => c[0])); // bootout, then the bounded WaitDaemonGone probe — the drain runs only after launchd let go
+        Assert.Equal(2, callsAtDrain); // the drain sits right after the teardown wait …
+        Assert.Equal("sysctl", runner.Calls[callsAtDrain].File); // … and every later call (the revert) lands after it
+        Assert.True(daemonPresentAtDrain); // the plist and binary are deleted only once the host state is drained
+        Assert.False(File.Exists(PlistPath()));
+        Assert.False(File.Exists(Target(prefix)));
+        Assert.Contains(result.Lines, l => l.Contains("leak guard", StringComparison.Ordinal)); // the drain is reported, not silent
+        Assert.Equal("net.local.foo=bar\n", File.ReadAllText(Path.Combine(_dir, "sysctl.conf"))); // ONLY the marked pair is stripped
+        var revert = Assert.Single(runner.Calls, c => c.File == "sysctl");
+        Assert.Equal(["-w", "net.inet.ip.forwarding=0"], revert.Args); // forwarding reverted exactly because the block was marked
+    }
+
+    [Fact]
+    public async Task Uninstall_keeps_an_unmarked_forwarding_line_and_never_calls_sysctl()
+    {
+        // #319: an unmarked net.inet.ip.forwarding=1 is not idnet's — keeping it and NOT reverting forwarding is
+        // the ownership gate (#247 review): uninstall must never undo the admin's own host policy.
+        var prefix = Prefix();
+        File.WriteAllText(PlistPath(), "<plist/>");
+        File.WriteAllText(Path.Combine(_dir, "sysctl.conf"), "net.inet.ip.forwarding=1\n");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => args[0] == "print"
+                ? new ProcessResult(1, "", "Could not find service")
+                : new ProcessResult(0, "", ""),
+        };
+        var platform = Platform(runner);
+        platform.RoutingDrain = () => { };
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("net.inet.ip.forwarding=1\n", File.ReadAllText(Path.Combine(_dir, "sysctl.conf"))); // kept byte-for-byte
+        Assert.DoesNotContain(runner.Calls, c => c.File == "sysctl"); // no revert — forwarding is somebody else's setting
+        Assert.Contains(result.Lines, l => l.StartsWith("note:", StringComparison.Ordinal) && l.Contains("net.inet.ip.forwarding=1", StringComparison.Ordinal)); // the keep is said out loud
+        Assert.False(File.Exists(PlistPath())); // the uninstall itself still completes
+    }
+
+    [Fact]
+    public async Task Uninstall_dry_run_lists_the_drain_and_the_forwarding_revert_in_order()
+    {
+        // #319: the dry-run plan must name the drain and the revert, positioned where the run performs them.
+        var prefix = Prefix();
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix, DryRun = true }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        var plan = result.Lines.ToList();
+        var bootoutAt = plan.FindIndex(l => l.Contains("launchctl bootout", StringComparison.Ordinal));
+        var drainAt = plan.FindIndex(l => l.Contains("cleanup-routing", StringComparison.Ordinal) && l.Contains("guard", StringComparison.Ordinal));
+        var revertAt = plan.FindIndex(l => l.Contains("net.inet.ip.forwarding=0", StringComparison.Ordinal));
+        var plistRmAt = plan.FindIndex(l => l == $"+ rm -f {PlistPath()}");
+        Assert.True(bootoutAt >= 0 && bootoutAt < drainAt && drainAt < revertAt && revertAt < plistRmAt); // bootout → drain → revert → deletes
+        Assert.Empty(runner.Calls); // a plan changes nothing
     }
 
     // ---- #277: the plist is born 0600 (it can carry the one-time join token) and the scrub drops --config + value ----

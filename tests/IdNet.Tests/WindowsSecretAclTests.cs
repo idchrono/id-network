@@ -5,16 +5,13 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Serializes the ACL-seam classes with each other: <see cref="WindowsSecretAcl.ApplierOverride"/> is
-/// process-wide, and <c>ServiceInstallWindowsTests</c> swaps it too (cf. the <c>config-paths</c> pattern).</summary>
-[CollectionDefinition("secret-acl")]
-public sealed class SecretAclCollection { }
-
 /// <summary>#277/1 — the Windows secret-file ACL helper, proved off-Windows: the pinned SDDL grant (SYSTEM +
 /// Administrators only, inherited ACEs stripped), the no-op honesty on Unix, and the call sites that must re-apply
 /// it after every rewrite of <c>service-args.json</c> / <c>web-token.txt</c> — the real-ACL check lives on the
-/// manual list (Windows host).</summary>
-[Collection("secret-acl")]
+/// manual list (Windows host). Runs in the serialized <c>config-paths</c> collection: these seam swaps are
+/// process-wide, and <c>ServiceInstallWindowsTests</c> (#319, now in the same collection — it redirects
+/// <see cref="ConfigPaths.OverrideDirectory"/>) swaps them too.</summary>
+[Collection("config-paths")]
 public sealed class WindowsSecretAclTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-acl-").FullName;
@@ -22,6 +19,7 @@ public sealed class WindowsSecretAclTests : IDisposable
     public void Dispose()
     {
         WindowsSecretAcl.ApplierOverride = null; // a fact that threw must not leave the process-wide seam swapped
+        WindowsSecretAcl.InstallDirApplierOverride = null;
         try { Directory.Delete(_dir, true); } catch { /* best effort */ }
     }
 
@@ -29,6 +27,20 @@ public sealed class WindowsSecretAclTests : IDisposable
     public void The_Grant_Is_System_Plus_Administrators_With_Inheritance_Stripped() =>
         // Pinned against the retired PowerShell installer: icacls /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F
         Assert.Equal("D:P(A;;FA;;;SY)(A;;FA;;;BA)", WindowsSecretAcl.Sddl);
+
+    [Fact]
+    public void The_Install_Directory_Grant_Adds_Inheritable_Users_ReadExecute() =>
+        // #319: the --prefix dir of a LocalSystem service must not inherit Authenticated-Users Modify — the pinned
+        // grant is SYSTEM + Administrators FullAccess, BUILTIN\Users ReadAndExecute, all OICI (child files AND dirs
+        // inherit), inherited ACEs stripped (the leading P). The icacls check on a real host stays manual.
+        Assert.Equal("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RX;;;BU)", WindowsSecretAcl.InstallDirSddl);
+
+    [Fact]
+    public void Off_Windows_ApplyInstallDirectory_Succeeds_Because_There_Are_No_Acls_To_Set()
+    {
+        Assert.True(WindowsSecretAcl.ApplyInstallDirectory(_dir)); // production body on the Linux runner — install paths stay green here
+        Assert.True(Directory.Exists(_dir)); // it never touches the directory itself off Windows
+    }
 
     [Fact]
     public void Off_Windows_Apply_Succeeds_And_Keeps_The_File()

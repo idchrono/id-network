@@ -24,7 +24,7 @@ const string Usage = """
       idnet-client-mac                            start: profiles + web UI; connect from the browser
       idnet-client-mac --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure)
-      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the /etc/pf.conf idnet blocks and per-destination exit routes left behind by a killed process (crash recovery)
+      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the /etc/pf.conf idnet blocks, per-destination exit routes and any standing leak-guard block left behind by a killed process (crash recovery); [--keep-leak-guard] drains the routing only and keeps the block
       idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token: the flag, the env, or
                                          <config dir>/web-token — written 0600 when the token was generated)
