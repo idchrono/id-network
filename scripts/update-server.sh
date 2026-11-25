@@ -54,7 +54,8 @@ Options:
   --remote-dir DIR       target staging dir (default /opt/idnet)
   --no-clients           server-only update: build just the server binary, skip publish-release
   --keep-stage           keep the staging artifacts after a successful publish-release: by default the released
-                         files are pruned from the target dir (idnet-server, idnet-server.prev and .release-stamp stay) and the
+                         files this run staged are deleted by name from the target dir (idnet-server,
+                         idnet-server.prev and .release-stamp stay; nothing else in the dir is touched) and the
                          local artifacts/release-<version>/ dir is removed — the published copies in the server's
                          downloads dir are the single canonical store (spec #236)
   --force                rewrite the service definition from the flags below (on a re-run the existing unit wins
@@ -138,7 +139,7 @@ while [[ $# -gt 0 ]]; do
       TARGET="$1"; shift ;;
   esac
 done
-[[ -n "$TARGET" ]] || usage_usage_die "the target (user@host or an ssh alias) is required"
+[[ -n "$TARGET" ]] || usage_die "the target (user@host or an ssh alias) is required"
 [[ ${#INSTALL_FLAGS[@]} -eq 0 || "$FORCE" == true ]] || say "note: install flags matter on a first install; on an existing host they are used only with --force"
 
 SSH=(ssh)
@@ -233,9 +234,31 @@ else
   if ! $KEEP_STAGE; then
     # `.release-stamp` stays: the documented manual re-publish (`idnet-server publish-release <dir>` without
     # --version) reads it from the target dir (ReleasePublishCommand), and a future update re-uploads it anyway.
-    say "pruning the release artifacts from $TARGET:$REMOTE_DIR (keeping idnet-server, idnet-server.prev, .release-stamp)"
-    { rsh "cd '$REMOTE_DIR' && ${SUDO_PREFIX}find . -maxdepth 1 -type f ! -name idnet-server ! -name idnet-server.prev ! -name .release-stamp -delete" \
-      || say "WARN: the remote prune failed — the deploy itself succeeded; stale files under $REMOTE_DIR are harmless"; }
+    # Delete by explicit name only what this run staged: --remote-dir is operator-chosen, so a wildcard prune
+    # would take unrelated files with it (spec #320).
+    prune_args=""
+    prune_refused=""
+    for f in "$STAGE"/* "$STAGE"/.[!.]*; do
+      [ -f "$f" ] || continue
+      name="${f##*/}"
+      case "$name" in
+        idnet-server|idnet-server.prev|.release-stamp) continue ;;
+        *"'"*) prune_refused="$name"; break ;;
+      esac
+      prune_args+=" '$name'"
+    done
+    if [[ -n "$prune_refused" ]]; then
+      say "WARN: not pruning $TARGET:$REMOTE_DIR — the staged name '$prune_refused' contains a quote; the deploy itself succeeded"
+    elif [[ -n "$prune_args" ]]; then
+      say "pruning the staged release files from $TARGET:$REMOTE_DIR (keeping idnet-server, idnet-server.prev, .release-stamp)"
+      { rsh "cd '$REMOTE_DIR' && ${SUDO_PREFIX}rm -f --$prune_args" \
+        || say "WARN: the remote prune failed — the deploy itself succeeded; stale files under $REMOTE_DIR are harmless"; }
+    elif $DRY_RUN; then
+      say "pruning the staged release files from $TARGET:$REMOTE_DIR (keeping idnet-server, idnet-server.prev, .release-stamp)"
+      rsh "cd '$REMOTE_DIR' && ${SUDO_PREFIX}rm -f -- <each staged top-level file except idnet-server, idnet-server.prev, .release-stamp>"
+    else
+      say "nothing to prune on $TARGET:$REMOTE_DIR (the staging dir held no release files besides the kept ones)"
+    fi
     # …and the local release dir — same reasoning, it is fully superseded by the published copies.
     case "$STAGE" in
       "$REPO_ROOT/artifacts/release-"*)

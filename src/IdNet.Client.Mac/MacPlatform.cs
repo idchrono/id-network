@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
 using IdNet.Core;
+using IdNet.Core.Dns;
 using IdNet.Core.Install;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
@@ -23,9 +25,11 @@ namespace IdNet.Client.Mac;
 ///   route for the server out the physical gateway, which is Darwin's answer to the Linux fwmark escape — hence
 ///   the server and overlay addresses this platform insists on.</item>
 /// <item>Exit node — a marker block in /etc/pf.conf (<see cref="PfNat"/>): NATs the overlay space out the WAN interface and passes its flows, plus ip forwarding on. The pf twin of Linux' iptables MASQUERADE; needs root (the client already is).</item>
-/// <item>DNS redirection (per-domain exit routing) — a marker block in /etc/pf.conf (<see cref="PfDnsRedirect"/>): one rdr rule
-///   capturing apps' loopback-bound DNS, excluded by the resolver's dedicated forward source since Darwin has no SO_MARK. Stub-resolver
-///   hosts only; needs root (the client already is).</item>
+/// <item>DNS redirection (per-domain exit routing) — NOT pf (spec #322): the active network service's DNS server list is
+///   pointed at this machine's loopback resolver, which then holds <c>:53</c> (<see cref="MacDnsOverride"/>,
+///   <see cref="MacResolverBind"/>). The old marker block in /etc/pf.conf (<see cref="PfDnsRedirect"/>) is only FLUSHED by
+///   <see cref="CleanupRouting"/> now — a child anchor under <c>com.apple/*</c> was never evaluated, and even an attached
+///   <c>rdr</c> missed mDNSResponder, which queries its own upstreams rather than loopback. Needs root (the client already is).</item>
 /// <item>App identity (traffic-rule app groups, plan macos-app-groups) — no cgroups, no fwmark and pf cannot match a process, so the
 ///   app is named per flow on the packet that already reached the utun: the kernel's PCB list gives the socket's owner pid
 ///   (<see cref="MacSocketOwner"/>), <c>proc_pidpath</c> its executable, the outermost <c>.app</c> its bundle id (else the real
@@ -110,10 +114,17 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
 
     /// <inheritdoc />
     /// <remarks>Starts the <c>SCNetworkReachability</c> watch once (see <see cref="MacNetworkMonitor"/>); the HOST debounces.
-    /// Never throws — a monitor that cannot start leaves the dead-link deadline as the fallback, exactly the pre-#177 behavior.</remarks>
+    /// Never throws — a monitor that cannot start leaves the dead-link deadline as the fallback, exactly the pre-#177 behavior.
+    /// Spec #322: each event first re-applies the system-DNS override to the service that now carries the default route
+    /// (restoring the previous one), when an override is live — a handover is exactly the moment the old service's DNS
+    /// setting stops mattering and the new one must point at the resolver.</remarks>
     public void WatchNetworkChanges(Action onChange)
     {
-        _networkMonitor ??= MacNetworkMonitor.TryStart(onChange);
+        _networkMonitor ??= (NetworkMonitorFactory ?? (callback => MacNetworkMonitor.TryStart(callback)))(() =>
+        {
+            ReapplyDnsOverride();
+            onChange();
+        });
     }
 
     public string? ExitNodeUnsupported => null;
@@ -124,20 +135,168 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     /// <summary>Undo <see cref="SetupExitNodeNat"/> (#247): the anchor flush + this client's marker-block strip — <see cref="PfNat.Remove"/> never throws (best effort by the interface contract; a crashed session's leftover is drained again by <see cref="CleanupRouting"/>).</summary>
     public void TeardownExitNodeNat() => PfNat.Remove();
 
-    /// <summary>The pf form of the redirection: a marker block in /etc/pf.conf (see <see cref="PfDnsRedirect"/>).
-    /// <paramref name="serverAddress"/> (the Windows marker-alias pick) is ignored: the pf rules match on PORT, whatever
-    /// loopback address the resolver bound.</summary>
-    public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => PfDnsRedirect.Install(localPort);
+    /// <summary>The macOS form of the per-domain observation redirect (spec #322): the ACTIVE network service's DNS server
+    /// list points at this machine's loopback resolver, which therefore must hold <c>:53</c> (a service's list carries no
+    /// port) — see <see cref="MacDnsOverride"/>, whose crash-recovery snapshot is the state file
+    /// <see cref="DnsOverrideStatePath"/>. Nothing is installed in pf: the old <c>rdr</c> never reached mDNSResponder, so
+    /// <paramref name="serverAddress"/> is the loopback address the resolver ACTUALLY holds (the bind ladder's pick) and
+    /// <paramref name="localPort"/> must be <see cref="MacDnsOverride.OverridePort"/>.</summary>
+    public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => InstallDnsOverride(localPort, serverAddress);
 
-    /// <summary>The mixed-list shape (plan dns-forwarding #135): same block with the plain forwarder's fixed source-port
-    /// range excluded from the rdr — plain entries dialing a loopback :53 escape; every other query is redirected as usual.</summary>
-    public void SetupDnsRedirectWithPlainEscape(int localPort, IPAddress? serverAddress = null) => PfDnsRedirect.Install(localPort, excludePlainSourcePorts: true);
+    /// <summary>The mixed-list shape (plan dns-forwarding #135) collapses to the same install here: the plain-forwarder
+    /// source-port escape existed only for the pf <c>rdr</c>, and macOS installs no <c>rdr</c> at all now (spec #322) — a
+    /// plain forwarder's loopback dial reaches the resolver directly, which is exactly what scanning its responses needs.</summary>
+    public void SetupDnsRedirectWithPlainEscape(int localPort, IPAddress? serverAddress = null) => InstallDnsOverride(localPort, serverAddress);
 
-    public void TeardownDnsRedirect() => PfDnsRedirect.Remove(); // best-effort by contract — never throws (no block → nothing to do)
+    public void TeardownDnsRedirect()
+    {
+        lock (_dnsOverrideGate)
+        {
+            _dnsOverrideLive = false;
+            (DnsOverrideRemover ?? MacDnsOverride.Remove)(DnsOverrideStatePath); // restores every recorded service by name, flushes, deletes the state file — never throws
+        }
+    }
+
+    /// <summary>#322: the redirect is a SYSTEM-resolver override — its proof must go through the OS's own resolver
+    /// (<see cref="IdNet.Client.Tunnel.Engine"/>'s system-path probe), not #312's loopback-stub dial.</summary>
+    public bool DnsRedirectUsesSystemResolver => true;
+
+    /// <summary>Where the override's crash-recovery snapshot lives (<c>dns-override.json</c> in the client state directory):
+    /// the same file <c>cleanup-routing</c> and a network-change re-apply read. A seam keeps tests off the real config dir.</summary>
+    internal string DnsOverrideStatePath => DnsOverrideStatePathOverride ?? Path.Combine(StateDirectory, DnsOverrideStateFileName);
+
+    internal string? DnsOverrideStatePathOverride { get; set; }
+
+    /// <summary>The state file's name inside the client state directory (spec #322, Approach §2).</summary>
+    internal const string DnsOverrideStateFileName = "dns-override.json";
+
+    /// <summary>Test seam: `scutil --dns` detection (production <see cref="MacSystemDns.Detect"/>) — a test scripts the
+    /// override-shaped answer without reading this machine's resolvers.</summary>
+    internal Func<IReadOnlyList<SystemDnsServer>>? SystemDnsDetector { get; set; }
+
+    /// <summary>Test seam: the network-change watch (production <see cref="MacNetworkMonitor.TryStart"/>) — a test captures
+    /// the callback and fires it instead of starting a real SystemConfiguration run loop.</summary>
+    internal Func<Action, MacNetworkMonitor?>? NetworkMonitorFactory { get; set; }
+
+    /// <summary>Test seam: the host-state half of <see cref="CleanupRouting"/> that was there before spec #322 (routing
+    /// rules, the pf NAT/app-direct/leak-guard blocks, per-destination and provider host routes) — a test records it so no
+    /// route or pfctl command leaves the process on a real Mac.</summary>
+    internal Action? HostStateCleanup { get; set; }
+
+    /// <summary>Test seam: the legacy <c>com.apple/000.idnet-dns</c> anchor flush (production <see cref="PfDnsRedirect.Remove"/>),
+    /// kept in <see cref="CleanupRouting"/> so an older build's leftover anchor does not outlive the upgrade (spec #322, Approach §4).</summary>
+    internal Action? LegacyDnsAnchorFlush { get; set; }
+
+    // Test seams for the override's own three operations (house style, cf. AppDirectRemover): a test records what the
+    // platform drives — port, state path, target address — without a real network service; production uses MacDnsOverride.
+    internal Action<int, string, IPAddress?>? DnsOverrideInstaller { get; init; }
+    internal Action<string>? DnsOverrideRemover { get; init; }
+    internal Func<string, IPAddress, bool>? DnsOverrideReapplier { get; init; }
+
+    private readonly object _dnsOverrideGate = new();
+    private volatile bool _dnsOverrideLive; // an override this process installed (or is still trying to hold) — the network-change re-apply's gate
+    private IPAddress _dnsOverrideTarget = IPAddress.Loopback; // the loopback address the resolver actually holds: what a re-apply points the new service at
+
+    private void InstallDnsOverride(int localPort, IPAddress? serverAddress)
+    {
+        lock (_dnsOverrideGate)
+        {
+            _dnsOverrideTarget = serverAddress ?? IPAddress.Loopback;
+            (DnsOverrideInstaller ?? MacDnsOverride.Install)(localPort, DnsOverrideStatePath, serverAddress); // snapshots before writing; restores and rethrows on failure
+            _dnsOverrideLive = true;
+        }
+    }
+
+    /// <summary>#322: the override follows the network. The new active service is snapshotted and pointed at the resolver
+    /// and the service that lost the default route gets its own servers back (<see cref="MacDnsOverride.Reapply"/>), so the
+    /// state file ends up listing exactly the services currently overridden. A no-op unless an override is live; never
+    /// throws — a failed re-apply leaves the snapshot in place for <c>cleanup-routing</c>.</summary>
+    internal void ReapplyDnsOverride()
+    {
+        lock (_dnsOverrideGate)
+        {
+            if (!_dnsOverrideLive)
+            {
+                return; // nothing of ours points anywhere — the host's change is not ours to act on
+            }
+
+            try { (DnsOverrideReapplier ?? MacDnsOverride.Reapply)(DnsOverrideStatePath, _dnsOverrideTarget); }
+            catch (Exception ex) { AppLog.Warn($"dns: could not re-apply the system-DNS override after a network change ({ex.Message}) — cleanup-routing will restore the recorded servers"); }
+        }
+    }
 
     /// <summary>The machine's current system DNS (plan system-dns #167): `scutil --dns` resolvers, loopback/IPv6 out —
-    /// see <see cref="MacSystemDns"/> (cached there, never throws).</summary>
-    public IReadOnlyList<SystemDnsServer> DetectSystemDns() => MacSystemDns.Detect();
+    /// see <see cref="MacSystemDns"/> (cached there, never throws). Spec #322: while this override is live the active
+    /// service answers <c>127.0.0.1</c> and nothing else is detectable, so the snapshot's recorded servers stand in for the
+    /// live answer — the <c>system</c> provider entry must expand from the REAL servers, never from the override's own
+    /// loopback address (a chain that dials itself loops).</summary>
+    public IReadOnlyList<SystemDnsServer> DetectSystemDns()
+    {
+        if (RecordedPreviousDns(DnsOverrideStatePath) is { Count: > 0 } recorded)
+        {
+            return recorded; // the override is live (or a crash left it): the snapshot is the only truthful answer
+        }
+
+        return [.. (SystemDnsDetector ?? MacSystemDns.Detect)().Where(server => !IsDnsOverrideMarker(server.Address))];
+    }
+
+    /// <summary>The servers the override snapshot recorded for the services it currently overrides (spec #322 AC3): the
+    /// active service's previous list, written before the first change. A service with no static servers was recorded as an
+    /// empty list (restored as <c>Empty</c>) and contributes nothing — its DHCP servers were never ours to name. The
+    /// documented state shape is read tolerantly: an absent, torn or foreign file is "nothing recorded", never a throw.</summary>
+    internal static IReadOnlyList<SystemDnsServer> RecordedPreviousDns(string statePath)
+    {
+        var servers = new List<SystemDnsServer>();
+        try
+        {
+            if (!File.Exists(statePath))
+            {
+                return servers;
+            }
+
+            using var document = JsonDocument.Parse(File.ReadAllText(statePath));
+            if (!document.RootElement.TryGetProperty("services", out var services) || services.ValueKind != JsonValueKind.Array)
+            {
+                return servers;
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var service in services.EnumerateArray())
+            {
+                if (service.ValueKind != JsonValueKind.Object
+                    || !service.TryGetProperty("previous", out var previous)
+                    || previous.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                var source = service.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() is { Length: > 0 } recorded
+                    ? recorded
+                    : "recorded before the idnet DNS override";
+                foreach (var entry in previous.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.String || entry.GetString() is not { } address
+                        || IsDnsOverrideMarker(address) || !seen.Add(address)
+                        || !DnsForwarderGrammar.TryParseEntry(address, out var kind, out _) || kind != DnsEntryKind.Plain)
+                    {
+                        continue; // loopback markers, duplicates and anything the grammar would refuse never reach a chain
+                    }
+
+                    servers.Add(new SystemDnsServer(address, source));
+                }
+            }
+        }
+        catch { /* absent or corrupt snapshot: nothing recorded — the live detection answers */ }
+
+        return servers;
+    }
+
+    /// <summary>Whether an address is one of the override's own targets — the bind ladder's 127.0.0.1..127.0.0.9
+    /// (<see cref="MacResolverBind"/>): the provider chain must never dial the resolver it expands into.</summary>
+    internal static bool IsDnsOverrideMarker(string address) =>
+        IPAddress.TryParse(address, out var parsed)
+        && parsed.GetAddressBytes() is { Length: 4 } bytes
+        && bytes[0] == 127 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] is >= 1 and <= 9;
 
     /// <summary>Per-destination local-exit routing (plan local-exit-node): host routes, the same shape as the server escape route.</summary>
     public string? LocalExitUnsupported => null;
@@ -463,7 +622,19 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
             : throw new Exception($"the escape route to {server} does not leave through a physical interface — cannot relay direct flows");
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); PfLeakGuard.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct relay — plan macos-app-groups — + the leak guard, plan leak-guard-desktop) and per-destination host routes (plan local-exit-node)
+    public void CleanupRouting()
+    {
+        (HostStateCleanup ?? CleanupHostState)();
+        // Spec #322: the DNS half of the crash drain. A leftover com.apple/000.idnet-dns anchor from an older build's
+        // pf redirect is flushed (nothing installs it any more), and a killed session's DNS snapshot is restored by name —
+        // the previous servers go back BEFORE the state file is deleted, so a host whose resolver is gone stops pointing at it.
+        (LegacyDnsAnchorFlush ?? PfDnsRedirect.Remove)();
+        (DnsOverrideRemover ?? MacDnsOverride.Remove)(DnsOverrideStatePath);
+    }
+
+    /// <summary>Everything <see cref="CleanupRouting"/> drained before spec #322 — the routing rules, the pf NAT / app-direct /
+    /// leak-guard blocks and the per-destination, provider and direct host routes.</summary>
+    private void CleanupHostState() { NetConfig.CleanupRouting(); PfNat.Remove(); PfAppDirect.Remove(); PfLeakGuard.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (exit-node NAT, app-direct relay — plan macos-app-groups — + the leak guard, plan leak-guard-desktop) and per-destination host routes (plan local-exit-node)
 
     // ---- leak guard (plan leak-guard-desktop): the pf marker block in /etc/pf.conf. Install throws (and restores the file)
     // on validation failure; Remove is the drain (also called by CleanupRouting); GuardInstalled is the marker read.

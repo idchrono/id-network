@@ -116,9 +116,11 @@ public sealed record TraceSession(string DnsMode, string Transport, string? Pref
 /// hit), <c>os</c> (the OS resolver — <see cref="AnsweredBy"/> lists the detected system servers) or <c>literal</c> (the URL
 /// named an IPv4 address). <see cref="Addresses"/> are every address in answer order; <see cref="ProbedAddress"/> is the
 /// first IPv4 one (null when there is none). <see cref="ObservedDomains"/> are the names the session's observation maps the
-/// probed address to — what domain rows match on.</summary>
+/// probed address to — what domain rows match on. <see cref="MappedBefore"/> says whether that mapping predates the trace's
+/// own lookup (spec #312): false means the trace observed the name itself, so the matched row is not proof that ordinary app
+/// traffic reaches it.</summary>
 public sealed record TraceDns(string Resolver, string? AnsweredBy, bool FromCache, int DurationMs, IReadOnlyList<string> Addresses,
-    string? ProbedAddress, IReadOnlyList<string> ObservedDomains, string? Error)
+    string? ProbedAddress, IReadOnlyList<string> ObservedDomains, bool MappedBefore, string? Error)
 {
     public const string ResolverMeshDirectory = "mesh-directory";
     public const string ResolverForwarder = "forwarder";

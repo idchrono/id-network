@@ -334,6 +334,10 @@ export interface TraceDns {
   addresses: string[];
   probedAddress?: string | null;
   observedDomains: string[];
+  // spec #312: whether the probed address already had a live observed name BEFORE the trace's own lookup. The wire always
+  // carries it; optional here so fixtures/stories written before the field need not restate it. false = the trace observed
+  // the name itself, so the matched row is not proof ordinary app traffic takes it (the rule/exit hops warn).
+  mappedBefore?: boolean;
   error?: string | null;
 }
 

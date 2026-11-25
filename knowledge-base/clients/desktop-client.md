@@ -9,6 +9,9 @@ sources:
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — import routes answer ProfileView (item 11), the Linux client''s own /etc/idnet-client/web.env (item 13), SSE recovery after an HTTP error, gate copy and stored-token safety, Logs follow keeps the search (items 16, 18, 20), dead Capture/Updates UI removed (item 21)'
+  - id: issue-322
+    resource: https://github.com/idchrono/id-network/issues/322
+    title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the shared DNS-mode sentence names the macOS active-service override instead of a pf block'
   - id: issue-317
     resource: https://github.com/idchrono/id-network/issues/317
     title: 'Routing: stay authoritative on a routing.json write failure, refuse "this device" over block rows, normalize table words'
@@ -925,7 +928,7 @@ doesn't resolve). What happens to every OTHER name is the machine-wide **DNS mod
 - **`system` (default)** — the resolver is zone-only, nothing points at it and system DNS is untouched; foreign names
   are the OS resolvers' plain :53, riding the tunnel as ordinary traffic. `*.idnet` answers only if you query the
   loopback resolver directly.
-- **`dns-forwarding`** — the resolver forwards foreign names out of this machine's own connection through the ordered MIXED forwarder list (plan [#131](https://github.com/idchrono/id-network/issues/131): each DoH entry pinned, failover to the next on failure, per-entry breaker + response cache; plan [#135](https://github.com/idchrono/id-network/issues/135): plain `IPv4[:port]` entries ride their own UDP/TCP transport — the list IS the policy, never an *automatic* plaintext fallback), and system DNS is redirected through it (Linux `IDNETDNS` chain, macOS pf block, Windows
+- **`dns-forwarding`** — the resolver forwards foreign names out of this machine's own connection through the ordered MIXED forwarder list (plan [#131](https://github.com/idchrono/id-network/issues/131): each DoH entry pinned, failover to the next on failure, per-entry breaker + response cache; plan [#135](https://github.com/idchrono/id-network/issues/135): plain `IPv4[:port]` entries ride their own UDP/TCP transport — the list IS the policy, never an *automatic* plaintext fallback), and system DNS is redirected through it (Linux `IDNETDNS` chain, macOS active-service DNS override with the resolver on loopback:53, Windows
   adapter-DNS override), so `*.idnet` resolves system-wide too. Every DoH failure (no provider surviving pre-resolve, resolver bind,
   redirect install after retries) degrades the session to `system` with a loud log line — names keep resolving as
   ordinary tunnel traffic; reconnect to retry.

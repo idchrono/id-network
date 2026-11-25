@@ -4,11 +4,17 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
 sources:
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-315
     resource: https://github.com/idchrono/id-network/issues/315
     title: 'Server safety — the server address is auto-detected by the IP-echo probe only (no client-traffic source); one startup Warn when nothing is known'
+  - id: issue-322
+    resource: https://github.com/idchrono/id-network/issues/322
+    title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the DNS-redirection sentence names the active-service override instead of a pf block'
   - id: spec-254
     resource: https://github.com/idchrono/id-network/issues/254
     title: "macOS leak guard, DNS redirect and exit NAT load runtime pf anchors under com.apple/* — cleanup-routing flushes them and only strips a pre-#254 /etc/pf.conf marker block"
@@ -137,9 +143,11 @@ install itself and publish the clients:
 `scripts/update-server.sh` is the thin transport around the product commands below (no unit/manifest logic of its own;
 the old shell deploy scripts stay retired): it keeps `/opt/idnet/idnet-server.prev` for rollback, accepts `--force`
 plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. After a
-successful `publish-release` it **prunes the release artifacts** it staged — from the remote target dir (keeping
-`idnet-server` + `idnet-server.prev`) and from the local `artifacts/release-<version>/` — because the published copies
-in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
+successful `publish-release` it **prunes the release artifacts** it staged — on the host, exactly the top-level files
+of this run's staging dir, each by explicit name (`rm -f -- '<name>' …`; `idnet-server`, `idnet-server.prev` and
+`.release-stamp` stay), never any other file in `--remote-dir`, which is operator-chosen (#320; a staged name holding a
+quote skips the remote prune with a `WARN`, the deploy still succeeds) — and the local `artifacts/release-<version>/`,
+because the published copies in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
 steps:
 
 ```bash
@@ -360,7 +368,8 @@ wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made
   applications (peers stay reachable by overlay IP). Full-tunnel exit egress carries :53 like any other traffic.
 - **`dns-forwarding`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
   device-name conventions below still hold) plus DoH forwarding for foreign names from the client's own connection,
-  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS pf block, Windows adapter
+  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS active-service DNS override with the
+  resolver on loopback:53, Windows adapter
   DNS override; Android points the tunnel's resolver at the in-tunnel responder). Failures degrade to `system`
   automatically.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a

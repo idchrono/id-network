@@ -29,6 +29,17 @@ public sealed class RouteTracer
     public const string TableChanged = "the routing table changed during the trace — re-run it";
     public const string DomainRowsInert = "domain rows inert in this mode — the OS resolver answers, idnet observes no names";
 
+    /// <summary>Spec #312: the routing table asks per-domain routing but the session does not prove that ordinary lookups are
+    /// observed — so a domain row cannot match real app traffic, whatever the resolver answered for this trace.</summary>
+    public const string ObservationInert = "DNS observation is not running — a domain row cannot match ordinary traffic";
+
+    /// <summary>Spec #312: a domain row decided the walk for a mapping the trace's own resolution created, so the match
+    /// proves the row's mechanics, not that ordinary app traffic takes it.</summary>
+    public const string MappingUnproven = "the trace's own lookup created this mapping — not proof that ordinary traffic takes the row";
+
+    /// <summary>Spec #312: a domain row decided the walk while observation is not proven at all.</summary>
+    public const string ObservationNotProven = "DNS observation is not proven — this row cannot match ordinary traffic";
+
     /// <summary>The probe's whole budget (decision 1: ~10 s); the tap lives a little longer so late answers still count.</summary>
     public static readonly TimeSpan ProbeBudget = TimeSpan.FromSeconds(10);
 
@@ -124,7 +135,7 @@ public sealed class RouteTracer
 
         // ---- DNS (decision 2) ----
         Report(progress, "dns", "running");
-        var (dns, probed) = await ResolveAsync(target, facts, systemDns, ct).ConfigureAwait(false);
+        var (dns, probed) = await ResolveAsync(target, facts, systemDns, startedUtc, ct).ConfigureAwait(false);
         if (dns.Error is { } dnsError)
         {
             problems.Add($"DNS failure: {dnsError}");
@@ -139,6 +150,9 @@ public sealed class RouteTracer
         TracePrediction predicted;
         TraceObservation observed;
         TraceProbe probe;
+        // Spec #312: an enabled domain row can match only through live observation — when the session does not prove it
+        // (macOS's inert pf anchor was the reported case), the trace must not answer `ok` about the row.
+        var observationInert = false;
         if (probed is null)
         {
             predicted = new TracePrediction("none", RouteExplanation.ActionNone, RouteExplanation.SourceNone, null, null, null,
@@ -152,8 +166,10 @@ public sealed class RouteTracer
         {
             // ---- prediction (decision 3) ----
             Report(progress, "route", "running");
-            predicted = Predict(target, facts, dns, probed, table, gateways, problems);
-            Report(progress, "route", predicted.Steps.Any(s => s.Outcome.StartsWith(SkippedOffline, StringComparison.Ordinal)) ? "warn" : "pass");
+            observationInert = table.Any(r => r.Enabled && r.Kind == "domain") && !facts.ObservationActive;
+            predicted = Predict(target, facts, dns, probed, table, gateways, problems, observationInert);
+            Report(progress, "route", observationInert ? "fail"
+                : predicted.Steps.Any(s => s.Outcome.StartsWith(SkippedOffline, StringComparison.Ordinal)) ? "warn" : "pass");
 
             // ---- observation (decision 4) + probe (decision 1) ----
             Report(progress, "probe", "running");
@@ -182,7 +198,13 @@ public sealed class RouteTracer
         }
 
         var verdict = new TraceVerdict(problems.Count > 0 ? TraceVerdict.Problem : expectedRefusal ? TraceVerdict.Blocked : TraceVerdict.Ok, problems);
-        var hops = BuildHops(target, facts, dns, predicted, observed, probe, verdict, expectedRefusal);
+        // Spec #312: a domain row that decided the walk only through a mapping the trace itself created (or while observation
+        // is not proven at all) must not read as a clean `pass` — a truthfulness signal, not a hard failure.
+        var decidedByDomainRow = predicted.Source == RouteExplanation.SourceRow && predicted.RowIndex is { } decidedRow
+            && table.Any(r => r.Index == decidedRow && r.Kind == "domain");
+        var hops = BuildHops(target, facts, dns, predicted, observed, probe, verdict, expectedRefusal,
+            observationUnproven: decidedByDomainRow && !facts.ObservationActive,
+            mappingUnproven: decidedByDomainRow && !dns.MappedBefore);
         var durationMs = (int)_clock.GetElapsedTime(t0).TotalMilliseconds;
         var trace = new RouteTrace(Guid.NewGuid().ToString("N"), startedUtc, durationMs, target,
             new TraceSession(facts.DnsMode, facts.Transport, facts.PreferredGateway, facts.Default, fpBefore, fpAfter),
@@ -196,7 +218,8 @@ public sealed class RouteTracer
 
     // ---- DNS ----------------------------------------------------------------------------------------------------------
 
-    private async Task<(TraceDns Dns, IPAddress? Probed)> ResolveAsync(RouteTraceTarget target, TraceSessionFacts facts, IReadOnlyList<string> systemDns, CancellationToken ct)
+    private async Task<(TraceDns Dns, IPAddress? Probed)> ResolveAsync(RouteTraceTarget target, TraceSessionFacts facts, IReadOnlyList<string> systemDns,
+        DateTime startedUtc, CancellationToken ct)
     {
         var d0 = _clock.GetTimestamp();
         int Ms() => (int)_clock.GetElapsedTime(d0).TotalMilliseconds;
@@ -256,19 +279,46 @@ public sealed class RouteTracer
         {
             var probed = error is null ? addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) : null;
             var observedDomains = probed is null ? [] : _host.ObservedDomains(probed);
-            return (new TraceDns(resolver, by, cache, Ms(), [.. addresses.Select(a => a.ToString())], probed?.ToString(), observedDomains, error), probed);
+            // Spec #312: decided against the ring captured when the trace STARTED, so the trace's own answer (fed to the same
+            // map by ResolveSessionAsync just above) can never count as prior observation.
+            var mappedBefore = probed is not null && WasMappedBefore(facts.ObservationBefore, probed, observedDomains, startedUtc);
+            return (new TraceDns(resolver, by, cache, Ms(), [.. addresses.Select(a => a.ToString())], probed?.ToString(), observedDomains,
+                mappedBefore, error), probed);
         }
+    }
+
+    /// <summary>Whether <paramref name="probed"/> already had a live observed name before the trace's resolution ran (spec
+    /// #312): an entry of the pre-trace observation ring names that very address and its name is still live for it. The age
+    /// bound is the map's own TTL cap — an observation older than that cannot still be steering, so it is not evidence.
+    /// A mapping missing from the ring (only the latest <see cref="IpDomainMap.RecentLimit"/> observations ride it) reads
+    /// false: the trace then under-claims instead of earning an `ok` from its own lookup.</summary>
+    private static bool WasMappedBefore(IReadOnlyList<IpDomainMap.Observation>? before, IPAddress probed, IReadOnlyList<string> liveNames, DateTime startedUtc)
+    {
+        if (before is not { Count: > 0 } || liveNames.Count == 0)
+        {
+            return false;
+        }
+
+        var stillPossible = startedUtc - TimeSpan.FromSeconds(IpDomainMap.DefaultMaxTtlSeconds);
+        return before.Any(o => o.AtUtc >= stillPossible && o.AtUtc < startedUtc
+            && IPAddress.TryParse(o.FirstIp, out var ip) && ip.Equals(probed)
+            && liveNames.Contains(o.Domain, StringComparer.OrdinalIgnoreCase));
     }
 
     // ---- prediction ---------------------------------------------------------------------------------------------------
 
     private TracePrediction Predict(RouteTraceTarget target, TraceSessionFacts facts, TraceDns dns, IPAddress probed,
-        IReadOnlyList<TraceTableRow> table, IReadOnlyList<TraceGateway> gateways, List<string> problems)
+        IReadOnlyList<TraceTableRow> table, IReadOnlyList<TraceGateway> gateways, List<string> problems, bool observationInert)
     {
         var steps = new List<TraceStep>();
         if (dns.Resolver == TraceDns.ResolverOs)
         {
             steps.Add(new TraceStep(null, $"dns mode {facts.DnsMode}", DomainRowsInert));
+        }
+
+        if (observationInert) // spec #312: before the walk that the row would win — say whether the row can work for real traffic
+        {
+            problems.Add(facts.ObservationInertReason is { Length: > 0 } why ? $"{ObservationInert} ({why})" : ObservationInert);
         }
 
         if (table.Any(r => r.Enabled && r.Kind == "app"))
@@ -427,7 +477,7 @@ public sealed class RouteTracer
     // ---- hops ---------------------------------------------------------------------------------------------------------
 
     private static IReadOnlyList<TraceHop> BuildHops(RouteTraceTarget target, TraceSessionFacts facts, TraceDns dns, TracePrediction p,
-        TraceObservation o, TraceProbe probe, TraceVerdict verdict, bool expectedRefusal)
+        TraceObservation o, TraceProbe probe, TraceVerdict verdict, bool expectedRefusal, bool observationUnproven, bool mappingUnproven)
     {
         var hops = new List<TraceHop>
         {
@@ -465,22 +515,34 @@ public sealed class RouteTracer
 
         var mismatch = verdict.Problems.Any(x => x.StartsWith("predicted ", StringComparison.Ordinal) || x.StartsWith(LocalCarveMissing, StringComparison.Ordinal));
         var fellThrough = p.Steps.FirstOrDefault(s => s.RowIndex is not null && s.Outcome.StartsWith(SkippedOffline, StringComparison.Ordinal));
+        // Spec #312: the rule/exit hops say WHY a matched domain row is not proof (observation not proven, or the trace's own
+        // lookup created the mapping) instead of showing a clean pass the row cannot earn for ordinary traffic.
+        var ruleStatus = observationUnproven || mappingUnproven || fellThrough is not null ? "warn" : "pass";
+        string? ruleDetail = observationUnproven ? ObservationNotProven
+            : fellThrough is { } f ? $"row #{(f.RowIndex!.Value + 1).ToString(CultureInfo.InvariantCulture)} {f.What} {f.Outcome}"
+            : mappingUnproven ? MappingUnproven
+            : null;
         if (p.Layer != TracePrediction.LayerMesh)
         {
-            hops.Add(new TraceHop("rule", $"{PredictedSource(p)} → {PredictedWords(p)}", fellThrough is not null ? "warn" : "pass", // the rule hop is the prediction; a mismatch fails the layer/exit hop that diverged
-                fellThrough is { } f ? $"row #{(f.RowIndex!.Value + 1).ToString(CultureInfo.InvariantCulture)} {f.What} {f.Outcome}" : null));
+            hops.Add(new TraceHop("rule", $"{PredictedSource(p)} → {PredictedWords(p)}", ruleStatus, ruleDetail)); // the rule hop is the prediction; a mismatch fails the layer/exit hop that diverged
 
             if (p.Action == RouteExplanation.ActionGateway)
             {
                 var name = o.Verdict == FlowTapResult.VerdictPeer ? o.NodeName ?? o.NodeId : p.NodeName ?? p.NodeId;
-                hops.Add(new TraceHop("exit", name ?? "?", mismatch ? "fail" : fellThrough is not null ? "warn" : "pass",
+                hops.Add(new TraceHop("exit", name ?? "?", mismatch ? "fail" : ruleStatus,
                     mismatch ? $"predicted {PredictedWords(p)}, engine {ObservedWords(o)}"
+                    : observationUnproven ? $"{name} ({PredictedSource(p)}) — DNS observation is not proven"
                     : fellThrough is not null ? $"fallback {name} ({PredictedSource(p)}) — the row's gateway is offline"
+                    : mappingUnproven ? $"{name} ({PredictedSource(p)}) — {MappingUnproven}"
                     : $"{name} ({PredictedSource(p)})"));
             }
             else if (p.Action == RouteExplanation.ActionLocal)
             {
-                hops.Add(new TraceHop("exit", "this device", mismatch ? "fail" : "pass", carved ? "direct, below the tunnel" : "reflected out this device"));
+                var localDetail = carved ? "direct, below the tunnel" : "reflected out this device";
+                // a domain→local row decides through the same observation, so a warning detail names which gap applies
+                var why = observationUnproven ? ObservationNotProven : mappingUnproven ? MappingUnproven : null;
+                hops.Add(new TraceHop("exit", "this device", mismatch ? "fail" : why is not null ? "warn" : "pass",
+                    why is null ? localDetail : $"{localDetail} — {why}"));
             }
             else if (p.Action == RouteExplanation.ActionNone)
             {
