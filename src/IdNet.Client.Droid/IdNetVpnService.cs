@@ -50,7 +50,7 @@ public sealed class IdNetVpnService : VpnService
         AppHost.Platform.Attach(this); // this instance now backs Establish()/Protect() until OnDestroy — the per-app allowlist is read by the platform itself from routing.json at every establish (task 09)
         RenderNotification(); // first StartForeground of the FGS window (Android 14+ demands it promptly after start)
         if (!_subscribed) { app.StateChanged += OnEngineState; _subscribed = true; }
-        WatchNetworkChanges(); // handover → Engine.ForceReconnect (Core's supervisor then redials on the new default network)
+        WatchNetworkChanges(); // handover → Engine.ForceReconnect on loss, Engine.WakeReconnect on a new network (Core's supervisor then redials on the new default network)
 
         if (action == ActionStop)
         {
@@ -138,14 +138,32 @@ public sealed class IdNetVpnService : VpnService
     // ---- network handover ------------------------------------------------------------------------------------
 
     /// <summary>A default-network callback: on loss of the previous network, drop the control socket NOW (Engine.ForceReconnect)
-    /// so Core's supervisor redials on the fresh network instead of waiting out its 60 s dead-link deadline. The old loop-re-arm
-    /// on OnAvailable needs no counterpart here: DesktopApp's desired-state supervisor keeps retrying while the desire stands.</summary>
+    /// so Core's supervisor redials on the fresh network instead of waiting out its 60 s dead-link deadline. That redial usually
+    /// fails (no network yet) and parks the supervisor in its 1→30 s backoff, so OnAvailable wakes it (Engine.WakeReconnect,
+    /// spec #318) — a no-op while the link is up, so the callback's firing at registration and for non-default networks
+    /// never drops a healthy link.</summary>
     private void WatchNetworkChanges()
     {
         if (_netCb is not null) return;
         _cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
         _netCb = new NetworkCallback(
-            net => { if (!IsVpn(net)) AppLog.Info($"network available ({DescribeNetwork()})"); },
+            net =>
+            {
+                if (IsVpn(net))
+                {
+                    return;
+                }
+
+                AppLog.Info($"network available ({DescribeNetwork()}) — waking a pending reconnect");
+                try
+                {
+                    if (AppHost.IsStarted)
+                    {
+                        AppHost.App.Engine.WakeReconnect();
+                    }
+                }
+                catch (Exception ex) { AppLog.Warn($"wake reconnect failed: {ex.Message}"); }
+            },
             net =>
             {
                 if (IsVpn(net)) return;
@@ -250,7 +268,7 @@ public sealed class IdNetVpnService : VpnService
 
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback
 {
-    private readonly Action<Network?> _onAvailable; // a new default network appeared — diagnostics only now (the desired-state supervisor owns retries)
+    private readonly Action<Network?> _onAvailable; // a new default network appeared — wake a pending control reconnect (a no-op while the link is up)
     private readonly Action<Network?> _onLost;      // the previous default network went away — drop the control socket so Core's supervisor reconnects immediately
 
     public NetworkCallback(Action<Network?> onAvailable, Action<Network?> onLost) { _onAvailable = onAvailable; _onLost = onLost; }

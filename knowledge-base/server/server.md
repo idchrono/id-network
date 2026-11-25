@@ -303,7 +303,7 @@ A token-bucket budget sits in front of the pre-auth surfaces of the coordination
 |---|---|---|---|
 | new TCP connections | accept loop, before the session object exists | 5/s burst 20 · global 100/s burst 200 | socket closed with **zero bytes written** |
 | IK handshakes (m1) | before `ControlSession.Accept` — the m1's DH cost is never paid | 3/s burst 20 | same silent close |
-| rekeys | per live session, before the rekey DH work | 2/min burst 4 | silently ignored — the session stays live on its current keys |
+| rekeys | per live session, before the rekey DH work | 2/min burst 4 | silently ignored — the server keeps the session and sends no `rekey-ok`; the client gives up after `RekeyTimeout` (30 s, `rekey-timeout`) and reconnects with a full handshake (#318) |
 | UDP trial decryptions | datagrams from endpoints with no known session (one token per unmapped-source datagram, before any AEAD open) | 50/s burst 100 · global 1000/s burst 2000 | dropped, never answered |
 
 The five families of always-on log lines about **unauthenticated** connections (`connection from`, no-first-frame, malformed, handshake failed, closed-before-register, refused handshake/rekey) are additionally throttled per source into 1-minute windows with a `(+N suppressed)` fold-in on the next emitted line; authenticated traffic never logs through the throttle. Buckets refill continuously (classic token bucket, monotonic clock); idle source tables evict after 30 minutes and are size-capped.

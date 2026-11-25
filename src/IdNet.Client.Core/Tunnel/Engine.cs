@@ -1098,10 +1098,9 @@ public sealed class Engine
         return v4.Count > 0 ? v4 : throw new Exception("no IPv4 address");
     }
 
-    /// <summary>Leave the mesh (graceful: cancels the session, tears down full-tunnel routing, closes TUN/node).
-    /// Resolves once teardown completes; safe to call when idle.</summary>
     /// <summary>Drop the live session's control socket NOW so Core's supervisor reconnects immediately — used by hosts whose
-    /// network changed underneath us (Android Wi-Fi↔LTE handover) instead of waiting out the 60 s dead-link deadline. No-op while idle.</summary>
+    /// network changed underneath us (Android Wi-Fi↔LTE handover) instead of waiting out the 60 s dead-link deadline. It also
+    /// aborts a redial in flight and wakes a pending reconnect backoff (spec #318). No-op while idle.</summary>
     public void ForceReconnect()
     {
         var node = _session?.Node;
@@ -1113,6 +1112,22 @@ public sealed class Engine
         node.ForceReconnect();
     }
 
+    /// <summary>Skip the reconnect backoff while the session's control link is down, so Core's supervisor redials now —
+    /// used by hosts that learn a new network appeared (Android OnAvailable) during an outage. Leaves a healthy link alone,
+    /// unlike <see cref="ForceReconnect"/> (spec #318). No-op while idle.</summary>
+    public void WakeReconnect()
+    {
+        var node = _session?.Node;
+        if (node is null)
+        {
+            return;
+        }
+
+        node.WakeReconnect();
+    }
+
+    /// <summary>Leave the mesh (graceful: cancels the session, tears down full-tunnel routing, closes TUN/node).
+    /// Resolves once teardown completes; safe to call when idle.</summary>
     public async Task DisconnectAsync()
     {
         DisarmReconnectLoop("user disconnect"); // no reconnect loop survives an intentional disconnect — silent, no further attempts

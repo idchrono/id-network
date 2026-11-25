@@ -238,10 +238,10 @@ internal sealed class PeerDirectory(
         // pruning one blackholes the direction of the node that kept its side (its stale-session detector needs ~60 s) until
         // the peer's PeerJoined re-add. Such an entry self-heals: a live peer re-announces (PeerJoined); a departed one is
         // cleared at session teardown and pruned by the reconcile of a LATER registration. A departure tears no session down
-        // by itself — SessionLooksStale wants a DATA frame sent AFTER the last authenticated receive and the keepalive probes
-        // are excluded from that counter, so an idle session never looks stale and the guarded entry can outlive the peer
-        // until the handshake path tears the session down (or PeerJoined re-adds the peer). The residual zombie class is
-        // narrower than before #251, not eliminated.
+        // by itself, but the data plane does: SessionLooksStale wants a Data frame sent AFTER the last authenticated receive,
+        // and the keepalive probes count as sent Data frames — so even an idle session to a vanished peer is torn down within
+        // ~3x KeepaliveInterval by its own unanswered probes, and the guarded entry is pruned by the next registration's
+        // reconcile (or re-added by PeerJoined).
         // The mirror race INSIDE the guard: a member that registered after this snapshot was built, whose PeerJoined has not
         // been processed yet and whose entry only the data plane created, is sessionless and snapshot-absent — it is pruned
         // with a spurious presence-left and a torn handshake, then re-added by that PeerJoined. The window is snapshot build
