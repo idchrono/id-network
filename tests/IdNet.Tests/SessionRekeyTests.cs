@@ -317,6 +317,36 @@ public class SessionRekeyTests
     }
 
     [Fact]
+    public async Task A_Rekey_Reusing_An_Accepted_In_Window_Stamp_Is_Refused()
+    {
+        // #313: the past window admits a fresh stamp below the floor once; a rekey m1 carrying that same, already-accepted
+        // stamp again is a replay — no RekeyOk, the connection closes — even though it still lies inside the window.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        var (conn, _, _, kp) = await ControlClient.RegisterAsync(fx, "rekey-reuse", cts.Token);
+        using (conn)
+        {
+            // A fresh stamp 2 min below the registration floor: admitted, the session moves to the new keys.
+            var inWindow = new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-2)));
+            var session = (ControlSession)conn.GetStream();
+            var stepBack = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public, inWindow);
+            await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(stepBack.Message1) }, cts.Token);
+            var ok = await ReadSkippingDirectoryAsync<RekeyOk>(session, cts.Token);
+            var keys = stepBack.Complete(Convert.FromBase64String(ok.M2)).ForInitiator();
+            session.SwitchReceiveKey(keys.Tcp.Recv);
+            await session.SwitchSendKeyAsync(keys.Tcp.Send, cts.Token);
+            await ControlFraming.WriteAsync(session, new ControlPing(), cts.Token);
+            await ReadSkippingDirectoryAsync<ControlPong>(session, cts.Token);
+
+            // The same stamp again (a fresh ephemeral — not even a byte-identical m1): refused, the connection closes.
+            var reused = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public, inWindow).Message1;
+            await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(reused) }, cts.Token);
+            await ControlClient.ReadUntilClosedAsync(conn.Tcp);
+            await ControlClient.WaitUntilAsync(() => fx.Server.SnapshotMembers().All(m => m.NodeIdHex != Identity.Display(kp.Id)), cts.Token);
+        }
+    }
+
+    [Fact]
     public async Task A_Rekey_Older_Than_The_Past_Window_Still_Closes_The_Connection()
     {
         // #269: the window is bounded — an m1 older than floor − 5 min keeps the old replay class: no RekeyOk, the

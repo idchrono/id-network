@@ -112,8 +112,16 @@ public static class Totp
     /// <summary>Accept the code from the current, previous or next step (±30 s grace for clock skew between server and phone —
     /// see plan risk "Clock skew"). Wrong shape (null / wrong length / non-digits) fails closed without throwing, and all three
     /// windows are always compared with a constant-time compare so neither timing nor exceptions leak which window matched.</summary>
-    public static bool Verify(byte[] secret, string? code, long unixTimeSeconds)
+    public static bool Verify(byte[] secret, string? code, long unixTimeSeconds) =>
+        TryVerify(secret, code, unixTimeSeconds, out _);
+
+    /// <summary>Same check as <see cref="Verify"/> (same ±1-step window, same fail-closed shape rules, same constant-time scan
+    /// of all three windows with no early exit), additionally reporting the matched time step — the HOTP counter
+    /// floor(t / 30) of the window the code belongs to — so a caller can refuse a replay of an already-used step.
+    /// <paramref name="step"/> is 0 whenever false is returned.</summary>
+    public static bool TryVerify(byte[] secret, string? code, long unixTimeSeconds, out long step)
     {
+        step = 0;
         if (secret is not { Length: > 0 } || code is not { Length: Digits })
         {
             return false;
@@ -128,11 +136,15 @@ public static class Totp
         }
 
         var attempt = Encoding.ASCII.GetBytes(code);
+        long current = FloorDiv(unixTimeSeconds, PeriodSeconds);
         bool ok = false;
         for (int w = -1; w <= 1; w++)
         {
             var expected = Encoding.ASCII.GetBytes(Code(secret, unixTimeSeconds + (long)w * PeriodSeconds));
-            ok |= CryptographicOperations.FixedTimeEquals(attempt, expected); // no short-circuit: every window costs the same
+            bool match = CryptographicOperations.FixedTimeEquals(attempt, expected); // no short-circuit: every window costs the same
+            long mask = -(long)Convert.ToByte(match); // all ones on a match, zero otherwise — selects the step without a branch
+            step = (step & ~mask) | ((current + w) & mask);
+            ok |= match;
         }
 
         return ok;

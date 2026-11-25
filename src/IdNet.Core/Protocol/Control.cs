@@ -195,7 +195,7 @@ public static class ControlFraming
         }
 
         try { return JsonSerializer.Deserialize<ControlMessage>(json, Json); }
-        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; } // #270: the never-throws promise covers the #249 InvalidOperationException twin, not just JsonException — same guard ReadAsync applies
+        catch (Exception e) when (e is JsonException or InvalidOperationException or NotSupportedException) { return null; } // #270: the never-throws promise covers the #249 InvalidOperationException twin, not just JsonException — same guard ReadAsync applies; #313: and NotSupportedException, which STJ throws when "t" is not the first property (out-of-order metadata stays off: one canonical form)
     }
 
     /// <summary>One whole wire frame: [4-byte big-endian length][UTF-8 JSON].</summary>
@@ -242,8 +242,10 @@ public static class ControlFraming
         {
             return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException or NotSupportedException)
         {
+            // #313: NotSupportedException is what STJ throws for a known "t" that is not the first property (it then
+            // tries to build the abstract ControlMessage) — the same undecodable-body class, so the same skip.
             // #249: the same never-fatal discipline covers a KNOWN type whose body this build cannot decode (a missing
             // required member, a wrong field type — mixed-version senders evolve message fields). Throwing here would
             // let one malformed frame from an authenticated member tear the session down into a reconnect loop; a

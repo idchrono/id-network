@@ -65,11 +65,27 @@ public class TotpTests
     public void Verify_Accepts_Codes_Within_PlusMinus_One_Step(int skew) =>
         Assert.True(Totp.Verify(RfcSecret, Totp.Code(RfcSecret, T + skew), T));
 
+    // The matched step is what the replay guard records, so it must be the HOTP counter of the window the code came from.
+    [Theory]
+    [InlineData(-30, -1)] // previous step
+    [InlineData(0, 0)]    // current step
+    [InlineData(30, 1)]   // next step
+    public void TryVerify_Reports_The_Step_Of_The_Matching_Window(int skew, int stepOffset)
+    {
+        Assert.True(Totp.TryVerify(RfcSecret, Totp.Code(RfcSecret, T + skew), T, out var step));
+        Assert.Equal(T / Totp.PeriodSeconds + stepOffset, step);
+    }
+
     [Theory]
     [InlineData(-61)] // two steps back — outside the ±1 grace window
     [InlineData(61)]  // two steps ahead
-    public void Verify_Refuses_Codes_Two_Steps_Outside_The_Window(int skew) =>
-        Assert.False(Totp.Verify(RfcSecret, Totp.Code(RfcSecret, T + skew), T));
+    public void Verify_Refuses_Codes_Two_Steps_Outside_The_Window(int skew)
+    {
+        var code = Totp.Code(RfcSecret, T + skew);
+        Assert.False(Totp.Verify(RfcSecret, code, T));
+        Assert.False(Totp.TryVerify(RfcSecret, code, T, out var step));
+        Assert.Equal(0, step);
+    }
 
     [Theory]
     [InlineData(null)]
@@ -79,8 +95,12 @@ public class TotpTests
     [InlineData("abcdef")]  // not digits at all
     [InlineData("12345a")]  // digit-shaped but not a code
     [InlineData("12 456")]  // internal whitespace is not accepted either
-    public void Verify_Rejects_Malformed_Codes_Without_Throwing(string? code) =>
+    public void Verify_Rejects_Malformed_Codes_Without_Throwing(string? code)
+    {
         Assert.False(Totp.Verify(RfcSecret, code, T));
+        Assert.False(Totp.TryVerify(RfcSecret, code, T, out var step));
+        Assert.Equal(0, step);
+    }
 
     [Fact]
     public void Verify_Rejects_Empty_Secret() =>

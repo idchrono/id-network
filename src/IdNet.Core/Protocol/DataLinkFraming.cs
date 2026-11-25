@@ -37,10 +37,11 @@ public static class DataLinkFraming
         return frame;
     }
 
-    /// <summary>Opens the body of an opening frame (without its 4-byte length) under <paramref name="rx"/>; null when the key
-    /// does not open it, the replay window rejects it, or it is not a known control message.</summary>
+    /// <summary>Opens the body of an opening frame (without its 4-byte length) under <paramref name="rx"/>; null when it is
+    /// longer than <see cref="MaxOpening"/> (checked before any decrypt, so the replay window stays untouched), the key does
+    /// not open it, the replay window rejects it, or it is not a known control message.</summary>
     public static ControlMessage? OpenOpening(SessionCipher rx, ReadOnlySpan<byte> body) =>
-        rx.TryOpen(body, out var json) ? ControlFraming.Deserialize(json) : null;
+        body.Length <= MaxOpening && rx.TryOpen(body, out var json) ? ControlFraming.Deserialize(json) : null;
 
     /// <summary>Reads one opening frame's body; null on EOF or a length outside 1..<see cref="MaxOpening"/> (checked before
     /// the body is read).</summary>

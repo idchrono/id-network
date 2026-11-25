@@ -103,8 +103,9 @@ public sealed class EventsSseRevocationTests : IAsyncLifetime
         f.Registry.UpsertDevice(new DeviceStatus("cafe00000000", "phone", "100.64.1.9", Online: true, LastSeenUtc: DateTime.UtcNow));
         Assert.Contains("event: presence", await ReadUntilAsync(reader, "data:"));
 
-        // the operator turns 2FA off — the endpoint that clears every session, this one included
-        using (var res = await f.Http.SendAsync(SignedPost("/api/security/totp/disable", session, new { code = Totp.Code(secret, now.ToUnixTimeSeconds()) })))
+        // the operator turns 2FA off — the endpoint that clears every session, this one included. The login spent the
+        // current step's code (#314 replay guard), so disable uses the next step's, still inside the ±1 window.
+        using (var res = await f.Http.SendAsync(SignedPost("/api/security/totp/disable", session, new { code = Totp.Code(secret, now.ToUnixTimeSeconds() + Totp.PeriodSeconds) })))
         {
             Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         }

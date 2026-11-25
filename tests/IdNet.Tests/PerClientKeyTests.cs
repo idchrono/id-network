@@ -249,6 +249,44 @@ public class PerClientKeyTests
     }
 
     [Fact]
+    public async Task Replayed_M1_Below_The_Floor_Inside_The_Window_Cannot_Evict_The_Live_Session()
+    {
+        // #313: an m1 recorded at T1 and replayed after the node's next handshake (T1 + 1 min) lies inside the #269 past
+        // window — but it was accepted once, so it is a replay: dropped silently, and the live session is not replaced.
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("roamer", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var register = ControlFraming.Serialize(new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "roamer", Network = cfg.Network });
+
+        // T1: the registration an on-path attacker records.
+        using var first = new TcpClient();
+        await first.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+        var tap = new TapStream(first.GetStream());
+        var (firstSession, _) = await ControlSession.ConnectAsync(tap, kp.Private, serverPub, register, cts.Token);
+        using var _first = firstSession;
+        var recordedT1M1 = tap.Written.ToArray();
+
+        // T1 + 1 min: the node reconnects — this is the live session now.
+        using var live = new TcpClient();
+        await live.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+        var (session, reply) = await ControlSession.ConnectAsync(live.GetStream(), kp.Private, serverPub, register,
+            new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(1))), cts.Token);
+        using var _session = session;
+        Assert.IsType<Registered>(ControlFraming.Deserialize(reply));
+
+        using (var replay = await ControlClient.SendRawAsync(fx.Server, recordedT1M1, cts.Token))
+        {
+            Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(replay));
+        }
+
+        Assert.True(await WaitForLogAsync(log, "refused silently — replayed or stale handshake"));
+        await ControlFraming.WriteAsync(session, new ControlPing(), cts.Token);
+        Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(session, cts.Token)); // still bound: the replay evicted nothing
+    }
+
+    [Fact]
     public async Task Future_Stamp_Is_Dropped_Silently_And_The_Next_Honest_M1_Succeeds()
     {
         // #212: a stamp beyond the +5-min window is refused exactly like a replay — and it never reaches the floor:
