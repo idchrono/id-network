@@ -1,8 +1,7 @@
 // Render isolation for the selector store: the authed app shell runs against a mocked fetch + EventSource and SSE frames
 // are pushed through the real App wiring. Every page is wrapped in a <Profiler> that counts its commits (the page AND
-// everything under it); the heavy routing cards count their OWN render calls (a card's children, e.g. the capture
-// table's live counter badge, are not the card). A `stats` frame must not re-render pages or cards that don't render
-// stats (the rules table and the capture table included). Plan
+// everything under it); the heavy routing cards count their OWN render calls (a card's children are not the card). A
+// `stats` frame must not re-render pages or cards that don't render stats (the rules table included). Plan
 // exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: the card's DNS line
 // must not drag the picker into its renders, and a state frame the picker follows must not re-render the card.
 import { act, cleanup } from "@testing-library/react";
@@ -44,9 +43,8 @@ vi.mock("../pages/FirewallPage", async (orig) => wrap("firewall", await orig()))
 vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig())); // Diagnostics sub-panels since plan #124 — the wrappers still count their commits
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
 vi.mock("../pages/dns/DnsCard", async (orig) => wrapSelf("dns", await orig())); // plan #124: the two cards moved back onto Connection — their isolation coverage moved with them
-vi.mock("../pages/updates/UpdatesCard", async (orig) => wrapSelf("updates", await orig()));
+vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", await orig())); // the Connection page's Updates panel (plan #144) — a stats frame must not wake it either
 vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic rules sub-tab
-vi.mock("../pages/routing/CaptureTable", async (orig) => wrapSelf("capture", await orig()));
 vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
 vi.mock("../pages/connection/ProfilesTable", async (orig) => wrapSelf("profiles", await orig()));
@@ -57,9 +55,8 @@ const count = (id: string) => renders[id] || 0;
 
 beforeEach(() => {
   stubServer({
-    // a non-empty editor and capture list, so "not re-rendered" is not vacuous
+    // a non-empty editor, so "not re-rendered" is not vacuous
     "/api/routing": { rules: [{ id: "r1", kind: "domain", match: "a.com", action: "gateway", nodeId: "gw1", enabled: true }] },
-    "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
   });
 });
 
@@ -73,6 +70,7 @@ afterEach(() => {
 describe("render isolation", () => {
   it("a stats frame re-renders Statistics but not Logs or Firewall", async () => {
     const { es } = await renderAuthed();
+    expect(count("updates")).toBeGreaterThan(0); // sanity: the Updates panel is mounted and counted, so its 0 below is not vacuous
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, cumulative: { rxBytes: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
@@ -82,7 +80,7 @@ describe("render isolation", () => {
     expect(count("updates")).toBe(0);
   });
 
-  it("a stats frame re-renders neither the rules table nor the capture table", async () => {
+  it("a stats frame does not re-render the rules table", async () => {
     const { view, es } = await renderAuthed();
     act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
@@ -92,7 +90,6 @@ describe("render isolation", () => {
     expect(count("statistics")).toBeGreaterThan(0); // allowed: it renders stats
     expect(count("dnsObs")).toBeGreaterThan(0); // allowed — and proves the card counters do see card renders
     expect(count("rulesPanel")).toBe(0); // plan one-routing-table #283: the rules editor ignores stats frames
-    expect(count("capture")).toBe(0);
   });
 
   it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile table", async () => {

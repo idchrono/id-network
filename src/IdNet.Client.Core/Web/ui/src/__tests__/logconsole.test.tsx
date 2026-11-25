@@ -2,6 +2,7 @@
 // fetchPage/follow sources — mount loads exactly once with minimal params, commits sync the hash, windowing renders a fixed
 // slice of a 5000-row dataset that programmatic scroll moves through deterministically, match cycling spans loaded pages, cursor paging and
 // follow polling dedupe on ts|level|message, and server errors pass through verbatim. The server UI mirrors a smoke subset.
+// Spec #321 item 17: a follow poll or load-older answer that lands after a newer search never touches that search's results.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -221,6 +222,63 @@ describe("LogConsole follow polling", () => {
     expect(pollNewer).toHaveBeenCalledTimes(1); // the extra committed arg is simply ignored by the host…
     expect(rowsWith(container, "late B").length).toBe(1); // …and the tail still streams its rows in
     expect(container.querySelector(".log-console-tailpaused")).toBeNull(); // healthy polls never claim a pause
+  });
+});
+
+describe("LogConsole late answers from a superseded query (spec #321 item 17)", () => {
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  }
+  const shownMessages = (container: HTMLElement): string[] => // which of the scripted messages are on screen, in display order
+    Array.from(container.querySelectorAll(".log-console-row"))
+      .map((el) => /a-late|b-one|b-two|base|older/.exec(el.textContent ?? "")?.[0])
+      .filter((m): m is string => m !== undefined);
+  const total = (container: HTMLElement): string => container.querySelector(".log-console-total")?.textContent ?? "";
+  const search = (q: string): void => {
+    fireEvent.change(screen.getByLabelText("contains"), { target: { value: q } });
+    fireEvent.click(screen.getByText("search"));
+  };
+  const B = [row(50, "info", "b-one"), row(49, "info", "b-two")]; // the new search's page
+
+  it("a follow poll sent before a new search cannot replace that search's rows", async () => {
+    const page = deferred<PageResult>();
+    const poll = deferred<WireLogEntry[]>();
+    const fetchPage = vi.fn((_p: PageParams): Promise<PageResult> => (fetchPage.mock.calls.length === 1 ? Promise.resolve(ok([row(10, "info", "base")])) : page.promise));
+    const pollNewer = vi.fn((_since: string): Promise<WireLogEntry[]> => poll.promise);
+    const { container } = render(<LogConsole fetchPage={fetchPage} follow={{ pollNewer }} showCount storageKeyPrefix="lc-race-poll" />);
+    await screen.findByText("base");
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByLabelText("follow"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(pollNewer).toHaveBeenCalledTimes(1); // the old query's tail request is in flight…
+
+    search("b"); // …when the operator runs a new search
+    await act(async () => { page.resolve(ok(B)); }); // the search answers first
+    await act(async () => { poll.resolve([row(40, "info", "a-late")]); }); // then the stale poll lands
+
+    expect(shownMessages(container)).toEqual(["b-one", "b-two"]);
+    expect(total(container)).toBe("2 lines");
+  });
+
+  it("a load-older page requested before a new search cannot extend that search's rows or cursor", async () => {
+    const older = deferred<PageResult>();
+    const page = deferred<PageResult>();
+    const answers = [Promise.resolve(ok([row(10, "info", "base")], { nextCursor: "c1" })), older.promise, page.promise];
+    const fetchPage = vi.fn((_p: PageParams): Promise<PageResult> => answers.shift()!);
+    const { container } = render(<LogConsole fetchPage={fetchPage} showCount storageKeyPrefix="lc-race-older" />);
+    await screen.findByText("base");
+
+    fireEvent.click(screen.getByText("load older")); // the old query's next page is in flight…
+    search("b"); // …when a new search starts
+    await act(async () => { page.resolve(ok(B)); });
+    await act(async () => { older.resolve(ok([row(5, "info", "older")], { nextCursor: "c2" })); });
+
+    expect(shownMessages(container)).toEqual(["b-one", "b-two"]);
+    expect(total(container)).toBe("2 lines");
+    expect(container.querySelector(".log-console-older")).toBeNull(); // the new search had no next page — the stale cursor is dropped too
   });
 });
 

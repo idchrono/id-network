@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, runtime pf anchors (leak guard, DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T11:00:00+05:00}
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: issue-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 12: the install-service web-UI line names <config dir>/web-token, never /var/log/idnet-client-mac.err.log'
   - id: issue-304
     resource: https://github.com/idchrono/id-network/issues/304
     title: 'install-service on this platform: an equal-version re-run probes launchd and ensures the job is loaded; bootout → bounded wait → replace → verified bootstrap'
@@ -380,7 +383,9 @@ The client installs itself: `idnet-client-mac install-service [--join URL|FILE]`
 `network.idnet.mac`) with `RunAtLoad` + `KeepAlive` (restart-on-exit, like systemd `Restart=always`),
 `ProgramArguments = [idnet-client-mac, --join…]` (the join link becomes `--config` in the daemon's arguments),
 `ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. The plist
-carries **no admin token** (#211) — the token comes from the daemon's own state/console log. A re-run updates the
+carries **no admin token** (#211) — the daemon generates its own and persists it 0600 to
+`/var/root/.config/idnet/web-token`, which is the path the install output names (#321: never `err.log`, the banner
+never prints a generated token). A re-run updates the
 binary in place and never rewrites the plist, and since #304 that flow is
 `launchctl bootout system/<label>` → **wait (bounded) for the job to leave launchd's registry** → replace the bytes →
 **verified** `launchctl bootstrap system <plist>`: `bootout` is asynchronous, and bootstrapping while the old instance

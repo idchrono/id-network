@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using IdNet.Core.Logging;
@@ -85,6 +87,40 @@ public class SettingsStoreTests
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         Assert.Equal(1, doc.RootElement.GetProperty("settings").GetProperty("x").GetInt32());
         Assert.Contains("not json at all", File.ReadAllText(path + ".corrupt")); // and the evidence is still there afterwards
+    }
+
+    [Fact]
+    public void Permission_Denied_File_Falls_Back_To_Defaults_Instead_Of_Crashing_Startup()
+    {
+        var path = TempPath();
+        File.WriteAllText(path, """{ "version": 1, "settings": { "logLevel": "error" } }""");
+        DenyRead(path); // e.g. a settings file left owned by another account
+        try
+        {
+            File.ReadAllText(path);
+            return; // the OS still lets this process read it (running as root) — the denied read cannot be produced here
+        }
+        catch (UnauthorizedAccessException) { /* precondition holds: the read is refused */ }
+
+        var store = SettingsStore.Open(path);                       // no throw
+        Assert.True(store.RecoveredFromCorruptFile);
+        Assert.Equal(IdNetLogging.DefaultLevel, store.LogLevel);    // defaults, not the unreadable "error"
+        Assert.True(File.Exists(path + ".corrupt"));                // same path as corruption: the bytes are moved aside, not destroyed
+    }
+
+    private static void DenyRead(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new FileInfo(path);
+            var acl = info.GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ReadData, AccessControlType.Deny));
+            info.SetAccessControl(acl);
+        }
+        else
+        {
+            File.SetUnixFileMode(path, UnixFileMode.None);
+        }
     }
 
     [Fact]

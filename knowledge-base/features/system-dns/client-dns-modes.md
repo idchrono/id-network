@@ -4,8 +4,14 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321-dns
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — items 6–8: .idnet zone match on a label boundary, the response parser skips the authority section and pointer-compressed owner names, TunDnsResponder shares DnsServer''s 32-query in-flight bound (DnsInFlightLimiter)'
+  - id: dns-inflight-limiter
+    resource: src/IdNet.Core/Dns/DnsInFlightLimiter.cs
+    title: DnsInFlightLimiter — the 32-slot in-flight bound DnsServer's receive loop and TunDnsResponder.Consume share; over the bound a query is dropped and counted, never queued
   - id: issue-300
     resource: https://github.com/idchrono/id-network/issues/300
     title: 'Route trace in Diagnostics — DnsServer.ResolveAsync (the in-process twin of a UDP query over the shared AnswerAsync path, observation included) + DnsForwarder.ForwardTracedAsync (answering entry, cache flag)'
@@ -98,7 +104,7 @@ sources:
     title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, DnsForwarder over protected sockets, per-provider pin map — entry hosts only, plain entries never guard names, no UDP fallback)
   - id: droid
     resource: src/IdNet.Client.Droid/AndroidPlatform.cs
-    title: Android DNS baking at Establish from the engine-announced effective mode + survivor pins (#137 — the platform pre-resolves nothing itself), loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices; DetectSystemDns via ConnectivityManager LinkProperties (API 31+, #167)
+    title: Android DNS baking at Establish from the engine-announced effective mode + survivor pins (#137 — the platform pre-resolves nothing itself), loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices; DetectSystemDns via ConnectivityManager LinkProperties (public since API 21 — every supported Android 8+, #167/#321)
   - id: platform-seam
     resource: src/IdNet.Client.Core/Platform/IClientPlatform.cs
     title: DetectSystemDns() DIM (default [] — an unknown platform refuses by absence; never throws) + the SystemDnsServer(Address, Source) record — bare grammar-valid IPv4 text, loopback/any/IPv6 never survive (#167)
@@ -346,6 +352,22 @@ AnsweredBy, FromCache, Addresses, Error)`:
 - `Addresses` are the A records in wire order.
 - `Error` names SERVFAIL ("every forwarder entry failed", or "the resolver is stopping"), NXDOMAIN, REFUSED, an unparsable answer or an unqueryable name.
 
+**Zone boundary, response parsing and the in-flight bound** (spec [#321](https://github.com/idchrono/id-network/issues/321)
+items 6–8), the same for the desktop `DnsServer` and Android's `TunDnsResponder`:
+- **The `.idnet` zone match is on a label boundary** (`DnsServer.IsInZone`, shared by both): the bare `idnet` apex or a
+  name ending in `.idnet`, case-insensitive. `foo.rapidnet` and `corpidnet` are foreign names — forwarded, or REFUSED
+  by a zone-only resolver — instead of getting a local NXDOMAIN.
+- **The upstream response parser walks the whole message** (`TryParseResponse`): after the answers it skips the
+  authority section (`nscount` — an SOA, NS records) and then the additional section (glue, EDNS OPT), and owner names
+  in those records may be labels followed by a compression pointer, the root name or a pointer chain (followed under the
+  same hop guard as answer names). A well-formed answer therefore parses instead of becoming a failover and finally
+  SERVFAIL; a truncated record, a dangling or cyclic pointer, or a reserved label type is still rejected.
+- **At most 32 queries are answered at once** (`DnsInFlightLimiter.DefaultMax`). The desktop receive loop always had this
+  bound; Android's `TunDnsResponder.Consume` now shares it — a query over the bound is still consumed (it never belongs to
+  the mesh) but dropped unanswered and counted in `TunDnsResponder.DroppedQueries`, with one throttled
+  `dns-inflight-cap` log line. A random-subdomain storm from a local app no longer starts one task and one DoH request
+  per name; the querier's stub resolver retries.
+
 Cancelling abandons the wait, but the forward runs to completion and still fills the cache. `Engine.ResolveAsync`
 reaches the live session's resolver, and is null while idle.
 
@@ -384,8 +406,9 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 - `system`: no `AddDnsServer`, no responder — the phone's resolvers stay exactly as they are and their :53 rides the
   tunnel as ordinary traffic.
 - **Detecting the phone's own servers** (#167): `DetectSystemDns` asks `ConnectivityManager` for the active network's
-  `LinkProperties.DnsServers` (API 31+; Android 8–10 answer `[]` — the DNS page's honest notice covers that, and the
-  demo's `IDNET_UI_DEMO_PLATFORM=android9` switch shows it), labeled by transport (Wi-Fi/Cellular). The `system`
+  `LinkProperties.DnsServers` — public since API 21, so every supported Android (8+, minSdk 26) answers; #321 lowered
+  the former API 31 gate, which had emptied the list on Android 8–11. An empty list now means no active network or no
+  servers, and the DNS page's "Could not detect this machine's DNS servers" notice covers it. Labeled by transport (Wi-Fi/Cellular). The `system`
   alias itself needs nothing platform-specific — the engine expands it to plain survivors before `AnnounceConnect`,
   so the bake is the ordinary plain-entry path.
 - Android never steers: the former `SteerDns` option and the :53 steering rule are gone from Core.
@@ -403,7 +426,7 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `DnsForwarder.Provider` | `(Entry, Pins?, Endpoint?)`, `IsPlain` | mixed list (#135): a `Provider` is a DoH url (+pins) or a plain `IPEndPoint`; the `transportFactory` seam gets the same `Provider` and shapes `DohClient`/`PlainDnsClient` per kind — the DEFAULT builds both itself |
 | `IClientPlatform` | `AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null, Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)` | plan #137: `p.DnsMode` is the EFFECTIVE (post-degrade) mode and the payload is the engine's survivor list with its connect-time pins (null in system mode) — the ONE source of the DNS shape a one-shot platform bakes; platforms never pre-resolve. Plan #160: the third parameter is the session's DNS-observation sink (question name, A-record IPs, TTL) — a platform answering outside the engine's resolver (Android on the tunnel fd) forwards its forwarded answers there; the engine gates recording on the live combined wish. Desktops keep the default no-op (Linux overrides only for its app-groups note, ignores both payloads) |
 | `DnsForwarderGrammar` (Core) | `TryParseEntry(text, out kind, out plainEndpoint?)`, `Error(entry)`, `IsEntry(text)`, `KindOf(text)` | the one entry grammar (preset \| `system` alias \| https URL \| `IPv4[:port]`; `DnsEntryKind { DoH, Plain, System }`); `Error` is THE rejection wording shared by `SetDns`, the API and the UI (`validateDnsEntry` mirrors it verbatim) |
-| `IClientPlatform` | `DetectSystemDns()` → `IReadOnlyList<SystemDnsServer>`; `SystemDnsServer(string Address, string Source)` | plan #167: this machine's currently-used DNS servers — DIM default `[]` (an unknown platform refuses by absence), NEVER throws, and every survivor is grammar-valid plain IPv4 text (loopback/any/IPv6 can never pass). Linux: `resolvectl dns` then resolv.conf (5 s cache); macOS: `scutil --dns` (5 s cache); Windows: UP non-loopback adapters' DnsAddresses; Android: LinkProperties DNS on API 31+ (older → []). Consumed by the Engine's connect-time alias expansion, the doctor's `doh-reachability` (probes the detected :53s for the alias entry) and the `systemDns` GET key |
+| `IClientPlatform` | `DetectSystemDns()` → `IReadOnlyList<SystemDnsServer>`; `SystemDnsServer(string Address, string Source)` | plan #167: this machine's currently-used DNS servers — DIM default `[]` (an unknown platform refuses by absence), NEVER throws, and every survivor is grammar-valid plain IPv4 text (loopback/any/IPv6 can never pass). Linux: `resolvectl dns` then resolv.conf (5 s cache); macOS: `scutil --dns` (5 s cache); Windows: UP non-loopback adapters' DnsAddresses; Android: LinkProperties DNS (public since API 21 — every supported Android 8+, #321). Consumed by the Engine's connect-time alias expansion, the doctor's `doh-reachability` (probes the detected :53s for the alias entry) and the `systemDns` GET key |
 | `PlainDnsClient` (Core) | ctor `(endpoint, timeout?, retries?, useSocketMark?, diag?, protectSocket?, sourcePortRange?)`, `ResolveAsync`, `Stats` | plain UDP/TCP transport (#135): 512-byte exchange, TC bit → immediate TCP retry, one socket per attempt; `SourceRangeWidth = 16` — on macOS sockets bind inside 53500..53515 by default so the pf redirect's exclusion lets their queries escape |
 | `DnsServer` (Core) | `Counters` (7-tuple ending `CacheHits`, `StaleHits`, `ReceiveErrors`) | cache hits never counted as forwards; 0 outside a DoH session; `ReceiveErrors` = receive-loop exceptions swallowed since process start (#171) |
 | `DnsServer` (Core) | receive-loop resilience + `SIO_UDP_CONNRESET` off at bind (#171) | every exception except cancellation no longer kills the `ReceiveLoopAsync` task — it counts, logs a throttled `dns: resolver receive error: … (loop continues, #N in a row)` warn, pauses 50 ms once faults repeat, and the next datagram resets; success at cancellation still breaks the loop cleanly. Before this a Windows ICMP port-unreachable answering the resolver's connected UDP socket surfaced as an unobserved `SocketException(10054)` and the resolver went silent for the whole session (the #171 field symptom). Additionally on Windows the socket is tuned at bind with `IOControl(unchecked((IOControlCode)0x98000018), [0])` — `SIO_UDP_CONNRESET` off, the behaviour .NET never disabled itself and exposes no enum member for — so connected UDP sockets stop raising 10054 in the first place; the tuner runs before bind, failures are swallowed like everything else on this path |
@@ -412,7 +435,7 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `DnsServer` (Core) | `ResolveAsync(name, ct)` → `DnsResolution` (#300) | the UDP handler's own path (`AnswerAsync`: count → zone → forwarder + observation, or REFUSED when zone-only) run in-process for the route trace, with the answering source, forwarder entry and cache flag |
 | `DnsForwarder` (Core) | `ForwardTracedAsync(byte[])` (internal, #300) | the forward pipeline with its provenance `(Answer, AnsweredBy, FromCache)`; `ForwardAsync` is this path with the provenance dropped |
 | `DnsServer` (Core) | `ForwardMode { Direct, Doh }` | `Doh` forwards foreign names over the attached forwarder (no survivors = SERVFAIL); `Direct` (the default) answers the zone only and REFUSES everything else. The forwarding/`Tunnel` kinds and the plain-upstream path are gone (the enum name `Doh` outlives the transport) |
-| `TunDnsResponder` (Core) | `Consume(byte[] ipPacket)` | Android's tunnel-fd DNS answering (zone + pinned host + protected DoH; true = consumed) |
+| `TunDnsResponder` (Core) | `Consume(byte[] ipPacket)`, `DroppedQueries` | Android's tunnel-fd DNS answering (zone + pinned host + protected DoH; true = consumed), bounded to 32 in-flight answers like `DnsServer` — the drops are counted (#321) |
 | `TunDnsResponder` (Core) | ctor `onForwardedAnswer: Action<string, IReadOnlyList<IPAddress>, int>? = null` | plan #160: forwarded NOERROR A answers (name, IPs, longest A TTL — the desktop `DnsServer` hook's semantics; zone/pinned/SERVFAIL answers never fire it, observer faults are swallowed) go to the session's observation sink; the engine gates recording on the live wish |
 | `Engine` | `DnsObservationStatus.DnsMode` / `DnsProviders` / `DnsPinned` (per entry, aligned) / `DoH` / `CacheHits` / `StaleHits` / `ProviderForwards` | effective mode (`"dns-forwarding"` | `"system"` — a degraded session reports `system`, empty list); the frame's entry list carries the stored text (a plain entry's "pin" is its own address); `Mode` stays `"doh"` or `"zone-only"`; the counter tail is the 1 Hz stats frame's |
 | `Engine` | `DnsObservationStatus.ReceiveErrors` / `BindAddress` (#171) | resolver health tail: receive-loop failures since process start + the socket's actual bind address (a Windows marker alias like `127.0.0.54` when :53 is taken elsewhere); wire keys `receiveErrors`/`bindAddress` in the frame's `dns` object — typed and reported (diagnostic report, `DnsStatus`), deliberately not rendered in the SPA |
@@ -462,7 +485,7 @@ Still manual (plan acceptance criteria): WAN captures per platform, `cleanup-rou
 after a killed client, Windows busy :53 on a live ICS/dnscache host (the bind chain itself is automated on faked
 probes/exec in `WinDnsOverrideTests`), on-device Android tunnel + DoH, and the macOS pf loop posture (live `pfctl -nf`
 syntax gate + tcpdump on a Mac host — plan #135); #167 adds real-host `DetectSystemDns` spot checks (systemd-resolved
-stub hosts, macOS multiple resolvers, Windows multi-NIC, an API 31+ phone vs Android 8–10).
+stub hosts, macOS multiple resolvers, Windows multi-NIC, an Android 12+ phone and an Android 8–11 one — #321's manual check: API 26–30 with Wi-Fi DNS set lists it in `GET /api/routing` `systemDns`).
 
 # Caveats
 

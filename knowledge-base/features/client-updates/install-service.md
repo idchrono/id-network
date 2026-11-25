@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T11:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep (21 items) — item 12: the macOS install hint names <config dir>/web-token; item 13: the Linux client reads its own /etc/idnet-client/web.env and --purge-data leaves the server''s /etc/idnet'
   - id: spec-304
     resource: https://github.com/idchrono/id-network/issues/304
     title: 'install-service: an equal-version re-run never ensures the service is running, and macOS bootout→bootstrap can leave it unloaded — the three-outcome equal-version contract (running / not running / cannot bring it up), the bounded start-side probes on all three clients, and macOS bootout → wait → replace → verified bootstrap'
@@ -123,12 +126,17 @@ installing works on a machine where nothing is running and no config exists.
   stays 0600 and the token is single-use with a 10-minute TTL.
 - **No token in the service definition** (#211): the macOS plist and the units carry no admin code; the client
   generates and persists its own 0600 token (`/root/.config/idnet/web-token`, `C:\Program Files\idnet\web-token.txt`,
-  macOS console log). `--web-token` is not an install flag.
+  `/var/root/.config/idnet/web-token` on macOS — the install output names that `<config dir>/web-token` path on Linux and
+  macOS; nothing prints the generated token, #321). `--web-token` is not an install flag. To pin a token on Linux, put
+  `IDNET_WEB_TOKEN=…` into the client's **own** `/etc/idnet-client/web.env` (0600) — the unit's optional
+  `EnvironmentFile=-/etc/idnet-client/web.env`, absent = nothing read. It is never the server's `/etc/idnet/web.env`,
+  so a host running both does not hand the client the server's admin token (#321).
 - **Exit-node role** — `--exit-node` puts the flag into the service arguments and persists IPv4 forwarding exactly
   like the retired installer: `/etc/sysctl.d/90-idnet.conf` on Linux, an idempotent `net.inet.ip.forwarding=1` append
   to `/etc/sysctl.conf` on macOS, plus the runtime `sysctl -w`.
 - **Uninstall** stops/disables and removes the unit and binary but keeps the client's state; `--purge-data` also
-  removes it (`/etc/idnet` + the config dir; the LocalSystem profile dir on Windows). Host state the product wrote
+  removes it (Linux: the client's own `/etc/idnet-client` + the config dir, leaving the server's `/etc/idnet` in
+  place — #321; macOS: `/etc/idnet` + the config dir; the LocalSystem profile dir on Windows). Host state the product wrote
   beyond those files goes WITH the product (#247): Linux uninstall deletes `/etc/sysctl.d/90-idnet.conf` when it
   exists and only then runs `sysctl -w net.ipv4.ip_forward=0` — the drop-in's presence is the ownership proof, and the
   revert fires even when another app also enabled forwarding (accepted; the host falls back to its distro default on

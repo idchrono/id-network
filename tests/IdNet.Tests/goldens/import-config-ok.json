@@ -11,11 +11,9 @@
       "tcpPort": 7443,
       "udpPort": 7443,
       "serverPubHex": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "nodeKeyHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "clientId": "c-1",
       "network": "work",
-      "deviceName": "office-pc",
-      "updateSignPublicHex": ""
+      "deviceName": "office-pc"
     }
   }
 }

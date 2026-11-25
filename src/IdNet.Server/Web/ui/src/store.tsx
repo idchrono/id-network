@@ -31,6 +31,14 @@ export type ConnLive = "init" | "live" | "down";
 
 export type TabId = "overview" | "logs" | "access" | "maintenance";
 
+// SSE recovery (spec #321 item 16). A non-200 answer on /api/events (a proxy 502 while the server restarts) makes the browser
+// close the EventSource for good — readyState CLOSED, no native retry. The store then waits one backoff step, probes the
+// credential once with an authenticated GET /api/clients and reopens the stream only when the probe passes; a 401 probe bounces
+// to the gate through the api() wrapper, any other failure waits the next (doubled, capped) step. A stream that opens resets it.
+const EVENT_SOURCE_CLOSED = 2; // EventSource.CLOSED, spelled out — the constant is not on every EventSource implementation (tests stub it)
+const SSE_RETRY_MIN_MS = 1000;
+const SSE_RETRY_MAX_MS = 30_000;
+
 // The whole GET /api/auth/status answer plus when it arrived (plan #83 item 1): version drives the header's #ver,
 // uptimeSeconds is a snapshot the dashboard uptime tile advances against receivedAt between probes.
 export interface AuthStatusState extends AuthStatusResponse {
@@ -180,6 +188,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     const tokenRef = useRef<string | null>(store.token);
     const modalTagRef = useRef<string | null>(null);
     const esRef = useRef<EventSource | null>(null);
+    const sseRetryRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; delayMs: number }>({ timer: null, delayMs: SSE_RETRY_MIN_MS });
+    const connectSseRef = useRef<() => void>(() => {}); // the retry timer reopens through the latest connectSse
     const activeTabRef = useRef<TabId>(store.activeTab);
     // Auth-mode mirrors for the 401 bounce (plan #81 task 11): a live session credential (this browser logged in via
     // POST /api/auth/login) or a server that requires 2FA — either way the stored credential is a SESSION, so a 401
@@ -247,7 +257,13 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     }, []);
 
     const closeSse = useCallback((): void => {
-        // app.js:227 — close and drop, then setConn(false).
+        // app.js:227 — close and drop, then setConn(false). A pending reconnect step is dropped with the stream: a fresh
+        // connectSse or a sign-out both replace it.
+        const retry = sseRetryRef.current;
+        if (retry.timer !== null) {
+            clearTimeout(retry.timer);
+            retry.timer = null;
+        }
         if (esRef.current) {
             esRef.current.close();
             esRef.current = null;
@@ -267,9 +283,30 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         }
     }, [toast]);
 
+    // One backoff step of the SSE recovery (see SSE_RETRY_MIN_MS above): wait, probe the credential once, reopen on success.
+    const scheduleSseRetry = useCallback((): void => {
+        const retry = sseRetryRef.current;
+        if (retry.timer !== null) return; // a step is already pending
+        const delayMs = retry.delayMs;
+        retry.delayMs = Math.min(delayMs * 2, SSE_RETRY_MAX_MS);
+        retry.timer = setTimeout(() => {
+            retry.timer = null;
+            if (!tokenRef.current) return; // signed out while waiting
+            apiRef.current("/api/clients").then(
+                () => {
+                    if (tokenRef.current) connectSseRef.current();
+                },
+                () => {
+                    if (tokenRef.current) scheduleSseRetry(); // still unreachable — a 401 already bounced to the gate (token cleared)
+                },
+            );
+        }, delayMs);
+    }, []);
+
     const connectSse = useCallback((): void => {
-        // app.js:199-225 verbatim — one EventSource with the token query fallback; onerror only flips #conn,
-        // reconnecting is native EventSource behavior (no manual retry), close happens in showGate().
+        // app.js:199-225 — one EventSource with the token query fallback; onerror flips #conn and, while the browser is still
+        // reconnecting on its own, that is all. Once it has given up (readyState CLOSED after an HTTP error) the store takes over
+        // with scheduleSseRetry (spec #321 item 16); close happens in showGate().
         closeSse();
         // String() keeps vanilla's implicit coercion of a null token into the URL ("null") — connect only runs authed.
         // Since plan server-web-2fa-totp the credential travels under BOTH query names (EventSource cannot set headers):
@@ -306,11 +343,19 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             if (activeTabRef.current === "maintenance") void loadDownloads();
         });
         es.onopen = () => {
+            sseRetryRef.current.delayMs = SSE_RETRY_MIN_MS; // a working stream restarts the backoff ladder
             dispatch({ type: "conn", live: true });
             void loadClients(); // the stream is live — refresh once so the table starts truthful
         };
-        es.onerror = () => dispatch({ type: "conn", live: false }); // EventSource reconnects on its own
-    }, [closeSse, toast, refreshServerAddress, loadClients, loadBackups, loadDownloads]);
+        es.onerror = () => {
+            dispatch({ type: "conn", live: false });
+            if (es.readyState !== EVENT_SOURCE_CLOSED || esRef.current !== es) return; // the browser is still retrying on its own
+            es.close();
+            esRef.current = null;
+            scheduleSseRetry();
+        };
+    }, [closeSse, toast, refreshServerAddress, loadClients, loadBackups, loadDownloads, scheduleSseRetry]);
+    connectSseRef.current = connectSse;
 
     const showGate = useCallback(
         (message?: string): void => {
@@ -360,6 +405,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             showGate("");
         }
         return () => {
+            if (sseRetryRef.current.timer !== null) clearTimeout(sseRetryRef.current.timer);
             if (esRef.current) esRef.current.close(); // teardown only; no setConn on unmount
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps — mount-only bootstrap, like the vanilla script body

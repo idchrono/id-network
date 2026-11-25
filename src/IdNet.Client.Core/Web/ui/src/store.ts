@@ -5,7 +5,6 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type {
   AccessRule,
-  CapturedDomain,
   DiagStatus,
   PageName,
   PeerInfo,
@@ -20,7 +19,7 @@ import type {
   TraceProgressStatus,
   TraceProgressStep,
 } from "./types";
-import { nextUid, normalizeRules, pushRateSample, ruleKey, type RateSample } from "./utils";
+import { nextUid, normalizeRules, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress or the route mode
@@ -44,7 +43,7 @@ export interface Store {
   authed: boolean; // gate passed — the app shell is visible (vanilla: #app without .hidden)
   gateError: string; // the gate's <p class="error"> — kept across logout like vanilla (showGate() without an arg leaves it)
   page: PageName;
-  routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>") — also gates the capture poll
+  routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>")
   diagSub: DiagSub; // …and the Diagnostics page's (plan #124), mirrored as "#/diagnostics/<sub>" — gates the logs panel's lazy mount
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
@@ -79,10 +78,6 @@ export interface Store {
   exitSaved: { rules: Rule[]; default: string };
   pendingReconnect: ReconnectReason[]; // next-connect settings saved during the live session; cleared when a session connects
 
-  capturedDomains: CapturedDomain[]; // live session's capture registry, newest first
-  captureSelected: Record<string, true>; // domain → checked; survives the ~2 s poll re-render
-  captureGroupSelected: Record<string, true>; // registrable-domain family → checked, kept apart from member keys
-
   accessRules: AccessRule[];
 
   portForwards: PortForward[]; // listen→target relay rules (plan port-forwarding) — like accessRules, file-backed + hot-reloaded
@@ -92,10 +87,8 @@ export interface Store {
   restarting: string | null;
   restartSawDown: boolean;
 
-  updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates card refetches /api/update
+  updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates panel refetches /api/update
   // on it instead of waiting for its 10 s poll (the routingRev counter precedent, kept apart because updates are machine-wide, not per-profile)
-  updateAvailable: boolean; // the latest GET /api/update offer says "update-available" (plan 71-silent-state-traps task 05) — the
-  // UpdatesCard dispatches it on every fetched snapshot; the nav badge (UpdateBadge) and the collapsed card's summary CTA read it
 
   // Diagnostics (plan diagnostics-doctor-page task 08): a "diag-progress" SSE frame marks a doctor run active wherever it was
   // started (this tab's button or the CLI), and diagLive accumulates each check's latest terminal status so the page flips rows
@@ -236,15 +229,11 @@ export function initStore(): Store {
     draftDirty: { dns: false },
     exitSaved: { rules: [], default: "" },
     pendingReconnect: [],
-    capturedDomains: [],
-    captureSelected: {},
-    captureGroupSelected: {},
     accessRules: [],
     portForwards: [],
     restarting: null,
     restartSawDown: false,
     updateRev: 0,
-    updateAvailable: false,
     diagRunning: false,
     diagLive: {},
     diagRunRequested: false,
@@ -252,8 +241,7 @@ export function initStore(): Store {
   };
 }
 
-// The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
-// capture add-only merge to refresh the snapshot from server truth).
+// The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings".
 export type RoutingSettings = Pick<Store, "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "rules"> & {
   // plan system-dns #167: the detected servers — App's routingSettingsFrom ALWAYS carries them; optional for the same
   // hand-built-snapshot reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
@@ -289,10 +277,6 @@ export type Action =
   | { type: "rule-add"; kind: RuleKind; match?: string } // a fresh row: an app/domain row opens as "gateway" (auto node), an ip row as "local" — the ip→gateway combo is out of this cut; match comes from the inventory picker when there is one
   | { type: "rule-update"; uid: string; patch: Partial<Pick<Rule, "kind" | "match" | "action" | "nodeId" | "enabled">> } // kind/action flips re-place the row across the Direct boundary
   | { type: "rule-remove"; uid: string }
-  | { type: "rules-add"; rules: Rule[] } // the capture panel's "add selected to the table" — rows arrive whole (kind domain, node named), uids minted by the caller
-  // The capture add-only save (plan 71-silent-state-traps) persisted: the snapshot becomes the fresh server truth while the
-  // draft keeps every pending edit — its still-idless rows that the server now has take their minted ids.
-  | { type: "rules-add-saved"; exitSaved: Store["exitSaved"] }
   | { type: "rule-move"; uid: string; dir: -1 | 1 } // swap with the neighbour inside the SAME group only; a no-op at the Direct boundary and at the ends
   | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved.rules) — the other routing drafts are untouched
   // Plan #74: one card-local draft's "differs from the stored truth" flag — dispatched by its card on every edit,
@@ -300,12 +284,6 @@ export type Action =
   | { type: "draft-dirty"; key: DraftDirtyKey; dirty: boolean }
   // apply semantics
   | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
-  // captured domains
-  | { type: "captured-domains"; domains: CapturedDomain[] }
-  | { type: "capture-toggle"; domain?: string; familyKey?: string; on: boolean }
-  | { type: "capture-set-families"; keys: string[]; on: boolean }
-  | { type: "capture-uncheck"; domains: string[]; familyKeys: string[] }
-  | { type: "capture-clear" }
   // access rules
   | { type: "access-rules"; rules: AccessRule[] }
   // port forwards (plan port-forwarding)
@@ -313,11 +291,8 @@ export type Action =
   // self-update restart overlay
   | { type: "restart-begin"; version: string }
   | { type: "restart-dismiss" }
-  // SSE "update" frame (plan update-push-on-publish): the service's observable state moved — bump updateRev so UpdatesCard refetches now
+  // SSE "update" frame (plan update-push-on-publish): the service's observable state moved — bump updateRev so UpdatePanel refetches now
   | { type: "update-changed" }
-  // The UpdatesCard's fetched snapshot (plan 71-silent-state-traps task 05): mirrors whether an offer stands into the store so the
-  // nav badge can warn from any tab — the card is the single reader of GET /api/update, it dispatches every answer here.
-  | { type: "update-offer"; available: boolean }
   // SSE "diag-progress" frame (plan diagnostics-doctor-page task 08): one doctor check reached a terminal status — mark a run active
   // (even when this tab didn't start it) and remember the flip for live row coloring; "diag-idle" resets both once the report lands.
   | { type: "diag-progress"; checkId: string; status: DiagStatus }
@@ -390,20 +365,6 @@ export function reducer(s: Store, a: Action): Store {
         exitSaved: { rules: a.settings.rules, default: a.settings.exitDefault },
         routingRev: s.routingRev + 1,
       };
-    case "rules-add-saved": {
-      // The capture "add selected to the table" add-only save landed (plan 71-silent-state-traps): the snapshot is the fresh
-      // server truth, the draft keeps every pending edit. Only the rows still without a server id take the minted ids the
-      // re-fetch carried, so the next full save writes them as the rows they already are — never as fresh duplicates.
-      // routingRev stays: the other cards' drafts are not re-synced by an add.
-      const ids = new Map<string, string>();
-      for (const r of a.exitSaved.rules) if (r.id) ids.set(ruleKey(r), r.id);
-      const rules = s.rules.map((r) => {
-        if (r.id) return r;
-        const id = ids.get(ruleKey(r));
-        return id ? { ...r, id } : r;
-      });
-      return { ...s, rules, exitSaved: a.exitSaved };
-    }
     case "routing-patch":
       return { ...s, ...a.patch };
 
@@ -435,10 +396,6 @@ export function reducer(s: Store, a: Action): Store {
     case "rule-remove":
       return { ...s, rules: s.rules.filter((r) => r.uid !== a.uid) }; // unsaved edit — no confirm, nothing persisted yet
 
-    case "rules-add": {
-      // the capture panel's "add selected to the table": domain rows arrive whole; they join the flow rows at the end
-      return { ...s, rules: normalizeRules([...s.rules, ...a.rules]) };
-    }
     case "rule-move": {
       // the Direct prefix is a contiguous run of local rows — a move never crosses it, matching the pinned group in the editor
       const i = s.rules.findIndex((r) => r.uid === a.uid);
@@ -463,33 +420,6 @@ export function reducer(s: Store, a: Action): Store {
       if (s.st.state !== "connected" || s.pendingReconnect.includes(a.reason)) return s; // idle: the next connect applies it anyway
       return { ...s, pendingReconnect: [...s.pendingReconnect, a.reason] };
 
-    case "captured-domains":
-      return { ...s, capturedDomains: a.domains };
-    case "capture-toggle": {
-      if (a.familyKey !== undefined) {
-        const sel = { ...s.captureGroupSelected };
-        if (a.on) sel[a.familyKey] = true; else delete sel[a.familyKey];
-        return { ...s, captureGroupSelected: sel };
-      }
-      const sel = { ...s.captureSelected };
-      if (a.domain && a.on) sel[a.domain] = true; else if (a.domain) delete sel[a.domain];
-      return { ...s, captureSelected: sel };
-    }
-    case "capture-set-families": {
-      const sel = { ...s.captureGroupSelected };
-      for (const k of a.keys) if (a.on) sel[k] = true; else delete sel[k]; // the SHOWN family headers only
-      return { ...s, captureGroupSelected: sel };
-    }
-    case "capture-uncheck": {
-      const fam = { ...s.captureGroupSelected };
-      for (const k of a.familyKeys) delete fam[k];
-      const mem = { ...s.captureSelected };
-      for (const d of a.domains) delete mem[d];
-      return { ...s, captureGroupSelected: fam, captureSelected: mem };
-    }
-    case "capture-clear":
-      return { ...s, capturedDomains: [], captureSelected: {}, captureGroupSelected: {} };
-
     case "access-rules":
       return { ...s, accessRules: a.rules };
     case "port-forwards":
@@ -502,9 +432,6 @@ export function reducer(s: Store, a: Action): Store {
 
     case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump (routingRev precedent)
       return { ...s, updateRev: s.updateRev + 1 };
-
-    case "update-offer": // same answer is silent — the 10 s poll re-dispatches every offer without waking the badge's subscribers
-      return s.updateAvailable === a.available ? s : { ...s, updateAvailable: a.available };
 
     case "diag-progress": // tiny {checkId,status} frame — merge the flip; any frame means SOME run is in flight until its report lands
       return { ...s, diagRunning: true, diagLive: { ...s.diagLive, [a.checkId]: a.status } };
