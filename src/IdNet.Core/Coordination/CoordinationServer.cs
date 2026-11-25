@@ -50,6 +50,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private long _linkRx, _linkDropped, _linkRelayed; // the same for TCP data-links (plan tcp-data-transport); _linkDropped also counts send-queue overflow (drop-oldest)
     private readonly TrafficLedger? _traffic; // plan sqlite-storage-and-server-dashboard task 07: additive per-node byte tap over ALL relayed frames (null = disabled — zero added work). Never replaces _exitTraffic below.
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
+    private readonly object _exitTrafficGate = new(); // serializes the read-modify-write on a counter entry (spec #329 item 2); readers (GetExitTrafficForClient) stay lock-free
     // Plan server-admission-hardening #213: the engineered budget in front of the coordination ports (accept / handshake /
     // rekey / UDP-trial gates) + the per-source throttle for the always-on connection lifecycle lines. Defaults generous for
     // a home lab; unconditional since spec #236 (only a test seam bends them).
@@ -106,6 +107,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         lock (_gate)
         {
             return _net.Members.TryGetValue(nodeIdHex, out var m) ? m.DataLink?.QueuedBytes : null;
+        }
+    }
+
+    /// <summary>Test seam (spec #329 item 1): the live member's send gate — lets a gate test stand in for the in-flight
+    /// write a racing registration must queue behind, and inspect the semaphore after the race. Production never calls it.</summary>
+    internal SemaphoreSlim? MemberSendGate(string nodeIdHex)
+    {
+        lock (_gate)
+        {
+            return _net.Members.TryGetValue(nodeIdHex, out var m) ? m?.SendGate : null;
         }
     }
 
@@ -834,14 +845,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
         try { replaced?.Dispose(); } catch { /* already gone */ } // its handler sees EOF; it no longer owns the member, so it removes nothing
 
-        if (!gated)
-        {
-            await member.SendGate.WaitAsync(ct).ConfigureAwait(false); // an in-flight write to the replaced connection — it fails fast now that the socket is closed
-        }
-
         ControlSession session;
         try
         {
+            if (!gated) // gate acquired INSIDE the try (spec #329 item 1): a cancelled WaitAsync must leave the finally with nothing to release
+            {
+                await member.SendGate.WaitAsync(ct).ConfigureAwait(false); // an in-flight write to the replaced connection — it fails fast now that the socket is closed
+                gated = true;
+            }
+
             var registered = new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Update = _updateAnnouncement?.Invoke(), DataToken = dataToken, GatewayApproved = reg.Gateway ? member.IsGateway : null, UpdateSignPublicHex = _updateSignPublicKey?.Invoke() }; // plan #213: echo the claim -> effective-role verdict exactly when the client claimed the gateway (null omits the field); spec #210: stamp the update-signing public key (null = no key, field omitted)
             session = await incoming.CompleteAsync(ControlFraming.Serialize(registered), established: s =>
             {
@@ -858,7 +870,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
         finally
         {
-            member.SendGate.Release();
+            if (gated) // release ONLY a gate we actually hold — never one a cancelled WaitAsync left free (spec #329 item 1)
+            {
+                member.SendGate.Release();
+            }
         }
 
         if (reg.Gateway && !recordApproved)
@@ -972,14 +987,19 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             udp.Link.SwitchSendKey(mine.Link.Send);
         });
 
-        await member.SendGate.WaitAsync(ct).ConfigureAwait(false);
+        bool gateHeld = false;
         try
         {
+            await member.SendGate.WaitAsync(ct).ConfigureAwait(false); // spec #329 item 1: acquire INSIDE the try…
+            gateHeld = true; // …and record it, so the finally releases only a gate this call actually acquired
             await session.WriteThenSwitchSendKeyAsync(ControlFraming.Frame(new RekeyOk { M2 = Convert.ToBase64String(m2) }), mine.Tcp.Send, ct).ConfigureAwait(false);
         }
         finally
         {
-            member.SendGate.Release();
+            if (gateHeld) // a cancelled WaitAsync must surface as itself, never as a SemaphoreFullException from a stray Release
+            {
+                member.SendGate.Release();
+            }
         }
 
         Interlocked.Increment(ref _rekeys);
@@ -1341,7 +1361,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
-    private void AccountExitTraffic(byte[] srcId, byte[] dstId, int bytes)
+    internal void AccountExitTraffic(byte[] srcId, byte[] dstId, int bytes) // spec #329 item 2: also the seam the concurrent-accounting test drives directly; production calls it from both relay paths
     {
         Member? src, dst;
         lock (_gate)
@@ -1354,17 +1374,21 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             return;
         }
 
-        if (dst.IsGateway)
+        lock (_exitTrafficGate) // GetOrAdd + re-write is a read-modify-write: concurrent relays toward the SAME exit key (the UDP loop vs a member's data-link loop) must not interleave it and lose counts (spec #329 item 2)
         {
-            var key = $"{src.NodeIdHex}:{dst.NodeIdHex}";
-            var t = _exitTraffic.GetOrAdd(key, _ => new ExitTrafficCounters(0, 0));
-            _exitTraffic[key] = t with { TxBytes = t.TxBytes + bytes };
-        }
-        if (src.IsGateway)
-        {
-            var key = $"{dst.NodeIdHex}:{src.NodeIdHex}";
-            var t = _exitTraffic.GetOrAdd(key, _ => new ExitTrafficCounters(0, 0));
-            _exitTraffic[key] = t with { RxBytes = t.RxBytes + bytes };
+            if (dst.IsGateway)
+            {
+                var key = $"{src.NodeIdHex}:{dst.NodeIdHex}";
+                var t = _exitTraffic.GetOrAdd(key, _ => new ExitTrafficCounters(0, 0));
+                _exitTraffic[key] = t with { TxBytes = t.TxBytes + bytes };
+            }
+
+            if (src.IsGateway)
+            {
+                var key = $"{dst.NodeIdHex}:{src.NodeIdHex}";
+                var t = _exitTraffic.GetOrAdd(key, _ => new ExitTrafficCounters(0, 0));
+                _exitTraffic[key] = t with { RxBytes = t.RxBytes + bytes };
+            }
         }
     }
 
@@ -1455,9 +1479,20 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// replies and pongs run on different threads and would otherwise interleave length-prefixed JSON.</summary>
     private static async Task SendOnGateAsync(Member m, Stream stream, ControlMessage msg, CancellationToken ct)
     {
-        await m.SendGate.WaitAsync(ct).ConfigureAwait(false);
-        try { await ControlFraming.WriteAsync(stream, msg, ct).ConfigureAwait(false); }
-        finally { m.SendGate.Release(); }
+        bool gateHeld = false;
+        try
+        {
+            await m.SendGate.WaitAsync(ct).ConfigureAwait(false); // spec #329 item 1: acquire inside the try and record the hold…
+            gateHeld = true;
+            await ControlFraming.WriteAsync(stream, msg, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (gateHeld) // …so a cancelled WaitAsync never releases a gate it never took
+            {
+                m.SendGate.Release();
+            }
+        }
     }
 
     /// <summary>Drops members whose control heartbeat went silent (a blackholed NAT never delivers a FIN, so the

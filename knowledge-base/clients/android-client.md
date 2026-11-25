@@ -4,8 +4,11 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel DNS modes, the /__idnet/dl-* blob-download bridge to SAF, and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T18:00:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T23:40:00+05:00 }
 sources:
+  - id: spec-329
+    resource: https://github.com/idchrono/id-network/issues/329
+    title: 'Whole-project review 2026-11-25: minor findings sweep — the Droid project sits outside every IdNet.slnx-scoped gate (dotnet format whitespace/style, IDE0011)'
   - id: spec-318
     resource: https://github.com/idchrono/id-network/issues/318
     title: 'Mesh liveness: keep one-way flows'' sessions, monotonic heartbeat clock, wakeable reconnect backoff'
@@ -301,5 +304,7 @@ Filter with `-s idnet:* DOTNET:* idnet-ui:*`. Level starts at `IdNetLogging.Defa
 ## Build & usage
 
 Toolchain, commands and current limits: see [`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md). Setting up an emulator or a real phone for checks and tests (adb, camera-less join, logcat, scenario knobs): [android-test-device.md](../guides/android-test-device.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Client.Core multi-targets `net10.0;net10.0-android` with the whole Kestrel surface compiled out of the android target, and the shared registry's wire shapes are pinned by golden contract tests (`tests/IdNet.Tests/goldens`) so host drift fails loudly.
+
+**What that exclusion also puts outside the gates** (#329): the `.githooks/pre-commit` formatter runs `dotnet format IdNet.slnx whitespace`, then the `style` pass (the one that enforces `.editorconfig`, including `IDE0011` — braces required on single-line `if`/`while`/`for`) once per project listed in `IdNet.slnx`, with `IdNet.Client.Droid` explicitly filtered out of that list. So neither pass formats the Droid shell on its own: `IdNet.Client.Core` (in the solution, multi-targeting android) is covered, and so are the four Android-free Droid files linked into `tests/IdNet.Tests` (`ApkUpdate.cs`, `DownloadBridge.cs`, `JoinConfirm.cs`, `JoinErrors.cs`) when the hook style-checks that project — everything else under `src/IdNet.Client.Droid` is reached only by a manual whole-tree pass, which is what the #329 sweep did (123 brace pairs added across the Droid sources). A style or analyzer finding there is thus invisible to the build until someone formats that tree.
 
 The byte-level contract both sides must honor lives in [PROTOCOL.md](../core/PROTOCOL.md), pinned by golden vectors in `tests/IdNet.Tests/ProtocolVectorsTests.cs`.

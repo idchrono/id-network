@@ -37,7 +37,8 @@ public static class Wire
 
     public readonly record struct Parsed(UdpType Type, byte[] SrcId, byte[] DstId, ReadOnlyMemory<byte> Body);
 
-    /// <summary>Parse and validate a datagram. Returns false on bad magic/length (junk / other protocol).</summary>
+    /// <summary>Parse and validate a datagram. Returns false on bad magic/length (junk / other protocol)
+    /// or an unknown type byte (incl. the retired 4/5 — receivers drop them, see <see cref="UdpType"/>).</summary>
     public static bool TryParse(ReadOnlySpan<byte> data, out Parsed parsed)
     {
         parsed = default;
@@ -51,9 +52,13 @@ public static class Wire
             return false;
         }
 
-        var type = (UdpType)data[4];
+        if (!Enum.IsDefined((UdpType)data[4]))
+        {
+            return false; // unknown/retired type byte — never surface a bogus enum value to the switch
+        }
+
         // Body is copied out so callers can reuse the receive buffer.
-        parsed = new Parsed(type, data.Slice(5, 16).ToArray(), data.Slice(21, 16).ToArray(), data[HeaderLen..].ToArray());
+        parsed = new Parsed((UdpType)data[4], data.Slice(5, 16).ToArray(), data.Slice(21, 16).ToArray(), data[HeaderLen..].ToArray());
         return true;
     }
 
@@ -82,6 +87,11 @@ public static class Wire
         }
 
         byte family = data[0];
+        if (family is not (0 or 1))
+        {
+            return null; // only 0 = v4 and 1 = v6 are defined (see EncodeEndpoint); anything else is malformed
+        }
+
         int addrLen = family == 0 ? 4 : 16;
         if (data.Length < 1 + addrLen + 2)
         {
