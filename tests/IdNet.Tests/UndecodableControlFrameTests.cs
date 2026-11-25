@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
+using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
 using Xunit;
@@ -45,7 +46,7 @@ public class UndecodableControlFrameTests
     /// fire at least once whatever the throttle's phase (every 64th skip logs); 64 frames must not log more than
     /// twice — the throttle, not the count, is the promise. And the burst must not touch the reader's per-frame
     /// unknown-type line: a KNOWN type that failed to decode is reported by the throttled notice only (#249).</summary>
-    private static async Task LiveSessionSurvivesUndecodableFrameAsync(string json)
+    private static async Task LiveSessionSurvivesUndecodableFrameAsync(string json, string type = "rekey-init")
     {
         var diag = new ConcurrentQueue<string>();
         await using var fx = MeshServerFixture.Create(serverDiag: diag.Enqueue);
@@ -67,7 +68,7 @@ public class UndecodableControlFrameTests
         await ControlFraming.WriteAsync(session, new ControlPing(), ct);
         await ReadSkippingDirectoryAsync<ControlPong>(session, ct); // session survived the poison: the ping is answered
 
-        var notices = diag.Count(l => l.Contains("failed to decode") && l.Contains("rekey-init"));
+        var notices = diag.Count(l => l.Contains("failed to decode") && l.Contains($"'{type}'"));
         Assert.InRange(notices, 1, 2); // logged — and one-in-64 throttled, not once per frame
         Assert.Contains(diag, l => l.Contains($":{remotePort}: ") && l.Contains("failed to decode")); // and the notice names its sender: this connection's endpoint leads the line
         Assert.DoesNotContain(diag, l => l.Contains("skipping unknown control message type")); // the 64-frame burst floods the old "(newer client?)" line with nothing
@@ -80,6 +81,36 @@ public class UndecodableControlFrameTests
     [Fact]
     public Task Live_Session_Survives_A_Known_Type_With_An_Invalid_Field_Type()
         => LiveSessionSurvivesUndecodableFrameAsync("""{"t":"rekey-init","M1":42}"""); // M1 must be a string
+
+    /// <summary>#313: STJ reads the "t" discriminator only as the FIRST property and throws NotSupportedException otherwise.
+    /// A member's frame with "t" second is the undecodable-known-type class: skipped as ControlUnknown(Undecodable),
+    /// the session keeps answering pings — never torn down.</summary>
+    [Fact]
+    public Task Live_Session_Survives_A_Known_Type_Whose_Discriminator_Is_Not_The_First_Property()
+        => LiveSessionSurvivesUndecodableFrameAsync("""{"x":0,"t":"ping"}""", "ping");
+
+    /// <summary>#313: pre-auth, any self-generated key can authenticate an m1 whose payload is a Register with "t" second.
+    /// The decode must fail as "not a register frame" — the ordinary silent refusal, 0 bytes back — and never reach the
+    /// handler's unthrottled "handler faulted" net, which would bypass the #213 per-source log throttle.</summary>
+    [Fact]
+    public async Task Out_Of_Order_Register_In_M1_Is_Refused_Silently_Not_A_Handler_Fault()
+    {
+        var log = new ConcurrentQueue<string>();
+        await using var fx = MeshServerFixture.Create(serverLog: (_, m) => log.Enqueue(m));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var kp = KeyPair.Generate(); // no record needed: the payload decode runs before any record check
+        var payload = Encoding.UTF8.GetBytes(
+            $$"""{"x":0,"t":"register","NodeIdHex":"{{Identity.Display(kp.Id)}}","PubKeyHex":"{{kp.Public.ToHex()}}","Hostname":"h","Network":"{{NetworkInfo.DefaultNetworkId}}"}""");
+
+        using var conn = new System.Net.Sockets.TcpClient();
+        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+        var counted = new ReadCountingStream(conn.GetStream());
+        await Assert.ThrowsAsync<EndOfStreamException>(() => ControlSession.ConnectAsync(counted, kp.Private, fx.ServerKey.Public, payload, cts.Token));
+        Assert.Equal(0, counted.BytesRead); // silent: not one byte before the close
+
+        await ControlClient.WaitUntilAsync(() => log.Any(l => l.Contains("refused silently — m1 payload is not a register frame")), cts.Token);
+        Assert.DoesNotContain(log, l => l.Contains("handler faulted"));
+    }
 
     [Fact]
     public async Task Undecodable_Known_Type_Reads_As_ControlUnknown_And_The_Stream_Keeps_Flowing()
@@ -122,6 +153,8 @@ public class UndecodableControlFrameTests
     [InlineData("null")]                                                                          // valid JSON, not an object root
     [InlineData("[1,2,3]")]                                                                       // array root
     [InlineData("true")]                                                                          // bare literal
+    [InlineData("""{"x":0,"t":"register"}""")]                                                    // #313: "t" not first — STJ throws NotSupportedException
+    [InlineData("""{"NodeIdHex":"a","t":"ping"}""")]                                              // #313: same, behind a real member name
     public void Deserialize_Is_Total_And_The_Hello_Path_Survives_Every_Malformed_Shape(string json)
     {
         var bytes = Encoding.UTF8.GetBytes(json);
