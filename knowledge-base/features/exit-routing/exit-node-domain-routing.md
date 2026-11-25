@@ -4,8 +4,11 @@ title: Exit-node domain routing (per-domain gateway choice)
 description: 'Domain rows in the one ordered routing table steer full-tunnel egress to different exit nodes by destination domain, decided after app rows and before the unmatched-traffic default; hot-reloaded, fed by DNS observation.'
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T02:24:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: "Server: restore the always-on embedded exit node — the server's built-in exit can be a domain row's gateway once approved, alongside external exit-role clients"
   - id: issue-322
     resource: https://github.com/idchrono/id-network/issues/322
     title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the macOS observation path that feeds these rows, proven through the system resolver and restored after the session'
@@ -49,7 +52,7 @@ sources:
 
 # Purpose
 
-With several gateways in the mesh (e.g. an RU node and a EU node), let one client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted target. The gateways are external exit-role clients (since [#189](https://github.com/idchrono/id-network/issues/189) the server embeds none — with no gateway up, row-matched traffic finds no node and falls to the leak guard) — rows steer between the available exits like any pair. Settings are machine-local ([routing.json](routing-settings.md)), editable from the web UI table or the `rules` CLI, and hot-reloaded into live sessions without reconnect.
+With several gateways in the mesh (e.g. an RU node and a EU node), let one client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted target. The gateways are external exit-role clients and, since [#334](https://github.com/idchrono/id-network/issues/334), the server's built-in exit once its `server` record is approved (with no gateway effective, row-matched traffic finds no node and falls to the leak guard) — rows steer between the available exits like any pair. Settings are machine-local ([routing.json](routing-settings.md)), editable from the web UI table or the `rules` CLI, and hot-reloaded into live sessions without reconnect.
 
 Since plan [one-routing-table #283](https://github.com/idchrono/id-network/issues/283) this is not a separate feature surface but the `domain` rows of **the one ordered routing table** — the same table also carries `app` rows (per-app egress) and `ip` rows (CIDR-local or CIDR-block), the LAN bypass, the refusals the internet filter used to be, and the `Default` for unmatched traffic. This page keeps the concept (how a domain reaches a chosen gateway) and the DNS-observation engine underneath it; the per-gateway sections, their switches and the separate app tables are retired history.
 

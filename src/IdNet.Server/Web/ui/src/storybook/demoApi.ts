@@ -7,7 +7,7 @@ import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, type DemoOptions, typ
 
 export interface DemoApiOptions {
     join?: "live" | "expired" | "unknown";
-    demo?: DemoOptions;
+    demo?: DemoOptions; // the IDNET_UI_DEMO_* matrix — incl. spec #334's exit: on | pending | degraded
 }
 
 // Same coarse validators the dev plugin and the vitest fake run — see demo/plugin.ts.

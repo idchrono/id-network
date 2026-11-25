@@ -1,14 +1,15 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node (not an internet exit since #189), SQLite logging/metrics and data-dir backups.'
+description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T23:40:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
   - id: spec-329
     resource: https://github.com/idchrono/id-network/issues/329
-    title: "Whole-project review 2026-11-25: minor findings sweep — structural send-gate acquire/release, atomic exit-traffic counters"
   - id: spec-315
     resource: https://github.com/idchrono/id-network/issues/315
     title: 'Server safety — no public address from client traffic (sources pin | http | none, one startup Warn), public artifacts only when the catalog lists them, directory rules between the data/downloads/backup dirs (API 400, create 409, boot Warn), the embedded server node cannot be revoked'
@@ -176,7 +177,7 @@ sources:
     title: dev-only fixture backend for `npm run dev:demo` — #106 added /api/security/* (both 2FA states) + public /join/{token}[/status] page fixtures with seeded live/expired tokens and the real joinLink path format (201 on POST clients)
   - id: embedded-server-node
     resource: src/IdNet.Server/EmbeddedServerNode.cs
-    title: EmbeddedServerNode — the server's one embedded mesh member (plain member since #189, no exit role)
+    title: EmbeddedServerNode — the server's one embedded mesh member and the mesh's built-in exit (gateway claim always advertised, IDNET/IDFWD NAT for the process lifetime, effective role claim && approval #213, all non-fatal #334)
   - id: issue-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: 'Strip the built-in internet exit: the server'"'"'s embedded mesh node loses the gateway role'
@@ -214,7 +215,7 @@ sources:
 
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, learn each node's public UDP endpoint, relay encrypted data-plane frames between members (the data plane is relay-first — the only bypass is the [#178 LAN-direct lane](../core/PROTOCOL.md#lan-direct-data-plane-plan-178): same-subnet members exchanging bare frames on their shared LAN, which this server never sees), and (via the host) run the web admin UI. It also runs ONE **embedded mesh node** (device `server`, [#189](https://github.com/idchrono/id-network/issues/189)) — a **plain member**, never a gateway: it holds the overlay IP the web admin UI's mesh listener binds. The server is NOT an internet exit (no gateway advertisement, no NAT); the mesh's internet exits are external `idnet-client-linux --exit-node` hosts. DNS is none of the server's business — each client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
+Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, learn each node's public UDP endpoint, relay encrypted data-plane frames between members (the data plane is relay-first — the only bypass is the [#178 LAN-direct lane](../core/PROTOCOL.md#lan-direct-data-plane-plan-178): same-subnet members exchanging bare frames on their shared LAN, which this server never sees), and (via the host) run the web admin UI. It also runs ONE **embedded mesh node** (device `server`, [#189](https://github.com/idchrono/id-network/issues/189)) — the admin UI's overlay host and, since [#334](https://github.com/idchrono/id-network/issues/334), the mesh's **built-in internet exit**: it advertises the gateway claim on every registration and forwards + MASQUERADEs full-tunnel members' traffic out this host, while the effective role stays `claim && approval` ([#213](https://github.com/idchrono/id-network/issues/213)) — the operator approves the `server` device record in Devices, and until then the node is a plain member. External `idnet-client-linux --exit-node` hosts remain supported exits alongside it. DNS is none of the server's business — each client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
 > **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16`; `<data>/networks.json` holds its id / name / subnet only). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused silently (log: `single-network server — network '…' is not hosted`). A `networks.json` in any other shape — e.g. one from before per-client keys that still carries the removed network-secret field, or extra created rows — loads and is **rewritten at boot** to the current single row, so no old secret stays on disk; a corrupt file is a startup error and is never overwritten. Everything below describes this one network's shape.
 
@@ -230,7 +231,7 @@ var clients   = new ClientStore(clientsPath, serverKey.Public, tcpPort, udpPort)
 var server    = new CoordinationServer(network, serverKey, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId);
 server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
 serverNode = EmbeddedServerNode.Launch(...); // always-on embedded mesh node — the server's ONE mesh member:
-                                             // the overlay IP the web UI's mesh listener binds (not an exit)
+                                             // the overlay IP the web UI's mesh listener binds, plus the built-in exit (gateway claim always on; effective on approval; NAT for the process lifetime)
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
 await serverNode.DisposeAsync();  // the node leaves the mesh first (clean PeerLeft), then the rest
 await server.DisposeAsync();    // cancels loops, stops listeners
@@ -240,7 +241,8 @@ await server.DisposeAsync();    // cancels loops, stops listeners
 exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) so the
 preference survives reconnects and shows in the UI. No reply frame is sent and no DNS follows the selection — each
 client resolves names per its own [DNS mode](../features/system-dns/client-dns-modes.md). The server stays stateless
-beyond that single field: no per-client routing happens here (the server never sees data-plane packets). See
+beyond that single field: no per-client routing happens here (the CoordinationServer relays data-plane frames without
+inspecting them; the exit role, when approved, runs in the embedded node, not in this relay path). See
 [node-agent.md](../core/node-agent.md) for the client side of the switch.
 
 **CLI (slimmed by [#236](https://github.com/idchrono/id-network/issues/236)).** `idnet-server` takes exactly the values that must exist before the process can start:
@@ -447,7 +449,7 @@ plan #206 idiom, kit `.copy-plain`: dotted underline, 1500 ms "copied" flip; a d
 #84 moved it from the Dashboard to directly below this device list, so the jump is in-page — and outlines the device's
 row (keyed on `nodeIdHex`; the table itself when the device has no traffic row yet), and a
 **rename** action opens a kit `Modal` prefilled with the current name — `PATCH /api/clients/{id}` (task 06 of the
-plan; [contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadminrenameclient-plan-83)); a `204`
+plan; [contract](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway-plan-83-213)); a `204`
 closes the card, toasts and refreshes the table from the refetched truth, a 4xx surfaces the server's wording in the
 sticky toast and keeps the card open. Revoked devices, kept by the API for audit, no longer vanish without a trace:
 a collapsed **`revoked (N)`** `<details>` below the table lists name + revoked badge + last-seen (or added) date,
@@ -479,7 +481,7 @@ the 5 s polling cadence back to the Dashboard whenever the Overview page mounts;
 (the old CTA would point at the list right above). The **MeshAccessCard moved the other way, onto the Dashboard**, so
 the Overview landing answers "where am I in the mesh" with the full card (its admin URL + copy button), while the
 `#dash-mesh` tile keeps only the state word and the disabled reason — the overlay address is stated exactly once, and
-the card's own reminder line — since #189 stripped its internet-exit half, it reads only "full admin on the mesh — sign in with the same token as loopback." Tab order is now
+the card's own reminder line reads only "full admin on the mesh — sign in with the same token as loopback." (its old internet-exit half is now the dedicated exit line above it, [#334](https://github.com/idchrono/id-network/issues/334)). Tab order is now
 frequency-of-use: **Dashboard, Devices, Logs, Security, Downloads, Backups** (`TABS`, both forms). The
 **Downloads** tab reordered the same way — intro + shareable link, then **upload release** first, the versions catalog,
 and the set-once **update source for clients** last (the empty-catalog line reads "pick a staged release folder
@@ -649,15 +651,45 @@ MeshAccessCard:
 
 ## Embedded mesh node (`EmbeddedServerNode`)
 
-The server **always** joins its own mesh exactly once, as a **plain member** (plan server-embedded-exit-node — there
-is no flag or toggle; plan single-server-mesh-identity made this node the server's ONLY mesh member by absorbing the
-earlier self-node; [#189](https://github.com/idchrono/id-network/issues/189) then **stripped the exit role** it once
-carried — no gateway advertisement, no NAT). A full [node-agent](../core/node-agent.md) (`MeshNode`) runs inside the
-`idnet-server` process with `MeshNode.Options(AdvertiseGateway: false)`, registers as device **`server`**, and holds
-the overlay address the admin UI's mesh listener binds. A full-tunnel member finds **no exit** on this
-mesh and drops its non-mesh traffic per its leak guard; the mesh's internet exits are external hosts that opt in with
-`idnet-client-linux --exit-node` (see [node-agent.md](../core/node-agent.md#multiple-exit-nodes--selection)).
+The server **always** joins its own mesh exactly once, as the mesh's **built-in internet exit** (plan
+server-embedded-exit-node; there is no flag or toggle — [#334](https://github.com/idchrono/id-network/issues/334)
+deliberately reverted [#189](https://github.com/idchrono/id-network/issues/189)). Plan single-server-mesh-identity
+made this node the server's ONLY mesh member by absorbing the earlier self-node. A full
+[node-agent](../core/node-agent.md) (`MeshNode`) runs inside the `idnet-server` process with
+`MeshNode.Options(AdvertiseGateway: true, FullTunnel: false)`, registers as device **`server`**, holds the overlay
+address the admin UI's mesh listener binds, and forwards + NATs full-tunnel members' internet traffic out this host.
+The gateway *claim* is advertised on every registration; the *effective* role is **claim && approval**
+([#213](https://github.com/idchrono/id-network/issues/213)) — the operator approves the `server` device record in
+Devices, and until then the node is a plain member everywhere (directory entry, clients routing, inbound anti-spoof).
+Full-tunnel members send their non-mesh traffic to whichever approved gateway they select; with no gateway approved
+or up, they drop it per their leak guard (see
+[node-agent.md](../core/node-agent.md#multiple-exit-nodes--selection)). External `idnet-client-linux --exit-node`
+hosts remain supported exits alongside the built-in one.
 
+- **Gateway claim & approval (#334).** `AdvertiseGateway: true` is unconditional; `FullTunnel: false` stays — the
+  node forwards members' packets, it never routes its own host's traffic through the tunnel. The claim makes the
+  directory entry readable as a gateway only after approval: `PATCH /api/clients/{id} {"approvedGateway":true}` (the
+  Devices row's **approve gateway** action) flips the live entry and every client's routing table without a
+  reconnect ([`#213` live flip](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway-plan-83-213)).
+  A freshly installed or upgraded server logs the #213 "gateway claim without approval" Warn at registration and
+  waits for that approval — the role is never auto-approved, so the next start cannot undo an operator's revoke.
+- **Exit NAT (`IDNET`/`IDFWD`, #334).** After the overlay IP is up, the node runs
+  [`ExitNode.SetupNat`](../core/node-agent.md#exit-node--full-tunnel): `ip_forward=1` at runtime and idempotent
+  `IDNET` (MASQUERADE for `100.64.0.0/10`) / `IDFWD` (FORWARD accept + conntrack return) chains, re-converging on
+  every start. Success logs one Info line `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`.
+  The setup is **process-scoped and never gated on approval** — approval gates discovery/routing, not host plumbing
+  — and its failure is **non-fatal**: an Error (`[server-node] nat off: <reason> — egress is broken, the node stays
+  up`) is recorded as `ServerNodeState.ExitNat`, the node still registers and turns Up, and `exitNat` on
+  [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin) surfaces the
+  degradation. On a non-Linux host (the server is Linux-only; the branch exists for tests) the node logs a Warn and
+  runs as a plain member with no NAT. Shutdown runs `ExitNode.TeardownNat` once, best-effort and never throwing;
+  a crash that leaves the chains re-converges on the next start, and the uninstaller drains them.
+- **Forwarding persistence (installer).** `idnet-server install-service` writes its OWN
+  `/etc/sysctl.d/90-idnet-server.conf` (`net.ipv4.ip_forward=1`, 0644, idempotent) and applies the runtime value
+  best-effort, so forwarding survives a reboot and a service restart. The file is deliberately not the client's
+  `/etc/sysctl.d/90-idnet.conf`: the client uninstall removes that one. `uninstall-service` deletes the server
+  drop-in, reverts `net.ipv4.ip_forward=0` only when that drop-in existed (its presence is the ownership proof,
+  #247), then runs the exit-NAT teardown after `systemctl disable --now`.
 - **Identity.** `<data>/server-node-key.json` (mode 0600 atomic write) holds the node's X25519 private key —
   credential material, inside the data dir so backups carry it. The record is ensured through
   `ClientStore.EnsureClient` (first run mints a device record named `server`; an active name-holder forces one
@@ -669,8 +701,10 @@ mesh and drops its non-mesh traffic per its leak guard; the mesh's internet exit
   ([contract](web-api-contract.md#delete-apiclientsclientid--revoke-iclientadminrevokeclient)).
   **#189 renamed the device (`exit-node` → `server`) and key file WITHOUT migration**: an upgraded deployment simply
   ignores a leftover `<data>/exit-node-key.json` (byte-untouched) and registers a fresh identity; the stale
-  `exit-node` device record, the old key file and any IDNET/IDFWD iptables chains / `sysctl.d/90-idnet.conf` left
-  from the exit era are operator cleanup, not startup work.
+  `exit-node` device record and key file are operator cleanup, not startup work. The optional forwarding drop-in
+  from the exit era (`sysctl.d/90-idnet.conf`) is not read by this server — `install-service` owns the server's own
+  `90-idnet-server.conf` — and the `IDNET`/`IDFWD` chains a pre-#189 exit left are simply converged by the setup
+  above (flush + refill), not treated as debris the built-in exit must step around.
 - **Transport.** **tcp data-link over loopback** (`DataTransport.Tcp`) — its frames ride the link to
   our own server, which relays them like every other member's; no UDP presence on loopback. No new ports: tunneled DNS
   is just ordinary traffic (client-side [DNS modes](../features/system-dns/client-dns-modes.md)). TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
@@ -681,14 +715,16 @@ mesh and drops its non-mesh traffic per its leak guard; the mesh's internet exit
   `/downloads/*` routes whose root `http://<server-ip>:8787/downloads/` is the default announced update source
   ([public update source](#public-update-source)); every bind / rebind / stop raises `WebServer.MeshListenerChanged`,
   which re-announces it. An overlay-IP reassignment rebinds it (see
-  IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin).
-- **Host shape only, no NAT.** `ServerNodeIface` (`src/IdNet.Server/Net/ServerNodeIface.cs`) applies the address +
-  overlay-subnet route only — never a default route, DNS, or forwarding. The server never references
-  `ExitNode.SetupNat` (that helper stays in IdNet.Core for external exit hosts): no iptables chains, no MASQUERADE,
-  no `ip_forward` change — the server does not forward anything.
+  IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin).
+- **Host shape + exit NAT.** `ServerNodeIface` (`src/IdNet.Server/Net/ServerNodeIface.cs`) applies the address +
+  overlay-subnet route only — never a default route or DNS (`FullTunnel: false`). The forwarding half lives one step
+  later: the exit NAT above installs `IDNET`/`IDFWD` and the runtime `ip_forward` value; nothing here writes
+  persistence (the installer's drop-in does). Both are skipped entirely under a TUN override, so tests never touch
+  host routing or iptables.
 - **No DNS.** The node serves no DNS — the mesh's names are resolved client-side (each client answers `*.idnet`
   from its own directory view; plan dns-two-mode-unification removed the server-side resolver, the `Dns`
-  capability bit and every `DnsPolicy` push).
+  capability bit and every `DnsPolicy` push). The exit role adds no DNS service either: foreign lookups ride the
+  tunnel as ordinary traffic.
 - **Session.** The node dials the server over loopback with the **same** Noise IK handshake as every client (its own
   record, the server public key); there is no plain mode. Its frames ride its own session's link keys, so the relay
   opens a member's frame with the member's session and re-seals it for the node's (pinned by a test: a UDP client
@@ -698,18 +734,23 @@ mesh and drops its non-mesh traffic per its leak guard; the mesh's internet exit
   raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
   (best-effort — a failed rebind logs and the primary admin UI is unaffected). Restart re-registration gets the previous
   overlay IP back (lease persistence seeds the allocator).
-- **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
+- **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)
   — the merged single-node view (`state`: up/starting/disabled, `overlayIp` while up, `port` while the mesh listener
-  is bound, `reason` when disabled). No control surface exists.
+  is bound, `reason` when disabled, `gateway` = up AND the record approved, `exitNat: {ok, reason?}` once the NAT step
+  ran). No control surface exists here; the Devices table's gateway approval is the runtime control of the role.
 - **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout) logs a
   `[server-node]` reason and leaves coordination running.
 - **Revocation consequence.** Revoking the `server` device record evicts the live session and the mesh loses mesh
   admin from inside the network — the UI's mesh listener has no overlay IP to
   bind — until the record is re-added (recovery re-uses the persisted keypair — same node id and IP). The server's
-  own admin UI keeps working throughout.
-- **Trust.** As a plain member the server opens nothing: relayed traffic between members stays end-to-end and the
-  embedded node holds only its own session keys. Exit trust now lives solely where the exit role runs — external
-  `--exit-node` hosts. [security-and-limitations.md](../core/security-and-limitations.md).
+  own admin UI keeps working throughout. Revoking only the **gateway approval** is the narrower control: the node
+  keeps its record, overlay address and mesh listener, and only the exit role goes inert.
+- **Trust — the built-in exit (#334).** With the `server` record approved the server is a decryption point again:
+  traffic a full-tunnel member sends to the exit opens at this host and leaves through its interface, exactly like an
+  external gateway. It still holds no peer session keys, so ordinary member-to-member traffic stays end-to-end; only
+  what a member sends to the exit is readable here. An operator who wants coordination-only revokes the gateway
+  approval in Devices — the role goes inert immediately while forwarding/NAT stays installed
+  ([security-and-limitations.md](../core/security-and-limitations.md#exit-traffic-trust-the-built-in-exit-and-external-exit-nodes)).
 
 ## Registry
 
@@ -846,7 +887,7 @@ Plan tcp-data-transport: a node running the **tcp** transport carries all its da
 
 ## Concurrency & robustness notes
 - Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).
-- The server holds no peer session keys — relayed bytes between members are opaque ciphertext. Its embedded node holds its OWN identity and opens nothing beyond its own traffic (#189 — the server is not an exit; only external `--exit-node` hosts open exit traffic, see [security-and-limitations.md](../core/security-and-limitations.md)).
+- The server holds no peer session keys — relayed bytes between members are opaque ciphertext. Its embedded node holds its OWN identity and opens nothing beyond its own traffic — except, with the gateway approval in place, the exit traffic a full-tunnel member sends it, which it decrypts and NATs as the mesh's built-in exit (#334; external `--exit-node` hosts do the same on their own hosts, see [security-and-limitations.md](../core/security-and-limitations.md#exit-traffic-trust-the-built-in-exit-and-external-exit-nodes)).
 - **Single instance; the member directory is in-memory**: the server key (`server-key.json`) and client records
   persist across restarts (and are covered by [backups](#backups-data-dir-snapshot-web-ui-managed)),
   but the live member directory, sessions, the handshake replay table, observed endpoints and leases do not — a
@@ -859,5 +900,5 @@ The server raises `event Action<MeshPresence>` on genuine membership transitions
 
 ## Device naming & the initial roster
 
-A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.default.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster. A **rename** (`PATCH /api/clients/{id}`, plan [#83](https://github.com/idchrono/id-network/issues/83)) changes only the persisted record's `Name` — the UI label and the DNS label the *next* registration projects — never the wire identity: the live session and the name the device currently answers under stay until it rejoins (see [web-api-contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadminrenameclient-plan-83)).
+A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.default.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster. A **rename** (`PATCH /api/clients/{id}`, plan [#83](https://github.com/idchrono/id-network/issues/83)) changes only the persisted record's `Name` — the UI label and the DNS label the *next* registration projects — never the wire identity: the live session and the name the device currently answers under stay until it rejoins (see [web-api-contract](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway-plan-83-213)).
 

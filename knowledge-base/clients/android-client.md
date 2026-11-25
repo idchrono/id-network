@@ -4,11 +4,12 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel DNS modes, the /__idnet/dl-* blob-download bridge to SAF, and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T23:40:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
   - id: spec-329
     resource: https://github.com/idchrono/id-network/issues/329
-    title: 'Whole-project review 2026-11-25: minor findings sweep — the Droid project sits outside every IdNet.slnx-scoped gate (dotnet format whitespace/style, IDE0011)'
   - id: spec-318
     resource: https://github.com/idchrono/id-network/issues/318
     title: 'Mesh liveness: keep one-way flows'' sessions, monotonic heartbeat clock, wakeable reconnect backoff'
@@ -270,7 +271,7 @@ Copy-paste / file import moved into the SPA's Import modal (link URL or raw conf
 
 ## Exit-node selection
 
-The phone **consumes** exit-nodes advertised by other members (Linux/macOS clients running `--exit-node`; since #189 the server never advertises one) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's "Exit node" picker (in the hoisted connect bar since plan #74; its status/hint lines stay in the Connection card, the `#gateway-status` copy rendering only while the hero's `#hero-exit` line prints nothing — the shared exported `heroExitLine` rule names any live target, auto-pick or explicit (plans #92, #101); no separate Exit Node card, and the Connection page is one column at every width, ≥1200px tablets included) is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists the table `Default` (the same slot the Routing toolbar's Default picker writes) and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect".
+The phone **consumes** exit-nodes advertised by other members (Linux/macOS clients running `--exit-node`, and since [#334](https://github.com/idchrono/id-network/issues/334) the server's built-in exit once its `server` record is approved) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's "Exit node" picker (in the hoisted connect bar since plan #74; its status/hint lines stay in the Connection card, the `#gateway-status` copy rendering only while the hero's `#hero-exit` line prints nothing — the shared exported `heroExitLine` rule names any live target, auto-pick or explicit (plans #92, #101); no separate Exit Node card, and the Connection page is one column at every width, ≥1200px tablets included) is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists the table `Default` (the same slot the Routing toolbar's Default picker writes) and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect".
 
 ## Android surfaces in the shared SPA
 

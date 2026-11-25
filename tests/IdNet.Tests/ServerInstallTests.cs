@@ -7,7 +7,9 @@ namespace IdNet.Tests;
 
 /// <summary>The server's self-installer (spec #215): the systemd unit golden, the service account + directory + 0600
 /// env-file writes, the token staying out of argv/unit, the in-place update that keeps state/unit/env, non-root refusal,
-/// uninstall/purge and the flag parser. Temp dirs and a recording runner — no systemd, no root, no real /etc.</summary>
+/// uninstall/purge and the flag parser. Since spec #334: the built-in exit's forwarding drop-in (write/keep/revert +
+/// the NAT teardown, ownership-gated) and the dry-run plan naming every one of those steps. Temp dirs and a recording
+/// runner — no systemd, no root, no real /etc.</summary>
 public class ServerInstallTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-install-server-").FullName;
@@ -48,6 +50,10 @@ public class ServerInstallTests : IDisposable
 
     private string Target() => Path.Combine(Path.Combine(_dir, "bin"), "idnet-server");
 
+    private string SysctlDir() => Path.Combine(_dir, "sysctl.d");
+
+    private string DropInPath() => Path.Combine(SysctlDir(), "90-idnet-server.conf");
+
     private ServerInstallOptions Options() => new()
     {
         Prefix = Path.Combine(_dir, "bin"),
@@ -61,6 +67,7 @@ public class ServerInstallTests : IDisposable
         return new ServerInstallService
         {
             UnitDirectory = UnitDir(),
+            SysctlDropInDirectory = SysctlDir(),
             EtcIdnetDirectory = Path.Combine(_dir, "etc"),
             WebEnvFile = Path.Combine(_dir, "etc", "web.env"),
             IsRootProbe = () => true,
@@ -89,6 +96,195 @@ public class ServerInstallTests : IDisposable
         Assert.Empty(runner.Calls);
         Assert.False(File.Exists(UnitPath()));
         Assert.False(File.Exists(Target()));
+    }
+
+    [Fact]
+    public async Task Dry_run_prints_the_forwarding_and_exit_nat_steps_and_touches_nothing()
+    {
+        var runner = new RecordingRunner();
+        var service = Service(runner);
+        var installOut = new StringWriter();
+
+        var install = await service.InstallAsync(Options() with { DryRun = true }, installOut, new StringWriter());
+
+        Assert.Equal(0, install);
+        var installText = installOut.ToString();
+        Assert.Contains("+ write " + DropInPath(), installText, StringComparison.Ordinal);
+        Assert.Contains("net.ipv4.ip_forward=1", installText, StringComparison.Ordinal);
+        Assert.Contains("sysctl -w net.ipv4.ip_forward=1", installText, StringComparison.Ordinal);
+        Assert.False(File.Exists(DropInPath()));
+
+        // A drop-in that exists survives the uninstall dry-run: the plan only prints the removal/revert/teardown.
+        Directory.CreateDirectory(SysctlDir());
+        File.WriteAllText(DropInPath(), "net.ipv4.ip_forward=1\n");
+        var uninstallOut = new StringWriter();
+
+        var uninstall = await service.UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = Path.Combine(_dir, "data"),
+            DryRun = true,
+        }, uninstallOut, new StringWriter());
+
+        Assert.Equal(0, uninstall);
+        var uninstallText = uninstallOut.ToString();
+        Assert.Contains("+ rm -f " + DropInPath(), uninstallText, StringComparison.Ordinal);
+        Assert.Contains("sysctl -w net.ipv4.ip_forward=0", uninstallText, StringComparison.Ordinal);
+        Assert.Contains("iptables", uninstallText, StringComparison.Ordinal);
+        Assert.Contains("IDFWD", uninstallText, StringComparison.Ordinal);
+        Assert.True(File.Exists(DropInPath())); // --dry-run writes (and deletes) nothing
+        Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public async Task Fresh_install_persists_forwarding_in_the_server_owned_drop_in()
+    {
+        var runner = new RecordingRunner();
+        var service = Service(runner);
+
+        var code = await service.InstallAsync(Options(), new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.Equal("90-idnet-server.conf", Path.GetFileName(DropInPath())); // never the client's 90-idnet.conf
+        Assert.Equal("net.ipv4.ip_forward=1\n", File.ReadAllText(DropInPath()));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
+                File.GetUnixFileMode(DropInPath())); // 0644
+        }
+
+        var sysctl = runner.Calls.ToList().FindIndex(c => c.File == "sysctl" && c.Args.SequenceEqual(["-w", "net.ipv4.ip_forward=1"]));
+        var start = runner.Calls.ToList().FindIndex(c => c.File == "systemctl" && c.Args.Contains("enable"));
+        Assert.True(sysctl >= 0, "the installer must enable forwarding through the runner");
+        Assert.True(sysctl < start, "forwarding is persisted before the unit starts");
+    }
+
+    [Fact]
+    public async Task Update_keeps_the_drop_in_and_writes_it_again_when_it_vanished()
+    {
+        var service = Service(new RecordingRunner());
+        var options = Options() with { WebToken = "first" };
+        await service.InstallAsync(options, new StringWriter(), new StringWriter());
+        Assert.True(File.Exists(DropInPath()));
+
+        // A plain re-run (unit exists) keeps the drop-in byte-identical.
+        var keepRunner = new RecordingRunner();
+        var updating = Service(keepRunner);
+        var kept = await updating.InstallAsync(options with { WebToken = null }, new StringWriter(), new StringWriter());
+        Assert.Equal(0, kept);
+        Assert.Equal("net.ipv4.ip_forward=1\n", File.ReadAllText(DropInPath()));
+
+        // …and an update on a host that lost it recreates it before the restart, with the runtime sysctl again.
+        File.Delete(DropInPath());
+        var rewriteRunner = new RecordingRunner();
+        var rewriting = Service(rewriteRunner);
+        var rewritten = await rewriting.InstallAsync(options with { WebToken = null }, new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, rewritten);
+        Assert.Equal("net.ipv4.ip_forward=1\n", File.ReadAllText(DropInPath()));
+        Assert.Contains(rewriteRunner.Calls, c => c.File == "sysctl" && c.Args.SequenceEqual(["-w", "net.ipv4.ip_forward=1"]));
+        Assert.Contains(rewriteRunner.Calls, c => c.File == "systemctl" && c.Args[0] == "restart");
+    }
+
+    [Fact]
+    public async Task Fresh_install_fails_with_an_actionable_message_when_forwarding_cannot_be_persisted()
+    {
+        var runner = new RecordingRunner();
+        var service = Service(runner);
+        // A regular file where the sysctl.d directory should be: the drop-in write cannot land (disk/permissions/read-only
+        // /etc all reach the same branch).
+        var blocker = Path.Combine(_dir, "blocked-sysctl");
+        File.WriteAllText(blocker, "not a directory");
+        service.SysctlDropInDirectory = Path.Combine(blocker, "sysctl.d");
+        var stderr = new StringWriter();
+
+        var code = await service.InstallAsync(Options(), new StringWriter(), stderr);
+
+        Assert.Equal(1, code); // a fresh install owns forwarding persistence: failing to persist it fails the install
+        Assert.Contains("could not persist ip forwarding in", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains(Path.Combine(blocker, "sysctl.d", "90-idnet-server.conf"), stderr.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(UnitPath())); // refused before the unit is written
+        Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.SequenceEqual(["-w", "net.ipv4.ip_forward=1"])); // the runtime value is still applied best effort
+    }
+
+    [Fact]
+    public async Task Update_notes_a_forwarding_persistence_failure_but_still_restarts()
+    {
+        var service = Service(new RecordingRunner());
+        var options = Options();
+        await service.InstallAsync(options, new StringWriter(), new StringWriter());
+        Assert.True(File.Exists(UnitPath()));
+
+        var runner = new RecordingRunner();
+        var updating = Service(runner);
+        var blocker = Path.Combine(_dir, "blocked-sysctl");
+        File.WriteAllText(blocker, "not a directory");
+        updating.SysctlDropInDirectory = Path.Combine(blocker, "sysctl.d");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await updating.InstallAsync(options with { WebToken = null }, stdout, stderr);
+
+        Assert.Equal(0, code); // an UPDATE keeps succeeding — the drop-in failure is a note, the binary + restart still land
+        Assert.Contains("note: could not persist ip forwarding in", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains("forwarding may not survive a reboot", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains(runner.Calls, c => c.File == "systemctl" && c.Args[0] == "restart");
+        Assert.Contains("restarted idnet-server.service", stdout.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Uninstall_removes_the_drop_in_reverts_forwarding_and_tears_down_the_exit_nat()
+    {
+        var service = Service(new RecordingRunner());
+        await service.InstallAsync(Options(), new StringWriter(), new StringWriter());
+        Assert.True(File.Exists(DropInPath()));
+
+        var runner = new RecordingRunner();
+        var uninstalling = Service(runner);
+        var stdout = new StringWriter();
+
+        var code = await uninstalling.UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = Path.Combine(_dir, "data"),
+        }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.False(File.Exists(DropInPath())); // the server's persistence leaves with the product
+        var calls = runner.Calls.ToList();
+        var disable = calls.FindIndex(c => c.File == "systemctl" && c.Args[0] == "disable");
+        var revert = calls.FindIndex(c => c.File == "sysctl" && c.Args.SequenceEqual(["-w", "net.ipv4.ip_forward=0"]));
+        Assert.True(disable >= 0, "uninstall disables the service first");
+        Assert.True(revert > disable, "the revert runs after systemctl disable --now");
+
+        if (OperatingSystem.IsLinux())
+        {
+            // #247/#334: the crashed exit's chains do not outlive the product — jump deletes, then flush + chain delete.
+            Assert.Contains(calls, c => c.File == "iptables" && string.Join(' ', c.Args) == "-t nat -D POSTROUTING -j IDNET");
+            Assert.Contains(calls, c => c.File == "iptables" && string.Join(' ', c.Args) == "-t nat -X IDNET");
+            Assert.Contains(calls, c => c.File == "iptables" && string.Join(' ', c.Args) == "-D FORWARD -j IDFWD");
+            Assert.Contains(calls, c => c.File == "iptables" && string.Join(' ', c.Args) == "-X IDFWD");
+            Assert.True(calls.FindIndex(c => c.File == "iptables") > disable, "the NAT teardown runs after systemctl disable --now");
+        }
+    }
+
+    [Fact]
+    public async Task Uninstall_without_the_drop_in_does_not_revert_forwarding()
+    {
+        // Nothing was installed, so the drop-in is absent — its presence is the ownership proof (#247/#334).
+        var runner = new RecordingRunner();
+        var service = Service(runner);
+
+        var code = await service.UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = Path.Combine(_dir, "data"),
+        }, new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.DoesNotContain(runner.Calls, c => c.File == "sysctl"); // never flips a forwarding value this product did not persist
+        Assert.False(Directory.Exists(SysctlDir()));
     }
 
     [Fact]

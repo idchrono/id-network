@@ -119,7 +119,8 @@ public class MeshListenerWebApiTests
         }
 
         var node = new ServerNodeState();
-        await using var web = Serve(node);
+        var approved = false; // spec #334: the approval probe is read per request — flipping this flag is the Devices toggle
+        await using var web = Serve(node, approved: () => approved);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client(web.BaseUrl).GetAsync("/api/server/mesh")).StatusCode); // token gate like every /api route
 
         node.SetUp(IPAddress.Parse("100.64.0.7")); // simulated registration completion — the merged view renders exactly this holder
@@ -133,12 +134,37 @@ public class MeshListenerWebApiTests
             Assert.Equal(boundPort, doc.RootElement.GetProperty("port").GetInt32());
             Assert.False(doc.RootElement.TryGetProperty("reason", out _)); // nothing to say while up
             Assert.False(doc.RootElement.TryGetProperty("exit", out _));   // the old two-node shape is gone — one node, top level
+            Assert.False(doc.RootElement.GetProperty("gateway").GetBoolean()); // spec #334: up but UNAPPROVED — the claim is advertised, the exit role is not
+            Assert.False(doc.RootElement.TryGetProperty("exitNat", out _));    // the NAT setup has not run — omitted, never a null/ok placeholder
+        }
+
+        // The approval half is live (#213/#334): an approve in Devices makes the SAME up node the mesh exit, no restart.
+        approved = true;
+        node.SetExitNat(true, null); // the recording-NAT seam succeeding (EmbeddedServerNode's production path)
+        using (var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh")))
+        {
+            Assert.True(doc.RootElement.GetProperty("gateway").GetBoolean());
+            var nat = doc.RootElement.GetProperty("exitNat");
+            Assert.True(nat.GetProperty("ok").GetBoolean());
+            Assert.False(nat.TryGetProperty("reason", out _)); // success carries no reason
+        }
+
+        // A failed setup is reported honestly (ok:false + the reason) while the node itself stays up and approved.
+        node.SetExitNat(false, "iptables not found — forwarding + MASQUERADE could not be installed");
+        using (var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh")))
+        {
+            Assert.Equal("up", doc.RootElement.GetProperty("state").GetString());
+            Assert.True(doc.RootElement.GetProperty("gateway").GetBoolean());
+            var nat = doc.RootElement.GetProperty("exitNat");
+            Assert.False(nat.GetProperty("ok").GetBoolean());
+            Assert.Equal("iptables not found — forwarding + MASQUERADE could not be installed", nat.GetProperty("reason").GetString());
         }
 
         using (var doc = JsonDocument.Parse(await Client(web.MeshUrl!, Token).GetStringAsync("/api/server/mesh"))) // ...and so does the mesh host itself
         {
             Assert.Equal("up", doc.RootElement.GetProperty("state").GetString());
             Assert.Equal(boundPort, doc.RootElement.GetProperty("port").GetInt32());
+            Assert.True(doc.RootElement.GetProperty("gateway").GetBoolean()); // byte-identical routes: both hosts see the same approval
         }
 
         node.SetDisabled("no /dev/net/tun (need root/CAP_NET_ADMIN?)"); // disabled with the listener STILL bound: the ip is gone, the port stays truthful, the reason IS the payload
@@ -148,6 +174,7 @@ public class MeshListenerWebApiTests
             Assert.Equal("no /dev/net/tun (need root/CAP_NET_ADMIN?)", doc.RootElement.GetProperty("reason").GetString());
             Assert.False(doc.RootElement.TryGetProperty("overlayIp", out _)); // no address while disabled — nothing to point at
             Assert.Equal(boundPort, doc.RootElement.GetProperty("port").GetInt32());
+            Assert.False(doc.RootElement.GetProperty("gateway").GetBoolean()); // an approval never makes a down node an exit
         }
 
         web.StopMeshListener(); // nothing bound anymore → the port disappears with it
@@ -162,6 +189,8 @@ public class MeshListenerWebApiTests
         Assert.False(starting.RootElement.TryGetProperty("overlayIp", out _));
         Assert.False(starting.RootElement.TryGetProperty("reason", out _));
         Assert.False(starting.RootElement.TryGetProperty("port", out _));
+        Assert.False(starting.RootElement.GetProperty("gateway").GetBoolean());
+        Assert.False(starting.RootElement.TryGetProperty("exitNat", out _)); // a (re)start clears the previous setup outcome
     }
 
     [Fact]
@@ -174,6 +203,8 @@ public class MeshListenerWebApiTests
         Assert.False(doc.RootElement.TryGetProperty("overlayIp", out _));
         Assert.False(doc.RootElement.TryGetProperty("port", out _));
         Assert.False(doc.RootElement.TryGetProperty("reason", out _));
+        Assert.False(doc.RootElement.GetProperty("gateway").GetBoolean()); // spec #334: no node, no exit role — never a bare probe answer
+        Assert.False(doc.RootElement.TryGetProperty("exitNat", out _));
     }
 
     // ---- rebind / stop semantics ------------------------------------------------------------------------
@@ -375,11 +406,11 @@ public class MeshListenerWebApiTests
     // ---- helpers ------------------------------------------------------------------------------------------
 
     /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="node"/>
-    /// wires the /api/server/mesh holder.</summary>
-    private static WebServer Serve(ServerNodeState? node = null, IPAddress? host = null)
+    /// wires the /api/server/mesh holder, <paramref name="approved"/> its live approval probe (spec #334).</summary>
+    private static WebServer Serve(ServerNodeState? node = null, Func<bool>? approved = null, IPAddress? host = null)
     {
         var registry = new InMemoryNetworkRegistry(); // same stand-in as WebApiTests — one default network is enough for the parity reads
-        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), ServerNode: node) { Host = host ?? IPAddress.Loopback });
+        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), ServerNode: node, ServerNodeGatewayApproved: approved) { Host = host ?? IPAddress.Loopback });
         web.Start(); // the primary listener is up — the mesh host (or its recorded coverage) is what these tests add on top
         return web;
     }
