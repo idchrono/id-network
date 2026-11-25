@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 16: the admin SPA reopens a CLOSED /api/events stream after a backoff step and one authenticated probe'
   - id: spec-315
     resource: https://github.com/idchrono/id-network/issues/315
     title: 'Server safety — GET /api/server/address sources pin | http | none (no address from client traffic); public /downloads/{version}/{file} serves only catalog-listed artifacts; backup/downloads/data directory rules (PATCH /api/backups/config 400, POST /api/backups 409, PUT /api/downloads/config 400); DELETE /api/clients/{id} refuses the embedded server node (409)'
@@ -1133,9 +1136,14 @@ stays 15 s).
 Clients treat events as cache invalidation: on any `presence` event, refetch the clients list; on a `backup`
 event, refetch `GET /api/backups`; on a `downloads` event, refetch `GET /api/downloads` (the payloads are enough for
 a toast meanwhile). The stream is the freshness source, so its loss is now **stated, not silently absorbed** (plan #81):
-`EventSource` reconnects on its own and `onerror` only flips the header indicator to **"live data paused — retrying"**
+`EventSource` reconnects on its own and `onerror` flips the header indicator to **"live data paused — retrying"**
 (warn disc; plan #83 renamed the label from "reconnecting" — what is actually paused is the pushed data, while the
-dashboard's polling keeps working). While that
+dashboard's polling keeps working). A non-200 answer on `/api/events` (a proxy 502 while the server restarts) is the
+one case the browser does NOT retry — it closes the `EventSource` for good (`readyState` `CLOSED`). Since spec
+[#321](https://github.com/idchrono/id-network/issues/321) item 16 the SPA's store takes over then: it waits one backoff
+step (1 s, doubled per failure, capped at 30 s), probes the credential once with an authenticated `GET /api/clients`
+and reopens the stream only when the probe passes; a `401` probe bounces to the gate through the `api()` wrapper, any
+other failure waits the next step, a stream that opens resets the ladder, and sign-out drops a pending step. While that
 indicator is down, the admin SPA's 30 s clients-table tick (runs only while rows exist; visible tab, one request in flight at a time) also
 **refetches `GET /api/clients`** — and until such a refetch lands, every status cell of the table carries a warn
 **"stale"** marker (kept rows older than the poll interval + stream down: "this state is from the last successful

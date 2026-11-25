@@ -20,6 +20,8 @@ export interface EventStream {
   close(): void;
   onopen?: (() => void) | null; // real EventSource handler properties — kept settable so every consumer pattern works on either transport
   onerror?: (() => void) | null;
+  /** The real EventSource's state (2 = CLOSED: the browser gave up and will not retry). The bridge has none — it reconnects itself. */
+  readonly readyState?: number;
 }
 
 /** Opens the live-event stream over the transport THIS environment has: the JS bridge in the native shell,

@@ -198,7 +198,7 @@ function DefaultPicker() {
 }
 
 // Observation is DERIVED on the server (an enabled domain row starts the capture hot); this switch adds the explicit
-// wish to capture without domain rows too, optimistic like the capture panel's own copy of it.
+// wish to capture without domain rows too, optimistically.
 function ObserveSwitch() {
   const s = useStore((x) => ({ observeDns: x.observeDns }), shallowEqual);
   const toggle = useOptimisticRoutingFlag("observeDns", "observeDns", (on) => (on ? "DNS observation on — names are captured" : "DNS observation off — domain rows still capture while they stand"));

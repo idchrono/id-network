@@ -83,4 +83,62 @@ public sealed class PeerDirectoryTests
         Assert.True(peer.SessionReady);
         Assert.Empty(presence);
     }
+
+    // Spec #321 item 9: the outage cache is a whole-file rewrite, so a registration snapshot (or a restore) of N members must
+    // write it once — not once per member on the control loop's thread — while a single live PeerJoined still writes it.
+    private static PeerDirectory DirectoryWithCache(string cachePath)
+    {
+        var ctx = MakeCtx();
+        ctx.Opt = ctx.Opt with { DirectoryCachePath = cachePath };
+        return new PeerDirectory(ctx, () => ("100.64.0.2", "100.64.0.0/16"), null, null, () => TimeSpan.FromSeconds(60));
+    }
+
+    private static string MemberId(int i) => i.ToString("x64");
+
+    [Fact]
+    public void A_50_Member_Snapshot_Writes_The_Outage_Cache_Once_And_A_Single_Join_Once_More()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");
+        try
+        {
+            var dir = DirectoryWithCache(path);
+
+            dir.ApplySnapshot([.. Enumerable.Range(1, 50).Select(i => SnapshotEntry(MemberId(i), $"100.64.1.{i}"))]);
+
+            Assert.Equal(1, MeshDirectoryCache.WriteCount(path));
+            Assert.Equal(50, MeshDirectoryCache.Load(path)!.Peers.Length); // the one write carries the whole snapshot
+
+            dir.UpsertPeer(MemberId(51), new byte[32], "100.64.1.51", "late"); // the PeerJoined event path
+
+            Assert.Equal(2, MeshDirectoryCache.WriteCount(path));
+            Assert.Equal(51, MeshDirectoryCache.Load(path)!.Peers.Length);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Restoring_A_50_Member_Cache_Writes_It_Back_Once()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");
+        try
+        {
+            var members = Enumerable.Range(1, 50)
+                .Select(i => new CachedPeer(MemberId(i), Convert.ToHexString(new byte[32]), $"100.64.1.{i}", $"m{i}", null))
+                .ToArray();
+            MeshDirectoryCache.Save(path, new CachedDirectory("100.64.0.2", "100.64.0.0/16", members)); // the previous session's cache
+            var dir = DirectoryWithCache(path);
+
+            dir.RestoreFromCache();
+
+            Assert.Equal(50, dir.Peers.Count);
+            Assert.Equal(2, MeshDirectoryCache.WriteCount(path)); // the seed write above, plus exactly one for the restore
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

@@ -1,40 +1,29 @@
 // Characterization tests for the pure helpers — they pin CURRENT behavior so later refactors have a safety net.
 import { describe, expect, it } from "vitest";
-import type { AccessRule, CapturedDomain, Rule } from "../types";
+import type { AccessRule, Rule } from "../types";
 import {
   ALL_NODES,
-  capturedFamilies,
   checkResultLine,
-  compareFamilies,
-  compareMembers,
   dnsEntryTransport,
   dnsModeLineView,
   fmtDur,
   gatewayStatusLine,
-  isRuled,
   localEnd,
   normalizeRules,
   observedRowCount,
   parsePortSpecs,
   peerDefaultAction,
   routingCheckBody,
-  ruleKey,
-  rulePatternSet,
-  sortVisibleFamilies,
   stampOlder,
   trafficSavedMessage,
   unmatchedTargetLabel,
   validateDnsEntry,
-  visibleFamilies,
 } from "../utils";
 import { fmtBytes } from "@idnet/ui";
 
 // a row of the one table (plan one-routing-table #283) — uid defaults off the match so cases can name rows
 const trow = (kind: Rule["kind"], match: string, action: Rule["action"], nodeId: string | null = null): Rule => ({ uid: "u-" + match, id: "", kind, match, action, nodeId, enabled: true });
 const acc = (nodeId: string, action: "allow" | "block", ports?: { start: number; end: number }[]): AccessRule => ({ id: nodeId + action, nodeId, action, ports });
-const cd = (domain: string, domainGroup: string): CapturedDomain => ({
-  domain, count: 1, firstSeenUtc: "", lastSeenUtc: "", suggestedPattern: domain, domainGroup, groupSuggestedPattern: "*." + domainGroup,
-});
 
 // ---- the one ordered rule table (plan one-routing-table #283) ---------------------------------------------------
 
@@ -54,11 +43,6 @@ describe("localEnd / normalizeRules — the Direct boundary as a pure law", () =
     expect(same.map((x) => x.match)).toEqual(["a/24", "x.com"]);
     expect(same).not.toBe(clean); // a fresh array — callers may hand it to the store
     expect(normalizeRules([]).length).toBe(0);
-  });
-
-  it("ruleKey is the row's identity minus its id — trimmed, so a minted id can find its draft row", () => {
-    expect(ruleKey({ kind: "domain", match: "  a.com  ", action: "gateway", nodeId: "g" })).toBe(ruleKey({ kind: "domain", match: "a.com", action: "gateway", nodeId: "g" }));
-    expect(ruleKey({ kind: "domain", match: "a.com", action: "gateway", nodeId: "g" })).not.toBe(ruleKey({ kind: "domain", match: "a.com", action: "local", nodeId: "g" })); // action is part of what a row IS
   });
 });
 
@@ -170,37 +154,6 @@ describe("parsePortSpecs", () => {
   });
 });
 
-describe("capturedFamilies / visibleFamilies", () => {
-  const domains = [cd("a.x.com", "x.com"), cd("b.y.org", "y.org"), cd("c.x.com", "x.com")];
-
-  it("buckets by registrable domain in first-appearance order, members in server order", () => {
-    const fams = capturedFamilies(domains);
-    expect(fams.map((f) => f.key)).toEqual(["x.com", "y.org"]);
-    expect(fams[0].members.map((d) => d.domain)).toEqual(["a.x.com", "c.x.com"]);
-    expect(fams[0].pattern).toBe("*.x.com");
-    expect(capturedFamilies([])).toEqual([]);
-  });
-
-  it("shows every family when the filter is empty", () => {
-    const v = visibleFamilies(domains, "");
-    expect(v.map((x) => [x.fam.key, x.shown.length])).toEqual([["x.com", 2], ["y.org", 1]]);
-  });
-
-  it("keeps a whole family when the filter matches its key", () => {
-    const v = visibleFamilies(domains, "X.COM");
-    expect(v.map((x) => x.fam.key)).toEqual(["x.com"]);
-    expect(v[0].shown.map((d) => d.domain)).toEqual(["a.x.com", "c.x.com"]);
-  });
-
-  it("keeps only matching members otherwise, with the full family alongside", () => {
-    const v = visibleFamilies(domains, "c.x");
-    expect(v).toHaveLength(1);
-    expect(v[0].shown.map((d) => d.domain)).toEqual(["c.x.com"]);
-    expect(v[0].fam.members).toHaveLength(2);
-    expect(visibleFamilies(domains, "nomatch")).toEqual([]);
-  });
-});
-
 describe("fmtBytes / fmtDur", () => {
   it("formats byte counts", () => {
     expect(fmtBytes(null)).toBe("—");
@@ -221,47 +174,6 @@ describe("fmtBytes / fmtDur", () => {
     expect(fmtDur(59.6)).toBe("1m 0s");
     expect(fmtDur(125)).toBe("2m 5s");
     expect(fmtDur(3661)).toBe("1h 1m");
-  });
-});
-
-
-describe("captured domains: ruled badge + sort", () => {
-  const dom = (domain: string, domainGroup: string, count: number, lastSeenUtc: string): CapturedDomain => ({
-    domain, count, firstSeenUtc: "", lastSeenUtc, suggestedPattern: "p:" + domain, domainGroup, groupSuggestedPattern: "g:" + domainGroup,
-  });
-
-  it("ruled = exact equality with a working-set DOMAIN row's pattern (trimmed), empty never ruled", () => {
-    const set = rulePatternSet([{ kind: "domain", match: " g:x.com " }, { kind: "domain", match: "p:a.y.com" }, { kind: "domain", match: "" }, { kind: "ip", match: "g:x.com" }]); // ip/app rows never rule a capture
-    expect(isRuled("g:x.com", set)).toBe(true);
-    expect(isRuled("p:a.y.com", set)).toBe(true);
-    expect(isRuled("p:b.y.com", set)).toBe(false);
-    expect(isRuled("G:X.COM", set)).toBe(false); // exact — no case folding, no regex evaluation
-    expect(isRuled("", set)).toBe(false);
-  });
-
-  it("the comparators sort descending by count or by last seen", () => {
-    const a = dom("a.x.com", "x.com", 5, "2026-01-01T00:00:10Z");
-    const b = dom("b.x.com", "x.com", 9, "2026-01-01T00:00:05Z");
-    expect([a, b].sort(compareMembers("count")).map((d) => d.domain)).toEqual(["b.x.com", "a.x.com"]);
-    expect([b, a].sort(compareMembers("last")).map((d) => d.domain)).toEqual(["a.x.com", "b.x.com"]);
-    const famX = { key: "x.com", pattern: "", members: [a, b] }; // count 14, last :10
-    const famY = { key: "y.com", pattern: "", members: [dom("y.com", "y.com", 20, "2026-01-01T00:00:01Z")] }; // count 20, last :01
-    expect([famX, famY].sort(compareFamilies("count")).map((f) => f.key)).toEqual(["y.com", "x.com"]);
-    expect([famY, famX].sort(compareFamilies("last")).map((f) => f.key)).toEqual(["x.com", "y.com"]);
-  });
-
-  it("sortVisibleFamilies orders families by summed count / max last seen and members within each", () => {
-    const domains = [
-      dom("a.x.com", "x.com", 1, "2026-01-01T00:00:09Z"),
-      dom("y.com", "y.com", 50, "2026-01-01T00:00:08Z"),
-      dom("b.x.com", "x.com", 7, "2026-01-01T00:00:02Z"),
-    ];
-    const byCount = sortVisibleFamilies(visibleFamilies(domains, ""), "count");
-    expect(byCount.map(({ fam }) => fam.key)).toEqual(["y.com", "x.com"]);
-    expect(byCount[1].shown.map((d) => d.domain)).toEqual(["b.x.com", "a.x.com"]);
-    const byLast = sortVisibleFamilies(visibleFamilies(domains, ""), "last");
-    expect(byLast.map(({ fam }) => fam.key)).toEqual(["x.com", "y.com"]);
-    expect(byLast[0].shown.map((d) => d.domain)).toEqual(["a.x.com", "b.x.com"]);
   });
 });
 

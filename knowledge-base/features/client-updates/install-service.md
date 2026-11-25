@@ -4,8 +4,14 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T15:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep (21 items) — item 12: the macOS install hint names <config dir>/web-token; item 13: the Linux client reads its own /etc/idnet-client/web.env and --purge-data leaves the server''s /etc/idnet'
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-319
     resource: https://github.com/idchrono/id-network/issues/319
     title: 'Service host-state cleanup — Linux ExecStopPost quoted + --keep-leak-guard with legacy units migrated at service start and an uninstall routing+guard drain; Windows install-dir protected DACL (fails the install) and a per-state-dir uninstall/cleanup-routing drain once the service is confirmed stopped; macOS uninstall drains routing + pf guard and reverts only the idnet-marked /etc/sysctl.conf forwarding block'
@@ -146,7 +152,11 @@ installing works on a machine where nothing is running and no config exists.
   belongs to the connect desire the next start re-dials (see [leak guard](../exit-routing/leak-guard.md)).
 - **No token in the service definition** (#211): the macOS plist and the units carry no admin code; the client
   generates and persists its own 0600 token (`/root/.config/idnet/web-token`, `C:\Program Files\idnet\web-token.txt`,
-  macOS console log). `--web-token` is not an install flag.
+  `/var/root/.config/idnet/web-token` on macOS — the install output names that `<config dir>/web-token` path on Linux and
+  macOS; nothing prints the generated token, #321). `--web-token` is not an install flag. To pin a token on Linux, put
+  `IDNET_WEB_TOKEN=…` into the client's **own** `/etc/idnet-client/web.env` (0600) — the unit's optional
+  `EnvironmentFile=-/etc/idnet-client/web.env`, absent = nothing read. It is never the server's `/etc/idnet/web.env`,
+  so a host running both does not hand the client the server's admin token (#321).
 - **Exit-node role** — `--exit-node` puts the flag into the service arguments and persists IPv4 forwarding exactly
   like the retired installer: `/etc/sysctl.d/90-idnet.conf` on Linux, and on macOS an idempotent append to
   `/etc/sysctl.conf` of a **marked block** — `# idnet exit-node — managed by idnet-client-mac install-service` above
@@ -157,7 +167,8 @@ installing works on a machine where nothing is running and no config exists.
   next to an unmarked line, so the ownership-gated revert keeps that line as another owner's and forwarding must be
   removed by hand.
 - **Uninstall** stops/disables and removes the unit and binary but keeps the client's state; `--purge-data` also
-  removes it (`/etc/idnet` + the config dir; the LocalSystem profile dir on Windows). Host state the product wrote
+  removes it (Linux: the client's own `/etc/idnet-client` + the config dir, leaving the server's `/etc/idnet` in
+  place — #321; macOS: `/etc/idnet` + the config dir; the LocalSystem profile dir on Windows). Host state the product wrote
   beyond those files goes WITH the product (#247): Linux uninstall deletes `/etc/sysctl.d/90-idnet.conf` when it
   exists and only then runs `sysctl -w net.ipv4.ip_forward=0` — the drop-in's presence is the ownership proof, and the
   revert fires even when another app also enabled forwarding (accepted; the host falls back to its distro default on
@@ -263,7 +274,7 @@ rotation works on a re-run), and `--force` **rewrites the unit from the flags gi
 longer accepts). The one-command wrapper
 `scripts/update-server.sh <user@host>` builds a release, copies it over and runs both verbs for you (rollback copy at
 `/opt/idnet/idnet-server.prev`, admin token over ssh stdin, `--no-clients` for a server-only update). After a successful `publish-release` the wrapper
-**prunes the release artifacts** — remote target dir minus `idnet-server` + `idnet-server.prev`, and the local `artifacts/release-<version>/` —
+**prunes the release artifacts** — on the host only the top-level files it staged, deleted by explicit name (`idnet-server`, `idnet-server.prev` and `.release-stamp` stay; nothing else in the target dir is touched, #320), and the local `artifacts/release-<version>/` —
 keeping the server's downloads dir the single copy of the bytes (#236; `--keep-stage` opts out); its forwarding flags read `--web-port`
 (the old `--web` / `--web-host` pair is gone).
 `uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. `publish-release` writes into the dir the unit

@@ -450,9 +450,9 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     private static DateTime _systemDnsCachedAtUtc;
 
     /// <summary>The phone's CURRENT DNS servers: the active network's <c>LinkProperties.DnsServers</c> — the only public
-    /// view of what the system resolver actually dials (plan system-dns #167). API 31+ only: below that the question
-    /// has no public answer, and "no active network", "no servers", "old Android" are all the honest empty list —
-    /// never an exception, never a guess. Addresses ride the shared grammar filter (IPv4, non-loopback), the source is
+    /// view of what the system resolver actually dials (plan system-dns #167). The accessor is public since API 21, so
+    /// every supported Android (8+, minSdk 26) answers (#321 item 14 — the old API 31 gate emptied it on Android 8–11);
+    /// "no active network" and "no servers" are the honest empty list — never an exception, never a guess. Addresses ride the shared grammar filter (IPv4, non-loopback), the source is
     /// the network's transport. Cached for a few seconds: the web UI re-reads it on every routing fetch, and
     /// LinkProperties is a binder call. The engine's expansion at connect needs no extra permission — the DNS list is
     /// public on an unconnected phone; it is exactly what a future bake should dial.</summary>
@@ -476,9 +476,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     {
         try
         {
-            if (!OperatingSystem.IsAndroidVersionAtLeast(31))
+            // ConnectivityManager.getLinkProperties(Network) and LinkProperties.getDnsServers are public since API 21 — below
+            // this app's minSdk 26, so every supported device (Android 8+) answers; the guard only states that floor (#321 item 14).
+            if (!OperatingSystem.IsAndroidVersionAtLeast(21))
             {
-                return []; // Android 8–10 keep the resolver's servers to themselves — no public accessor before getLinkProperties
+                return [];
             }
 
             if (global::Android.App.Application.Context.GetSystemService(global::Android.Content.Context.ConnectivityService)

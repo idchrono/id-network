@@ -2,7 +2,7 @@
 // the header version line (bar form #ver and the ☰ compact footer alike) — the silent NO-offer path the offer-only badges
 // never covered: a server ahead of this build flags even when no source publishes an update (the badge promises navigation
 // to the updates card, not an install). Judgement is stampOlder (utils): missing or dev-shaped stamps never flag — the cue
-// can miss, never lie. Its own store subscriber like UpdateBadge/UnsavedDot: booleans only, so the shell never re-renders
+// can miss, never lie. Its own store subscriber like UnsavedDot: booleans only, so the shell never re-renders
 // on it. Press dispatches the same page select the nav strip does (the shell syncs the hash from the store) and scrolls
 // the always-mounted updates card into view.
 import { Badge } from "@idnet/ui";

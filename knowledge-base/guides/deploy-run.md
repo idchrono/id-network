@@ -9,6 +9,9 @@ sources:
   - id: spec-319
     resource: https://github.com/idchrono/id-network/issues/319
     title: 'Service host-state cleanup — the routing/DNS drain runs on EVERY service start (--config, Windows --service, or a Unix parent PID 1), the Linux stop hook becomes ExecStopPost="<target>" cleanup-routing --keep-leak-guard and installed legacy units are migrated at service start'
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-315
     resource: https://github.com/idchrono/id-network/issues/315
     title: 'Server safety — the server address is auto-detected by the IP-echo probe only (no client-traffic source); one startup Warn when nothing is known'
@@ -143,9 +146,11 @@ install itself and publish the clients:
 `scripts/update-server.sh` is the thin transport around the product commands below (no unit/manifest logic of its own;
 the old shell deploy scripts stay retired): it keeps `/opt/idnet/idnet-server.prev` for rollback, accepts `--force`
 plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. After a
-successful `publish-release` it **prunes the release artifacts** it staged — from the remote target dir (keeping
-`idnet-server` + `idnet-server.prev`) and from the local `artifacts/release-<version>/` — because the published copies
-in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
+successful `publish-release` it **prunes the release artifacts** it staged — on the host, exactly the top-level files
+of this run's staging dir, each by explicit name (`rm -f -- '<name>' …`; `idnet-server`, `idnet-server.prev` and
+`.release-stamp` stay), never any other file in `--remote-dir`, which is operator-chosen (#320; a staged name holding a
+quote skips the remote prune with a `WARN`, the deploy still succeeds) — and the local `artifacts/release-<version>/`,
+because the published copies in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
 steps:
 
 ```bash

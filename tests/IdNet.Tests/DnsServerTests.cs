@@ -90,6 +90,41 @@ public class DnsServerTests
         Assert.Equal(DnsWire.RcodeRefused, rcode);
     }
 
+    [Theory]
+    [InlineData("foo.rapidnet")] // ends in the zone's letters, but "rapidnet" is a foreign label
+    [InlineData("corpidnet")]
+    public async Task A_Name_Ending_In_The_Zone_Letters_Without_A_Dot_Is_Foreign(string name)
+    {
+        // Zone-only resolver: a foreign name is REFUSED (the OS resolver takes over) — never a local NXDOMAIN.
+        var (_, dns) = StartFixture();
+        await using var _dns = dns;
+        var resolved = await dns.ResolveAsync(name, CancellationToken.None);
+        Assert.Equal(DnsResolution.None, resolved.Resolver);
+        Assert.Equal(DnsWire.RcodeRefused, Query(dns, name).Rcode);
+    }
+
+    [Fact]
+    public async Task Zone_Match_Needs_A_Label_Boundary_Foreign_Lookalikes_Reach_The_Forwarder()
+    {
+        var reg = new InMemoryNetworkRegistry();
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
+        var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler: new ScriptedDohAnswer());
+        await using var dns = new DnsServer(reg, 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh));
+
+        var foreign = await dns.ResolveAsync("foo.rapidnet", CancellationToken.None);
+        Assert.Equal(DnsResolution.Forwarder, foreign.Resolver);
+        Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(foreign.Addresses));
+
+        var member = await dns.ResolveAsync("alice.net.idnet", CancellationToken.None);
+        Assert.Equal(DnsResolution.MeshDirectory, member.Resolver);
+        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(member.Addresses));
+
+        var apex = await dns.ResolveAsync("idnet", CancellationToken.None); // the bare zone is still ours
+        Assert.Equal(DnsResolution.MeshDirectory, apex.Resolver);
+        Assert.Empty(apex.Addresses);
+        Assert.Equal(1, dns.Counters.Forwarded);
+    }
+
     [Fact]
     public async Task Aaaa_In_Zone_Is_NoError_Without_Answer()
     {
@@ -415,6 +450,47 @@ public class DnsServerTests
             "1234818000010001" + "00000000017804746573740000010001" + // question x.test, one answer follows
             "c01ac018");                                              // pair @24 -> 26 ; pair @26 -> 24 : cycle A <-> B
         Assert.False(DnsWire.TryParseResponse(pkt, out _, out _, out _, out _));
+    }
+
+    // ---- response codec: authority + additional sections (spec #321 item 7) ---------------------------------
+
+    /// <summary>A typical recursive answer: one A record, the zone's SOA in the authority section (nscount=1), then
+    /// an A glue record whose owner is "ns1" + a pointer to the question name, and an EDNS OPT record.</summary>
+    private const string AuthorityAndGlueHex =
+        "123481800001000100010002" +                                   // header: qd=1 an=1 ns=1 ar=2
+        "076578616d706c6503636f6d0000010001" +                         // @12 question example.com A IN
+        "c00c000100010000003c0004c0000207" +                           // @29 answer: A 192.0.2.7
+        "c00c0006000100000e100027" +                                   // @45 authority: SOA, rdlen 39
+        "036e7331c00c" + "0a686f73746d6173746572c00c" +                // @57 mname ns1.<ptr>, rname hostmaster.<ptr>
+        "78a3b2c100000e100000038400093a800000003c" +                   // serial refresh retry expire minimum
+        "036e7331c00c0001000100000e100004c0000235" +                   // @96 additional: ns1.<ptr> A 192.0.2.53
+        "0000291000000000000000";                                      // @116 additional: OPT, 4096-byte buffer
+
+    [Fact]
+    public void TryParseResponse_Skips_The_Authority_Section_And_Labels_Before_A_Pointer()
+    {
+        // Pre-fix the authority section was never skipped and "ns1" + pointer was read as a 192-byte label, so this
+        // well-formed upstream answer was rejected — failover, then SERVFAIL.
+        Assert.True(DnsWire.TryParseResponse(Convert.FromHexString(AuthorityAndGlueHex), out var id, out var rcode, out var questionName, out var answers),
+            "a response with an authority SOA and a labels+pointer glue owner was rejected");
+        Assert.Equal(0x1234, id);
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("example.com", questionName);
+        var a = Assert.Single(answers); // only the answer section is surfaced — the glue A is not an answer
+        Assert.Equal(IPAddress.Parse("192.0.2.7"), a.A);
+        Assert.Equal(60, a.Ttl);
+    }
+
+    [Fact]
+    public void TryParseResponse_Truncated_Or_Cyclic_Trailing_Sections_Return_False()
+    {
+        var pkt = Convert.FromHexString(AuthorityAndGlueHex);
+        Assert.False(DnsWire.TryParseResponse(pkt.AsSpan(0, 122), out _, out _, out _, out _)); // cut inside the OPT record
+        Assert.False(DnsWire.TryParseResponse(pkt.AsSpan(0, 70), out _, out _, out _, out _));  // cut inside the SOA rdata
+
+        var cyclic = (byte[])pkt.Clone();
+        cyclic[100] = 0xC0; cyclic[101] = 100; // the glue owner's pointer now points at itself
+        Assert.False(DnsWire.TryParseResponse(cyclic, out _, out _, out _, out _));
     }
 
     [Fact]

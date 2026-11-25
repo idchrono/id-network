@@ -270,11 +270,26 @@ public class IpPacketTests
         Assert.Equal(before, pkt);
     }
 
-    [Fact]
-    public void RewriteDestination_Rejects_A_Fragmented_Packet() // rewriting a fragment would produce an unparseable datagram
+    [Theory]
+    [InlineData(6)] // TCP: its checksum covers the pseudo-header, so a dst rewrite would leave it wrong
+    [InlineData(1)] // ICMP — anything that is not UDP
+    public void RewriteDestination_Rejects_And_Touches_Nothing_On_A_Non_Udp_Packet(byte protocol)
+    {
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 443, new byte[20]); // 20+20 bytes: long enough for a TCP header
+        pkt[9] = protocol;
+        var before = (byte[])pkt.Clone();
+
+        Assert.False(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("100.64.7.2")));
+        Assert.Equal(before, pkt);
+    }
+
+    [Theory]
+    [InlineData(0x00, 1)]    // fragment offset != 0 (flags/offset field at bytes 6-7)
+    [InlineData(0x20, 0)]    // first fragment: offset 0 but More Fragments set — the later pieces keep the old dst
+    public void RewriteDestination_Rejects_A_Fragmented_Packet(byte flags, byte offsetLow) // rewriting a fragment would produce an unparseable datagram
     {
         var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
-        pkt[7] = 1; // fragment offset != 0 (flags/offset field at bytes 6-7)
+        pkt[6] = flags; pkt[7] = offsetLow;
         var before = (byte[])pkt.Clone();
 
         Assert.False(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("10.0.0.9")));

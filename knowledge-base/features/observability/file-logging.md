@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 4: an unreadable settings.json starts from defaults; item 17: LogConsole request generations (a late poll/older page from a superseded search is dropped); item 18: the client Logs follow poll keeps the committed search'
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down — server ships quiet: IdNetLogging.DefaultLevel raised debug→warn, clients keep debug via the new AppLog.ClientDefaultLevel"
@@ -119,7 +122,7 @@ sources:
     title: SSE log frame now {line, level, tsUtc}
   - id: logs-page-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/LogsPage.tsx
-    title: Client Logs page — Diagnostics SUB-PANEL, `#/diagnostics/logs` since plan #124 (the page root IS the card — `#page-logs` keeps the card geometry while `.page` is the Diagnostics root; lazy-mounts on the sub-tab's first visibility) (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
+    title: Client Logs page — Diagnostics SUB-PANEL, `#/diagnostics/logs` since plan #124 (the page root IS the card — `#page-logs` keeps the card geometry while `.page` is the Diagnostics root; lazy-mounts on the sub-tab's first visibility) (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s over the committed filters (spec #321 item 18); lazy-mounts on first visit, stays mounted
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
     title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box; since plan #81 the follow poll carries the committed filter set (levels/q/qnot/ci/re/from/to rebuilt by buildParams, from advanced to the poll anchor)
@@ -280,7 +283,10 @@ connection checkout, creates schema idempotently, and coexists safely with the o
 
 Versioned JSON `{ "version": 1, "settings": { … } }` — one file per process: server `<data>/settings.json`, desktop
 client `<config dir>/settings.json`. Atomic tmp+move save (repo convention), load-tolerant (missing/corrupt starts
-from defaults and moves bad bytes aside as `<path>.corrupt` with a startup Warn), thread-safe for UI writes,
+from defaults and moves bad bytes aside as `<path>.corrupt` with a startup Warn; an UNREADABLE file — a permission-denied
+read, `UnauthorizedAccessException`, which is not an `IOException` — takes the same path with
+`RecoveredFromCorruptFile = true` instead of escaping and failing startup, spec
+[#321](https://github.com/idchrono/id-network/issues/321) item 4), thread-safe for UI writes,
 `event Changed(key)`, typed `Get<T>/Set<T>`; unknown keys from other versions round-trip untouched. First well-known
 key: **`logLevel`** — stored as the same lowercase token string the flag/env take, hand-editable. Readers do NOT gate
 on `version` (evolution is additive).
@@ -416,7 +422,11 @@ strip, below). Its `LogConsole.css` is component-local — imported by the compo
 barrel — and carries only the console's own dense facet look; its chips, dialog, buttons, level badge and select are
 the kit `ChipGroup` / `Modal`+`Confirm` / `Button` / `Badge` / `Select`. Each host injects its own auth'd fetcher plus
 optional context/follow sources. Behavior contract: searches commit ONLY on submit (button/Enter), mount
-fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Plan #72 added the one empty-result
+fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Requests carry a
+**generation** (spec [#321](https://github.com/idchrono/id-network/issues/321) item 17): every search bumps it, and a
+load-older page or follow poll that answers under an older generation is dropped — a late answer from the previous
+query never replaces or extends the new search's rows, cursor or count — while merges go through a functional
+`setEntries`, so a poll and an older page landing in the same generation never overwrite each other. Plan #72 added the one empty-result
 state: when a **committed** filter set (q / exclude / preset chip, or a non-empty strict level subset) loaded an empty page with no error
 and no truncation, a dim `no entries match — relax the filters.` line (`.log-console-no-match`, `LogConsole.css`) renders after the match
 counter — the three states (error / truncated / no-match) are mutually exclusive, and an uncommitted first load (a follow-mode empty tail,
@@ -477,12 +487,14 @@ wrapper, raw attachment fetch, toast, label word, file-name prefixes — arrive 
 
 Both hosts render **one page shape** — the strip above one LogConsole inside the kit `Card variant="page"` strip (the
 identical `.card.page` geometry of #49, a kit container since #66 P4) — with a follow source polling every ~2 s while
-the toggle is on (the console dedupes and prepends). The poll shape differs per host: the **client** page keeps the
-pre-#81 `from=<lastTs>&sort=newest&limit=200` newest-since query; the **server admin** tab follows the **committed**
-filter set (plan #81) — its host rebuilds the exact committed page request's params (`levels/q/qnot/ci/re/from/to`,
-constant `sort=newest&limit=200`) and advances only `from` to the poll anchor (the newest loaded timestamp; inclusive
-server-side, so the anchor row returns and the console dedupes it), and answers are reversed to chronological — so a
-followed tail streams ONLY rows matching the search that is committed. A failing follow poll keeps retrying on the
+the toggle is on (the console dedupes and prepends). Both hosts poll the same shape: the follow source follows the
+**committed** filter set (plan #81 on the server admin tab; the client page since spec
+[#321](https://github.com/idchrono/id-network/issues/321) item 18 — it had kept the bare `from=<lastTs>` newest-since query,
+so a follow streamed every new line into a filtered view) — each host rebuilds the exact committed page request's params
+(`levels/q/qnot/ci/re/from/to` via `buildParams`, constant `sort=newest&limit=200`, one `logsQuery` builder shared with the
+paged path) and advances only `from` to the poll anchor (the newest loaded timestamp; inclusive server-side, so the anchor
+row returns and the console dedupes it), and answers are reversed to chronological — so a followed tail streams ONLY rows
+matching the search that is committed. A failing follow poll keeps retrying on the
 interval, and after **two consecutive** failures the console renders a dim `tail paused — retrying…` line
 (`.log-console-tailpaused`) — the tail never reads live while frozen; any successful poll drops the line (the kit
 console owns this, so the client page gets it too).

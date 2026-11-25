@@ -19,6 +19,11 @@
 //
 // Rows are display-only: a row click opens nothing (the pinned row-detail pane and its ±context fetch were removed by request —
 // the full message wraps into view instead of x-scrolling away, plan #230).
+//
+// Request generations (spec #321 item 17): every search bumps genRef, and a load-older page or follow poll remembers the generation
+// it was sent under. An answer from an older generation is dropped — a late poll or older page from the previous query never
+// replaces or extends the new search's rows and cursor — and merges into the list go through functional setEntries, so a poll and a
+// load-older that land in the same generation never overwrite each other.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { ChipGroup } from "../components/ChipGroup";
@@ -140,6 +145,7 @@ export function LogConsole(props: LogConsoleProps) {
   const pollBusyRef = useRef(false);
   const pollFailsRef = useRef(0); // consecutive poll failures — the 2nd renders the dim pause line, any success clears the streak
   const bootedRef = useRef(false);
+  const genRef = useRef(0); // the current search generation — answers stamped with an older one are dropped
   const [heightsVer, setHeightsVer] = useState(0); // bump per new/dropped measurement — rebuilds the prefix sums below
   const heightsRef = useRef(new Map<string, number>()); // measured row height per entryKey; absent → the LOG_ROW_HEIGHT estimate
   const stripWidthRef = useRef(0); // strip width the measurements were taken at — a width change re-wraps every row
@@ -154,7 +160,9 @@ export function LogConsole(props: LogConsoleProps) {
 
   // ---- fetching ------------------------------------------------------------------
   const runSearch = useCallback(async (s: ConsoleQueryState): Promise<void> => {
+    const gen = ++genRef.current; // supersedes every request still in flight, an earlier search's included
     setLoading(true);
+    setLoadingOlder(false); // a pending older page belongs to the superseded query — its answer is dropped below
     setErr("");
     setMatchIndex(null);
     // A full page replacement invalidates every geometry intent: no chase, no pending anchor corrections, and the height
@@ -164,19 +172,23 @@ export function LogConsole(props: LogConsoleProps) {
     if (heightsRef.current.size > 0) { heightsRef.current.clear(); setHeightsVer((v) => v + 1); }
     try {
       const res = await fetchPage(buildParams(s, undefined, Date.now()));
+      if (gen !== genRef.current) return; // a newer search owns the list now
       const rows = Array.isArray(res?.entries) ? res.entries : [];
       setEntries([...rows]); // display order == wire order: buildParams always asks for sort=newest
       setCursor(res?.nextCursor ?? null);
       setTruncated(res?.truncated === true);
     } catch (e) {
+      if (gen !== genRef.current) return;
       setErr(errTextOf(e)); // server's own text verbatim, like the current card (400 bad regex etc.)
       setEntries([]);
       setCursor(null);
       setTruncated(false);
     } finally {
-      setLoading(false);
-      if (listRef.current) listRef.current.scrollTop = 0; // a fresh search starts at the top of the strip
-      setScroll((sc) => ({ ...sc, top: 0 }));
+      if (gen === genRef.current) {
+        setLoading(false);
+        if (listRef.current) listRef.current.scrollTop = 0; // a fresh search starts at the top of the strip
+        setScroll((sc) => ({ ...sc, top: 0 }));
+      }
     }
   }, [fetchPage]);
 
@@ -197,18 +209,20 @@ export function LogConsole(props: LogConsoleProps) {
 
   const loadOlder = useCallback(async (): Promise<void> => {
     if (!cursor || loadingOlder) return;
+    const gen = genRef.current;
     setLoadingOlder(true);
     setErr("");
     try {
       const res = await fetchPage(buildParams(committed, cursor, Date.now())); // already sort=newest — the only order a cursor is valid with
+      if (gen !== genRef.current) return; // the page continues a superseded query — its rows and cursor are not this list's
       const rows = Array.isArray(res?.entries) ? res.entries : [];
       setEntries((prev) => appendDedup(prev, rows)); // continuation pages are older → appended at the tail of newest-first
       setCursor(res?.nextCursor ?? null);
       setTruncated(res?.truncated === true);
     } catch (e) {
-      setErr(errTextOf(e));
+      if (gen === genRef.current) setErr(errTextOf(e));
     } finally {
-      setLoadingOlder(false);
+      if (gen === genRef.current) setLoadingOlder(false);
     }
   }, [committed, cursor, fetchPage, loadingOlder]);
 
@@ -216,6 +230,7 @@ export function LogConsole(props: LogConsoleProps) {
   const poll = useCallback(async (): Promise<void> => {
     if (!follow || pollBusyRef.current) return;
     pollBusyRef.current = true;
+    const gen = genRef.current;
     try {
       const prev = entriesRef.current;
       let sinceTs = ""; // newest known timestamp; "" when nothing loaded yet so hosts can pick their own floor
@@ -224,6 +239,7 @@ export function LogConsole(props: LogConsoleProps) {
         if (!Number.isNaN(t) && (sinceTs === "" || t > Date.parse(sinceTs))) sinceTs = String(e.tsUtc);
       }
       const fresh = await follow.pollNewer(sinceTs, committed); // committed filter state rides along — the tail honours the search (plan #81)
+      if (gen !== genRef.current) return; // tailed the superseded query — the next tick polls the new one
       pollFailsRef.current = 0; // a successful poll ends any failure streak — the pause line (if any) drops with it
       setTailPaused(false);
       if (!Array.isArray(fresh) || fresh.length === 0) return;
@@ -247,8 +263,13 @@ export function LogConsole(props: LogConsoleProps) {
         // in follow for days must not accumulate whole log lines as keys forever
         adjustRef.current += add.reduce((px, e) => px + (measured.get(entryKey(e)) ?? LOG_ROW_HEIGHT), 0);
       }
-      setEntries([...add, ...prev]);
+      setEntries((cur) => { // prepend onto the list as it is NOW — a load-older page may have landed while the poll was out
+        const have = new Set(cur.map(entryKey));
+        const keep = add.filter((e) => !have.has(entryKey(e)));
+        return keep.length === 0 ? cur : [...keep, ...cur];
+      });
     } catch {
+      if (gen !== genRef.current) return; // a superseded query's failure says nothing about the new tail
       // failures stay non-fatal — the interval keeps ticking and retries — but a frozen tail no longer reads as live: the second
       // consecutive failure surfaces a dim pause line (plan #81). A 401 has already bounced the gate through the host's api() wrapper.
       pollFailsRef.current += 1;

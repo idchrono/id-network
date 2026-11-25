@@ -373,6 +373,80 @@ public class TunDnsResponderTests
     }
 
     [Fact]
+    public void Zone_Match_Needs_A_Label_Boundary_Foreign_Lookalikes_Go_Over_Doh()
+    {
+        var sink = new Sink();
+        using var doh = DohClient(AnswerIp, out var requests);
+        using var r = Responder(sink, doh);
+
+        ConsumeAll(r, sink, [
+            DnsWire.BuildQuery(1, "foo.rapidnet", DnsWire.TypeA),       // ends in the zone's letters — a foreign label
+            DnsWire.BuildQuery(2, "corpidnet", DnsWire.TypeA),
+            DnsWire.BuildQuery(3, "alice-pc.net.idnet", DnsWire.TypeA), // a member in the zone
+            DnsWire.BuildQuery(4, "idnet", DnsWire.TypeA),              // the bare zone apex
+        ]);
+
+        var byId = sink.All.Select(ParseDnsResponse).ToDictionary(x => x.Id); // answers land in completion order
+        Assert.Equal(AnswerIp, Assert.Single(byId[1].Answers).A);
+        Assert.Equal(AnswerIp, Assert.Single(byId[2].Answers).A);
+        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(byId[3].Answers).A);
+        Assert.Equal(DnsWire.RcodeNxDomain, byId[4].Rcode);
+        Assert.Equal(2, requests.Count); // only the two lookalikes reached the provider
+    }
+
+    /// <summary>A provider whose answers wait on <paramref name="release"/> — a hung upstream.</summary>
+    private sealed class BlockingHandler(Task release, Action onEnter) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            onEnter();
+            var body = await request.Content!.ReadAsByteArrayAsync(ct);
+            await release;
+            Assert.True(DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out var rd));
+            var r = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 45, AnswerIp);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(r) { Headers = { ContentType = new MediaTypeHeaderValue("application/dns-message") } },
+            };
+        }
+    }
+
+    [Fact]
+    public async Task A_Query_Storm_Keeps_At_Most_32_Resolutions_In_Flight_And_Counts_The_Drops()
+    {
+        // spec #321 item 8: a random-subdomain storm from a local app must not spawn one task + one DoH request per
+        // name — the responder shares DnsServer's 32-slot in-flight cap and drops (and counts) the rest.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = 0;
+        var sink = new Sink();
+        using var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(30), retries: 0, useSocketMark: false, diag: null,
+            new BlockingHandler(release.Task, () => Interlocked.Increment(ref entered)));
+        using var r = Responder(sink, doh);
+
+        for (var i = 0; i < 100; i++)
+        {
+            var q = DnsWire.BuildQuery((ushort)i, $"storm{i}.example.com", DnsWire.TypeA);
+            Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 4000 + i), q))); // ours either way — never mesh traffic
+        }
+
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref entered) >= 32, CancellationToken.None, timeoutMs: 10_000);
+        await Task.Delay(200); // a 33rd resolution would have reached the provider by now
+        Assert.Equal(32, Volatile.Read(ref entered));
+        Assert.Equal(68, r.DroppedQueries);
+
+        release.SetResult();
+        await ControlClient.WaitUntilAsync(() => { lock (sink.All) { return sink.All.Count >= 32; } }, CancellationToken.None, timeoutMs: 10_000);
+        await Task.Delay(100);
+        lock (sink.All)
+        {
+            Assert.Equal(32, sink.All.Count); // the admitted ones are answered; the dropped ones never are (the stub retries)
+        }
+
+        Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 5000), DnsWire.BuildQuery(500, "after.example.com", DnsWire.TypeA))));
+        await ControlClient.WaitUntilAsync(() => { lock (sink.All) { return sink.All.Count >= 33; } }, CancellationToken.None, timeoutMs: 10_000); // the slots came back
+    }
+
+    [Fact]
     public void A_Foreign_Name_Goes_Over_Doh()
     {
         var sink = new Sink();

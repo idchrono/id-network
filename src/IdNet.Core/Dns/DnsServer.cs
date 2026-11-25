@@ -84,41 +84,82 @@ public static class DnsWire
         return name.Length > 0;
     }
 
-    /// <summary>Skips the additional section (EDNS OPT records etc.) when parsing responses — we only care about answers.</summary>
-    private static bool TrySkipAdditionalRecords(ReadOnlySpan<byte> data, int offset, int count)
+    /// <summary>Skips <paramref name="count"/> whole resource records starting at <paramref name="at"/> — the
+    /// authority and additional sections (SOA, glue, EDNS OPT…) when parsing responses; we only surface answers.
+    /// Owner names go through <see cref="TrySkipName"/>, so labels followed by a compression pointer, the root name
+    /// and pointer chains are all walked correctly (spec #321 item 7). False on a truncated record or a bad name.</summary>
+    private static bool TrySkipRecords(ReadOnlySpan<byte> data, ref int at, int count)
     {
-        var at = offset;
         for (var i = 0; i < count; i++)
         {
-            if (at >= data.Length)
+            if (!TrySkipName(data, at, out var afterName) || afterName + 10 > data.Length)
             {
                 return false;
             }
 
-            if ((data[at] & 0xC0) == 0xC0) { at += 2; }
-            else
-            {
-                while (at < data.Length && data[at] != 0) { at += 1 + data[at]; }
-                if (at >= data.Length)
-                {
-                    return false;
-                }
-
-                at++; // skip root label
-            }
-            if (at + 10 > data.Length)
-            {
-                return false;
-            }
-
-            var rdlen = ReadU16(data.Slice(at + 8, 2));
-            at += 10 + rdlen;
+            var rdlen = ReadU16(data.Slice(afterName + 8, 2));
+            at = afterName + 10 + rdlen;
             if (at > data.Length)
             {
                 return false;
             }
         }
         return true;
+    }
+
+    /// <summary>Validates a (possibly pointer-compressed) name without decoding it — the root name and any label
+    /// bytes are accepted, unlike <see cref="TryReadName"/>, because skipped records are never surfaced. Pointers are
+    /// followed under the same <see cref="MaxPointerHops"/> guard, so a cyclic or dangling name is still rejected;
+    /// <paramref name="newOffset"/> is just past the name as written (after its FIRST pointer pair).</summary>
+    private static bool TrySkipName(ReadOnlySpan<byte> data, int offset, out int newOffset)
+    {
+        newOffset = offset;
+        var at = offset;
+        var end = -1;
+        var hops = 0;
+        while (true)
+        {
+            if (at >= data.Length)
+            {
+                return false;
+            }
+
+            var len = data[at];
+            if (len == 0)
+            {
+                newOffset = end < 0 ? at + 1 : end;
+                return true;
+            }
+
+            if ((len & 0xC0) == 0xC0)
+            {
+                if (at + 1 >= data.Length)
+                {
+                    return false; // truncated pointer pair
+                }
+
+                var ptr = ((len & 0x3F) << 8) | data[at + 1];
+                if (end < 0)
+                {
+                    end = at + 2;
+                }
+
+                if (ptr >= data.Length || ++hops > MaxPointerHops)
+                {
+                    return false; // dangling, cyclic or absurdly deep
+                }
+
+                at = ptr;
+                continue;
+            }
+
+            if (len > 63 || at + 1 + len > data.Length)
+            {
+                return false; // reserved label type (0x40/0x80) or a label running off the end
+            }
+
+            at += 1 + len;
+        }
     }
 
     /// <summary>Builds the response for a query: echoes the question, optionally one A answer (name as a 0xC00C
@@ -249,6 +290,7 @@ public static class DnsWire
 
         rcode = ReadU16(data[2..4]) & 0x000F;
         var ancount = ReadU16(data[6..8]);
+        var nscount = ReadU16(data[8..10]);
         var arcount = ReadU16(data[10..12]);
         if (!TryReadName(data, QuestionOffset, out questionName, out var afterName))
         {
@@ -291,12 +333,9 @@ public static class DnsWire
             }
             at = r + 10 + rdlen;
         }
-        if (arcount > 0 && !TrySkipAdditionalRecords(data, at, arcount))
-        {
-            return false;
-        }
-
-        return true;
+        // The authority section sits between answers and additionals (RFC 1035 §4.1) — skip it first, then the
+        // additionals: both are walked only to prove the message is whole.
+        return TrySkipRecords(data, ref at, nscount) && TrySkipRecords(data, ref at, arcount);
     }
 
     // ---- name (de)serialization -----------------------------------------------------------
@@ -585,15 +624,17 @@ public sealed class DnsServer : IAsyncDisposable
         return s;
     }
 
-    /// <summary>Bounded concurrency for query handling (plan exit-node-domain-rules): the loop must NOT serialize every
-    /// packet behind one slow forward — with a 5 s upstream timeout, serial handling starves even instant local zone
-    /// answers once app traffic keeps arriving. A bound of 32 in-flight handlers is plenty for any real DNS rate and caps
-    /// socket/timeout churn; beyond it the kernel's UDP buffer applies backpressure.</summary>
-    private const int MaxInFlightQueries = 32;
+    /// <summary>True when <paramref name="name"/> (as parsed: no trailing dot) is the zone apex or a name under it —
+    /// on a label boundary, so <c>foo.rapidnet</c> and <c>corpidnet</c> are foreign names (spec #321 item 6).
+    /// Case-insensitive per DNS. Shared with <see cref="TunDnsResponder"/>.</summary>
+    internal static bool IsInZone(string name) =>
+        name.Equals(Zone, StringComparison.OrdinalIgnoreCase)
+        || (name.Length > Zone.Length && name[^(Zone.Length + 1)] == '.' && name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase));
 
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
-        var gate = new SemaphoreSlim(MaxInFlightQueries);
+        // Bounded concurrency (plan exit-node-domain-rules): over the bound a datagram is dropped rather than queued.
+        var limiter = new DnsInFlightLimiter();
         var consecutiveFaults = 0;
         while (!ct.IsCancellationRequested)
         {
@@ -626,20 +667,8 @@ public sealed class DnsServer : IAsyncDisposable
                 continue;
             }
 
-            bool admitted;
-            try { admitted = await gate.WaitAsync(0, ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) { break; } // shutting down mid-admission — the loop is done anyway
-            if (!admitted)
-            {
-                continue; // at the bound: drop rather than queue unboundedly — DNS clients retry
-            }
-
-            _ = Task.Run(async () =>
-            {
-                try { await HandleAsync(r).ConfigureAwait(false); }
-                catch { _diagThrottle.Log(_diag, "dns-handle", "dns: failed to handle a query"); }
-                finally { gate.Release(); }
-            });
+            // At the bound the datagram is dropped rather than queued unboundedly — DNS clients retry.
+            limiter.TryRun(() => HandleAsync(r), _ => _diagThrottle.Log(_diag, "dns-handle", "dns: failed to handle a query"));
         }
     }
 
@@ -729,8 +758,7 @@ public sealed class DnsServer : IAsyncDisposable
         Interlocked.Increment(ref _queries);
 
         byte[] reply;
-        // Parsed names carry no trailing dot, so the zone match is on the bare zone label.
-        if (!name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase))
+        if (!IsInZone(name))
         {
             if (_forwardMode == ForwardMode.Doh)
             {

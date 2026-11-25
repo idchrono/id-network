@@ -35,8 +35,9 @@ const dirtyBadge = (
 );
 const dirtyItems = NAV_ITEMS.map((i) => (i.id === "routing" ? { ...i, badge: dirtyBadge } : i));
 
-// The client's UpdateBadge markup (an accent chip, exactly what the kit Badge renders), replicated locally: the "new"
-// badge on Updates while an offer stands (plan 71-silent-state-traps task 05). One badge — the strip and the ☰ sheet
+// An accent-chip `badge` sample (exactly what the kit Badge renders): the "new" chip the client's update badge once put on
+// the nav item (plan 71-silent-state-traps task 05; the client's UpdateBadge was deleted with spec #321 item 21 — the
+// always-visible Updates panel is the offer's one surface). Kept as the kit's chip-badge sample: the strip and the ☰ sheet
 // render the same `badge` node, so both forms share it.
 const updateBadge = <span className="badge accent" title="update available — apply it on the Updates page">new</span>;
 const updateItems = NAV_ITEMS.map((i) => (i.id === "updates" ? { ...i, badge: updateBadge } : i));
@@ -84,8 +85,8 @@ export const Dirty: Story = {
   ),
 };
 
-// …or with the update-available badge on Updates (plan 71-silent-state-traps task 05): the same `badge` node the client's
-// UpdateBadge puts on the nav item — a kit Badge chip, styled by ui.css, rendered after the label in every form.
+// …or with an accent chip on an item (the shape of the retired plan-#71 update badge): a `badge` node — a kit Badge chip,
+// styled by ui.css, rendered after the label in every form.
 export const UpdateBadge: Story = {
   render: () => (
     <Sample>
@@ -157,9 +158,8 @@ export const CompactOpen: Story = {
   render: () => <CompactSample items={dirtyItems} current="connection" footer={footer} />,
 };
 
-// The update-available badge in the sheet too (the client's ☰ form while an offer stands): the UpdateBadge chip rides the
-// Updates item exactly as on the strip — one badge node, both forms. Play opens the sheet (same event the reader triggers);
-// only reads below 600 px, like CompactOpen.
+// The same chip badge in the sheet too (the ☰ form): it rides the item exactly as on the strip — one badge node, both
+// forms. Play opens the sheet (same event the reader triggers); only reads below 600 px, like CompactOpen.
 export const CompactUpdateBadge: Story = {
   play: ({ canvasElement }) => {
     canvasElement.querySelector<HTMLButtonElement>(".page-menu-toggle")?.click();

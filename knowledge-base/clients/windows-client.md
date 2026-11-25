@@ -4,8 +4,14 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T15:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:30:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 10: WinTun.Dispose joins the reader and takes both ring locks before WintunEndSession (IWintunSys seam, WinTunDisposeTests)'
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-319
     resource: https://github.com/idchrono/id-network/issues/319
     title: 'Service host-state cleanup on this platform — the start drain keys on the --service SCM entry (IsServiceProcess), cleanup-routing/uninstall also drain the LocalSystem state dir once the service is confirmed stopped, CleanupRouting never lifts the guard, and install-service applies a protected install-dir DACL before any binary write (failure fails the install)'
@@ -103,7 +109,15 @@ adapter creation the DLL installs its own `.sys` through the API. The lifecycle 
 2. `WintunStartSession(adapter, capacity)` → the **session ring buffer** is the data path: read with
    `ReceivePacket` (wait on its event), write with `AllocateSendPacket`/`SendPacket`; a full ring drops silently
    (`ERROR_BUFFER_OVERFLOW`) rather than blocking the mesh.
-3. Dispose ends the session and closes the adapter — nothing else to tear down.
+3. Dispose ends the session and closes the adapter — nothing else to tear down. It is ordered so no Wintun call can
+   touch a freed ring (spec [#321](https://github.com/idchrono/id-network/issues/321) item 10 — a freed ring is a native
+   access violation that kills the process, not an exception): `Dispose` cancels the reader, signals the read event, joins
+   the reader loop (bounded, and skipped when `Dispose` runs on the reader's own thread from inside the packet callback),
+   then takes BOTH ring locks — the write lock held across allocate → copy → send, the read lock held across receive →
+   copy → release — before `WintunEndSession`. Each side re-checks the live flag under its lock, so once `Dispose` has
+   returned no Wintun call is running and none can start; a later `Write` throws `ObjectDisposedException`. The session
+   calls go through an `IWintunSys` seam (production = the P/Invokes one-to-one), which `WinTunDisposeTests` drives with a
+   fake on any OS.
 
 **Interface identity is read off the open handle, not looked up by name**: `WintunGetAdapterLUID` gives the LUID that all
 routing rows install on. This matters because .NET 10 changed `NetworkInterface.Id` from an int to a string — there is no
@@ -268,7 +282,12 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   [#279](https://github.com/idchrono/id-network/issues/279) build.ps1 verifies the zip against a **pinned SHA-256** before
   unpacking (a mismatch aborts naming both hashes — the pin bumps together with the version; the same artifact is pinned
   upstream by Tailscale and Firezone) and keeps the verified zip in a stable `%TEMP%` cache — a repeat build skips the
-  download, never the verify.
+  download, never the verify. Since [#320](https://github.com/idchrono/id-network/issues/320) build.sh verifies too, with
+  two pins: `WINTUN_ZIP_SHA256` (the same value as build.ps1's) is checked **before unzip**, and `WINTUN_DLL_SHA256` (the
+  extracted `bin/amd64/wintun.dll`) after the copy — a mismatch aborts naming both hashes and leaves no cached DLL. The
+  cache is reused only while it matches the DLL pin; a stale or unverified copy is deleted and re-fetched (a `note:` on
+  stderr). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. Bump both pins
+  (build.sh and build.ps1) with any wintun version change.
 
 ## Known pitfalls
 

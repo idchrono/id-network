@@ -1,10 +1,10 @@
 // The Connection Updates panel (plan #144; always visible since plan #183 — it had been an offer-only panel): a permanent
 // state line — the live offer + Install, "Up to date", or the error wording — and ONE check button. The poll/run contract is
-// the old UpdatesCard's, minus the sources form: the 10 s poll of GET /api/update plus the SSE "update" frame (updateRev)
+// the retired Updates card's, minus the sources form: the 10 s poll of GET /api/update plus the SSE "update" frame (updateRev)
 // keep the snapshot fresh; "check" posts /api/update/check (plan #28: one immediate check of the announced source, answered
-// with the fresh snapshot — a running check is a silent no-op) and re-renders through the same applyOffer funnel, so the
-// store mirror behind the offer dispatch stays the single truth. Single-title rule (plan #113): the panel title says
-// "Updates" once and no body line repeats the running build — the header #ver names it (plan #102 dedupe).
+// with the fresh snapshot — a running check is a silent no-op) and re-renders through the same applyOffer funnel.
+// Single-title rule (plan #113): the panel title says "Updates" once and no body line repeats the running build — the
+// header #ver names it (plan #102 dedupe).
 // Issue #183 adds the opt-in auto-update Switch #144 had removed: it writes update-settings.json via
 // POST /api/update/settings and re-pulls the snapshot afterwards (so a deploy pin shows its EFFECTIVE value), disables
 // itself while autoUpdatePinned overrides the file, and is hidden inside the Android shell (isNativeMode) — the phone's
@@ -81,13 +81,7 @@ export default function UpdatePanel() {
   const [checking, setChecking] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
 
-  const applyOffer = useCallback(
-    (next: UpdateResponse) => {
-      setU(next);
-      d({ type: "update-offer", available: next.state === "update-available" });
-    },
-    [d],
-  );
+  const applyOffer = useCallback((next: UpdateResponse) => setU(next), []);
 
   useEffect(() => {
     let dead = false;
@@ -136,7 +130,6 @@ export default function UpdatePanel() {
     try {
       await api("/api/update/run", { method: "POST" });
       setU(null);
-      d({ type: "update-offer", available: false });
       toast(`update applied — restarting into v${u?.version || ""}`.trim());
       d({ type: "restart-begin", version: u?.version || "?" });
     } catch (e) {
@@ -164,7 +157,7 @@ export default function UpdatePanel() {
   return (
     <Panel id="updates-card" title="Updates" actions={
       <>
-        {/* the check button is present in every state (plan #183); id kept from the retired UpdatesCard */}
+        {/* the check button is present in every state (plan #183); id kept from the retired Updates card */}
         <Button id="check-update" disabled={!u || checking || busy} onClick={() => void checkNow()}>{checking ? "checking…" : "check"}</Button>
         {available &&
           (isNativeMode() || staged ? (

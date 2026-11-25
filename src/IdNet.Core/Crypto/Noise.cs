@@ -10,12 +10,15 @@ namespace IdNet.Core.Crypto;
 /// directory). The responder learns the initiator's static from message 1, which is confidential
 /// because it is sealed under a key derived from DH(eA, sR) — only the real responder can open it.
 ///
-///   m1 = eA || AEAD_{k1}(sA)          k1 = HKDF(es, "idnet-k1")        es = DH(eA,sR)
+///   m1 = eA || AEAD_{k1}(sA)          k1 = HKDF(salt = "idnet-k1", ikm = es, info = ∅)        es = DH(eA,sR)
 ///   m2 = eB || tag                    tag = MAC_{k2}(transcript)
 ///     ss = DH(sA,sR)  (mutual static binding — completing requires the matching private statics)
 ///     ee = DH(eA,eB)  (forward secrecy from ephemerals)
-///     k2 = HKDF(es || ss || ee, "idnet-k2")
+///     k2 = HKDF(salt = "idnet-k2", ikm = es || ss || ee, info = ∅)
 ///     transcript = SHA256(ProtoName || eA || eB || sA)   — also bound into the first data frame.
+///
+/// HKDF is HKDF-SHA256 (RFC 5869), 32-byte output. The label rides in the SALT slot (third positional argument of
+/// <see cref="Crypto.Hkdf"/>), with empty info — every shipped build derives k1/k2 this way, so it stays exactly so.
 ///
 /// A completed handshake authenticates both peers: an attacker without sR cannot read m1 nor derive
 /// ss; one without the claimed initiator's private static cannot produce a tag that verifies.
@@ -108,11 +111,14 @@ public sealed class Handshake
     // ---- shared math -----------------------------------------------------------------
 
     private static byte[] DeriveTransportKey(byte[] es, byte[] ss, byte[] ee) => HKDFConcat("idnet-k2", es, ss, ee);
+
+    /// <summary>HKDF(salt = label, ikm = <paramref name="ikm"/>, info = ∅), 32 bytes — the label is the salt, not the info.</summary>
     private static byte[] DeriveKey(byte[] ikm, string label) => Crypto.Hkdf(ikm, 32, Encoding.UTF8.GetBytes(label));
 
     /// <summary>Canonical transcript both sides compute once eA,eB,sA are known.</summary>
     public static byte[] Transcript(byte[] eA, byte[] eB, byte[] sA) => Crypto.Sha256(Concat(Encoding.ASCII.GetBytes(ProtocolName), eA, eB, sA));
 
+    /// <summary>HKDF(salt = label, ikm = parts[0] ‖ parts[1] ‖ …, info = ∅), 32 bytes — the label is the salt, not the info.</summary>
     private static byte[] HKDFConcat(string label, params byte[][] parts)
         => Crypto.Hkdf(Concat(parts), 32, Encoding.UTF8.GetBytes(label));
 

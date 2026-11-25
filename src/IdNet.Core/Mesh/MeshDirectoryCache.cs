@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -25,6 +26,13 @@ public sealed record CachedDirectory(
 internal static class MeshDirectoryCache
 {
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    // Completed writes per full path — the write-count seam the outage-cache tests observe (spec #321 item 9). One entry
+    // per cache path a process ever saves to (production: exactly one), so it stays bounded.
+    private static readonly ConcurrentDictionary<string, int> Writes = new(StringComparer.Ordinal);
+
+    /// <summary>How many times <see cref="Save"/> has completed a write to <paramref name="path"/> in this process.</summary>
+    internal static int WriteCount(string path) => Writes.TryGetValue(Path.GetFullPath(path), out var n) ? n : 0;
 
     /// <summary>Load the cache — missing, corrupt, or unreadable returns null: an outage cache must never keep a node from
     /// starting (the real directory re-arrives with the next registration anyway).</summary>
@@ -62,6 +70,7 @@ internal static class MeshDirectoryCache
         }
 
         File.Move(tmp, path, overwrite: true); // rename is atomic on POSIX
+        Writes.AddOrUpdate(Path.GetFullPath(path), 1, (_, n) => n + 1);
     }
 }
 

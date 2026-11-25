@@ -81,8 +81,26 @@ public class PortForwardTests
         return port;
     }
 
-    private static PortForwarder NewForwarder(List<PortForwardRule> rules, Action<string> diag, int idleSeconds = 60) =>
-        new(() => rules, () => BindIp, diag, allowLoopbackTests: true);
+    private static PortForwarder NewForwarder(List<PortForwardRule> rules, Action<string> diag, TimeSpan? flowIdleTimeout = null) =>
+        new(() => rules, () => BindIp, diag, allowLoopbackTests: true, flowIdleTimeout ?? TimeSpan.FromSeconds(60));
+
+    /// <summary>A target that answers only after the request stream ends: reads to EOF, then writes <paramref name="reply"/>
+    /// and closes — the shape of a half-close client (`nc -N`, HTTP/1.0-style request-then-FIN).</summary>
+    private static int StartReplyAfterEofServer(byte[] reply)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        _ = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            listener.Stop();
+            var stream = client.GetStream();
+            await stream.CopyToAsync(Stream.Null); // the whole request, up to the client's FIN
+            await stream.WriteAsync(reply);
+        });
+        return port;
+    }
 
     [Fact]
     public async Task Tcp_Forward_Relays_Bidirectionally_Through_The_Listener()
@@ -105,6 +123,69 @@ public class PortForwardTests
         var second = new byte["second write on the same connection"u8.ToArray().Length];
         await ReadExactlyAsync(stream, second);
         Assert.Equal("second write on the same connection"u8.ToArray(), second);
+    }
+
+    [Fact]
+    public async Task Tcp_Client_Half_Close_Still_Receives_The_Full_Reply()
+    {
+        var reply = new byte[256 * 1024]; // several socket buffers: the reply is still in flight long after the client's FIN
+        Random.Shared.NextBytes(reply);
+        var targetPort = StartReplyAfterEofServer(reply);
+        var listenPort = FreeTcpPort();
+        var rules = new List<PortForwardRule> { new("r1", listenPort, "127.0.0.1", targetPort) };
+        using var fwd = NewForwarder(rules, _ => { });
+        fwd.Apply();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, listenPort);
+        var stream = client.GetStream();
+        await stream.WriteAsync("GET / HTTP/1.0\r\n\r\n"u8.ToArray());
+        client.Client.Shutdown(SocketShutdown.Send); // request done — the relay must keep the reply direction open
+
+        using var received = new MemoryStream();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await stream.CopyToAsync(received, cts.Token); // to EOF: the relay closes only after the target finished
+        Assert.Equal(reply, received.ToArray());
+    }
+
+    [Fact]
+    public async Task Udp_Idle_Flows_Are_Swept_During_Silence_Without_Another_Datagram()
+    {
+        var echoPort = await StartUdpEchoServer();
+        var listenPort = FreeUdpPort();
+        var rules = new List<PortForwardRule> { new("r1", listenPort, "127.0.0.1", echoPort) };
+        // long enough that no flow can idle out during the 16 sequential loopback round trips below on a loaded host
+        var idle = TimeSpan.FromSeconds(2);
+        using var fwd = NewForwarder(rules, _ => { }, idle);
+        fwd.Apply();
+
+        const int flows = 16;
+        var clients = Enumerable.Range(0, flows).Select(_ => new UdpClient()).ToList();
+        try
+        {
+            foreach (var c in clients)
+            {
+                c.Connect(IPAddress.Loopback, listenPort);
+                await c.SendAsync("burst"u8.ToArray());
+                await c.ReceiveAsync(TimeSpan.FromSeconds(5)); // the flow is live end to end
+            }
+
+            Assert.Equal(flows, fwd.UdpFlowCount);
+
+            // silence: nothing else reaches the rule's socket, yet every flow must go within the timeout plus one sweep tick
+            // (idle / 2) — the deadline adds scheduling slack on top
+            var deadline = DateTime.UtcNow + idle + (idle / 2) + TimeSpan.FromSeconds(2);
+            while (fwd.UdpFlowCount > 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(25);
+            }
+
+            Assert.Equal(0, fwd.UdpFlowCount);
+        }
+        finally
+        {
+            clients.ForEach(c => c.Dispose());
+        }
     }
 
     [Fact]
@@ -132,14 +213,15 @@ public class PortForwardTests
         var echoPort = await StartUdpEchoServer();
         var listenPort = FreeUdpPort();
         var rules = new List<PortForwardRule> { new("r1", listenPort, "127.0.0.1", echoPort) };
-        using var fwd = NewForwarder(rules, _ => { }, idleSeconds: 0); // injected: flows idle out immediately
+        using var fwd = NewForwarder(rules, _ => { }, TimeSpan.FromMilliseconds(300)); // injected: flows idle out fast
         fwd.Apply();
 
         using var client = new UdpClient();
         client.Connect(IPAddress.Loopback, listenPort);
         await client.SendAsync("before"u8.ToArray());
         await client.ReceiveAsync(TimeSpan.FromSeconds(5));
-        await Task.Delay(1200); // the flow table sweeps at most once a second — the idle flow is evicted by now
+        await Task.Delay(1200); // timeout + one 150 ms sweep tick, with slack — the idle flow is evicted by now
+        Assert.Equal(0, fwd.UdpFlowCount);
         await client.SendAsync("after"u8.ToArray()); // new flow for the same source endpoint
         var reply = await client.ReceiveAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("after"u8.ToArray(), reply);

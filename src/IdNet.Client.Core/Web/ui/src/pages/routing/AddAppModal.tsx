@@ -8,7 +8,7 @@
 // an absolute executable path (it must start with "/"; the server resolves symlinks and refuses a missing file at save) and adds it to
 // the draft exactly like a pick — same note, and a path already assigned to some section is refused with that section's name.
 // Plan #74 (misc UI): the list RENDERS at most ADD_APP_RENDER_CAP candidates — a full inventory is ~1500 apps and every keystroke
-// re-rendered them all (the CaptureTable CAPTURE_RENDER_CAP idiom, with its "…and N more" tail line). The cap is on RENDER only:
+// re-rendered them all (the CAPTURE_RENDER_CAP idiom of the retired capture table, with its "…and N more" tail line). The cap is on RENDER only:
 // the search query still filters the WHOLE inventory, so refining it surfaces candidates beyond the cap, and a pick adds as before.
 import { useRef, useState } from "react";
 import { Button, EmptyState, Field, GridToolbar, Input, Modal, ModalFooter } from "@idnet/ui";
