@@ -34,6 +34,22 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     public string Name => "Linux";
 
+    /// <summary>Spec #319: this process was started by systemd (or inside a container init that PID 1 started — the
+    /// #148 container case, wanted) exactly when its parent is PID 1: the service start-time routing drain keys on this
+    /// once #277 scrubbed the <c>--config</c> argument. A <c>sudo</c> start from a terminal has the shell as its parent,
+    /// so it never drains a live service's state.</summary>
+    public bool IsServiceProcess => (ParentPidProvider ?? GetParentPid)() == 1;
+
+    /// <summary>Test seam (house style, cf. <see cref="NatRunner"/>): the parent PID probe; null = the libc call.</summary>
+    internal Func<int>? ParentPidProvider { get; set; }
+
+    private static int GetParentPid()
+    {
+        try { return GetParentPidNative(); } catch { return 0; } // a probe that cannot run reads as "not the service" — the drain then stays --config-gated, never a false service start
+    }
+
+    [DllImport("libc", EntryPoint = "getppid")] private static extern int GetParentPidNative(); // getppid(2): 1 when systemd adopted/reparented us at service start
+
     /// <summary>Opens the TUN as-is: <see cref="LinuxTun"/>'s failures already name their translated errno (root/CAP_NET_ADMIN
     /// for EPERM/EACCES, <c>sudo modprobe tun</c> for a missing module), so a blanket root suffix here only misleads.</summary>
     public ITun CreateTun() => new LinuxTun("idnet%d", diag: m => AppLog.Debug(m));
@@ -353,23 +369,27 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         try { Routing.TeardownAppMode(); } catch (Exception ex) { AppLog.Warn($"app-mode teardown failed: {ex.Message} (cleanup-routing removes the leftovers)"); }
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); LeakGuard.Remove(); } // per-destination routes a killed run left behind (plan local-exit-node) + dns-forwarding provider routes (plan client-dns-modes) + leak-guard chains a killed guarded run left behind (plan leak-guard-desktop)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + dns-forwarding provider routes (plan client-dns-modes). Spec #319: the IDNETGUARD chains are NOT drained here — every automatic drain (ExecStopPost, service start) runs through this call, and a standing block belongs to the connect desire; the manual cleanup-routing lifts the guard via CleanupLeakGuardDebris (the ILeakGuard.Remove below).
 
     // ---- leak guard (plan leak-guard-desktop): the IDNETGUARD filter chain (v4+v6). Install throws with the failing
-    // iptables command; Remove is the drain (also called by CleanupRouting); GuardInstalled is the cheap jump probe.
+    // iptables command; Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled is the cheap jump probe.
     public void Install(GuardPolicy policy) => LeakGuard.Install(policy);
     public void Refresh(GuardPolicy policy) => LeakGuard.Install(policy); // the atomic rotation (#246): candidate chain refilled off-jump, jump swapped in place — never a fail-open window
     public void Remove() => LeakGuard.Remove();
     public bool GuardInstalled => LeakGuard.IsInstalled();
 
     /// <inheritdoc />
-    public bool RoutingLeftoversPresent() =>
+    public bool RoutingLeftoversPresent() => RoutingLeftoversPresent(includeLeakGuard: true);
+
+    /// <inheritdoc />
+    public bool RoutingLeftoversPresent(bool includeLeakGuard = true) =>
         // `cleanup-routing` verification (plan silent-state-traps task 04): re-read the read-only kernel state the best-effort
         // teardown just tried to drain — the ip-rule slots 96–100 and idnet's named chains. A failing/absent probe (no
         // ip6tables, no permission to read the ruleset) reads as clean: this only ever upgrades a claimed success into an
-        // honest failure, never the other way.
+        // honest failure, never the other way. #319: a --keep-leak-guard run leaves the guard chains on purpose —
+        // includeLeakGuard = false drops them (and the rotation slots' substring twins) from the marker set.
         NetConfig.RoutingLeftoversPresent(TryCapture("ip", "rule show"),
-            [TryCapture("iptables", "-t nat -S"), TryCapture("iptables", "-t mangle -S"), TryCapture("ip6tables", "-S")]);
+            [TryCapture("iptables", "-t nat -S"), TryCapture("iptables", "-t mangle -S"), TryCapture("ip6tables", "-S")], includeLeakGuard);
 
     private static string? TryCapture(string fileName, string arguments)
     {
@@ -618,6 +638,20 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// <summary>The runner behind every service-manager/helper call — tests record instead of executing.</summary>
     internal IProcessRunner? ServiceRunner { get; set; }
 
+    /// <summary>The uninstall's best-effort host-state drain (#319): production <see cref="DrainUninstallRouting"/>
+    /// (routing/DNS half, then the leak-guard lift — never throws); tests record the call instead of touching the
+    /// machine's routing and firewall state (cf. the Windows installer's <c>RoutingDrain</c> seam).</summary>
+    internal Action? RoutingDrain { get; set; }
+
+    /// <summary>The production <see cref="RoutingDrain"/> body: <see cref="CleanupRouting"/> drains the routing/DNS
+    /// state first, then the guard goes — uninstall ends the connect desire, so the standing block leaves with the
+    /// service, exactly like the manual <c>cleanup-routing</c> remedy (#319).</summary>
+    private void DrainUninstallRouting()
+    {
+        CleanupRouting();
+        Remove(); // ILeakGuard.Remove → LeakGuard.Remove(): best effort by contract, never throws
+    }
+
     private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
 
     private string StateDirectory => (StateDirectoryProvider ?? (() => ConfigPaths.Directory))();
@@ -655,7 +689,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             EnvironmentFile = ClientWebEnvFile, // #321 item 13: the client's own file, never the server's /etc/idnet/web.env
             KillSignal = "SIGINT",
             TimeoutStopSec = 10,
-            ExecStopPost = target + " cleanup-routing",
+            ExecStopPost = SystemdUnit.QuoteArgument(target) + " cleanup-routing --keep-leak-guard", // #319: quoted like ExecStart, and the stop hook keeps the leak guard — a restart must not fail-open
         };
         var unitText = SystemdUnit.Render(descriptor);
         var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
@@ -873,6 +907,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             var plan = new List<string>
             {
                 $"+ systemctl disable --now {unitFile}",
+                "+ cleanup-routing + leak-guard chain removal (drain the routing/DNS host state this service owns, then lift the standing block — #319)",
                 $"+ rm -f {unitPath}",
                 $"+ systemctl daemon-reload",
                 $"+ rm -f {SysctlDropInPath} + sysctl -w net.ipv4.ip_forward=0 (exit-role drop-in, when present)",
@@ -892,6 +927,11 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         try
         {
             RunServiceTool("systemctl", ["disable", "--now", unitFile], bestEffort: true);
+            // #319: the service is down — drain the routing/DNS state it owns and lift the guard's block with the
+            // service before anything is deleted. Best effort by contract (the seam's production body never throws):
+            // uninstall must not leave the host blocked or routed through a gone binary.
+            (RoutingDrain ?? DrainUninstallRouting)();
+            lines.Add("drained the routing/DNS state and removed the leak guard (cleanup-routing + guard chains).");
             if (File.Exists(unitPath))
             {
                 File.Delete(unitPath);
@@ -1067,6 +1107,64 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>#319: the running service migrates its OWN unit — every <c>*.service</c> under <see cref="UnitDirectory"/>
+    /// that <c>ExecStart</c>s this binary (discovered by what it RUNS, like the #277 scrub) and still carries the legacy
+    /// un-migrated <c>ExecStopPost=&lt;self&gt; cleanup-routing</c> line gets only that line rewritten, via the pure
+    /// <see cref="SystemdUnit.MigrateExecStopPost"/> — everything else byte-identical, mode 0600 kept
+    /// (<see cref="ServiceFiles.WriteSecretFile"/>), then ONE best-effort <c>daemon-reload</c> so systemd re-reads the
+    /// file it caches (the #277 precedent). A second start rewrites nothing; units of other binaries are never touched.</remarks>
+    public void ConvergeServiceArtifacts()
+    {
+        try
+        {
+            var executable = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+            if (executable is null)
+            {
+                return;
+            }
+
+            var self = Path.GetFullPath(executable);
+            var unitDir = UnitDirectory;
+            if (!Directory.Exists(unitDir))
+            {
+                return; // no unit dir at all — nothing installed here to converge
+            }
+
+            var rewrote = false;
+            foreach (var unitPath in Directory.EnumerateFiles(unitDir, "*.service"))
+            {
+                string unitText;
+                try
+                {
+                    unitText = File.ReadAllText(unitPath);
+                }
+                catch
+                {
+                    continue; // unreadable (or just deleted) — not a unit of this binary as far as we can see
+                }
+
+                if (!UnitRunsExecutable(unitText, self) || SystemdUnit.MigrateExecStopPost(unitText, self) is not { } migrated)
+                {
+                    continue; // foreign binary, already migrated, or a hand-edited stop hook — #319 leaves those alone
+                }
+
+                ServiceFiles.WriteSecretFile(unitPath, migrated); // the rewrite stays 0600 — the unit may still carry a join token (#277)
+                rewrote = true;
+            }
+
+            if (rewrote)
+            {
+                RunServiceTool("systemctl", ["daemon-reload"], bestEffort: true); // the rewrite changes a file systemd caches — re-read it now (#277)
+            }
+        }
+        catch
+        {
+            // best-effort convergence (#319): a failed migration must never fail the service start — the unit keeps
+            // working with its old ExecStopPost line until a later start (or an install) converges it.
+        }
+    }
+
     /// <summary>Drops <c>--config</c> and its value from the unit's <c>ExecStart=</c> line(s), keeping every surviving
     /// token byte-identical (the renderer emits single-space-joined tokens it quoted per
     /// <see cref="IdNet.Core.Install.SystemdUnit"/>, so a bare <c>--config</c> only ever appears as a bare token).
@@ -1089,7 +1187,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     private static string? StripConfigFromExecValue(string line)
     {
-        var tokens = SplitExecTokens(line["ExecStart=".Length..]);
+        var tokens = SystemdUnit.SplitExecTokens(line["ExecStart=".Length..]);
         var index = tokens.IndexOf("--config");
         if (index < 0)
         {
@@ -1105,46 +1203,6 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         return "ExecStart=" + string.Join(' ', tokens);
     }
 
-    /// <summary>Splits a rendered <c>ExecStart=</c> value back into its rendered tokens: single-space separated, where
-    /// a <c>"…"</c> run may carry spaces and the renderer's <c>\x</c> escapes keep a quote from ending it. Tokens are
-    /// kept verbatim — no unescaping, no requoting.</summary>
-    private static List<string> SplitExecTokens(string value)
-    {
-        var tokens = new List<string>();
-        var start = 0;
-        var quoted = false;
-        for (var i = 0; i <= value.Length; i++)
-        {
-            var c = i < value.Length ? value[i] : ' ';
-            if (quoted)
-            {
-                if (c == '\\')
-                {
-                    i++; // an escaped char is never a delimiter or a quote
-                }
-                else if (c == '"')
-                {
-                    quoted = false;
-                }
-            }
-            else if (c == '"')
-            {
-                quoted = true;
-            }
-            else if (c == ' ')
-            {
-                if (i > start)
-                {
-                    tokens.Add(value[start..i]);
-                }
-
-                start = i + 1;
-            }
-        }
-
-        return tokens;
-    }
-
     /// <summary>True when an <c>ExecStart=</c> of the unit runs <paramref name="executable"/>: the first token is
     /// un-quoted (the renderer quotes per <see cref="SystemdUnit"/>) and full-path-compared ordinal — the scrub
     /// discovers units by what they RUN, so a custom <c>--unit NAME</c> is found as well as the canonical name (#277).</summary>
@@ -1157,44 +1215,14 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                 continue;
             }
 
-            var tokens = SplitExecTokens(line["ExecStart=".Length..]);
-            if (tokens.Count > 0 && string.Equals(Path.GetFullPath(UnquoteExecToken(tokens[0])), executable, StringComparison.Ordinal))
+            var tokens = SystemdUnit.SplitExecTokens(line["ExecStart=".Length..]);
+            if (tokens.Count > 0 && string.Equals(Path.GetFullPath(SystemdUnit.UnquoteExecToken(tokens[0])), executable, StringComparison.Ordinal))
             {
                 return true;
             }
         }
 
         return false;
-    }
-
-    /// <summary>The inverse of <see cref="SystemdUnit.QuoteArgument"/> for one token: a <c>"…"</c> run loses its quotes
-    /// and backslash escapes, and every <c>%%</c> collapses back to a single <c>%</c>.</summary>
-    private static string UnquoteExecToken(string token)
-    {
-        var quoted = token.Length >= 2 && token[0] == '"' && token[^1] == '"';
-        var from = quoted ? 1 : 0;
-        var to = quoted ? token.Length - 1 : token.Length;
-        var chars = new char[token.Length];
-        var length = 0;
-        for (var i = from; i < to; i++)
-        {
-            var c = token[i];
-            if (quoted && c == '\\' && i + 1 < to)
-            {
-                chars[length++] = token[++i]; // \" and \\ — an escape never ends the quote (cf. SplitExecTokens)
-            }
-            else if (c == '%' && i + 1 < to && token[i + 1] == '%')
-            {
-                chars[length++] = '%';
-                i++;
-            }
-            else
-            {
-                chars[length++] = c;
-            }
-        }
-
-        return new string(chars, 0, length);
     }
 
     /// <summary>Runs one helper and returns null on success or an actionable one-line error (best effort = failures are

@@ -12,6 +12,9 @@ sources:
   - id: spec-320
     resource: https://github.com/idchrono/id-network/issues/320
     title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
+  - id: spec-319
+    resource: https://github.com/idchrono/id-network/issues/319
+    title: 'Service host-state cleanup — Linux ExecStopPost quoted + --keep-leak-guard with legacy units migrated at service start and an uninstall routing+guard drain; Windows install-dir protected DACL (fails the install) and a per-state-dir uninstall/cleanup-routing drain once the service is confirmed stopped; macOS uninstall drains routing + pf guard and reverts only the idnet-marked /etc/sysctl.conf forwarding block'
   - id: spec-304
     resource: https://github.com/idchrono/id-network/issues/304
     title: 'install-service: an equal-version re-run never ensures the service is running, and macOS bootout→bootstrap can leave it unloaded — the three-outcome equal-version contract (running / not running / cannot bring it up), the bounded start-side probes on all three clients, and macOS bootout → wait → replace → verified bootstrap'
@@ -109,6 +112,14 @@ installing works on a machine where nothing is running and no config exists.
 
   The unit/plist/service text is rendered by the shared `IdNet.Core.Install` renderers (`SystemdUnit`,
   `LaunchDaemon`; the Windows argv comes from `WinPlatform`) so the two binaries cannot drift in what they configure.
+- **The Windows install dir carries a protected DACL before anything is written into it** (#319):
+  `WindowsSecretAcl.ApplyInstallDirectory` grants SYSTEM and BUILTIN\Administrators FullAccess and BUILTIN\Users
+  ReadAndExecute, all inheritable, inherited ACEs stripped (`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RX;;;BU)`).
+  `install-service --prefix` into e.g. `C:\` used to inherit Authenticated-Users *Modify* onto a LocalSystem binary —
+  a standard user swapping the service exe was an escalation path. The grant fires at first install (right after
+  `CreateDirectory`), before the update replaces the image, and on the equal-version branch before it writes the
+  argument file — and unlike `Apply`'s best-effort role for the artifact files, **a failed grant fails the install**
+  (exit 1 with the manual `icacls` spelled out): an escalation-exposed install is worse than none.
 - **Update in place** is the same command re-run: the installed binary is asked for `--version`, compared with
   `AppVersion.Compare` — equal takes the three-outcome branch below, older refuses unless `--force`, newer stops the
   service, atomically replaces the bytes (`SelfInstall.ReplaceExecutable`; Windows stops the service first) and starts
@@ -127,6 +138,18 @@ installing works on a machine where nothing is running and no config exists.
   runs, so a custom `--unit` / `--label` is scrubbed too — and Linux additionally runs `systemctl daemon-reload`.
   The scrub is best-effort by contract: it never throws, and a failure inside it is a silent no-op — the artifact
   stays 0600 and the token is single-use with a 10-minute TTL.
+- **Service-artifact convergence** (#319) — the running service converges its own installed artifacts onto this
+  binary's contract: `ConvergeServiceArtifacts()` runs at a service start right before the start-time routing drain,
+  under the same service-shape gate. On Linux that is the legacy-`ExecStopPost` migration: every unit in the unit
+  directory that `ExecStart`s this binary (discovered by which binary it RUNS, like the #277 scrub — a custom
+  `--unit` is covered too) and still carries the bare `<self> cleanup-routing` stop hook gets exactly that one line
+  rewritten to `"<self>" cleanup-routing --keep-leak-guard` — everything else byte-identical, mode 0600 kept, then
+  one best-effort `systemctl daemon-reload`; a second start rewrites nothing, and units of other binaries or
+  hand-edited stop hooks are never touched. Best-effort by contract: a failed migration never fails the service
+  start. The renderer itself now quotes the stop hook like `ExecStart` (`--prefix "/opt/my dir"` installs a quoted
+  binary path) and gives it the flag: an automatic stop drain must NOT lift the leak guard — a crash, `systemctl
+  restart` or a self-update restart used to open a fail-open window for `RestartSec` + start-up; the standing block
+  belongs to the connect desire the next start re-dials (see [leak guard](../exit-routing/leak-guard.md)).
 - **No token in the service definition** (#211): the macOS plist and the units carry no admin code; the client
   generates and persists its own 0600 token (`/root/.config/idnet/web-token`, `C:\Program Files\idnet\web-token.txt`,
   `/var/root/.config/idnet/web-token` on macOS — the install output names that `<config dir>/web-token` path on Linux and
@@ -135,8 +158,14 @@ installing works on a machine where nothing is running and no config exists.
   `EnvironmentFile=-/etc/idnet-client/web.env`, absent = nothing read. It is never the server's `/etc/idnet/web.env`,
   so a host running both does not hand the client the server's admin token (#321).
 - **Exit-node role** — `--exit-node` puts the flag into the service arguments and persists IPv4 forwarding exactly
-  like the retired installer: `/etc/sysctl.d/90-idnet.conf` on Linux, an idempotent `net.inet.ip.forwarding=1` append
-  to `/etc/sysctl.conf` on macOS, plus the runtime `sysctl -w`.
+  like the retired installer: `/etc/sysctl.d/90-idnet.conf` on Linux, and on macOS an idempotent append to
+  `/etc/sysctl.conf` of a **marked block** — `# idnet exit-node — managed by idnet-client-mac install-service` above
+  `net.inet.ip.forwarding=1` (#319) — written exactly once and never next to an unmarked forwarding line (that line
+  is somebody else's setting, and a duplicate would make the revert ambiguous); plus the runtime `sysctl -w`. The
+  mark is the ownership proof the uninstall's revert reads (below). Known macOS limitation: an exit gateway installed
+  BEFORE #319 already carries an UNMARKED `net.inet.ip.forwarding=1` in `/etc/sysctl.conf` — the mark is never added
+  next to an unmarked line, so the ownership-gated revert keeps that line as another owner's and forwarding must be
+  removed by hand.
 - **Uninstall** stops/disables and removes the unit and binary but keeps the client's state; `--purge-data` also
   removes it (Linux: the client's own `/etc/idnet-client` + the config dir, leaving the server's `/etc/idnet` in
   place — #321; macOS: `/etc/idnet` + the config dir; the LocalSystem profile dir on Windows). Host state the product wrote
@@ -144,10 +173,23 @@ installing works on a machine where nothing is running and no config exists.
   exists and only then runs `sysctl -w net.ipv4.ip_forward=0` — the drop-in's presence is the ownership proof, and the
   revert fires even when another app also enabled forwarding (accepted; the host falls back to its distro default on
   the next boot) — then best-effort deletes the exit-NAT `IDNET`/`IDFWD` jump rules and chains
-  (`ExitNode.TeardownNat`, idempotent — a plain-role host holds nothing). Windows uninstall runs the existing
-  `CleanupRouting` drain after the stop and BEFORE deleting the binary, so a crashed guarded run's persistent profile
-  block never outlives the only tool that can clear it (the drain is best-effort by its own contract and cannot abort
-  the uninstall).
+  (`ExitNode.TeardownNat`, idempotent — a plain-role host holds nothing). And since #319 the **routing/DNS +
+  leak-guard state is drained with the service on all three platforms** — uninstall ends the connect desire, so a
+  standing block leaves with the product rather than blocking a host whose tool is about to be deleted:
+  Linux uninstall runs the drain after `disable --now` and before deleting the unit — the routing/DNS half
+  (`CleanupRouting`) first, then the guard's chains (the manual `cleanup-routing` remedy's shape); Windows uninstall
+  runs the drain after the stop and BEFORE deleting the binary, and the drain names STATE DIRS (#319) — the invoking
+  user's dir always, the LocalSystem service's dir only once the SCM confirmed STOPPED (#247 H1: never drain a live
+  guarded service — a stop that never reports STOPPED leaves that dir alone and one result line names
+  `cleanup-routing` as the remedy to run once it is down); per drained dir it restores the adapter-DNS snapshot and
+  the per-destination/DoH/mesh-direct route mirrors and restores the profile policy from that dir's `leak-guard.json`
+  snapshot, so a crashed guarded run's persistent profile block never outlives the only tool that can clear it
+  (best-effort by the drain's own contract, it cannot abort the uninstall); macOS uninstall waits the bootout
+  teardown out (`WaitDaemonGone`, the #304 wait — the drain must not run while the old daemon is still dialing),
+  drains routing/DNS + flushes the pf guard, then reverts **only the marked forwarding block** from
+  `/etc/sysctl.conf` — mark + forwarding pair removed, only then `sysctl -w net.inet.ip.forwarding=0` — while an
+  unmarked forwarding line is kept with a note and forwarding left exactly as its owner set it — and only then
+  deletes the plist and binary. `--dry-run` names every one of these drain steps in the plan.
 
 `--dry-run` prints the plan and the generated unit text and touches nothing; a non-root (non-admin) run refuses with
 the sudo/administrator hint.

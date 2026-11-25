@@ -175,8 +175,20 @@ public interface IClientPlatform
     void RemoveTunnelRoute(IPAddress destination);
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
-    /// process may have left behind (incl. per-destination local-exit routes).</summary>
+    /// process may have left behind (incl. per-destination local-exit routes).
+    /// <b>On the desktop platforms it never lifts the leak guard</b> (spec #319 — Android sits outside that spec's
+    /// scope, and its implementation closes the guard-stub interface along with the rest): the block belongs to a
+    /// standing connect desire, and every
+    /// automatic drain — the service start's, this command's own routing half — must keep it; only the manual
+    /// <c>cleanup-routing</c> removes it, through <see cref="CleanupLeakGuardDebris"/> (or an explicit Disconnect).</summary>
     void CleanupRouting();
+
+    /// <summary>The leak-guard half of the manual <c>cleanup-routing</c> remedy (spec #319): remove the OS egress block
+    /// a guarded run left behind — the guard's own debris removal, deliberately NOT part of <see cref="CleanupRouting"/>
+    /// so the service stop hook and the start-time drain never lift a block a standing desire still owns.
+    /// Best-effort by the <see cref="ILeakGuard.Remove"/> contract, never throws. Default: the platform's own
+    /// <see cref="ILeakGuard"/> seam when it has one, nothing when it does not.</summary>
+    void CleanupLeakGuardDebris() => (this as ILeakGuard)?.Remove();
 
     /// <summary>The verification the <c>cleanup-routing</c> command runs right after <see cref="CleanupRouting"/>: true when the
     /// markers this product owns (idnet's <c>ip rule</c> priority slots, its named iptables chains) are still present — a
@@ -184,6 +196,19 @@ public interface IClientPlatform
     /// "removed.". Must not throw; a probe that cannot run reads as clean. Default false — only Linux re-reads the kernel
     /// (<see cref="IdNet.Core.Net.NetConfig.RoutingLeftoversPresent"/>); Mac/Windows/Droid keep today's unconditional success.</summary>
     bool RoutingLeftoversPresent() => false;
+
+    /// <summary>The same verification with the leak-guard chains made optional (spec #319): a <c>cleanup-routing
+    /// --keep-leak-guard</c> run leaves the guard chains ON PURPOSE, so its probe must not count
+    /// <see cref="IdNet.Core.Net.LeakGuard.Chain"/>/<see cref="IdNet.Core.Net.LeakGuard.ChainV6"/> (or the rotation
+    /// slots' substring twins) as leftovers. Default forwards to the <see cref="RoutingLeftoversPresent()"/> probe so
+    /// every platform keeps one verdict until it learns the flag.</summary>
+    bool RoutingLeftoversPresent(bool includeLeakGuard = true) => RoutingLeftoversPresent();
+
+    /// <summary>True when this process IS the installed OS service — systemd/launchd start (Linux/macOS: parent PID 1)
+    /// or the Windows SCM dispatcher (spec #319). The start-time routing drain keys on this so a service start drains
+    /// its state even after #277 scrubbed the <c>--config</c> argument; an interactive start never does (it must not
+    /// tear down a live service's state). Default false — the plain desktop run, and every test fake.</summary>
+    bool IsServiceProcess => false;
 
     // ---- per-app exit nodes (plan traffic-rules-app-groups) ---------------------------------------------------
 
@@ -251,6 +276,14 @@ public interface IClientPlatform
     /// claimable or burnable one. Best-effort by contract: never throws; a missing/unreadable artifact, a missing
     /// <c>--config</c> or any IO/process failure is a silent no-op. Default: nothing persists here (desktop, tests).</summary>
     void ScrubBootstrapArgs() { }
+
+    /// <summary>Spec #319: converge this platform's installed service artifacts onto the shape THIS binary expects —
+    /// e.g. a systemd unit installed by an older build whose <c>ExecStopPost</c> line predates the current command
+    /// contract. The service start calls it right before its routing drain, under the same
+    /// <see cref="IsServiceProcess"/> gate; a running service migrating its own unit is the point. Best-effort by
+    /// contract: never throws, foreign or hand-edited artifacts stay untouched. Default no-op — only Linux has
+    /// artifacts to migrate today.</summary>
+    void ConvergeServiceArtifacts() { }
 }
 
 /// <summary>The platform used when a <see cref="DesktopApp"/> is built without one — tests and any host that only

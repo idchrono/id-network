@@ -57,6 +57,12 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     public string Name => "Windows";
 
+    /// <summary>Spec #319: true when this process was routed through the SCM dispatcher (<c>--service</c> →
+    /// <see cref="ServiceRuntime"/>), the one entry point the service control manager uses — the start-time routing
+    /// drain keys on this once #277 scrubbed the <c>--config</c> argument from <c>service-args.json</c>. A plain
+    /// elevated desktop run is never the service.</summary>
+    public bool IsServiceProcess => ServiceRuntime.IsServiceMode;
+
     public ITun CreateTun()
     {
         // Fail with an actionable message BEFORE the P/Invoke layer does: elevation is a hard requirement for both
@@ -203,22 +209,93 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     public void RemoveDirectRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip); // best effort by contract — destination-matched delete needs no stored state; works in crash recovery too
     public void RemoveTunnelRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip);
 
-    /// <summary>Crash recovery for the <c>cleanup-routing</c> command: restore any adapter-DNS override a killed process left
-    /// behind (state file), flush the full-tunnel /1 halves, and remove per-destination local-exit routes from their state file.</summary>
-    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinLeakGuard.Remove(GuardStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes) + the guard's rules/policy a killed guarded run left behind (plan leak-guard-desktop)
+    /// <summary>The state files one per-dir drain sweeps (#319): the adapter-DNS snapshot plus the three
+    /// per-destination route mirrors — the exact names the live session writes (LocalExitRouter, DohProviderRoutes,
+    /// DirectEndpointRoutes) and what <c>--purge-data</c> fixtures hold in the tests.</summary>
+    internal const string DnsStateFileName = "dns-override.json";
+    internal const string LocalExitStateFileName = "local-exit-routes.json";
+    internal const string GuardStateFileName = "leak-guard.json";
+
+    /// <summary>One state dir's crash-recovery drain (#319): restore the adapter-DNS override recorded there and flush
+    /// the local-exit / DoH-provider / mesh-direct host routes from their state files. Every helper is best-effort by
+    /// its own contract — a missing file just means nothing was installed under this dir.</summary>
+    internal void CleanupRoutingIn(string stateDir)
+    {
+        WinDnsOverride.Remove(Path.Combine(stateDir, DnsStateFileName));
+        LocalExitRouter.CleanupLeftovers(this, Path.Combine(stateDir, LocalExitStateFileName)); // per-destination routes a killed run left behind (plan local-exit-node)
+        DohProviderRoutes.CleanupLeftovers(this, Path.Combine(stateDir, DohProviderRoutes.StateFileName)); // + DoH provider host routes (plan client-dns-modes)
+        DirectEndpointRoutes.CleanupLeftovers(this, Path.Combine(stateDir, DirectEndpointRoutes.StateFileName));
+    }
+
+    /// <summary>Crash recovery for the <c>cleanup-routing</c> command: flush the full-tunnel /1 halves (stateless,
+    /// destination-matched — they live in the route table, not in a state dir), drain the invoking user's state dir,
+    /// and under the #319 stop rule (<see cref="ServiceStateDrainAllowed"/> plus a confirmed-stopped probe) the
+    /// LocalSystem service's dir too — where a crashed service run left its DNS snapshot and route files (#247).
+    /// A running service's dir is never drained: the note names the remedy for once it is down (#247 H1).
+    /// Spec #319: it NEVER lifts the leak guard — the start-time drain runs this on every service start, and a standing block
+    /// belongs to the connect desire; the manual command's guard half is <see cref="CleanupLeakGuardDebris"/>.</summary>
+    public void CleanupRouting()
+    {
+        WinNetConfig.CleanupRouting();
+        CleanupRoutingIn(ConfigPaths.Directory); // the caller's own dir — always this process's business
+        if (!ServiceStateDrainAllowed())
+        {
+            return; // the service process / an unprivileged run / one shared dir: the drain above was the whole job
+        }
+
+        if (IsServiceRunning())
+        {
+            AppLog.Info($"the {ServiceName} service is running — drained only '{ConfigPaths.Directory}'; run '{InstalledName} cleanup-routing' once it is stopped to drain the service's state dir '{LocalSystemStateDirectory}' too");
+            return; // never tear down the live guarded service's state
+        }
+
+        CleanupRoutingIn(LocalSystemStateDirectory);
+    }
+
+    /// <summary>Whether this process may touch the LocalSystem service's state dir at all (#319): it is not the service
+    /// itself (its session is live — a service-process drain already covers its own dir, the caller dir being the same
+    /// profile), it is elevated (the LocalSystem profile and the adapters both need it), and the two dirs genuinely
+    /// differ. The stopped-check stays with each caller because they report it differently:
+    /// <see cref="CleanupRouting"/> logs the note, <see cref="UninstallServiceAsync"/> prints a result line, and
+    /// <see cref="CleanupLeakGuardDebris"/> stays quiet (the cleanup-routing command said it moments before).</summary>
+    private bool ServiceStateDrainAllowed() =>
+        !IsServiceProcess
+        && (IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess)
+        && !string.Equals(LocalSystemStateDirectory, ConfigPaths.Directory, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The DNS-override snapshot's home — next to routing.json, one shared file (only one session runs at a time).</summary>
-    private static string DnsStatePath => ConfigPaths.File("dns-override.json");
+    private static string DnsStatePath => ConfigPaths.File(DnsStateFileName);
 
     /// <summary>The leak guard's snapshot home (the saved firewall policy the restore re-applies).</summary>
-    private static string GuardStatePath => ConfigPaths.File("leak-guard.json");
+    private static string GuardStatePath => ConfigPaths.File(GuardStateFileName);
 
     // ---- leak guard (plan leak-guard-desktop): profile default-block + group rules + snapshot restore. Install throws
-    // with the failing tool's output; Remove is the drain (also called by CleanupRouting); GuardInstalled = snapshot standing.
+    // with the failing tool's output; Remove is the guard drain's per-dir half (CleanupLeakGuardDebris routes here;
+    // CleanupRouting never touches the guard, #319); GuardInstalled = snapshot standing.
     public void Install(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy);
     public void Refresh(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy); // the rule group converges; the snapshot keeps the true original policy
     public void Remove() => WinLeakGuard.Remove(GuardStatePath);
     public bool GuardInstalled => WinLeakGuard.IsInstalled(GuardStatePath);
+
+    /// <summary>The manual command's guard half (#319 — overrides the <see cref="IClientPlatform"/> default): lift the
+    /// caller's standing block, and under the same stop rule as <see cref="CleanupRouting"/> also restore the profile
+    /// policy from the LocalSystem service's snapshot — the crashed guarded session ran as the service, so that dir
+    /// holds the restore point #247 needed. A running service's snapshot stays untouched.</summary>
+    public void CleanupLeakGuardDebris()
+    {
+        var removeGuard = GuardDebrisRemover ?? WinLeakGuard.Remove; // the null default is byte-for-byte what Remove() does to the caller's snapshot
+        removeGuard(GuardStatePath);
+        if (ServiceStateDrainAllowed() && !IsServiceRunning())
+        {
+            removeGuard(Path.Combine(LocalSystemStateDirectory, GuardStateFileName));
+        }
+    }
+
+    /// <summary>Test seam for the per-state-dir guard debris removal (#319): the real <see cref="WinLeakGuard.Remove"/>
+    /// is OS-gated by its own contract — off-Windows it is a no-op — so the off-Windows suite records WHICH guard
+    /// snapshots the confirmed-stop rule let through instead of the WFP calls (the real-adapter / firewall restore stays
+    /// on the Windows-host manual list, cf. <see cref="RoutingDrain"/>). Production: null.</summary>
+    internal Action<string>? GuardDebrisRemover { get; set; }
 
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: netsh reads the interface table, the state file is opened for reading — nothing here mutates routes
@@ -440,10 +517,25 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         // Between attempts the old binary rolls back home — the install path is never left empty — and only the FINAL
         // failure answers with the unchanged CannotWriteError text. Cancellation stays honored before destructive steps
         // only, exactly as before: a cancelled mid-retry would abandon a rolled-back-consistent state for no gain.
+        // #319 follow-up: the protected InstallDirSddl belongs to the INSTALLED SERVICE's directory only. For the
+        // interactive (non-service) client `target` sits in the user's own folder (e.g. Downloads) and the protected
+        // DACL would strip the owner's inherited write ACE — the copy below would fail and non-service auto-update
+        // would break. Gate on the service-process shape (IsServiceProcess — the same mark the restart plan below
+        // already reads): a non-service self-update touches no ACL at all.
+        var serviceInstallDir = IsServiceProcess ? Path.GetDirectoryName(target)! : null; // the dir holding the running image, for the service only
         for (var attempt = 1; ; attempt++)
         {
             try
             {
+                // #319: the protected install-dir DACL lands BEFORE every exe copy (see WindowsSecretAcl.InstallDirSddl
+                // and the install-service call sites) — the SERVICE's install-dir binary write included: re-grant
+                // ahead of the rename-aside + copy, and a failed grant refuses exactly like install-service does (a
+                // LocalSystem binary in a dir ordinary users can write is an escalation path).
+                if (serviceInstallDir is not null && !WindowsSecretAcl.ApplyInstallDirectory(serviceInstallDir))
+                {
+                    return $"could not restrict the ACL of install directory '{serviceInstallDir}' — refusing to write the updated binary where ordinary users could write; grant 'icacls \"{serviceInstallDir}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX' as Administrator and press update again";
+                }
+
                 var old = OldPathFor(target);
                 File.Move(target, old, overwrite: true); // overwrite: a previous attempt that installed but failed to restart left <exe>.old behind WHILE this process kept running (startup cleanup already ran) — the rename must replace it, not die on "file exists"
                 try { File.Copy(stagedFile, target, overwrite: true); } // the new binary under the original name (wintun.dll sits next to it and stays put)
@@ -582,10 +674,11 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// <summary>The runner behind every <c>sc.exe</c> call — tests record instead of executing.</summary>
     internal IProcessRunner? ServiceRunner { get; set; }
 
-    /// <summary>The uninstall's best-effort host-state drain (#247) — production: <see cref="DrainUninstallRouting"/> (never
-    /// throws); the string argument is the guard-state path inside <see cref="LocalSystemStateDirectory"/>, restored when
-    /// present. Tests record the call instead of touching the machine's firewall / adapter DNS (cf. <see cref="StopPause"/>).</summary>
-    internal Action<string>? RoutingDrain { get; set; }
+    /// <summary>The uninstall's best-effort host-state drain (#247 under #319) — production: <see cref="DrainUninstallRouting"/>
+    /// (never throws); the argument is the ordered client STATE DIRS to drain: the invoking user's dir always, plus
+    /// <see cref="LocalSystemStateDirectory"/> only once the SCM confirmed STOPPED (#247 H1 — never drain a live
+    /// service's guarded state). Tests record the dirs instead of touching the machine's firewall / adapter DNS (cf. <see cref="StopPause"/>).</summary>
+    internal Action<IReadOnlyList<string>>? RoutingDrain { get; set; }
 
     /// <summary>How many STOPPED polls a stop waits for (30 × 500 ms ≈ 15 s in production; tests pin it low).</summary>
     internal Func<int>? StopWaitAttempts { get; set; }
@@ -632,6 +725,8 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             var alreadyRunning = IsServiceRunning();
             var plan = new List<string>
             {
+                // #319: the dir carries the protected DACL BEFORE anything is copied into it (see WindowsSecretAcl.InstallDirSddl).
+                $"+ restrict '{installDir}' — protected DACL: SYSTEM FullAccess, Administrators FullAccess, Users ReadAndExecute, inherited ACEs stripped",
                 $"+ copy '{source}' -> '{target}'",
                 $"+ write '{ServiceArgsPath(installDir)}' = {string.Join(' ', serviceArgs)}",
                 $"+ write empty '{WebTokenPath(installDir)}'",
@@ -662,6 +757,12 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                 // token file the service fills in) instead of silently leaving a broken install.
                 if (!File.Exists(ServiceArgsPath(installDir)))
                 {
+                    // #319: the install dir keeps its protected DACL FIRST — nothing is written into it before the grant lands.
+                    if (!WindowsSecretAcl.ApplyInstallDirectory(installDir))
+                    {
+                        return InstallDirAclFailure(installDir);
+                    }
+
                     ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
                     if (!File.Exists(WebTokenPath(installDir)))
                     {
@@ -715,6 +816,13 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
                         $"status: sc.exe query {ServiceName}"));
                 }
 
+                // #319: re-grant the protected install-dir DACL BEFORE the image is touched — an inherited
+                // user-writable ACL on a LocalSystem binary is an escalation path, and a failed grant fails the install.
+                if (!WindowsSecretAcl.ApplyInstallDirectory(installDir))
+                {
+                    return InstallDirAclFailure(installDir);
+                }
+
                 lines.Add($"stopping {ServiceName}");
                 var stopError = RunSc(["stop", ServiceName], bestEffort: true);
                 if (stopError is not null)
@@ -754,6 +862,11 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             // First install: the exe, the argument file (so no secret ever rides the SCM ImagePath), an empty token file
             // the service fills in, then the service + its recovery actions.
             Directory.CreateDirectory(installDir);
+            if (!WindowsSecretAcl.ApplyInstallDirectory(installDir)) // #319: the grant lands before ANYTHING is copied in — see WindowsSecretAcl.InstallDirSddl
+            {
+                return InstallDirAclFailure(installDir);
+            }
+
             File.Copy(source, target, overwrite: true);
             var wintunPath = CopyWintunBeside(source, installDir);
             ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
@@ -804,6 +917,15 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         }
     }
 
+    /// <summary>The uniform install failure when the install-dir DACL could not be applied (#319): a LocalSystem
+    /// service living where ordinary users can write is an escalation path, so the install refuses — with the manual
+    /// <c>icacls</c> (the <see cref="WindowsSecretAcl.InstallDirSddl"/> grant spelled out) the operator can run first,
+    /// cf. <see cref="WindowsSecretAcl.Apply"/>'s Warn. The test seam proves the call sites; the real grant is a
+    /// Windows-host manual check.</summary>
+    private static Task<ServiceInstallResult> InstallDirAclFailure(string installDir) =>
+        Task.FromResult(ServiceInstallResult.Fail(
+            $"could not restrict the ACL of install directory '{installDir}' — refusing to place a LocalSystem service where ordinary users could write; grant 'icacls \"{installDir}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX' as Administrator and re-run"));
+
     /// <inheritdoc />
     public Task<ServiceInstallResult> UninstallServiceAsync(ServiceUninstallOptions o, CancellationToken ct)
     {
@@ -833,15 +955,30 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         try
         {
             RunSc(["stop", ServiceName], bestEffort: true);
-            WaitServiceStopped(); // deletion of a running image fails; sc stop itself is only a request
+            var stopped = WaitServiceStopped(); // deletion of a running image fails; sc stop itself is only a request
 
             // #247: a crashed guarded run leaves the BLOCKED firewall profile standing, and uninstall is about to delete
             // the only tool that could clear it — drain the guard + routing/DNS state first, while the service is down
-            // and the binary still exists. The drain also takes the SERVICE's guard-state path: the guarded session that
-            // crashed ran as the LocalSystem service, so its restore snapshot lives under LocalSystemStateDirectory,
-            // and the invoking user's dir alone would leave exactly that block standing. Best-effort by the drain's
-            // contract (never throws), so a dead helper cannot abort the uninstall.
-            (RoutingDrain ?? DrainUninstallRouting)(Path.Combine(LocalSystemStateDirectory, "leak-guard.json"));
+            // and the binary still exists. #319: the drain names the STATE DIRS — the invoking user's own, and the
+            // LocalSystem service's (the crashed guarded session ran as the service, so its restore snapshot and state
+            // files live under LocalSystemStateDirectory) — but the service's dir ONLY after the SCM confirmed STOPPED
+            // (#247 H1: never drain a live guarded service; the timeout leaves that dir alone and one note names the
+            // manual remedy). Best-effort by the drain's contract (never throws), so a dead helper cannot abort the uninstall.
+            var stateDirs = new List<string> { ConfigPaths.Directory };
+            var serviceStateDir = LocalSystemStateDirectory;
+            if (!string.Equals(serviceStateDir, ConfigPaths.Directory, StringComparison.OrdinalIgnoreCase))
+            {
+                if (stopped)
+                {
+                    stateDirs.Add(serviceStateDir);
+                }
+                else
+                {
+                    lines.Add($"note: {ServiceName} did not report STOPPED — its state in '{serviceStateDir}' was left alone; run '{InstalledName} cleanup-routing' once the service is stopped");
+                }
+            }
+
+            (RoutingDrain ?? DrainUninstallRouting)(stateDirs);
             lines.Add("drained the leak-guard block + routing/DNS state (best effort).");
             RunSc(["delete", ServiceName], bestEffort: true);
             if (File.Exists(target))
@@ -878,16 +1015,19 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         }
     }
 
-    /// <summary>The uninstall's production drain (#247): <see cref="CleanupRouting"/> for the invoking user's state, plus
-    /// the guard restore against the LocalSystem <em>service</em>'s snapshot — the guarded session that crashed ran as
-    /// the service, and <see cref="WinLeakGuard.Remove"/> restores the profile policy only from the snapshot in that
-    /// directory. Best-effort: a missing snapshot is nothing to restore and <see cref="WinLeakGuard.Remove"/> never throws.</summary>
-    private void DrainUninstallRouting(string serviceGuardStatePath)
+    /// <summary>The uninstall's production drain (#247 under spec #319): the route-table /1 halves once, then for each
+    /// state dir it was handed — that dir's routing/DNS files (<see cref="CleanupRoutingIn"/>) and its guard restore
+    /// (uninstall IS the manual remedy: the standing block belongs to a session the uninstall is deleting, and
+    /// <see cref="WinLeakGuard.Remove"/> restores the profile policy only from the snapshot in that dir — the
+    /// LocalSystem one is where the crashed guarded service wrote it). Best-effort: a missing snapshot is nothing to
+    /// restore, and neither helper throws.</summary>
+    private void DrainUninstallRouting(IReadOnlyList<string> stateDirs)
     {
-        CleanupRouting();
-        if (File.Exists(serviceGuardStatePath))
+        WinNetConfig.CleanupRouting(); // the /1 halves live in the route table, not a state dir — one stateless sweep
+        foreach (var dir in stateDirs)
         {
-            WinLeakGuard.Remove(serviceGuardStatePath);
+            CleanupRoutingIn(dir);
+            WinLeakGuard.Remove(Path.Combine(dir, GuardStateFileName));
         }
     }
 

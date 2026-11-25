@@ -9,6 +9,9 @@ sources:
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — import routes answer ProfileView (item 11), the Linux client''s own /etc/idnet-client/web.env (item 13), SSE recovery after an HTTP error, gate copy and stored-token safety, Logs follow keeps the search (items 16, 18, 20), dead Capture/Updates UI removed (item 21)'
+  - id: spec-319
+    resource: https://github.com/idchrono/id-network/issues/319
+    title: 'Service host-state cleanup — the start drain keys on the service shape (--config, or Unix parent PID 1), not on --config #277 scrubs; cleanup-routing [--keep-leak-guard] is drain + guard lift; the unit renders ExecStopPost quoted with the flag and legacy units are migrated at service start'
   - id: issue-322
     resource: https://github.com/idchrono/id-network/issues/322
     title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the shared DNS-mode sentence names the macOS active-service override instead of a pf block'
@@ -401,7 +404,10 @@ over the registry instead of Kestrel), so "the desktop stack" now covers every p
    ([#205](https://github.com/idchrono/id-network/issues/205)). Once `profiles.json` holds anything it is authoritative —
    later starts skip the fetch/import entirely (one Info line in the log), so a deleted profile stays deleted across
    restarts and self-updates and a one-time link is burned once; reconnect from then on is the desired-state restore
-   from the store, and the #148 cleanup-routing drain still runs on every service start. The same binary then runs
+   from the store, and the #148 cleanup-routing drain still runs on every service start — since
+   [#319](https://github.com/idchrono/id-network/issues/319) it keys on the service shape (`--config` present at first
+   boot, or a Unix parent PID of 1 = started by systemd; a container init counts), not on the `--config` argument #277
+   scrubs after that first boot, and the drain itself never lifts the leak guard. The same binary then runs
    unattended as a systemd service with nothing else to configure.
 3. **`idnet://` deep link** (URL scheme) — the join page's "Open in idnet app" button; single-instance via
    `~/.config/idnet/ctl.sock` (see below) — with nothing running to hand the link to it **refuses** (exit 2), it never
@@ -1145,7 +1151,8 @@ routes, each with its gateway's mark".
   `NetConfig.TeardownAppMode` (flush `IDNETAPPS` and `IDNETAPP6` **first** — legacy iptables again — then unhook, flush and
   delete every chain, delete the tunnel-app rule at 97 by its masked `fwmark 0x4945/0xffff` selector, and drain every
   `fwmark 0x4946/0xffff` rule at 98 and 97 until none is left), then the full-tunnel teardown (LAN bypass at 96).
-- `cleanup-routing` (systemd `ExecStopPost`, after `kill -9`) runs the same app-mode teardown first on Linux, then drains
+- `cleanup-routing` (systemd `ExecStopPost … --keep-leak-guard`, after `kill -9` — #319: the stop hook keeps the
+  guard's chains, a restart must not fail open) runs the same app-mode teardown first on Linux, then drains
   every rule at 96 and 98 with selector-less deletes (no CIDR or IP is known after a crash). It is all best effort and
   idempotent.
 - The fwmark-scoped /32s are removed by the ordinary `RemoveTunnelRoute` delete form and the local-exit leftover cleanup.
@@ -1371,14 +1378,24 @@ enable|disable <ruleId>`, live, no reconnect) — and on a
 failed initial connect **stays up**: the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
 config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules, including the
-[per-app tunnel](#per-app-tunnel-linux) chains and rules (the tunnel-app rule at 97, the "this device" rules at 98 / 97; also wired as the systemd `ExecStopPost`). Since plan #71 it **verifies afterwards**: the
+[per-app tunnel](#per-app-tunnel-linux) chains and rules (the tunnel-app rule at 97, the "this device" rules at 98 / 97)
+and, since [#319](https://github.com/idchrono/id-network/issues/319), **also the lift of a standing leak-guard block** —
+the command calls `CleanupRouting()` (which never touches the guard: every automatic drain — the service start's, the
+stop hook's — runs only that half) and then `CleanupLeakGuardDebris()`; `--keep-leak-guard` drains the routing and keeps
+the block, which is the shape of the systemd `ExecStopPost` (`ExecStopPost="<binary>" cleanup-routing
+--keep-leak-guard`; a unit installed by an older build gets that one line rewritten by the running service at its next
+start). Since plan #71 the command **verifies afterwards**: the
 Linux platform probes read-only (`ip rule show`, `iptables -t nat/-t mangle -S`, `ip6tables -S`) and
 `NetConfig.RoutingLeftoversPresent` flags any rule left in idnet's own priority slots 96–100 or any of its named chains
-(the exit-node IDNET/IDFWD chains never count — cleanup never claims to remove them; a probe that cannot run reads clean, other
+(the exit-node IDNET/IDFWD chains never count — cleanup never claims to remove them; the leak-guard chains count as
+markers only when the run was allowed to lift them, i.e. without `--keep-leak-guard` (#319); a probe that cannot run reads clean, other
 platforms default clean); leftovers → exit **1** + a `re-run with sudo: sudo idnet-client-linux cleanup-routing` hint instead of
 the "…left behind removed." success line — an unprivileged run can no longer claim a removal it was not permitted to do.
-Since plan [#148](https://github.com/idchrono/id-network/issues/148) the drain also runs **automatically once at every
-`--config` service start, before the auto-connect** (best effort, after the single-instance guard, so it can never touch a
+Since plan [#148](https://github.com/idchrono/id-network/issues/148) the routing/DNS drain (guard half never included)
+also runs **automatically once at every service start, before the auto-connect** — since #319 keyed on the
+**service shape** (`--config` still present at first boot, or a parent PID of 1: systemd started us; an interactive or
+`sudo` run from a terminal never drains a live service's state) rather than on the `--config` argument, which #277
+scrubs after the first boot (best effort, after the single-instance guard, so it can never touch a
 live instance's rules) — container/headless runs and any unclean stop (even before `ExecStopPost` ran) no longer connect on
 top of a killed run's debris, which is what the deploy docs always promised. `--log-level debug|info|warn|error` sets the minimum kept in the ring, the log store and the web
 UI log (env `IDNET_LOG_LEVEL` when the flag is absent, then `<config dir>/settings.json`, then the default `debug`
@@ -1421,10 +1438,12 @@ The client installs itself: `idnet-client-linux install-service [--join URL|FILE
 server's `/downloads/` page) copies the binary to `/usr/local/bin/idnet-client-linux` and writes unit
 `idnet-client-linux.service` — `User=root` (TUN + routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the
 binary is the unprivileged alternative for interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful
-teardown), `ExecStopPost` cleanup-routing, and the `tun` module load at boot (`/etc/modules-load.d/idnet.conf`). A
+teardown), `ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` (quoted like `ExecStart`; the stop hook drains
+the routing but keeps the leak guard — #319, and legacy units are migrated at service start), and the `tun` module load at boot (`/etc/modules-load.d/idnet.conf`). A
 re-run updates the binary and restarts the service **without rewriting the unit**, so a pinned `--web`/`--exit-node`/
 `--config` survives; `--exit-node` also persists `net.ipv4.ip_forward=1` in `/etc/sysctl.d/90-idnet.conf`;
-`uninstall-service [--purge-data]` removes it — and the exit role's host state with it (the drop-in, whose removal also reverts `ip_forward`, plus the `IDNET`/`IDFWD` chains, #247). See [install and update](../features/client-updates/install-service.md). The generated UI token lives in the service user's **`~/.config/idnet/web-token`**
+`uninstall-service [--purge-data]` removes it — after `disable --now` it drains the routing/DNS state and removes the
+leak-guard chains with the service (#319), and it removes the exit role's host state with it (the drop-in, whose removal also reverts `ip_forward`, plus the `IDNET`/`IDFWD` chains, #247). See [install and update](../features/client-updates/install-service.md). The generated UI token lives in the service user's **`~/.config/idnet/web-token`**
 (0600) and never reaches the journal — `journalctl -u idnet-client-linux | grep 'token file'` only names the path;
 read the token with e.g. `sudo cat ~root/.config/idnet/web-token` (the installer prints the same hint). A token
 pinned via `--web-token` / `IDNET_WEB_TOKEN` in the service environment stays operator-only and the file is removed.

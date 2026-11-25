@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T15:00:00+05:00 }
 sources:
+  - id: spec-319
+    resource: https://github.com/idchrono/id-network/issues/319
+    title: 'Service host-state cleanup — the routing/DNS drain runs on EVERY service start (--config, Windows --service, or a Unix parent PID 1), the Linux stop hook becomes ExecStopPost="<target>" cleanup-routing --keep-leak-guard and installed legacy units are migrated at service start'
   - id: spec-320
     resource: https://github.com/idchrono/id-network/issues/320
     title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
@@ -430,7 +433,12 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
   marker block, Windows deletes the
   `idnet leak guard` rule group and restores the pre-guard profile policy from the snapshot file. Reboot semantics
   differ: Linux/macOS blocks do not survive reboot (plain internet returns until the next guarded connect), the Windows
-  policy flip DOES survive until cleanup/restore. `cleanup-routing` also runs on every service start before connecting.
+  policy flip DOES survive until cleanup/restore. Since [#319](https://github.com/idchrono/id-network/issues/319) the manual
+  `cleanup-routing` is drain **plus guard lift** (`--keep-leak-guard` drains the routing and keeps the block — that is what
+  the Linux unit's `ExecStopPost` stop hook runs, so crash/`restart`/self-update restarts no longer fail open until the next
+  start re-arms); the routing/DNS drain itself runs automatically on **every service start** before connecting — keyed on
+  the service shape (`--config` present, the Windows `--service` entry, or a Unix parent PID 1), not on `--config`, which
+  #277 scrubs after the first boot — and that automatic drain never touches the guard.
 - **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
   its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
   profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit
@@ -719,7 +727,19 @@ Notes:
   never re-read it (a deleted profile stays deleted, a one-time link is burned once), and reconnect is the store's
   desired-state restore. Without it the client starts web-UI driven (import a link in the UI).
 - The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path, and
-  `ExecStopPost=<binary> cleanup-routing`.
+  `ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` — quoted like `ExecStart`, and since
+  [#319](https://github.com/idchrono/id-network/issues/319) it DRAINS THE ROUTING BUT KEEPS THE LEAK GUARD: a stop,
+  crash or self-update restart must not restore plain internet while the connect desire still stands; the next service
+  start drains the routing debris itself. A unit installed by an older build (the legacy `<binary> cleanup-routing`
+  line) is rewritten in place by the running service at its next start — only that line, the unit stays 0600, one
+  best-effort `daemon-reload` — and `uninstall-service` drains routing + guard after `disable --now`
+  ([install-service](../features/client-updates/install-service.md)).
+- **The service is assumed to be the machine's only client** (#319 accepted exposure): the single-instance guard rides a
+  PER-USER control socket (`~/.config/idnet/ctl.sock`), so a root service start cannot see another account's
+  interactive desktop client, and its automatic start-time drain tears through that session's live routing/DNS state
+  (the kernel state is machine-wide) — and if the service starts with no wanted connection, #319's start rule lifts
+  that desktop session's standing leak guard too. Running an elevated interactive client of another account alongside
+  the service on one machine is not supported.
 
 ### External exit gateway & full tunnel via services
 
@@ -731,7 +751,7 @@ The deployed server is NOT an exit (#189) — the exit role is exactly what thes
 # egress host (e.g. a spare VPS): advertises as the mesh's exit + enables forwarding/NAT automatically
 sudo ./idnet-client-linux install-service --join /etc/idnet/gw.json --exit-node
 # a consumer node — every connection routes all of its traffic through the mesh's advertised exit (dropped while
-# none is up); the unit adds ExecStopPost=<binary> cleanup-routing
+# none is up); the unit adds ExecStopPost="<binary>" cleanup-routing --keep-leak-guard
 sudo ./idnet-client-linux install-service --join /etc/idnet/office.json
 ```
 

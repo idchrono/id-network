@@ -12,6 +12,9 @@ sources:
   - id: spec-320
     resource: https://github.com/idchrono/id-network/issues/320
     title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
+  - id: spec-319
+    resource: https://github.com/idchrono/id-network/issues/319
+    title: 'Service host-state cleanup on this platform — the start drain keys on the --service SCM entry (IsServiceProcess), cleanup-routing/uninstall also drain the LocalSystem state dir once the service is confirmed stopped, CleanupRouting never lifts the guard, and install-service applies a protected install-dir DACL before any binary write (failure fails the install)'
   - id: spec-277
     resource: https://github.com/idchrono/id-network/issues/277
     title: "Full-project review 2026-11-20 A: credential files — Windows token ACL (WindowsSecretAcl after every write)"
@@ -87,7 +90,8 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 | `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the terminator of the notification loop its own re-carving opens); `NotifyRouteChange2(AF_INET)` watch → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)) |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-two-modes) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
-| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and provider-route leftovers |
+| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + the invoking user's state dir: adapter-DNS snapshot (incl. its loopback marker alias) and the local-exit / DoH-provider / mesh-direct route mirrors — and, elevated and with the service confirmed stopped, the LocalSystem service's state dir too (where a crashed service run left those files, #319; a RUNNING service's dir is never touched — the note names the remedy for once it is down). It NEVER lifts the leak guard: the guard lift is `CleanupLeakGuardDebris()` — the manual `cleanup-routing` command's second call (skipped by its `--keep-leak-guard` flag), which also restores the profile policy from the service's snapshot under the same stopped rule |
+| `IsServiceProcess` | true when this process came through the SCM dispatcher (`--service` → `ServiceRuntime.IsServiceMode`) — the start-time routing drain keys on this rather than on `--config`, which #277 scrubs after the first boot; a plain elevated desktop run is never the service and never drains (#319) |
 
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
 `platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. `WinPlatform.SetupFullTunnel`
@@ -190,12 +194,22 @@ idnet-client-win --config 'https://admin.example.com/join/AbC…'       # one-ti
 starts skip the re-import and reconnect via the store's desired-state restore. `idnet-client-win.exe install-service
 [--join URL|FILE]` (or the one command from the server's `/downloads/` page) installs it: a **LocalSystem** service
 (`sc.exe create`, auto-start; LocalSystem is elevated, which Wintun + routing require), binary copied to
-`C:\Program Files\idnet\`. The published exe is one file with `wintun.dll` embedded and self-extracted, and the
+`C:\Program Files\idnet\` — and before anything is copied in, the install dir gets a **protected DACL** (#319):
+SYSTEM and Administrators FullAccess, Users ReadAndExecute, inheritable, inherited ACEs stripped
+(`WindowsSecretAcl.InstallDirSddl`) — a `--prefix` on a shared folder used to inherit user-writable ACEs onto a
+LocalSystem binary (an escalation path), so the grant re-fires before every image replacement and a **failed grant
+fails the install** with the manual `icacls`. The published exe is one file with `wintun.dll` embedded and self-extracted, and the
 installer also copies a `wintun.dll` it finds (a local `build.ps1` output ships one beside the exe; a single-file run
 has the extracted copy) into the install dir, so the driver loader always finds it next to the exe — the probe checks
 the app directory **and** the single-file extraction directories. The service's arguments are written into an
 ACL-restricted `service-args.json` beside the exe, so a join URL never touches the SCM ImagePath. A re-run updates the exe and restarts the service without rewriting `service-args.json`;
-`uninstall-service [--purge-data]` removes it — after the stop it first runs the best-effort drain (`CleanupRouting` for the invoking user's state, plus the guard restore from the LocalSystem service's own state dir, where the guarded session that crashed as the service left its snapshot), clearing routing/DNS state including a crashed guarded run's persistent leak-guard block, before the binary goes (#247). See [install and update](../features/client-updates/install-service.md).
+`uninstall-service [--purge-data]` removes it — after the stop it first runs the best-effort drain over the client
+STATE DIRS (#247 under #319): the invoking user's own dir always, and the LocalSystem service's dir only once the SCM
+confirmed STOPPED (the crashed guarded session ran as the service, so its DNS snapshot, route files and guard restore
+snapshot live there); a service that never reports STOPPED leaves that dir alone and one result line names
+`cleanup-routing` as the remedy for once it is down. Per drained dir the drain restores the adapter-DNS snapshot and
+the route mirrors and restores the profile firewall policy from that dir's `leak-guard.json`, clearing routing/DNS
+state including a crashed guarded run's persistent leak-guard block, before the binary goes. See [install and update](../features/client-updates/install-service.md).
 The exe
 itself is the service process: binPath is just `"<exe>" --service`, and `--service` enters the Win32 SCM dispatcher
 (`ServiceRuntime` — `StartServiceCtrlDispatcher`, an own-process service), which reports START_PENDING → RUNNING and runs

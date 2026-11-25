@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text;
 
 namespace IdNet.Core.Install;
@@ -126,6 +127,107 @@ public static class SystemdUnit
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>#319: migrate the legacy client stop hook. When an <c>ExecStopPost=</c> line of the unit is exactly this
+    /// binary (<paramref name="self"/>, full-path-compared after unquoting) plus the single <c>cleanup-routing</c>
+    /// argument — the pre-#319 shape that lifted the leak guard on every stop — those lines become the quoted,
+    /// flag-carrying command every other line byte-identical. Null when nothing rewrites: no such line, another binary,
+    /// extra or hand-edited arguments, or the flag already present — hand-edited and foreign units are never touched
+    /// (#319's stated risk).</summary>
+    public static string? MigrateExecStopPost(string unitText, string self)
+    {
+        var lines = unitText.Split('\n');
+        var changed = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (!lines[i].StartsWith("ExecStopPost=", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var tokens = SplitExecTokens(lines[i]["ExecStopPost=".Length..]);
+            if (tokens.Count != 2 || tokens[1] != "cleanup-routing"
+                || !string.Equals(Path.GetFullPath(UnquoteExecToken(tokens[0])), self, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            lines[i] = "ExecStopPost=" + QuoteArgument(self) + " cleanup-routing --keep-leak-guard";
+            changed = true;
+        }
+
+        return changed ? string.Join('\n', lines) : null;
+    }
+
+    /// <summary>Splits a rendered <c>Exec…=</c> value back into its rendered tokens: single-space separated, where
+    /// a <c>"…"</c> run may carry spaces and the renderer's <c>\x</c> escapes keep a quote from ending it. Tokens are
+    /// kept verbatim — no unescaping, no requoting.</summary>
+    public static List<string> SplitExecTokens(string value)
+    {
+        var tokens = new List<string>();
+        var start = 0;
+        var quoted = false;
+        for (var i = 0; i <= value.Length; i++)
+        {
+            var c = i < value.Length ? value[i] : ' ';
+            if (quoted)
+            {
+                if (c == '\\')
+                {
+                    i++; // an escaped char is never a delimiter or a quote
+                }
+                else if (c == '"')
+                {
+                    quoted = false;
+                }
+            }
+            else if (c == '"')
+            {
+                quoted = true;
+            }
+            else if (c == ' ')
+            {
+                if (i > start)
+                {
+                    tokens.Add(value[start..i]);
+                }
+
+                start = i + 1;
+            }
+        }
+
+        return tokens;
+    }
+
+    /// <summary>The inverse of <see cref="QuoteArgument"/> for one token: a <c>"…"</c> run loses its quotes
+    /// and backslash escapes, and every <c>%%</c> collapses back to a single <c>%</c>.</summary>
+    public static string UnquoteExecToken(string token)
+    {
+        var quoted = token.Length >= 2 && token[0] == '"' && token[^1] == '"';
+        var from = quoted ? 1 : 0;
+        var to = quoted ? token.Length - 1 : token.Length;
+        var chars = new char[token.Length];
+        var length = 0;
+        for (var i = from; i < to; i++)
+        {
+            var c = token[i];
+            if (quoted && c == '\\' && i + 1 < to)
+            {
+                chars[length++] = token[++i]; // \" and \\ — an escape never ends the quote (cf. SplitExecTokens)
+            }
+            else if (c == '%' && i + 1 < to && token[i + 1] == '%')
+            {
+                chars[length++] = '%';
+                i++;
+            }
+            else
+            {
+                chars[length++] = c;
+            }
+        }
+
+        return new string(chars, 0, length);
     }
 
     private static string OneLine(string text) => text.Replace('\r', ' ').Replace('\n', ' ');

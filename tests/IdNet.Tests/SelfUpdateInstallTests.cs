@@ -1,4 +1,5 @@
 using System.IO;
+using IdNet.Client.App;
 using IdNet.Client.Linux;
 using IdNet.Client.Mac;
 using IdNet.Client.Platform;
@@ -9,6 +10,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The self-update install + restart half (plan client-auto-update), verified without root and without ever restarting anything: the shared executable-path / leftover-cleanup logic, each platform's PURE restart planner (unit active → service manager vs not → re-exec with this process's own args — asserted through the documented seams ExecutablePathProvider / *ActiveProbe / RestartRunner), and real file operations against throwaway temp dirs only. A non-writable install path must yield an actionable error string, never a crash; real-machine self-update + restart stays on the manual-checks list.</summary>
+[Collection("config-paths")] // #319: the self-update ACL tests swap the process-wide WindowsSecretAcl.InstallDirApplierOverride (and flip the ServiceRuntime.IsServiceMode static) — serialized with ServiceInstallWindowsTests / WindowsSecretAclTests, which swap the same seams
 public class SelfUpdateInstallTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-selfupdate-").FullName;
@@ -372,6 +374,68 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.NotNull(plan);
         Assert.True(plan!.ViaService);
         Assert.Equal("idnet-client-win", plan.ServiceName);
+    }
+
+    [Fact]
+    public async Task Win_Service_Mode_Self_Update_Regrants_The_Install_Dir_Before_The_Copy() // #319: the SERVICE's install dir keeps its protected DACL ahead of the rename-aside + copy — pinned through the InstallDirApplierOverride seam (the real icacls grant stays a Windows-host manual check)
+    {
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 });
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 });
+
+        var grants = new List<string>();
+        WindowsSecretAcl.InstallDirApplierOverride = dir =>
+        {
+            grants.Add($"{dir} target-still-old={File.ReadAllBytes(exe)[0] == 1}"); // recorded while the OLD image still sits at the install path — i.e. BEFORE the rename-aside + copy
+            return true;
+        };
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false, // the grant gate keys on the service-process shape, never on the probe
+            RestartRunner = _ => null, // the restart stays recorded away — only the grant ordering is under test
+        };
+
+        ServiceRuntime.IsServiceMode = true; // the installed service performing its own update
+        try
+        {
+            var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+            Assert.Null(err);
+            Assert.Equal([$"{_dir} target-still-old=True"], grants); // exactly one grant, on the dir holding the service image, before the copy...
+            Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe)); // ...and the service update still installed
+        }
+        finally
+        {
+            ServiceRuntime.IsServiceMode = false; // the static outlives the test — never leak the service-mode mark
+            WindowsSecretAcl.InstallDirApplierOverride = null;
+        }
+    }
+
+    [Fact]
+    public async Task Win_Interactive_Self_Update_Touches_No_Acl_And_Still_Updates() // #319: the interactive client's dir is the user's own folder (e.g. Downloads) — the protected InstallDirSddl would strip the owner's inherited write ACE and break the copy, so a non-service self-update must never reach the grant. The REFUSING seam proves the call site is gone: reaching it would fail this update with the ACL error instead.
+    {
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 });
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 });
+
+        var grants = new List<string>();
+        WindowsSecretAcl.InstallDirApplierOverride = dir => { grants.Add(dir); return false; };
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false, // a plain desktop run — IsServiceProcess stays false
+            RestartRunner = _ => null,
+        };
+
+        var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+        Assert.Null(err); // no ACL refusal — the non-service path never asks for the grant
+        Assert.Empty(grants); // and the seam was never reached, to any dir
+        Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe)); // the interactive update works exactly as before
+        WindowsSecretAcl.InstallDirApplierOverride = null;
     }
 
     [Fact]
