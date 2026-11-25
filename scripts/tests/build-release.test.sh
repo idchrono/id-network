@@ -96,6 +96,135 @@ check "foreign RID: no canonical server name minted, idnet-server stays" '[ ! -f
 check "foreign RID: says there is no canonical server name for the RID" 'grep -q "no canonical server name for RID .osx-arm64" "$WORK/case$CASE/stderr"'
 check "foreign RID: stamp carries no server keys" '! grep -q "server-linux" "$OUT/.release-stamp"'
 
+# ---- wintun cases (spec #320): the Windows pass, offline — a `curl` stub serves $FAKE_ZIP_SRC (or junk bytes) ------
+# The cache lives at <sandbox>/src/IdNet.Client.Windows/wintun.dll (build.sh resolves REPO_ROOT from its own copy).
+# The pins are rewritten in the sandbox copy only, with sed — build.sh has no override hook by design.
+
+hash_of() { # $1 = file -> lowercase hex SHA-256 (the test's own tool; the "no hash tool" case narrows only build.sh's PATH)
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+have_python() { command -v python3 >/dev/null 2>&1 && python3 -I -c 'import zipfile' >/dev/null 2>&1; }
+
+have_unzip() { command -v unzip >/dev/null 2>&1; }
+
+make_win_sandbox() { # make_sandbox + the cache dir + a curl stub that logs each fetch and serves $FAKE_ZIP_SRC
+  make_sandbox
+  local W="$WORK/case$CASE"
+  mkdir -p "$W/src/IdNet.Client.Windows"
+  cat > "$W/bin/curl" <<'STUB'
+#!/bin/sh
+# Fake curl: `-o <file> <url>` writes $FAKE_ZIP_SRC (or junk bytes when unset) to <file>; never touches the network.
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo "fake curl -> $out" >> "${FAKE_LOG:-/dev/null}"
+if [ -n "${FAKE_ZIP_SRC:-}" ]; then cat "$FAKE_ZIP_SRC" > "$out"; else printf 'not the wintun zip\n' > "$out"; fi
+STUB
+  chmod +x "$W/bin/curl"
+}
+
+make_fake_zip() { # $1 = dir -> $1/wintun.zip laid out like the real one: wintun/bin/{amd64,arm64}/wintun.dll
+  printf 'fake amd64 wintun dll\n' > "$1/amd64.dll"
+  printf 'fake arm64 wintun dll\n' > "$1/arm64.dll"
+  python3 -I -c '
+import sys, zipfile
+d = sys.argv[1]
+with zipfile.ZipFile(d + "/wintun.zip", "w") as z:
+    z.write(d + "/amd64.dll", "wintun/bin/amd64/wintun.dll")
+    z.write(d + "/arm64.dll", "wintun/bin/arm64/wintun.dll")
+' "$1"
+}
+
+pin_hashes() { # $1 = case number, $2 = zip sha256, $3 = dll sha256 -> rewrite both pins in the sandbox build.sh
+  local f="$WORK/case$1/scripts/build.sh"
+  sed -e "s/^WINTUN_ZIP_SHA256=.*/WINTUN_ZIP_SHA256=\"$2\"/" -e "s/^WINTUN_DLL_SHA256=.*/WINTUN_DLL_SHA256=\"$3\"/" "$f" > "$f.new" \
+    && mv "$f.new" "$f"
+}
+
+run_win() { # $1 = case number; Windows on; $RUN_PATH overrides PATH (default: stubs first, then the host PATH)
+  local n="$1"; shift
+  local W="$WORK/case$n"
+  env PATH="${RUN_PATH:-$W/bin:$PATH}" FAKE_LOG="$W/log" FAKE_ZIP_SRC="${FAKE_ZIP_SRC:-}" \
+    "$BASH" "$W/scripts/build.sh" --no-macos --no-android -r linux-x64 --version 2026.11.15.000000 --out "$W/out" "$@" \
+    > "$W/stdout" 2> "$W/stderr"
+  RC=$?
+}
+
+PIN_ZIP="$(sed -n 's/^WINTUN_ZIP_SHA256="\(.*\)"$/\1/p' "$REPO_ROOT/scripts/build.sh")"
+
+# ---- W1: the download does not match the pin -> refused before unzip, nothing cached, no Windows publish ----
+# build.sh checks for unzip before it downloads, so the case needs it on PATH even though the refusal precedes unzip.
+if have_unzip; then
+  make_win_sandbox
+  W="$WORK/case$CASE"
+  printf 'not the wintun zip\n' > "$W/junk"
+  JUNK_SHA="$(hash_of "$W/junk")"
+  FAKE_ZIP_SRC="" run_win "$CASE"
+  check "wintun: hash mismatch refuses" '[ $RC -ne 0 ] && grep -q "fake curl" "$W/log"'
+  check "wintun: hash mismatch refuses — stderr names the expected and the actual SHA-256" '[ -n "$PIN_ZIP" ] && grep -qi "$PIN_ZIP" "$W/stderr" && grep -qi "$JUNK_SHA" "$W/stderr"'
+  check "wintun: hash mismatch refuses — no cache file, no Windows dotnet publish" '[ ! -e "$W/src/IdNet.Client.Windows/wintun.dll" ] && ! grep -q "idnet-client-win.exe" "$W/log"'
+else
+  echo "SKIP  wintun: hash mismatch refuses (unzip not found — build.sh requires it before the download)"
+fi
+
+# ---- W2: a zip matching the pin installs exactly its bin/amd64/wintun.dll ---------------------------------
+if ! have_unzip; then
+  echo "SKIP  wintun: verified zip installs the amd64 dll (unzip not found — needed to unpack the fake zip)"
+elif have_python; then
+  make_win_sandbox
+  W="$WORK/case$CASE"
+  make_fake_zip "$W"
+  pin_hashes "$CASE" "$(hash_of "$W/wintun.zip")" "$(hash_of "$W/amd64.dll")"
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: verified zip installs the amd64 dll" '[ $RC -eq 0 ] && cmp -s "$W/amd64.dll" "$W/src/IdNet.Client.Windows/wintun.dll"'
+  check "wintun: verified zip installs the amd64 dll — then the Windows client is published" 'grep -q "fake publish idnet-client-win.exe rid=win-x64" "$W/log"'
+else
+  echo "SKIP  wintun: verified zip installs the amd64 dll (python3 not found — needed to build the fake zip)"
+fi
+
+# ---- W3: a cache that does not match the DLL pin is deleted and re-fetched; a matching one is reused --------
+if ! have_unzip; then
+  echo "SKIP  wintun: stale cache is re-fetched (unzip not found — needed to unpack the fake zip)"
+elif have_python; then
+  make_win_sandbox
+  W="$WORK/case$CASE"
+  make_fake_zip "$W"
+  pin_hashes "$CASE" "$(hash_of "$W/wintun.zip")" "$(hash_of "$W/amd64.dll")"
+  printf 'stale unverified wintun dll\n' > "$W/src/IdNet.Client.Windows/wintun.dll"
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: stale cache is re-fetched" '[ $RC -eq 0 ] && grep -q "does not match the pinned SHA-256" "$W/stderr" && [ "$(grep -c "fake curl" "$W/log")" -eq 1 ] && cmp -s "$W/amd64.dll" "$W/src/IdNet.Client.Windows/wintun.dll"'
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: stale cache is re-fetched — the now-verified cache is reused without a download" '[ $RC -eq 0 ] && [ "$(grep -c "fake curl" "$W/log")" -eq 1 ]'
+else
+  echo "SKIP  wintun: stale cache is re-fetched (python3 not found — needed to build the fake zip)"
+fi
+
+# ---- W4: no sha256sum and no shasum on PATH -> the fetch fails closed --------------------------------------
+# PATH = only the sandbox bin: the stubs plus wrappers exec'ing the host tools build.sh uses — never a hash tool.
+# build.sh only checks that unzip is present (it fails closed on hashing before running it), so a host without unzip
+# gets a stub that fails if it is ever invoked, and the case still runs.
+make_win_sandbox
+W="$WORK/case$CASE"
+for tool in dirname mktemp find grep cp rm cut tr cat; do
+  path="$(command -v "$tool")" || { fail "wintun: no hash tool fails closed — host lacks '$tool'"; continue; }
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$path" > "$W/bin/$tool"
+  chmod +x "$W/bin/$tool"
+done
+if have_unzip; then
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v unzip)" > "$W/bin/unzip"
+else
+  printf '#!/bin/sh\necho "unzip stub: not expected to run" >&2\nexit 1\n' > "$W/bin/unzip"
+fi
+chmod +x "$W/bin/unzip"
+FAKE_ZIP_SRC="" RUN_PATH="$W/bin" run_win "$CASE"
+check "wintun: no hash tool fails closed" '[ $RC -ne 0 ] && grep -q "sha256sum" "$W/stderr" && grep -q "shasum" "$W/stderr"'
+check "wintun: no hash tool fails closed — no cache file, no Windows dotnet publish" '[ ! -e "$W/src/IdNet.Client.Windows/wintun.dll" ] && ! grep -q "idnet-client-win.exe" "$W/log"'
+
 echo
 if [ "$FAILS" -eq 0 ]; then
   echo "all build-release checks passed ($CASE cases)"

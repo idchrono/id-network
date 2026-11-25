@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T01:40:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
 sources:
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-277
     resource: https://github.com/idchrono/id-network/issues/277
     title: "Full-project review 2026-11-20 A: credential files — Windows token ACL (WindowsSecretAcl after every write)"
@@ -254,7 +257,12 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   [#279](https://github.com/idchrono/id-network/issues/279) build.ps1 verifies the zip against a **pinned SHA-256** before
   unpacking (a mismatch aborts naming both hashes — the pin bumps together with the version; the same artifact is pinned
   upstream by Tailscale and Firezone) and keeps the verified zip in a stable `%TEMP%` cache — a repeat build skips the
-  download, never the verify.
+  download, never the verify. Since [#320](https://github.com/idchrono/id-network/issues/320) build.sh verifies too, with
+  two pins: `WINTUN_ZIP_SHA256` (the same value as build.ps1's) is checked **before unzip**, and `WINTUN_DLL_SHA256` (the
+  extracted `bin/amd64/wintun.dll`) after the copy — a mismatch aborts naming both hashes and leaves no cached DLL. The
+  cache is reused only while it matches the DLL pin; a stale or unverified copy is deleted and re-fetched (a `note:` on
+  stderr). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. Bump both pins
+  (build.sh and build.ps1) with any wintun version change.
 
 ## Known pitfalls
 

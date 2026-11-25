@@ -140,10 +140,39 @@ publish_mac() { # -> $OUT/idnet-client-mac (osx-arm64 only; straight into the ar
 }
 
 WINTUN_URL="https://www.wintun.net/builds/wintun-0.14.1.zip"  # official wintun builds (the GitHub repo carries no release assets)
+# #279/#320: the zip is pinned (same value as scripts/build.ps1) and verified BEFORE unzip; the extracted DLL — and any
+# cached copy from an earlier build — is pinned too, so an unverified cache never reaches the release exe. Bump both
+# pins (here and in build.ps1) together with any wintun version change; the mismatch errors print both hashes.
+WINTUN_ZIP_SHA256="07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51"
+# SHA-256 of wintun/bin/amd64/wintun.dll inside that zip, computed once: download $WINTUN_URL to a scratch dir, check
+# `sha256sum wintun-0.14.1.zip` equals WINTUN_ZIP_SHA256 FIRST, then `unzip` it and `sha256sum wintun/bin/amd64/wintun.dll`.
+WINTUN_DLL_SHA256="E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE"
 
-fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — skipped when already present
+sha256_of() { # $1 = file -> lowercase hex SHA-256 on stdout; no hash tool -> exit 1 (fail closed, nothing trusted)
+  local h
+  if command -v sha256sum >/dev/null 2>&1; then
+    h="$(sha256sum "$1" | cut -d' ' -f1)" || exit 1
+  elif command -v shasum >/dev/null 2>&1; then
+    h="$(shasum -a 256 "$1" | cut -d' ' -f1)" || exit 1
+  else
+    echo "error: neither sha256sum nor shasum is available to verify wintun.dll — install one of them" >&2; exit 1
+  fi
+  printf '%s\n' "$h" | tr '[:upper:]' '[:lower:]'
+}
+
+lower() { printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — reused only while it matches WINTUN_DLL_SHA256
   local dll="$REPO_ROOT/src/IdNet.Client.Windows/wintun.dll"
-  [[ -f "$dll" ]] && return 0
+  local want_zip want_dll actual
+  want_zip="$(lower "$WINTUN_ZIP_SHA256")"
+  want_dll="$(lower "$WINTUN_DLL_SHA256")"
+  if [[ -f "$dll" ]]; then
+    actual="$(sha256_of "$dll")" || exit 1
+    [[ "$actual" == "$want_dll" ]] && return 0
+    echo "note: cached $dll does not match the pinned SHA-256 (expected $want_dll, got $actual) — deleting it and re-fetching" >&2
+    rm -f "$dll"
+  fi
   command -v unzip >/dev/null || { echo "error: 'unzip' is needed to fetch wintun.dll (or drop it at $dll yourself)" >&2; exit 1; }
   local tmp src_dll
   tmp="$(mktemp -d)"
@@ -152,11 +181,21 @@ fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — sk
     rm -rf "$tmp"
     echo "error: failed to download $WINTUN_URL (needs curl or wget + network access)" >&2; exit 1
   fi
+  actual="$(sha256_of "$tmp/wintun.zip")" || { rm -rf "$tmp"; exit 1; }
+  if [[ "$actual" != "$want_zip" ]]; then
+    rm -rf "$tmp"
+    echo "error: wintun zip SHA-256 mismatch — expected $want_zip, got $actual ($WINTUN_URL); the download is corrupt or tampered, refusing to unpack it" >&2; exit 1
+  fi
   unzip -qq "$tmp/wintun.zip" -d "$tmp/extract" || { rm -rf "$tmp"; echo "error: the wintun archive is corrupt — re-run to retry the download" >&2; exit 1; }
   # The archive is laid out bin/<arch>/wintun.dll; fall back to any amd64 wintun.dll if it ever changes.
   src_dll="$(find "$tmp/extract" -name 'wintun.dll' | grep '/amd64/' || true)"
   [[ -n "$src_dll" ]] || { rm -rf "$tmp"; echo "error: no bin/amd64/wintun.dll in the wintun archive — layout changed? check https://www.wintun.net/" >&2; exit 1; }
   cp "$src_dll" "$dll" && rm -rf "$tmp"
+  actual="$(sha256_of "$dll")" || { rm -f "$dll"; exit 1; }
+  if [[ "$actual" != "$want_dll" ]]; then
+    rm -f "$dll"
+    echo "error: wintun.dll SHA-256 mismatch — expected $want_dll, got $actual; the pinned zip and WINTUN_DLL_SHA256 disagree, refusing to embed it" >&2; exit 1
+  fi
 }
 
 publish_win() { # -> $OUT/idnet-client-win.exe (win-x64, Windows 10/11 x64) — ONE file: wintun.dll + the ASP.NET in-process handler are embedded and self-extracted at startup

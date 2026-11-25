@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-24T11:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
 sources:
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-304
     resource: https://github.com/idchrono/id-network/issues/304
     title: 'install-service: an equal-version re-run never ensures the service is running, and macOS bootout→bootstrap can leave it unloaded — the three-outcome equal-version contract (running / not running / cannot bring it up), the bounded start-side probes on all three clients, and macOS bootout → wait → replace → verified bootstrap'
@@ -221,7 +224,7 @@ rotation works on a re-run), and `--force` **rewrites the unit from the flags gi
 longer accepts). The one-command wrapper
 `scripts/update-server.sh <user@host>` builds a release, copies it over and runs both verbs for you (rollback copy at
 `/opt/idnet/idnet-server.prev`, admin token over ssh stdin, `--no-clients` for a server-only update). After a successful `publish-release` the wrapper
-**prunes the release artifacts** — remote target dir minus `idnet-server` + `idnet-server.prev`, and the local `artifacts/release-<version>/` —
+**prunes the release artifacts** — on the host only the top-level files it staged, deleted by explicit name (`idnet-server`, `idnet-server.prev` and `.release-stamp` stay; nothing else in the target dir is touched, #320), and the local `artifacts/release-<version>/` —
 keeping the server's downloads dir the single copy of the bytes (#236; `--keep-stage` opts out); its forwarding flags read `--web-port`
 (the old `--web` / `--web-host` pair is gone).
 `uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. `publish-release` writes into the dir the unit

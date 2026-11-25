@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
 sources:
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-315
     resource: https://github.com/idchrono/id-network/issues/315
     title: 'Server safety — the server address is auto-detected by the IP-echo probe only (no client-traffic source); one startup Warn when nothing is known'
@@ -140,9 +143,11 @@ install itself and publish the clients:
 `scripts/update-server.sh` is the thin transport around the product commands below (no unit/manifest logic of its own;
 the old shell deploy scripts stay retired): it keeps `/opt/idnet/idnet-server.prev` for rollback, accepts `--force`
 plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. After a
-successful `publish-release` it **prunes the release artifacts** it staged — from the remote target dir (keeping
-`idnet-server` + `idnet-server.prev`) and from the local `artifacts/release-<version>/` — because the published copies
-in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
+successful `publish-release` it **prunes the release artifacts** it staged — on the host, exactly the top-level files
+of this run's staging dir, each by explicit name (`rm -f -- '<name>' …`; `idnet-server`, `idnet-server.prev` and
+`.release-stamp` stay), never any other file in `--remote-dir`, which is operator-chosen (#320; a staged name holding a
+quote skips the remote prune with a `WARN`, the deploy still succeeds) — and the local `artifacts/release-<version>/`,
+because the published copies in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
 steps:
 
 ```bash

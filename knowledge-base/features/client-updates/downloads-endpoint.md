@@ -4,8 +4,11 @@ title: Public downloads endpoint (server artifact hosting)
 description: 'The server''s one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate) serving client + server artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
 sources:
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
   - id: spec-315
     resource: https://github.com/idchrono/id-network/issues/315
     title: 'Server safety — /downloads/{version}/{file} serves only (version, file) pairs the catalog lists (live catalog, else a fresh DownloadsCatalog.Load); the downloads dir may not overlap the data dir or the backup dir (PUT /api/downloads/config 400)'
@@ -264,7 +267,7 @@ deploy machine. Both surfaces share one kernel, so the retention/manifest semant
 
 **Rollback & retention (plan #132):** across the whole dl root exactly **one latest artifact per platform** survives — the copy inside the newest version dir carrying it — so version dirs are whatever platforms no newer release replaced; an older release stays listed (trimmed to its surviving files) on the index page and served from its direct URL, and rolling back a platform means deleting the bad release so its retained predecessor becomes newest again. Retention runs ONLY at publish. The dl dir is the ONE canonical copy of the bytes: since
 [#236](https://github.com/idchrono/id-network/issues/236) the `scripts/update-server.sh` wrapper deletes its staging
-copies (remote release dir + local `artifacts/release-<version>/`) right after a successful `publish-release`
+copies (the files it staged in the remote target dir, by name since #320 + the local `artifacts/release-<version>/`) right after a successful `publish-release`
 (`--keep-stage` opts out). Remember clients never downgrade: only a stamp strictly newer than their own triggers an update offer — and since plan #132 each platform's clients resolve their offer independently, so a client whose platform a newer release skipped keeps being offered its own retained latest.
 
 # Admin view
