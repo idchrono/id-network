@@ -4,8 +4,11 @@ title: Public downloads endpoint (server artifact hosting)
 description: 'The server''s one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate) serving client + server artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
 sources:
+  - id: spec-315
+    resource: https://github.com/idchrono/id-network/issues/315
+    title: 'Server safety — /downloads/{version}/{file} serves only (version, file) pairs the catalog lists (live catalog, else a fresh DownloadsCatalog.Load); the downloads dir may not overlap the data dir or the backup dir (PUT /api/downloads/config 400)'
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down — live downloads enable/dir switch (GET/PUT /api/downloads/config on DownloadsRuntime; enable mints the update-sign key only if absent, never overwrites), routes mapped always answering 404 while off, hourly stale-.staging-* sweep, staging-only DELETE, undeleted[] surfacing, --public-url rename"
@@ -140,7 +143,7 @@ the block).
 | `/downloads/install.sh` | spec #215: the rendered POSIX install/update bootstrap (Linux + macOS), `?base=<https root>` required |
 | `/downloads/install.ps1` | spec #215: the rendered PowerShell install/update bootstrap (Windows), same `base` rule |
 | `/downloads/install-server.sh` | spec #234: the rendered POSIX server install/update bootstrap (Linux x64/arm64 only), same `base` rule — verifies the server binary and hands over to its own `install-service` |
-| `/downloads/{version}/{file}` | one artifact: streamed straight from disk with exact Content-Length; served via `Results.File(path, contentType, fileDownloadName)` with an explicit download name (the last validated segment), so every byte response carries `Content-Disposition: attachment; filename=<name>; filename*=UTF-8''<name>` (plain-token form + its RFC 5987 twin, exactly as ASP.NET serializes it) — without it browsers save extensionless artifacts as `<name>.txt` (issue #27). The index page's links additionally carry a plain `download` attribute for parity with the admin card. Programmatic consumers are unaffected (`fetch()` ignores Content-Disposition) |
+| `/downloads/{version}/{file}` | one **published** artifact — only a `(version, file)` pair the catalog lists ([#315](https://github.com/idchrono/id-network/issues/315), see the guard below); anything else is `404`. Streamed straight from disk with exact Content-Length; served via `Results.File(path, contentType, fileDownloadName)` with an explicit download name (the last validated segment), so every byte response carries `Content-Disposition: attachment; filename=<name>; filename*=UTF-8''<name>` (plain-token form + its RFC 5987 twin, exactly as ASP.NET serializes it) — without it browsers save extensionless artifacts as `<name>.txt` (issue #27). The index page's links additionally carry a plain `download` attribute for parity with the admin card. Programmatic consumers are unaffected (`fetch()` ignores Content-Disposition) |
 
 **Phone widths (plan [#92](https://github.com/idchrono/id-network/issues/92)).** The page's inline stylesheet carries a
 `max-width: 599.98px` block: the release `<table>` turns into `display: block; overflow-x: auto` — the table scrolls **inside
@@ -148,7 +151,21 @@ itself** instead of forcing the document wider than the viewport — and the `wh
 `.sha` come off, so `th` wraps and `.sha`'s `word-break: break-all` finally wraps the 16-char prefix. Pure CSS, no markup
 change, so the served file stays a static single-file build.
 
-**Path-traversal guard is two-layered:** every route segment must be a single name (no separators, no `.`/`..`, checked on the *decoded* value), and the resolved full path must stay inside `<dl-dir>` (`GetFullPath` containment). A traversal attempt or an unknown version/file answers 404 like anything else — never 500. Note that artifact bytes are served from disk regardless of the manifest (a corrupt/absent `manifest.json` does not stop files that exist); what the catalog gates is the index listing and, through it, both announcement surfaces — the per-registration seed and its live `update-notify` push ([client self-update](client-self-update.md#live-push-update-notify)) — so a client is only ever *offered* versions listed in the manifest **and** surviving on disk.
+**Path-traversal guard is two-layered:** every route segment must be a single name (no separators, no `.`/`..`, checked on the *decoded* value), and the resolved full path must stay inside `<dl-dir>` (`GetFullPath` containment). A traversal attempt or an unknown version/file answers 404 like anything else — never 500.
+
+**Only published artifacts are public** ([#315](https://github.com/idchrono/id-network/issues/315)). An artifact route
+also needs the catalog to list that exact `(version, file)` pair (ordinal names, as clients read them from
+`manifest.json`). The catalog already cross-checks the manifest against disk, and clients fetch nothing but
+`manifest.json` and the artifacts it lists. `ServeArtifact` asks the live in-memory catalog
+(`DownloadsState.Current`) first. On a miss it loads a fresh `DownloadsCatalog.LoadQuiet(<dl-dir>)` — silent, no Warn per anonymous request — so an external publish
+(rsync, a manual copy) is public at once, before the debounced file watcher reloads the holder. That costs one extra
+`manifest.json` read per such request until the reload. A pair neither catalog lists answers `404` even when the file
+is on disk: uploads in `.staging-<version>/`, any other subfolder dropped under `<dl-dir>` (a backup dir there, say)
+and an unlisted file in a published version folder. A corrupt or absent `manifest.json` therefore stops every artifact
+download, not only the listing. `manifest.json` and the install bootstraps are served as before. The catalog also gates
+the index listing and both announcement surfaces — the per-registration seed and its live `update-notify` push
+([client self-update](client-self-update.md#live-push-update-notify)) — so a client is only ever *offered* versions
+listed in the manifest **and** surviving on disk.
 
 # Enabling & configuration
 
@@ -157,7 +174,7 @@ Off by default for manual runs; **live-switched since [#236](https://github.com/
 | Setting | Env (boot hard-override) | Settings (live, Web UI) | Default |
 |---|---|---|---|
 | enable (on/off) | `IDNET_DL=1` (needs the web ui) | `downloadsEnabled` — `PUT /api/downloads/config`, flips the public routes, write routes, source routes and the announcement per request | off; served on the web port. A port value from older units (`IDNET_DL_PORT`) is accepted and ignored with one warning `IDNET_DL_PORT is ignored: /downloads is served on the web port` |
-| artifacts dir | `IDNET_DL_DIR` | `downloadsDir` — live switch, the catalog reloads through `DownloadsState.Migrate` | sibling of the data dir: `<parent-of-data>/idnet-downloads` — deliberately OUTSIDE `<data>` because backups tar the whole data dir |
+| artifacts dir | `IDNET_DL_DIR` | `downloadsDir` — live switch, the catalog reloads through `DownloadsState.Migrate` | sibling of the data dir: `<parent-of-data>/idnet-downloads` — deliberately OUTSIDE `<data>` because backups tar the whole data dir. Since [#315](https://github.com/idchrono/id-network/issues/315) `PUT /api/downloads/config` refuses (`400 "bad 'dir' — <reason>"`, nothing saved or switched) a dir that overlaps the data dir (the data dir, a dir inside it, or a parent of it) or the effective backup dir; a value already persisted only logs a boot Warn ([directory rules](../../server/server.md#directory-rules-315)) |
 | announced root (pin) | `--public-url URL` / `IDNET_PUBLIC_URL` | — (the stored source lives under [Public update source](#public-update-source); the pin overrides it read-only) | unset — the admin-UI value in `<data>/settings.json`, else the mesh root `http://{overlayIp}:{web}/downloads/` |
 
 The unit installed by `idnet-server install-service` carries `Environment=IDNET_DL=1 IDNET_DL_DIR=/var/lib/idnet-downloads` (not set when the web ui is off — `--web-port off`), and the installer creates + chowns that dir to the service user. No firewall port is opened for downloads: connected clients reach the mesh listener through the mesh TUN, everyone else goes through the reverse proxy in front of the web port — see [deploy-run.md](../../guides/deploy-run.md).
@@ -167,7 +184,7 @@ The unit installed by `idnet-server install-service` carries `Environment=IDNET_
 ```
 <dl-dir>/
   manifest.json                      # rewritten atomically by the publisher on publish/delete (temp + File.Move)
-  .staging-<suffix>/                 # in-flight uploads AND interrupted-upload debris — invisible to the catalog; reported by GET /api/downloads' `staging` array, and dirs untouched >24 h are deleted at server start (plan #83)
+  .staging-<suffix>/                 # in-flight uploads AND interrupted-upload debris — invisible to the catalog, so never served publicly (#315); reported by GET /api/downloads' `staging` array, and dirs untouched >24 h are deleted at server start (plan #83)
   <version-stamp>/                   # dir name = release stamp YYYY.MM.DD.HHMMSS (lexicographically sortable)
     idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe [idnet-android.apk]
     idnet-server-linux-x64 | idnet-server-linux-arm64   # spec #234 — the server binaries ride the SAME release dirs (build.sh --release copies them)

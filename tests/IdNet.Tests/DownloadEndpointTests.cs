@@ -12,6 +12,7 @@ using IdNet.Core.Security;
 using IdNet.Core.Settings;
 using IdNet.Core.Updates;
 using IdNet.Server;
+using IdNet.Server.Logging;
 using IdNet.Server.Web;
 using Xunit;
 
@@ -236,6 +237,149 @@ public class DownloadEndpointTests : IAsyncLifetime
             using var unknownFile = await http.GetAsync($"/downloads/{VNew}/nope.bin"); // unknown file in an existing version
             Assert.True(unknownFile.StatusCode == HttpStatusCode.NotFound, $"{name}: unknown file → {(int)unknownFile.StatusCode}");
         }
+    }
+
+    // ---- only published artifacts are public (spec #315) -------------------------------------------
+
+    [Fact]
+    public async Task Only_Catalog_Listed_Artifacts_Are_Served_Whatever_Else_Sits_On_Disk()
+    {
+        // Files that exist two levels under the dl dir but are NOT published: an unfinished upload's staging dir, a backup
+        // archive dropped under the dir, and an extra file inside a published version folder.
+        var staging = Path.Combine(_dlDir, ".staging-2026.11.25.120000");
+        Directory.CreateDirectory(staging);
+        File.WriteAllBytes(Path.Combine(staging, "idnet-client-linux-x64"), [9, 9, 9]);
+        var backups = Path.Combine(_dlDir, "backups");
+        Directory.CreateDirectory(backups);
+        File.WriteAllBytes(Path.Combine(backups, "idnet-backup-2026.11.25-120000.tar.gz"), [7, 7, 7]);
+        File.WriteAllBytes(Path.Combine(_dlDir, VNew, "unlisted.bin"), [5, 5, 5]);
+
+        foreach (var (name, _, http) in _hosts)
+        {
+            using var listed = await http.GetAsync($"/downloads/{VNew}/idnet-client-linux-x64");
+            Assert.True(listed.StatusCode == HttpStatusCode.OK, $"{name}: listed artifact → {(int)listed.StatusCode}");
+            Assert.Equal(_newArtifact, await listed.Content.ReadAsByteArrayAsync());
+
+            foreach (var path in new[]
+            {
+                "/downloads/.staging-2026.11.25.120000/idnet-client-linux-x64",
+                "/downloads/backups/idnet-backup-2026.11.25-120000.tar.gz",
+                $"/downloads/{VNew}/unlisted.bin",
+            })
+            {
+                using var res = await http.GetAsync(path);
+                Assert.True(res.StatusCode == HttpStatusCode.NotFound, $"{name}: {path} → {(int)res.StatusCode}");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task An_External_Publish_Is_Served_Before_The_In_Memory_Catalog_Reloads()
+    {
+        // The holder is built while the dir does not exist yet, so it is never watched and its catalog stays empty: the
+        // artifact can only answer 200 through the fresh on-miss catalog load — the deterministic shape of "the file
+        // watcher has not reloaded yet".
+        const string VExt = "2026.11.25.120000";
+        var dir = Path.Combine(_root, "external-" + Guid.NewGuid().ToString("N"));
+        await using var web = StartWeb(downloadsEnabled: true, dir);
+        using var http = Client(web.BaseUrl);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync($"/downloads/{VExt}/idnet-client-linux-x64")).StatusCode);
+
+        byte[] bytes = [4, 2, 4, 2];
+        Directory.CreateDirectory(Path.Combine(dir, VExt));
+        File.WriteAllBytes(Path.Combine(dir, VExt, "idnet-client-linux-x64"), bytes);
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), new DownloadsManifest { Latest = VExt, Versions = [Entry(VExt, bytes)] }.ToJson());
+
+        using var res = await http.GetAsync($"/downloads/{VExt}/idnet-client-linux-x64");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(bytes, await res.Content.ReadAsByteArrayAsync());
+
+        // The same holds on a WATCHED dir: a version written straight to disk answers at once, inside the watcher's debounce.
+        const string VNext = "2026.11.26.090000";
+        Directory.CreateDirectory(Path.Combine(_dlDir, VNext));
+        File.WriteAllBytes(Path.Combine(_dlDir, VNext, "idnet-client-linux-x64"), bytes);
+        File.WriteAllText(Path.Combine(_dlDir, "manifest.json"), new DownloadsManifest
+        {
+            Latest = VNext,
+            Versions = [Entry(VOld, _oldArtifact), Entry(VNew, _newArtifact), Entry(VNext, bytes)],
+        }.ToJson());
+        foreach (var (name, _, h) in _hosts)
+        {
+            using var next = await h.GetAsync($"/downloads/{VNext}/idnet-client-linux-x64");
+            Assert.True(next.StatusCode == HttpStatusCode.OK, $"{name}: externally published artifact → {(int)next.StatusCode}");
+        }
+    }
+
+    [Fact]
+    public async Task Repeated_Unlisted_Requests_Against_An_Unreadable_Manifest_Do_Not_Flood_The_Log()
+    {
+        // Every unlisted anonymous request takes the fresh-load fallback; with a manifest.json the process cannot read, that
+        // fallback must not write a warning per request (a scanner would flood the log). The dir is created after the
+        // holder, so it is never watched and the in-memory catalog stays empty — every request below takes the fallback.
+        var marker = "unreadable-" + Guid.NewGuid().ToString("N");
+        var dir = Path.Combine(_root, marker);
+        await using var web = StartWeb(downloadsEnabled: true, dir);
+        using var http = Client(web.BaseUrl);
+        Directory.CreateDirectory(dir);
+        var manifest = Path.Combine(dir, "manifest.json");
+        File.WriteAllText(manifest, new DownloadsManifest().ToJson());
+
+        var undo = DenyRead(manifest);
+        try
+        {
+            try
+            {
+                File.ReadAllText(manifest);
+                return; // escape clause: the deny did not bite (root on Unix) — nothing to provoke
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // the condition under test: reading manifest.json throws past the catalog's own IO/JSON catches
+            }
+
+            for (int i = 0; i < 5; i++)
+            {
+                using var res = await http.GetAsync("/downloads/2026.11.25.120000/idnet-client-linux-x64");
+                Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+            }
+
+            Assert.True(ServerLog.Recent().Count(e => e.Message.Contains(marker, StringComparison.Ordinal)) <= 1,
+                "an unreadable manifest must not log a warning per anonymous request");
+        }
+        finally
+        {
+            undo();
+        }
+    }
+
+    /// <summary>Makes <paramref name="path"/> unreadable to this process (Windows: a deny-ReadData ACE for the current user,
+    /// which keeps File.Exists true; Unix: mode 000) and returns the undo.</summary>
+    private static Action DenyRead(string path) => OperatingSystem.IsWindows() ? DenyReadWindows(path) : DenyReadUnix(path);
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static Action DenyReadWindows(string path)
+    {
+        var file = new FileInfo(path);
+        var rule = new System.Security.AccessControl.FileSystemAccessRule(
+            System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+            System.Security.AccessControl.FileSystemRights.ReadData,
+            System.Security.AccessControl.AccessControlType.Deny);
+        var acl = file.GetAccessControl();
+        acl.AddAccessRule(rule);
+        file.SetAccessControl(acl);
+        return () =>
+        {
+            var restored = file.GetAccessControl();
+            restored.RemoveAccessRule(rule);
+            file.SetAccessControl(restored);
+        };
+    }
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private static Action DenyReadUnix(string path)
+    {
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        return () => File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     // ---- path traversal --------------------------------------------------------------------------

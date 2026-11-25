@@ -68,7 +68,7 @@ internal static class ClientsEndpoints
             {
                 return ApiResults.Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
             }
-            // The device dials the server's own WAN address (plan auto-server-address: pin > http > observed);
+            // The device dials the server's own WAN address (plan auto-server-address: pin > http);
             // the request's Host header is only the last resort (a tunnel where the Host is a loopback) — the
             // UI shows that case as a warning, and the body field is gone from the API.
             var serverHost = o.ServerAddress?.Current ?? ctx.Request.Host.Host;
@@ -112,12 +112,19 @@ internal static class ClientsEndpoints
             return ApiResults.Ok(ctx, new { clients });
         });
 
-        // Revoke: the store marks the record (persisted) and the server-side wiring evicts the live session.
+        // Revoke: the store marks the record (persisted) and the server-side wiring evicts the live session. The embedded
+        // server node is refused first (#315, the join-link route's #197 guard): revocation cannot be undone, and it would
+        // kill the mesh listener and the mesh downloads address for good.
         app.MapDelete("/api/clients/{clientId}", (HttpContext ctx, string clientId) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
             {
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Clients.GetClients().FirstOrDefault(c => c.ClientId == clientId) is { } record && IsEmbeddedServerNode(o, record))
+            {
+                return ApiResults.Err(ctx, "the server's embedded node is not a device — it cannot be revoked", StatusCodes.Status409Conflict);
             }
 
             return o.Clients.RevokeClient(clientId) ? Results.NoContent() : ApiResults.Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);

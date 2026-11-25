@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using IdNet.Core.Install;
 using IdNet.Core.Logging;
 using IdNet.Core.Maintenance;
+using IdNet.Server.Maintenance;
 
 namespace IdNet.Server.Backup;
 
@@ -12,6 +13,13 @@ namespace IdNet.Server.Backup;
 /// the default <c>&lt;data&gt;/backups</c>; a non-empty value must be an absolute path (it may live outside
 /// the data dir, e.g. a bigger disk).</summary>
 public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, string Directory);
+
+/// <summary>Spec #315: a run refused because the effective backup dir breaks the directory rules (it overlaps the data
+/// or downloads dir). The only failure <c>POST /api/backups</c> maps to 409 — every other failure, an
+/// <see cref="InvalidDataException"/> from a corrupt backups.json value or an archive write included, keeps surfacing as
+/// a server error. (<see cref="InvalidDataException"/> is sealed, so this is its own type; every service-side catch is a
+/// catch-all, so the run fails, logs and reports exactly as before.)</summary>
+public sealed class BackupDirectoryRejectedException(string message) : Exception(message);
 
 /// <summary>One backup archive (the backups.json manifest row and the web UI table row).</summary>
 public sealed record BackupInfo(string FileName, DateTime CreatedAtUtc, long SizeBytes, string Sha256);
@@ -181,6 +189,23 @@ public class BackupService
         }
     }
 
+    /// <summary>The effective backup directory as a full path — like <see cref="BackupDirectory"/> but side-effect-free
+    /// (never creates it): the downloads runtime's overlap check reads it per request (spec #315).</summary>
+    public string EffectiveDirectoryPath
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return EffectiveDirectoryPathLocked();
+            }
+        }
+    }
+
+    /// <summary>The live downloads dir (spec #315) — Program.cs sets <c>() =&gt; dlRuntime?.Dir</c>; null (or a null
+    /// answer) means no downloads dir is served, so no backup-vs-downloads rule applies. Read outside <c>_gate</c>.</summary>
+    public Func<string?>? DownloadsDirectory { get; set; }
+
     /// <summary>This service's crashed-backup debris class for the shared temporary-files scanner (spec #237 S4):
     /// <c>*.part</c> siblings in the EFFECTIVE directory, named from this class's own <see cref="PartSuffix"/> — the
     /// scanner duplicates no names. A creation streams continuously, so its <c>.part</c> mtime follows the bytes and a
@@ -207,7 +232,9 @@ public class BackupService
     // ---- config ----------------------------------------------------------------------------
 
     /// <summary>Partial config update: nulls keep the current values. Throws ArgumentException out of range
-    /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty) — the API maps it to 400.</summary>
+    /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty, and — spec #315 — the
+    /// resulting dir may not be the data dir or one of its parents, nor overlap the downloads dir) — the API maps it
+    /// to 400. Every check runs before anything is applied, so a rejection leaves backups.json unchanged.</summary>
     public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null)
     {
         if (intervalHours is int i && i is < MinIntervalHours or > MaxIntervalHours)
@@ -223,6 +250,15 @@ public class BackupService
         if (directory is { Length: > 0 } d && !Path.IsPathRooted(d.Trim()))
         {
             throw new ArgumentException("'directory' must be an absolute path (or empty for the data-dir default)");
+        }
+
+        if (directory is not null)
+        {
+            var wanted = directory.Trim().Length == 0 ? DefaultDirectoryPath() : Path.GetFullPath(directory.Trim());
+            if (DirectoryOverlap.CheckBackupDir(_dataDir, wanted, DownloadsDirectory?.Invoke()) is { } overlap)
+            {
+                throw new ArgumentException($"'directory' rejected: {overlap}");
+            }
         }
 
         lock (_gate)
@@ -393,11 +429,28 @@ public class BackupService
 
     private BackupConfig SnapshotConfigLocked() => SnapshotConfigLocked(_file);
 
+    private string DefaultDirectoryPath() => Path.Combine(_dataDir, "backups");
+
+    private string EffectiveDirectoryPathLocked() =>
+        string.IsNullOrEmpty(_file.Directory) ? DefaultDirectoryPath() : Path.GetFullPath(_file.Directory);
+
     private string EffectiveDirectoryLocked()
     {
-        var d = string.IsNullOrEmpty(_file.Directory) ? Path.Combine(_dataDir, "backups") : Path.GetFullPath(_file.Directory);
+        var d = EffectiveDirectoryPathLocked();
         Directory.CreateDirectory(d);
         return d;
+    }
+
+    /// <summary>The run-time half of the spec #315 directory rules: a bad dir persisted before the API checked it (or a
+    /// downloads dir moved onto it since) fails the run with <see cref="BackupDirectoryRejectedException"/> — <c>POST /api/backups</c>
+    /// answers 409 with the message — before any archive or <c>.part</c> file is written. Called only from
+    /// <see cref="CreateNow"/>; <paramref name="downloadsDir"/> is read by the caller outside <c>_gate</c>.</summary>
+    private void ValidateDirectoryLocked(string? downloadsDir)
+    {
+        if (DirectoryOverlap.CheckBackupDir(_dataDir, EffectiveDirectoryPathLocked(), downloadsDir) is { } overlap)
+        {
+            throw new BackupDirectoryRejectedException($"backup dir rejected: {overlap}");
+        }
     }
 
     private void ValidateConfigLocked()
@@ -436,9 +489,11 @@ public class BackupService
     private BackupInfo CreateNow()
     {
         string dir, fileName;
+        var downloadsDir = DownloadsDirectory?.Invoke(); // a foreign lock — read before taking ours
         lock (_gate)
         {
             ValidateConfigLocked();
+            ValidateDirectoryLocked(downloadsDir);
             dir = EffectiveDirectoryLocked();
             fileName = UniqueNameLocked(_clock().UtcDateTime);
         }

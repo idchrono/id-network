@@ -45,7 +45,7 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Program.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
   Backup/        BackupService.cs TarGz.cs
-  Maintenance/   TempFilesService.cs   # the server's declared debris classes (unregistered .staging-* staging, backup .part, data/downloads *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S4)
+  Maintenance/   TempFilesService.cs   # the server's declared debris classes (unregistered .staging-* staging, backup .part, data/downloads *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S4); DirectoryOverlap.cs — the #315 rules between the data, downloads and backup dirs
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
   Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs PublicDownloadsEndpoints.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs PublicDownloadsSource.cs
  ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html + favicon.ico, served flat — /favicon.ico included) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo, now covering the mock's whole state matrix and the public routes; since #155 only page components — every primitive AND every style comes from @idnet/ui, no page stylesheet)

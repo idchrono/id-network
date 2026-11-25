@@ -268,9 +268,10 @@ int Serve(string[] a)
     // those lines are kept.
     // The server's own WAN address (plan auto-server-address): boot pin precedence env IDNET_PUBLIC_IP > settings.json
     // publicIpPin (the Web UI card's saved value, spec #236 task 02 — a garbage setting reads as UNSET, never a brick) >
-    // nothing; then http echo > observed client UDP source; null = the request's Host header (the pre-feature fallback,
-    // warned about in the ui). A runtime PUT can even replace an ENV pin for this process (PublicAddress.SetPin) — the env
-    // only re-seeds at the next boot; a malformed env pin stays the pre-#236 hard error (exit 2, Create throws).
+    // nothing; then http echo; null = the request's Host header (the pre-feature fallback, warned about in the ui and by
+    // one startup Warn after the first refresh pass — client traffic is never a source, #315). A runtime PUT can even
+    // replace an ENV pin for this process (PublicAddress.SetPin) — the env only re-seeds at the next boot; a malformed
+    // env pin stays the pre-#236 hard error (exit 2, Create throws).
     var publicIpPin = Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
     if (publicIpPin is null && settings.Get<string?>(SettingsStore.PublicIpPinKey, null) is { Length: > 0 } publicIpSetting
         && IPAddress.TryParse(publicIpSetting.Trim(), out var publicIpSettingIp)
@@ -283,7 +284,7 @@ int Serve(string[] a)
     try { publicAddress = PublicAddress.Create(publicIpPin, diag: ServerLog.Debug); }
     catch (ArgumentException ex) { ServerLog.Shutdown(); Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; } // flush anything queued, then keep the raw usage echo on stderr — argument-validation surface next to --help.
     publicAddress.Changed += () => ServerLog.Info($"[net] server ip: {publicAddress.Current} (source: {publicAddress.Source}) — stamped into new client configs and join links");
-    publicAddress.StartRefreshLoop(cts.Token);
+    publicAddress.StartRefreshLoop(cts.Token, warn: ServerLog.Warn);
 
     // Public download endpoint resolution (plan client-auto-update, flags gone per spec #236) — resolved BEFORE the server below because the
     // registration announcement needs it too. The IDNET_DL switch was resolved at the top (it needs the web host);
@@ -314,8 +315,24 @@ int Serve(string[] a)
             ? dlDirSetting
             : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir))!, "idnet-downloads");
     IdNet.Server.Web.DownloadsRuntime? dlRuntime = webPort is not null
-        ? new IdNet.Server.Web.DownloadsRuntime(dlDir, dataDir)
+        ? new IdNet.Server.Web.DownloadsRuntime(dlDir, dataDir, () => backups.EffectiveDirectoryPath)
         : null;
+
+    // Directory rules (spec #315): the backup dir may not be the data dir or a parent of it nor overlap the downloads dir,
+    // and the downloads dir may not overlap the data dir. The API refuses new violations; one already persisted only
+    // warns here — boot never fails over a settings mistake (a backup run then fails with a 409 / logged error instead).
+    backups.DownloadsDirectory = () => dlRuntime?.Dir;
+    try
+    {
+        if (IdNet.Server.Maintenance.DirectoryOverlap.Describe(dataDir, dlRuntime?.Dir, backups.EffectiveDirectoryPath) is { } overlap)
+        {
+            ServerLog.Warn($"[config] directory overlap: {overlap}");
+        }
+    }
+    catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+    {
+        ServerLog.Warn($"[config] directory overlap check skipped: {ex.Message}"); // an unnameable path — never a boot failure
+    }
     IdNet.Server.Web.PublicDownloadsSource? dlSource = null; // the announced downloads root (plan #38): pin > settings.json > the mesh root
     if (dlRuntime is { } rt0)
     {
@@ -393,7 +410,6 @@ int Serve(string[] a)
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps(),
-        endpointObserved: publicAddress.Observe,
         updateAnnouncement: updateAnnouncement,
         updateSignPublicKey: updateSignPublicKey, // spec #210: hex public half stamped into every Registered (null when downloads are off)
         traffic: trafficLedger, // task 07 additive tap (null-safe in the loops when the store failed to open)
