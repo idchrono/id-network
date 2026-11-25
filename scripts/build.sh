@@ -28,6 +28,7 @@ RID="${RUNTIME_ID:-}"      # target platform; auto-detected when empty
 ANDROID=auto               # auto | on | off
 MACOS=on                   # on | off — cross-compile the macOS client (osx-arm64 only); needs no special toolchain
 WINDOWS=on                 # on | off — cross-compile the Windows 10/11 x64 client; needs curl/wget + unzip to fetch wintun.dll
+RELEASE=false              # --release: canonical artifact names + .release-stamp for `idnet-server publish-release`
 
 usage() {
   cat <<'USAGE'
@@ -50,6 +51,12 @@ Usage: scripts/build.sh [options]
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
   --out DIR               Output directory (default ./artifacts).
+  --release               Emit the publishable release layout: canonical artifact names (idnet-client-linux-x64 /
+                          -linux-arm64 / idnet-client-mac / idnet-client-win.exe, plus the server copies
+                          idnet-server-linux-x64 / -linux-arm64) and .release-stamp, ready for
+                          `idnet-server publish-release <dir>`. The server binary is COPIED to its canonical name —
+                          the original idnet-server stays for install-service. Two passes (one per Linux RID)
+                          accumulate in the dir.
   --version V             Pin the version string instead of using the current date.
    -h, --help              Show this help.
 
@@ -68,6 +75,7 @@ while [[ $# -gt 0 ]]; do
     --no-windows)        WINDOWS=off; shift ;;
     --android)           ANDROID=on; shift ;;
     --no-android)        ANDROID=off; shift ;;
+    --release)           RELEASE=true; shift ;;
     --out)               OUT="$2"; shift 2 ;;
     --version)             VERSION="$2"; shift 2 ;;
     -h|--help)             usage; exit 0 ;;
@@ -132,10 +140,39 @@ publish_mac() { # -> $OUT/idnet-client-mac (osx-arm64 only; straight into the ar
 }
 
 WINTUN_URL="https://www.wintun.net/builds/wintun-0.14.1.zip"  # official wintun builds (the GitHub repo carries no release assets)
+# #279/#320: the zip is pinned (same value as scripts/build.ps1) and verified BEFORE unzip; the extracted DLL — and any
+# cached copy from an earlier build — is pinned too, so an unverified cache never reaches the release exe. Bump both
+# pins (here and in build.ps1) together with any wintun version change; the mismatch errors print both hashes.
+WINTUN_ZIP_SHA256="07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51"
+# SHA-256 of wintun/bin/amd64/wintun.dll inside that zip, computed once: download $WINTUN_URL to a scratch dir, check
+# `sha256sum wintun-0.14.1.zip` equals WINTUN_ZIP_SHA256 FIRST, then `unzip` it and `sha256sum wintun/bin/amd64/wintun.dll`.
+WINTUN_DLL_SHA256="E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE"
 
-fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — skipped when already present
+sha256_of() { # $1 = file -> lowercase hex SHA-256 on stdout; no hash tool -> exit 1 (fail closed, nothing trusted)
+  local h
+  if command -v sha256sum >/dev/null 2>&1; then
+    h="$(sha256sum "$1" | cut -d' ' -f1)" || exit 1
+  elif command -v shasum >/dev/null 2>&1; then
+    h="$(shasum -a 256 "$1" | cut -d' ' -f1)" || exit 1
+  else
+    echo "error: neither sha256sum nor shasum is available to verify wintun.dll — install one of them" >&2; exit 1
+  fi
+  printf '%s\n' "$h" | tr '[:upper:]' '[:lower:]'
+}
+
+lower() { printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — reused only while it matches WINTUN_DLL_SHA256
   local dll="$REPO_ROOT/src/IdNet.Client.Windows/wintun.dll"
-  [[ -f "$dll" ]] && return 0
+  local want_zip want_dll actual
+  want_zip="$(lower "$WINTUN_ZIP_SHA256")"
+  want_dll="$(lower "$WINTUN_DLL_SHA256")"
+  if [[ -f "$dll" ]]; then
+    actual="$(sha256_of "$dll")" || exit 1
+    [[ "$actual" == "$want_dll" ]] && return 0
+    echo "note: cached $dll does not match the pinned SHA-256 (expected $want_dll, got $actual) — deleting it and re-fetching" >&2
+    rm -f "$dll"
+  fi
   command -v unzip >/dev/null || { echo "error: 'unzip' is needed to fetch wintun.dll (or drop it at $dll yourself)" >&2; exit 1; }
   local tmp src_dll
   tmp="$(mktemp -d)"
@@ -144,11 +181,21 @@ fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — sk
     rm -rf "$tmp"
     echo "error: failed to download $WINTUN_URL (needs curl or wget + network access)" >&2; exit 1
   fi
+  actual="$(sha256_of "$tmp/wintun.zip")" || { rm -rf "$tmp"; exit 1; }
+  if [[ "$actual" != "$want_zip" ]]; then
+    rm -rf "$tmp"
+    echo "error: wintun zip SHA-256 mismatch — expected $want_zip, got $actual ($WINTUN_URL); the download is corrupt or tampered, refusing to unpack it" >&2; exit 1
+  fi
   unzip -qq "$tmp/wintun.zip" -d "$tmp/extract" || { rm -rf "$tmp"; echo "error: the wintun archive is corrupt — re-run to retry the download" >&2; exit 1; }
   # The archive is laid out bin/<arch>/wintun.dll; fall back to any amd64 wintun.dll if it ever changes.
   src_dll="$(find "$tmp/extract" -name 'wintun.dll' | grep '/amd64/' || true)"
   [[ -n "$src_dll" ]] || { rm -rf "$tmp"; echo "error: no bin/amd64/wintun.dll in the wintun archive — layout changed? check https://www.wintun.net/" >&2; exit 1; }
   cp "$src_dll" "$dll" && rm -rf "$tmp"
+  actual="$(sha256_of "$dll")" || { rm -f "$dll"; exit 1; }
+  if [[ "$actual" != "$want_dll" ]]; then
+    rm -f "$dll"
+    echo "error: wintun.dll SHA-256 mismatch — expected $want_dll, got $actual; the pinned zip and WINTUN_DLL_SHA256 disagree, refusing to embed it" >&2; exit 1
+  fi
 }
 
 publish_win() { # -> $OUT/idnet-client-win.exe (win-x64, Windows 10/11 x64) — ONE file: wintun.dll + the ASP.NET in-process handler are embedded and self-extracted at startup
@@ -183,10 +230,42 @@ if [[ "$WINDOWS" == on ]]; then
   publish_win
 fi
 
+# ---- release layout (spec #215, server names spec #234) ---------------------------------
+# The canonical names the server's publish-release / ReleasePublisher whitelist expects. The Linux binary is stamped
+# per RID, so a --release pass renames it; the mac/win/android names are already canonical. The server binary is
+# COPIED (not renamed) to its canonical name — scripts/update-server.sh and install-service keep needing idnet-server
+# itself in the dir. .release-stamp carries the version and the RID set and is MERGED across passes (a linux-x64 pass
+# + a linux-arm64 pass into one dir).
+LINUX_BIN="$OUT/idnet-client-linux"
+if [[ "$RELEASE" == true ]]; then
+  case "$RID" in
+    linux-x64)   cp "$OUT/idnet-client-linux" "$OUT/idnet-client-linux-x64";   rm -f "$OUT/idnet-client-linux"; LINUX_BIN="$OUT/idnet-client-linux-x64" ;;
+    linux-arm64) cp "$OUT/idnet-client-linux" "$OUT/idnet-client-linux-arm64"; rm -f "$OUT/idnet-client-linux"; LINUX_BIN="$OUT/idnet-client-linux-arm64" ;;
+    *)           echo "note: --release has no canonical name for RID '$RID' — the Linux client stays '$OUT/idnet-client-linux'" >&2 ;;
+  esac
+  case "$RID" in
+    linux-x64)   cp "$OUT/idnet-server" "$OUT/idnet-server-linux-x64" ;;
+    linux-arm64) cp "$OUT/idnet-server" "$OUT/idnet-server-linux-arm64" ;;
+    *)           echo "note: --release has no canonical server name for RID '$RID' — only '$OUT/idnet-server' stays" >&2 ;;
+  esac
+  rids=""
+  for pair in "linux-x64:idnet-client-linux-x64" "linux-arm64:idnet-client-linux-arm64" "osx-arm64:idnet-client-mac" "win-x64:idnet-client-win.exe" "server-linux-x64:idnet-server-linux-x64" "server-linux-arm64:idnet-server-linux-arm64"; do
+    platform="${pair%%:*}"; name="${pair#*:}"
+    [[ -f "$OUT/$name" ]] && rids="${rids:+$rids }$platform"
+  done
+  if [[ -f "$OUT/.release-stamp" ]]; then
+    prev="$(cut -d' ' -f2- "$OUT/.release-stamp" 2>/dev/null || true)"
+    for r in $prev; do [[ " $rids " == *" $r "* ]] || rids="${rids:+$rids }$r"; done
+  fi
+  printf '%s %s\n' "$VERSION" "$rids" > "$OUT/.release-stamp"
+  echo "release layout : $OUT (v$VERSION, rids: ${rids:-none})"
+  echo "                 publish with: idnet-server publish-release $OUT"
+fi
+
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
 echo "  $OUT/idnet-server"
-echo "  $OUT/idnet-client-linux"
+echo "  $LINUX_BIN"
 if [[ "$MACOS" == on ]]; then echo "  $OUT/idnet-client-mac                  (macOS Apple Silicon, osx-arm64)"; fi
 if [[ "$WINDOWS" == on ]]; then echo "  $OUT/idnet-client-win.exe             (Windows 10/11 x64 — single file, wintun.dll embedded)"; fi
 
@@ -232,6 +311,6 @@ if [[ "$build_apk" == true ]]; then
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
 fi
 
-echo "run:   $OUT/idnet-client-linux --config FILE ...            (Linux)"
+echo "run:   $LINUX_BIN --config FILE ...            (Linux)"
 if [[ "$MACOS" == on ]]; then echo "       $OUT/idnet-client-mac --config FILE|URL ...        (macOS; xattr -d com.apple.quarantine it after copying)"; fi
-if [[ "$WINDOWS" == on ]]; then echo "       idnet-client-win.exe --config FILE|URL ...      (Win10/11, elevated — or scripts/install-service-windows.ps1)"; fi
+if [[ "$WINDOWS" == on ]]; then echo "       idnet-client-win.exe --config FILE|URL ...      (Win10/11, elevated — or `idnet-client-win.exe install-service`)"; fi

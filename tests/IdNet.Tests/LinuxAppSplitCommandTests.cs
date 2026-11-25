@@ -225,16 +225,14 @@ public class LinuxAppSplitCommandTests
     }
 
     [Fact]
-    public void This_Device_Apps_Have_Their_Rule_At_98_And_Keep_Advertised_Lans_In_The_Tunnel_At_97()
+    public void This_Device_Apps_Have_Their_Rule_At_98_And_The_Drain_Clears_Every_This_Device_Rule()
     {
         Assert.Equal("rule add fwmark 0x4946/0xffff priority 98 lookup main", NetConfig.AppLocalRuleCommand());
         Assert.Equal("rule del fwmark 0x4946/0xffff priority 98 lookup main", NetConfig.AppLocalRuleDeleteCommand()); // the slot's direct /32s carry no fwmark: untouched
-        Assert.Equal("rule add to 10.20.0.0/16 fwmark 0x4946/0xffff priority 97 lookup 200", NetConfig.AppLocalSubnetCommand("10.20.0.0/16"));
-        Assert.Equal("rule del to 10.20.0.0/16 fwmark 0x4946/0xffff priority 97 lookup 200", NetConfig.AppLocalSubnetDeleteCommand("10.20.0.0/16"));
         Assert.Equal(
         [
             new NetCommand("ip", "rule del fwmark 0x4946/0xffff priority 98 lookup main", Quiet: true, UntilFails: true),
-            new NetCommand("ip", "rule del fwmark 0x4946/0xffff priority 97 lookup 200", Quiet: true, UntilFails: true), // names no destination: matches every advertised-LAN rule
+            new NetCommand("ip", "rule del fwmark 0x4946/0xffff priority 97 lookup 200", Quiet: true, UntilFails: true), // nothing installs at this selector since #180 — it only drains a killed or pre-upgrade host's stale advertised-LAN rules, no CIDR knowledge needed
         ], NetConfig.AppLocalDrainCommands());
     }
 
@@ -317,7 +315,6 @@ public class LinuxAppSplitCommandTests
             "-t nat -X IDNETDNS",
         }, DnsRedirect.TeardownCommands());
         Assert.Equal(100, Rt.PrioTunnel);
-        Assert.Equal(101, Rt.PrioTunnelSubnet); // the advertised-subnet slot is untouched (alone there since the app rule moved to 97)
     }
 
     /// <summary>A path → mark set in the given order (the restore payload follows it).</summary>

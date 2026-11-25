@@ -10,9 +10,9 @@
 //   4. plan #82 task 01: the never-joined row reads "waiting to join" (seen rows keep online/offline), and the
 //      zero-device empty state is a "+ add device" button that opens the add-device card;
 //   5. plan #83 items 3 + 5: the toolbar (search by name/IP fragment, online-first sort with its toggle), the kit
-//      CopyButton on the overlay IP, the full-timestamp "last seen" title, the row's traffic jump onto the
-//      traffic table below it (#84 task 07 moved that table onto this tab), and the collapsed revoked block
-//      fed from the same store rows;
+//      CopyButton on the overlay IP (plan #229: the address itself is the copy control), the full-timestamp
+//      "last seen" title, the row's traffic jump onto the traffic table below it (#84 task 07 moved that table
+//      onto this tab), and the collapsed revoked block fed from the same store rows;
 //   6. plan #83 item 4: the rename row action — the prefilled card PATCHes /api/clients/{id} (task 06), the 204
 //      closes it and the refetched list carries the new name, a 409 surfaces the server's message in the sticky
 //      error toast while the row keeps its old name, and a revoked device renders no rename action;
@@ -27,8 +27,8 @@ import { FakeEventSource, settle, stubServer } from "./fakeServer";
 import type { AddClientResponse, ClientRow } from "../types";
 
 // One joined row and one that never joined — realistic GET /api/clients rows minus the null fields.
-const JOINED: ClientRow = { clientId: "c-joined", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "100.64.0.2", lastSeenUtc: "2026-01-15T11:59:00.000Z" };
-const WAITING: ClientRow = { clientId: "c-waiting", name: "phone", nodeIdHex: "bb02" }; // never joined: no lastSeenUtc, never online
+const JOINED: ClientRow = { clientId: "c-joined", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "100.64.0.2", lastSeenUtc: "2026-01-15T11:59:00.000Z", everConnected: true };
+const WAITING: ClientRow = { clientId: "c-waiting", name: "phone", nodeIdHex: "bb02", everConnected: false }; // never joined: no lastSeenUtc, never online
 const ROWS = [JOINED, WAITING];
 
 afterEach(() => {
@@ -52,8 +52,8 @@ async function bootDevices(overrides: Record<string, unknown> = {}, intercept?: 
     vi.stubGlobal("fetch", fetchMock);
     const view = render(createElement(AdminProvider, null, createElement(App)));
     await settle(); // bootstrap: the loadClients GET lands and the gate flips away
-    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-    if (!tab) throw new Error("the Devices tab is missing from the tab bar");
+    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Overview");
+    if (!tab) throw new Error("the Overview tab is missing from the tab bar");
     fireEvent.click(tab); // wrapped in act() by testing-library — ClientsTable mounts on this discrete event
     await settle();
     return { fetchMock, view };
@@ -150,36 +150,84 @@ describe("stale presence marker (plan #81 item 7)", () => {
     });
 });
 
-describe("regenerate join link (plan #81 item 4)", () => {
-    const NEW_LINK: AddClientResponse = {
-        client: { clientId: "c-waiting", name: "phone", online: false },
-        joinLink: "http://10.0.0.9:8787/join/Zx9Wy8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe",
-        joinExpiresAtUtc: new Date(Date.now() + 600_000).toISOString(), // a live 10-minute link, exactly as POST /api/clients answers
-    };
+describe("regenerate join link (plan #81 item 4; #197 replaces a joined identity)", () => {
+    const LINK = "http://10.0.0.9:8787/join/Zx9Wy8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe";
+    const answer = (clientId: string, name: string): AddClientResponse => ({
+        client: { clientId, name, online: false },
+        joinLink: LINK,
+        joinExpiresAtUtc: new Date(Date.now() + 600_000).toISOString(), // a live 10-minute link, exactly as the endpoint answers
+    });
 
     const rowButton = (row: Element, label: string): HTMLButtonElement | undefined =>
         [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
 
-    it("renders on the not-yet-joined row only; clicking posts the re-issue and shows the fresh link in the device-added card", async () => {
-        // The task-02 endpoint answers with the AddClientResponse shape — stubServer rows answer any method on the path.
-        const { fetchMock } = await bootDevices({ "/api/clients/c-waiting/join-link": NEW_LINK });
+    const joinLinkPost = (fetchMock: { mock: { calls: unknown[][] } }, clientId: string): { body?: unknown } | undefined => {
+        const call = fetchMock.mock.calls.find(([p, init]) => String(p) === `/api/clients/${clientId}/join-link` && (init as RequestInit | undefined)?.method === "POST");
+        return call ? { body: (call[1] as RequestInit).body } : undefined;
+    };
+
+    it("a never-connected row regenerates with no confirm and no replacement body; its card carries no warning", async () => {
+        const { fetchMock } = await bootDevices({ "/api/clients/c-waiting/join-link": answer("c-waiting", "phone") });
         const rows = [...document.querySelectorAll("#clients tbody tr")];
-        expect(rowButton(rows[0], "regenerate join link")).toBeUndefined(); // the joined laptop keeps only revoke
-        expect(rowButton(rows[0], "revoke")).toBeDefined(); // revoke flow untouched
+        expect(rowButton(rows[0], "regenerate join link")).toBeDefined(); // #197: the joined row offers the action too…
         const btn = rowButton(rows[1], "regenerate join link");
         if (!btn) throw new Error("the never-joined row renders no regenerate join link action");
         fireEvent.click(btn);
         await settle();
-        const post = fetchMock.mock.calls.find(([p, init]) => String(p) === "/api/clients/c-waiting/join-link" && (init as RequestInit | undefined)?.method === "POST");
-        expect(post).toBeDefined(); // the exact endpoint, authorized through the shared api() wrapper
-        expect(document.querySelector("#modal-card h2")?.textContent).toBe("device added — phone"); // task 04's card shows the link
-        expect(document.querySelector("#modal-card pre")?.textContent).toContain(NEW_LINK.joinLink);
+
+        expect(document.querySelector("#confirm-ok")).toBeNull(); // nothing is in use — no destructive confirm
+        expect(joinLinkPost(fetchMock, "c-waiting")?.body).toBeUndefined(); // bodyless: the same unused config is re-minted
+        expect(document.querySelector("#modal-card h2")?.textContent).toBe("device added — phone");
+        expect(document.querySelector("#modal-card")?.textContent).not.toContain("previous config");
+    });
+
+    it("a joined row asks first, then sends {replace:true} and its card names the dead previous config", async () => {
+        const { fetchMock } = await bootDevices({ "/api/clients/c-joined/join-link": answer("c-joined", "laptop") });
+        const rows = [...document.querySelectorAll("#clients tbody tr")];
+        const btn = rowButton(rows[0], "regenerate join link");
+        if (!btn) throw new Error("the joined row renders no regenerate join link action");
+
+        fireEvent.click(btn);
+        await settle();
+        expect(document.querySelector("#confirm-message")?.textContent).toContain("stops working immediately");
+        expect(document.querySelector("#confirm-message")?.textContent).toContain("offline until it imports the new link");
+
+        fireEvent.click(document.querySelector("#confirm-cancel")!); // cancel sends nothing
+        await settle();
+        expect(joinLinkPost(fetchMock, "c-joined")).toBeUndefined();
+
+        fireEvent.click(btn);
+        await settle();
+        fireEvent.click(document.querySelector("#confirm-ok")!);
+        await settle();
+
+        expect(JSON.parse(String(joinLinkPost(fetchMock, "c-joined")?.body))).toEqual({ replace: true }); // the explicit intent
+        expect(document.querySelector("#modal-card h2")?.textContent).toBe("device added — laptop");
+        expect(document.querySelector("#modal-card")?.textContent).toContain("The previous config for laptop no longer works");
+    });
+
+    it("offers no regenerate action on the embedded server node — it is a client record, not a device", async () => {
+        const exit: ClientRow = { clientId: "c-exit", name: "server-1a2b3c4d", nodeIdHex: "ee04", online: true, overlayIp: "100.64.0.1", lastSeenUtc: "2026-01-15T11:59:00.000Z", everConnected: true };
+        await bootDevices({ "/api/clients": { clients: [JOINED, exit] } });
+        const exitRow = [...document.querySelectorAll("#clients tbody tr")].find((r) => r.textContent?.includes("server-1a2b3c4d"));
+        if (!exitRow) throw new Error("the server node row is missing from the table");
+        expect(rowButton(exitRow, "regenerate join link")).toBeUndefined();
+        expect(rowButton(exitRow, "revoke")).toBeDefined(); // the rest of the row actions stay
+    });
+
+    it("a rotated row (everConnected, no presence) reads offline and stays recoverable", async () => {
+        const rotated: ClientRow = { clientId: "c-rot", name: "replaced-phone", nodeIdHex: "dd05", everConnected: true };
+        const { view } = await bootDevices({ "/api/clients": { clients: [rotated] } });
+        const status = statusCells(view)[0];
+        expect(status.textContent).toBe(" offline"); // not "waiting to join": the identity was used, the config was replaced
+        expect(status.textContent).not.toContain("waiting to join");
+        expect(rowButton(document.querySelector("#clients tbody tr")!, "regenerate join link")).toBeDefined();
     });
 
     it("surfaces a failing POST as the sticky error toast carrying the server's own message, without a card", async () => {
         await bootDevices({}, (path, init) =>
             path === "/api/clients/c-waiting/join-link" && init?.method === "POST"
-                ? jsonResponse(409, { error: "the device has already connected — its identity is in use and cannot be rotated; add a new device instead" })
+                ? jsonResponse(409, { error: "the device has already connected — its current config is in use; regenerate its join link from the device row, where the replacement is confirmed" })
                 : undefined,
         );
         const rows = [...document.querySelectorAll("#clients tbody tr")];
@@ -274,26 +322,34 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
     it("renders online rows first by default and keeps creation order within each group; the toggle restores it", async () => {
         await bootDevices({ "/api/clients": { clients: [OFFLINE, JOINED, WAITING] } }); // API order: offline, online, waiting
         expect(clientNames()).toEqual(["laptop", "phone", "tablet"]); // online-first: online → waiting → offline
-        const toggle = document.getElementById("clients-online-first") as HTMLInputElement;
-        expect(toggle.checked).toBe(true); // default ON
+        const toggle = document.getElementById("clients-online-first")!;
+        expect(toggle.getAttribute("aria-checked")).toBe("true"); // kit Switch — default ON
         fireEvent.click(toggle);
         expect(clientNames()).toEqual(["tablet", "laptop", "phone"]); // off → the raw API/creation order
     });
 
-    it("copies the overlay IP through the kit CopyButton and exposes the full last-seen timestamp as its title", async () => {
-        await bootDevices(); // JOINED: overlayIp 100.64.0.2, lastSeen 2026-01-15T11:59Z
+    it("copies the overlay IP by clicking the address itself (plan #229) and exposes the full last-seen timestamp as its title", async () => {
+        await bootDevices(); // JOINED: overlayIp 100.64.0.2, lastSeen 2026-01-15T11:59Z; WAITING (phone): no overlay ip
         expect((navigator as Navigator & { clipboard?: unknown }).clipboard).toBeUndefined(); // jsdom = plain-http → execCommand fallback
         let copied = "";
         document.execCommand = vi.fn(() => {
             copied = document.querySelector("textarea")?.value ?? ""; // the fallback's off-screen textarea, read at copy time
             return true;
         });
-        const copy = rowButton(rowFor("laptop"), "copy");
+        const cell = rowFor("laptop").querySelector('td[data-label="overlay ip"]')!;
+        const copy = cell.querySelector("button");
         if (!copy) throw new Error("the overlay-ip cell renders no copy control");
+        expect(copy.textContent).toBe("100.64.0.2"); // plan #229 (the client's #206 idiom): the address IS the control
+        expect([...cell.querySelectorAll("button")]).toHaveLength(1); // …and it is the cell's only one — no separate "copy" button
+        expect(copy.getAttribute("title")).toContain("copy"); // the tooltip names the copy action
         fireEvent.click(copy);
         await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith("copy"));
         expect(copied).toBe("100.64.0.2"); // the exact IP went to the clipboard
-        expect(copy.textContent).toBe("copied"); // the kit's 1500 ms flip label
+        expect(cell.textContent).toBe("copied"); // the kit's 1500 ms flip label
+
+        const waiting = rowFor("phone").querySelector('td[data-label="overlay ip"]'); // never joined → no address assigned
+        expect(waiting?.textContent).toBe("—");
+        expect(waiting?.querySelector("button")).toBeNull();
 
         const seen = rowFor("laptop").querySelector("td[data-label='last seen']");
         expect(seen?.getAttribute("title")).toBe(new Date("2026-01-15T11:59:00.000Z").toLocaleString()); // full local timestamp
@@ -317,11 +373,11 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
         await bootDevices({ "/api/clients": { clients: [JOINED] }, "/api/dashboard": dash }); // JOINED.nodeIdHex === "aa01"
         const traffic = rowButton(rowFor("laptop"), "traffic");
         if (!traffic) throw new Error("the device row renders no traffic action");
-        expect(document.querySelector(".dashboard")).toBeNull(); // still on the Devices tab
+        expect(document.querySelector("#page-overview")).not.toBeNull(); // the Overview tab renders the dashboard and the tables together (plan #120 merged them)
         expect(document.querySelector("#traffic")).not.toBeNull(); // …and the traffic table sits right here, below the client rows
         fireEvent.click(traffic);
         await settle(); // the scroll + 2 s outline idiom runs in place — no re-render, no tab switch
-        expect(document.querySelector(".tab-bar .tab.active")?.textContent).toBe("Devices"); // the jump never left the tab
+        expect(document.querySelector(".tab-bar .tab.active")?.textContent).toBe("Overview"); // the jump never left the tab
         const landed = document.querySelector('#traffic td[title="aa01"]')?.closest("tr") as HTMLTableRowElement | undefined;
         if (!landed) throw new Error("the device's traffic row (td title=aa01) is missing");
         expect(landed.style.outline).not.toBe(""); // that row is highlighted
@@ -462,7 +518,7 @@ describe("devices columns and expandable row detail (plan #84 task 01)", () => {
         if (!b) throw new Error(`the row renders no "${label}" action`);
         return b;
     };
-    const details = (): Element[] => [...document.querySelectorAll("#clients tr.client-detail")];
+    const details = (): Element[] => [...document.querySelectorAll("#clients tr.table-detail")];
 
     it("renders name/status/overlay ip/last seen/version/(actions) — exit traffic and created are no longer columns", async () => {
         await bootDevices();
@@ -551,5 +607,83 @@ describe("devices page size (#106)", () => {
         fireEvent.change(document.getElementById("clients-search") as HTMLInputElement, { target: { value: "dev-24" } });
         expect(names()).toEqual(["dev-24"]); // slice-after-filter: the tail device is findable on page one
         expect(pageLine()).toBeNull(); // one match — no paging line
+    });
+});
+
+// Plan server-admission-hardening #213 — the gateway approval row control: a claimed-but-unapproved device explains the
+// pending claim ("gateway pending" instead of the effective "exit" badge), the row action PATCHes /api/clients/{id} with
+// {"approvedGateway":true} behind a confirm that names the security meaning, and the refreshed row carries the effective
+// role the refetch lands (exit badge, action flips to revoke). An approved gateway keeps the badge and stays revocable
+// offline; a device without claim or approval renders no gateway action at all.
+describe("gateway approval (plan #213)", () => {
+    const CLAIMER: ClientRow = { clientId: "c-claim", name: "box", nodeIdHex: "cc03", online: true, overlayIp: "100.64.0.7", lastSeenUtc: "2026-01-15T11:58:00.000Z", everConnected: true, gatewayClaimed: true, approvedGateway: false };
+    const APPROVED: ClientRow = { clientId: "c-appr", name: "exitbox", nodeIdHex: "dd04", online: true, overlayIp: "100.64.0.8", lastSeenUtc: "2026-01-15T11:57:00.000Z", everConnected: true, gateway: true, gatewayClaimed: true, approvedGateway: true };
+
+    const rowFor = (name: string): HTMLTableRowElement => {
+        const row = [...document.querySelectorAll<HTMLTableRowElement>("#clients tbody tr")].find((r) => r.querySelector("td.name")?.textContent?.includes(name));
+        if (!row) throw new Error(`no client row named "${name}"`);
+        return row;
+    };
+    const clickRowAction = (row: Element, label: string): void => {
+        const btn = [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+        if (!btn) throw new Error(`the row renders no "${label}" action`);
+        fireEvent.click(btn);
+    };
+    // The gateway GET answers the mutable list; the PATCH halves persist into it exactly like the task-06 endpoint —
+    // the approval flips the row, and with it the presence-derived effective gateway flag.
+    const boot = async (rows: ClientRow[], intercept?: (path: string, init?: RequestInit) => Promise<unknown> | undefined) => {
+        const live = rows.map((r) => ({ ...r }));
+        const patch = (path: string, init?: RequestInit): Promise<unknown> | undefined => {
+            if (init?.method === "PATCH") {
+                const body = JSON.parse(String(init.body)) as { approvedGateway?: boolean };
+                if (typeof body.approvedGateway !== "boolean") return jsonResponse(400, { error: "approvedGateway must be a boolean" });
+                const id = decodeURIComponent(path.slice("/api/clients/".length));
+                const row = live.find((r) => r.clientId === id);
+                if (!row) return jsonResponse(404, { error: "unknown client" });
+                row.approvedGateway = body.approvedGateway;
+                row.gateway = !!body.approvedGateway && !!row.gatewayClaimed; // the directory's conjunction, like the server
+                return jsonResponse(204, undefined);
+            }
+            if (path === "/api/clients" && !init?.method) return jsonResponse(200, { clients: live.map((r) => ({ ...r })) });
+            return undefined;
+        };
+        const { fetchMock } = await bootDevices({ "/api/clients": { clients: live } }, intercept ? (p, i) => intercept(p, i) ?? patch(p, i) : patch);
+        return { fetchMock, rows: live };
+    };
+
+    it("a claimed-but-unapproved row explains the pending claim and approves through PATCH {approvedGateway:true}", async () => {
+        const { fetchMock } = await boot([CLAIMER]);
+        const row = rowFor("box");
+        expect(row.textContent).toContain("gateway pending"); // the claim without approval is named, never shown as "exit"
+        expect(row.textContent).not.toContain("exit");
+        clickRowAction(row, "approve gateway");
+        await settle();
+        expect(document.querySelector("#confirm-message")?.textContent).toContain("outside the mesh"); // the confirm copy names the security meaning
+        fireEvent.click(document.querySelector("#confirm-ok")!);
+        await waitFor(() => expect(document.querySelector("#confirm-ok")).toBeNull());
+        const call = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PATCH");
+        if (!call) throw new Error("approving sent no PATCH");
+        expect(String(call[0])).toBe("/api/clients/c-claim");
+        expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ approvedGateway: true });
+        expect(document.querySelector("#toasts")?.textContent).toContain("approved gateway box");
+        await waitFor(() => expect(rowFor("box").textContent).toContain("exit")); // the refetch landed the effective role…
+        expect(rowFor("box").textContent).not.toContain("gateway pending"); // …and the pending marker is gone
+        expect([...rowFor("box").querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent === "revoke gateway")).toBe(true); // the action flipped
+    });
+
+    it("an approved gateway keeps the exit badge and is revocable while offline; a plain device has no gateway action", async () => {
+        const { fetchMock } = await boot([APPROVED, { ...CLAIMER, clientId: "c-off", name: "offexit", online: false, gateway: true, approvedGateway: true }, JOINED]);
+        expect(rowFor("exitbox").textContent).toContain("exit"); // claim && approval — the effective badge stays
+        expect(rowFor("exitbox").textContent).not.toContain("gateway pending");
+        clickRowAction(rowFor("offexit"), "revoke gateway"); // offline but approved — revoke is still offered
+        await settle();
+        fireEvent.click(document.querySelector("#confirm-ok")!);
+        await waitFor(() => expect(document.querySelector("#confirm-ok")).toBeNull());
+        const call = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PATCH");
+        if (!call) throw new Error("revoking sent no PATCH");
+        expect(String(call[0])).toBe("/api/clients/c-off");
+        expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ approvedGateway: false });
+        await waitFor(() => expect(rowFor("offexit").textContent).not.toContain("revoke gateway"));
+        expect([...rowFor("laptop").querySelectorAll("button")].some((b) => b.textContent === "approve gateway")).toBe(false); // no claim, no approval — no control
     });
 });

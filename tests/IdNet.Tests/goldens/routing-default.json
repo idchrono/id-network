@@ -4,21 +4,25 @@
   "status": 200,
   "contentType": "application/json; charset=utf-8",
   "body": {
-    "localSubnets": [
-      "192.168.1.0/24"
+    "rules": [
+      {
+        "id": "@id@",
+        "kind": "ip",
+        "match": "192.168.1.0/24",
+        "action": "local",
+        "nodeId": null,
+        "enabled": true
+      }
     ],
-    "advertisedSubnets": [],
-    "appRulesEnabled": true,
-    "domainRulesEnabled": true,
+    "appBlockReason": "choosing an exit node per app is not available on this platform — and a “block” row for an app needs exactly that flow identity",
     "observeDns": false,
-    "routeMode": "full",
     "transport": "udp",
     "dnsMode": "system",
-    "dohProvider": "cloudflare",
-    "exitNodes": {
-      "groups": [],
-      "rules": [],
-      "appGroups": []
-    }
+    "dnsProviders": [
+      "cloudflare",
+      "google",
+      "adguard"
+    ],
+    "systemDns": []
   }
 }

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using IdNet.Client.Platform;
 
 namespace IdNet.Client.Diagnostics.Checks;
 
@@ -43,7 +44,8 @@ public sealed class ServerTcpCheck : IDiagCheck
         }
         catch (Exception e)
         {
-            return Result(DiagStatus.Fail, $"{target} unreachable: {e.Message}", HintFor(e));
+            var uplink = (ctx.Platform as IClientDiagnostics)?.HasDefaultRoute(); // #177: the fact that separates a dead network from FM2
+            return Result(DiagStatus.Fail, $"{target} unreachable: {e.Message}", HintFor(e, uplink));
         }
     }
 
@@ -66,13 +68,17 @@ public sealed class ServerTcpCheck : IDiagCheck
 
     /// <summary>Turns the connect failure into the workflow's "what to do next" line (plan table #1): name resolution problems
     /// point at the profile hostname / local DNS, refusals and timeouts at firewalls — including the client's own tunnel rules
-    /// (FM2) when a previously working connection stopped answering after full-tunnel routing went in.</summary>
-    private static string HintFor(Exception e) => e switch
+    /// (FM2) when a previously working connection stopped answering after full-tunnel routing went in. <paramref name="uplink"/>
+    /// (plan #177) refines unreachable verdicts: a machine with NO default route has a dead uplink, not a swallowed one —
+    /// claiming FM2 there would send the operator after the tunnel while the network cable is what is unplugged.</summary>
+    private static string HintFor(Exception e, bool? uplink) => e switch
     {
         SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.TryAgain or SocketError.NoData } se
             => $"server hostname could not be resolved ({se.Message}) — check the profile's server address and this machine's DNS",
         SocketException { SocketErrorCode: SocketError.ConnectionRefused }
             => "connection refused — is the server process up and listening on that port? A firewall REJECT looks like this too",
+        SocketException { SocketErrorCode: SocketError.NetworkUnreachable or SocketError.HostUnreachable } when uplink == false
+            => "this machine has no default route — the uplink is down and nothing can leave this host; reconnect once the network is back (not FM2: the tunnel cannot swallow a route that does not exist)",
         SocketException { SocketErrorCode: SocketError.TimedOut or SocketError.NetworkUnreachable or SocketError.HostUnreachable }
             => "no route to the server — check local connectivity and any firewall dropping the control port; if it worked before full-tunnel was enabled, see FM2 (self-DoS: the tunnel swallowing its own control traffic)",
         AuthenticationException => "TCP reached the port but the TLS handshake failed — a TLS-intercepting firewall or a non-TLS listener is in the way",

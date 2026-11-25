@@ -1,0 +1,417 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using IdNet.Client;
+using IdNet.Client.App;
+using IdNet.Client.Platform;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Core.Net;
+using IdNet.Core.Tun;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>
+/// Plan leak-guard-desktop task 05: the guard's lifecycle IS the connect desire, driven through a real DesktopApp +
+/// Engine on a fake platform that also implements the guard seam and records every call. Pinned: armed at the CONNECT
+/// PRESS before any TUN exists (no leak window); mesh-only and the "this device" target never arm; a failed connect
+/// KEEPS the block (a dead tunnel with a standing desire is exactly the case the guard exists for); process teardown
+/// KEEPS it (only an explicit Disconnect restores internet — cleanup-routing drains it later); the edge INTO a Connected
+/// session re-converges with the live TUN interface name the arm could not know; a live target switch off the tunnel
+/// path lifts it. (Task 08 notes the manual live-OS counterparts.)
+/// </summary>
+[Collection("engine-session")] // #319: the start-lift test asserts process-wide AppLog lines — serialized with the other AppLog-reading classes so no concurrent Engine can log into the read window
+public sealed class LeakGuardLifecycleTests
+{
+    /// <summary>One DesktopApp per test on isolated files, with the supervisor's backoff parked far out: this class
+    /// pins lifecycle EDGES, and a background retry firing mid-test would only blur the install counts.</summary>
+    private sealed class Fixture : IDisposable
+    {
+        public readonly string Dir;
+        public readonly DesktopApp App;
+        public readonly GuardPlatform Platform;
+
+        public Fixture(string? defaultExitBeforeStart = null)
+        {
+            Dir = Directory.CreateTempSubdirectory("idnet-leak-guard-").FullName;
+            Platform = new GuardPlatform();
+            if (defaultExitBeforeStart is not null)
+            {
+                File.WriteAllText(Path.Combine(Dir, "routing.json"), "{\"Default\":\"" + defaultExitBeforeStart + "\"}"); // plan one-routing-table #283: the flat file — "Default" sits at the top // the target stands at start: no changed event ever fires (the #172 press-reconcile pin)
+            }
+
+            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
+                desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
+
+            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
+            App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
+            App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
+            App.Engine.ProviderHostResolver = _ => [];
+        }
+
+        /// <summary>A profile that passes every validation but points at a dead control port — the deterministic
+        /// never-Connects case (refused dial), and enough of an identity for the connected test to upgrade.</summary>
+        public Profile AddDeadProfile(string name, int port) => App.AddProfile(new Profile
+        {
+            Name = name,
+            Host = "127.0.0.1",
+            TcpPort = port,
+            UdpPort = port,
+            ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+            NodeKeyHex = new string('b', 64),
+            Network = "default",
+        });
+
+        /// <summary>Spec #319 tests: a process restart on the SAME on-disk state and the SAME platform recorder — the
+        /// connection desire and the profile store persist, the guard lifecycle fields do not (the OS block does), so
+        /// the new app's start-time reconcile sees exactly what a real service restart sees.</summary>
+        public DesktopApp Restart() =>
+            new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
+                desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
+
+        public bool LeakGuardFlag() => JsonSerializer.SerializeToElement(App.GetState()).GetProperty("leakGuard").GetBoolean();
+        public string Status() => JsonSerializer.SerializeToElement(App.GetState()).GetProperty("status").GetString()!;
+
+        public void Dispose()
+        {
+            App.Engine.Shutdown(); // the guard must survive this line UNTESTED-REMOVED: teardown is not user intent (plan leak-guard-desktop)
+            App.Dispose();
+            try { Directory.Delete(Dir, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    /// <summary>The seam twin of the supervisor suite's RecordingPlatform: loopback TUNs so sessions can start, plus a
+    /// leak guard whose whole state is two counters and the policies it was handed — in call order.</summary>
+    private sealed class GuardPlatform : IClientPlatform, ILeakGuard
+    {
+        public int TunCreations;
+        public readonly List<GuardPolicy> Policies = [];
+        public int Installs;
+        public int Removes;
+        public int TunsAtLastInstall;
+        public Exception? InstallThrows; // #177: the scripted arm failure (the pfctl-bug shape)
+
+        public string Name => "guarded-fake";
+        public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void SetupFullTunnel(TunnelRouting r) { }
+        public void TeardownFullTunnel(TunnelRouting r) { }
+        public string? ExitNodeUnsupported => null;
+        public void SetupExitNodeNat() { }
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => null;
+        public void SetupLocalExitBase(TunnelRouting r) { }
+        public void InstallGlobalTunnelDefault() { }
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress d) { }
+        public void AddTunnelRoute(IPAddress d) { }
+        public void RemoveDirectRoute(IPAddress d) { }
+        public void RemoveTunnelRoute(IPAddress d) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
+
+        public void Install(GuardPolicy policy)
+        {
+            Installs++;
+            Policies.Add(policy);
+            TunsAtLastInstall = TunCreations;
+            if (InstallThrows is { } boom)
+            {
+                throw boom; // #177: scripted arm failure — the lifecycle must keep the desire and mark it failed
+            }
+        }
+        public void Remove() { Removes++; }
+        public bool GuardInstalled => Installs > Removes;
+    }
+
+    private static int FreeLoopbackPort()
+    {
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        return ((IPEndPoint)l.LocalEndpoint!).Port;
+    }
+
+    // ---- arm at the press ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Connect_Press_Arms_Before_The_Tunnel_Equipment_Touches_The_Kernel()
+    {
+        using var fx = new Fixture();
+        var port = FreeLoopbackPort();
+        var p = fx.AddDeadProfile("tunnel", port);
+
+        Assert.Null(fx.App.RequestConnect(p));
+
+        Assert.Equal(1, fx.Platform.Installs);                 // the press armed…
+        Assert.Equal(0, fx.Platform.TunsAtLastInstall);        // …BEFORE any TUN existed — no window with a plain route (the AC's core ordering)
+        var policy = fx.Platform.Policies[0];
+        Assert.Null(policy.TunnelInterface);                   // arm cannot know the interface — refresh supplies it
+        Assert.Contains("127.0.0.1", policy.ServerAddresses);  // numeric host goes straight into the allow-list
+        Assert.Equal(port, policy.ControlTcpPort);
+        Assert.True(fx.LeakGuardFlag());                       // /api/state carries the lifecycle truth
+    }
+
+    [Fact]
+    public void This_Device_Target_Never_Arms()
+    {
+        using var fx = new Fixture();
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // the unmatched-traffic target IS the local device
+        var p = fx.AddDeadProfile("local", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(0, fx.Platform.Installs);
+        Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public void Arm_Failure_Marks_The_Intent_And_Disconnect_Clears_It()
+    {
+        // #177 (the incident): Install threw, the lifecycle cleared the desire and the doctor saw a quiet idle pass while
+        // the session ran UNPROTECTED. The failed-arm marker now stands with the desire until an explicit Disconnect.
+        using var fx = new Fixture();
+        fx.Platform.InstallThrows = new Exception("`pfctl -n -f` failed: unknown command line argument (scripted)");
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p)); // by design (#123): the connect proceeds UNPROTECTED, the doctor must say so
+        Assert.Equal(1, fx.Platform.Installs);
+
+        var intent = fx.App.LeakGuardIntent();
+        Assert.NotNull(intent);
+        Assert.False(intent.Armed); // no block stands — honest
+        Assert.Contains("pfctl", intent.ArmError); // …but the desire demanded one: the marker carries the failure to the check
+
+        fx.App.RequestDisconnect(); // an explicit Disconnect IS the intent — the failed-arm story dies with it
+        Assert.Null(fx.App.LeakGuardIntent()!.ArmError);
+    }
+
+    // ---- the block survives everything EXCEPT the press of Disconnect --------------------------------------------
+
+    [Fact]
+    public async Task Failed_Connect_Keeps_The_Block_Standing()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+
+        Assert.Equal(0, fx.Platform.Removes); // a dead dial with a STANDING DESIRE is precisely the state the guard must hold (AC: never released by failures)
+        Assert.True(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public void Teardown_Keeps_The_Block_Disconnect_Clears_It()
+    {
+        var fx = new Fixture(); // no `using`: the teardown half runs manually below
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+
+        fx.App.Engine.Shutdown(); // a process dying is not user intent — the block stands by OS persistence…
+        Assert.Equal(0, fx.Platform.Removes);
+        fx.App.Dispose();
+        try { Directory.Delete(fx.Dir, true); } catch { /* temp cleanup */ }
+
+        var fx2 = new Fixture();
+        var p2 = fx2.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx2.App.RequestConnect(p2));
+        fx2.App.RequestDisconnect(); // …an explicit Disconnect IS the intent: THIS restores internet (AC)
+        Assert.True(fx2.Platform.Removes >= 1);
+        Assert.False(fx2.LeakGuardFlag());
+        fx2.Dispose();
+    }
+
+    [Fact]
+    public async Task Reconnect_Drop_Half_Keeps_The_Block_Through_The_Gap()
+    {
+        // The reconnect banner automates disconnect → connect; the user never said "stop", so the block must never
+        // come off between the halves — the gap is exactly the window traffic would leak through.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // the press armed (install #1)…
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settled — the between-sessions state the guard holds
+
+        fx.App.RequestDisconnect(keepLeakGuard: true); // …the banner's drop half: session falls, block STANDS
+        Assert.Equal(0, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag()); // /api/state still carries the lifecycle truth through the gap
+
+        Assert.Null(fx.App.RequestConnect(p)); // the connect half re-arms over the standing block (idempotent converge)
+        Assert.Equal(2, fx.Platform.Installs);
+        Assert.Equal(0, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag());
+    }
+
+    // ---- the live session half -----------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Session_Start_Reconverges_With_The_Live_Tunnel_Interface()
+    {
+        using var fx = new Fixture();
+        var networks = new NetworkStore(null);
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("guard-live", serverHost: "127.0.0.1");
+        int tcp = FreeLoopbackPort(), udp = FreeLoopbackPort();
+        var p = fx.App.AddProfile(new Profile
+        {
+            Name = "live",
+            Host = "127.0.0.1",
+            TcpPort = tcp,
+            UdpPort = udp,
+            ServerPubHex = cfg.ServerPubHex,
+            NodeKeyHex = cfg.NodeKeyHex,
+            Network = cfg.Network,
+        });
+
+        var server = MeshServerFixture.Create(networks, clients, serverKey, tcp, udp);
+        try
+        {
+            Assert.Null(fx.App.RequestConnect(p)); // arm #1: no interface name yet
+            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+
+            Assert.Equal(2, fx.Platform.Installs); // the edge INTO the session re-converged (idempotent install = refresh)
+            Assert.Null(fx.Platform.Policies[0].TunnelInterface);
+            Assert.False(string.IsNullOrEmpty(fx.Platform.Policies[1].TunnelInterface)); // the live name only a session can supply
+            Assert.True(fx.LeakGuardFlag());
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Live_Target_Switch_Off_The_Tunnel_Lifts_The_Block_Back_Off_Waits_For_A_Dial()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // "this device" while the block stands (the engine fires the real event on a live switch; this drives the same seam)
+        fx.App.ReevaluateLeakGuard();
+        Assert.Equal(1, fx.Platform.Removes);
+        Assert.False(fx.LeakGuardFlag());
+
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: null)); // back to the tunnel target — while IDLE the guard does not sneak back on…
+        fx.App.ReevaluateLeakGuard();
+        Assert.Equal(1, fx.Platform.Installs);
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles first — the press must find it idle (the other tests in this class follow the same discipline)
+        Assert.Null(fx.App.RequestConnect(p)); // …the next press arms again (AC: back under a dial re-arms)
+        Assert.Equal(2, fx.Platform.Installs);
+    }
+
+    // ---- plan leak-guard-yields-this-device #172: convergence on the "this device" intent -------------------------
+
+    [Fact]
+    public void Idle_Target_Switch_To_This_Device_Lifts_The_Block_At_Once()
+    {
+        // Spec AC1/AC2 (idle picker persist, no session, no engine event, no manual re-evaluation): the
+        // RoutingSettings.Changed subscription lifts the standing block within the save itself.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+        Assert.True(fx.LeakGuardFlag());
+
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // the picker's persist half, nothing else
+        Assert.Equal(1, fx.Platform.Removes);                          // …lifted by the changed event itself…
+        Assert.False(fx.LeakGuardFlag());                              // …and /api/state tells the truth
+    }
+
+    [Fact]
+    public async Task Press_With_Local_Target_Lifts_Standing_Debris_Once_And_Keeps_Quiet()
+    {
+        // Spec AC3 (the orphaned-flag hole): a block armed by a predecessor meets the first "this device" press —
+        // the press now CONVERGES: one best-effort Remove, zero installs; further presses/retries stay silent.
+        using var fx = new Fixture(defaultExitBeforeStart: Gateway.Local); // the target stood "this device" from the start — no changed event ever fires
+        var p = fx.AddDeadProfile("local", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(0, fx.Platform.Installs);
+        Assert.Equal(1, fx.Platform.Removes);  // the process-start debris posture: the FIRST reconcile removes…
+        Assert.False(fx.LeakGuardFlag());      // …and the flag was honest the whole time
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles before the retry half is observed
+        Assert.Null(fx.App.RequestConnect(p)); // a supervisor retry / repeated press: nothing may stand → no Remove, no Install
+        Assert.Equal(1, fx.Platform.Removes);
+        Assert.Equal(0, fx.Platform.Installs);
+    }
+
+    [Fact]
+    public async Task External_Routing_Edit_To_This_Device_Lifts_The_Block_Back()
+    {
+        // Spec AC: the hot-reload watcher path (a CLI write / hand edit of routing.json) lifts the standing block too —
+        // same event contract, no process involvement beyond the watcher.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+
+        var path = Path.Combine(fx.Dir, "routing.json");
+        File.WriteAllText(path + ".tmp", """{"Default":"local"}""");
+        File.Move(path + ".tmp", path, overwrite: true); // atomic rewrite like any editor / the CLI
+
+        await ControlClient.WaitUntilAsync(() => fx.Platform.Removes >= 1, CancellationToken.None, 10_000); // watcher debounce is 150 ms — the wait is conditional, no sleeps
+        Assert.Equal(1, fx.Platform.Removes);            // exactly one Remove for the reload (+ its follow-on event — the latch keeps the rest silent)
+        Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public async Task Tunnel_Target_Repeated_Presses_Never_Remove()
+    {
+        // Spec AC5: the tunnel-intent posture is untouched — presses and retries under a tunnel target arm, never lift.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles (a state event mid-test would blur the counts otherwise)
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(2, fx.Platform.Installs);
+        Assert.Equal(0, fx.Platform.Removes);
+    }
+
+    // ---- spec #319: the start-time reconcile keys on the DESIRE, not just the target -------------------------------
+
+    [Fact]
+    public void Restart_With_A_Wanted_Tunnel_Connection_Keeps_The_Standing_Block()
+    {
+        // AC: a service start with a wanted connection and the tunnel target never calls the guard's Remove() — the
+        // block that stands is that desire's own (the #148 posture), the restart's reconcile touches NOTHING.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // the previous process's life: block armed, desire persisted
+
+        var app2 = fx.Restart(); // same store: the desire stands on disk, the OS block still stands on the seam
+        app2.ReconcileLeakGuardForLocalTarget();
+
+        Assert.Equal(0, fx.Platform.Removes); // the exact AC: no Remove() for a wanted tunnel connection
+        app2.Engine.Shutdown();
+        app2.Dispose();
+    }
+
+    [Fact]
+    public async Task Restart_Without_A_Connect_Desire_Lifts_The_Standing_Block_Once()
+    {
+        // AC: ConnectionState.ConnectOnStart == false while a block stands → one Remove() + the reason line. Real
+        // sequence: the desired profile was deleted (that clears the desire but never touches the OS block — the gap
+        // #319 closes), so the next start finds a block nobody wants and drains it, once.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // block armed + desire stands
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles (delete refuses while the tunnel lives)
+        Assert.True(fx.App.DeleteProfile(p.Id)); // desire cleared with the profile…
+        Assert.Equal(0, fx.Platform.Removes);    // …and the delete alone never lifts the block
+
+        var app2 = fx.Restart(); // new process: no desire on disk, the block outlived it
+        app2.ReconcileLeakGuardForLocalTarget();
+
+        Assert.Equal(1, fx.Platform.Removes); // exactly one Remove() for the debris
+        Assert.Contains(AppLog.Entries(), e => e.Message.Contains("no standing connect desire found a standing block", StringComparison.Ordinal)); // and it says WHY in the log
+        app2.Engine.Shutdown();
+        app2.Dispose();
+    }
+}

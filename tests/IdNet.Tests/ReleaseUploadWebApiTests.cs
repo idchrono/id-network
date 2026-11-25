@@ -28,6 +28,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     private readonly InMemoryNetworkRegistry _registry = new();
     private readonly StubClientAdmin _clients = new();
     private string _dlDir = null!;
+    private readonly string _keyFile = Path.Combine(Path.GetTempPath(), $"idnet-relup-keys-{Guid.NewGuid():N}", "update-sign-key.json"); // #210: publishers sign — every publish through the admin UI must carry the signature
     private DownloadsState _state = null!;
     private ReleasePublisher _publisher = null!;
     private WebServer _web = null!;
@@ -37,7 +38,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     {
         _dlDir = Path.Combine(Path.GetTempPath(), $"idnet-relup-{Guid.NewGuid():N}");
         _state = new DownloadsState(_dlDir); // the dir does not exist yet — Load degrades to empty, the publisher creates it
-        _publisher = new ReleasePublisher(_dlDir, onChanged: _state.Reload);
+        _publisher = new ReleasePublisher(_dlDir, onChanged: _state.Reload, signingKeyPath: _keyFile);
         _web = Wire(_dlDir, _publisher, _state);
         _web.Start();
         _http = Client(_web);
@@ -49,6 +50,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
         _http.Dispose();
         await _web.DisposeAsync();
         try { Directory.Delete(_dlDir, recursive: true); } catch { }
+        try { Directory.Delete(Path.GetDirectoryName(_keyFile)!, recursive: true); } catch { }
     }
 
     // ---- auth -----------------------------------------------------------------------------
@@ -203,7 +205,13 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
         // disk truth: the staging dir moved into the version dir, the root manifest says latest = NewVersion
         Assert.False(Directory.Exists(Path.Combine(_dlDir, $".staging-{NewVersion}")));
         Assert.True(File.Exists(Path.Combine(_dlDir, NewVersion, "idnet-client-linux-x64")));
-        Assert.Equal(NewVersion, DownloadsManifest.Parse(File.ReadAllText(Path.Combine(_dlDir, "manifest.json"))).Latest);
+        var published = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(_dlDir, "manifest.json")));
+        Assert.Equal(NewVersion, published.Latest);
+
+        // spec #210: the admin-UI publish flow produces a manifest.json with a signature — signed at the single write
+        // point, the same key the clients pin, minted on this first publish.
+        Assert.NotNull(published.Signature);
+        Assert.True(UpdateSigning.TryVerify(published, UpdateSigningKeyStore.LoadOrMint(_keyFile, out _).PublicHex));
 
         // GET /api/downloads reflects it WITHOUT a restart or a re-wire: the shared holder was reloaded by the
         // publisher (plan task 03) and the card reads its Current per request.
@@ -293,10 +301,47 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Publish_Identical_Bytes_Against_The_Retained_Latest_Is_409_Nothing_Changed()
+    {
+        var bytes = Content("the same artifact bytes both times");
+        await StageAndPublishAsync(OldVersion, ("idnet-client-linux-x64", bytes));
+
+        // A newer stamp over byte-identical bytes for the platform: nothing changed → no publish (plan #132).
+        Assert.Equal(HttpStatusCode.OK, (await Put(NewVersion, "idnet-client-linux-x64", bytes)).StatusCode);
+        using (var again = await Publish(NewVersion))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+            Assert.Contains("nothing to publish", JsonDocument.Parse(await again.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
+        }
+
+        Assert.False(Directory.Exists(Path.Combine(_dlDir, NewVersion))); // no version dir was minted
+        Assert.Equal(OldVersion, DownloadsManifest.Parse(File.ReadAllText(Path.Combine(_dlDir, "manifest.json"))).Latest); // manifest untouched
+        Assert.True(Directory.Exists(Path.Combine(_dlDir, $".staging-{NewVersion}"))); // staging preserved for the retry
+
+        // The retry: change a byte, publish again under the same stamp — it goes through.
+        Assert.Equal(HttpStatusCode.OK, (await Put(NewVersion, "idnet-client-linux-x64", Content("changed bytes"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Publish(NewVersion)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Publish_A_Stamp_Older_Than_The_Newest_Published_Is_409()
+    {
+        await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("the newest release")));
+
+        Assert.Equal(HttpStatusCode.OK, (await Put(OldVersion, "idnet-android.apk", Content("an older stamp"))).StatusCode);
+        using var stale = await Publish(OldVersion);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("older than", JsonDocument.Parse(await stale.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
+
+        Assert.False(Directory.Exists(Path.Combine(_dlDir, OldVersion))); // disk and manifest untouched
+        Assert.Equal(NewVersion, DownloadsManifest.Parse(File.ReadAllText(Path.Combine(_dlDir, "manifest.json"))).Latest);
+    }
+
+    [Fact]
     public async Task Concurrent_Publish_Is_409_While_The_Gate_Is_Held()
     {
         var dir = TempDir();
-        var gated = new GatedReleasePublisher(dir);
+        var gated = new GatedReleasePublisher(dir, _keyFile);
         var web = Wire(dir, gated);
         web.Start();
         using var http = Client(web);
@@ -353,7 +398,9 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Delete_With_Two_Versions_Is_204_And_Get_Reflects_The_Removal()
     {
-        await StageAndPublishAsync(OldVersion, ("idnet-client-linux-x64", Content("old bytes")));
+        // Distinct platforms: under per-platform retention (plan #132) a v2 publishing the SAME artifact would replace
+        // v1's copy entirely, leaving one release — the DELETE-under-test needs two coexisting ones.
+        await StageAndPublishAsync(OldVersion, ("idnet-android.apk", Content("old bytes")));
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("new bytes")));
 
         using var del = await _http.SendAsync(Req(HttpMethod.Delete, $"/api/downloads/{NewVersion}"));
@@ -375,7 +422,8 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Delete_When_Manifest_Rewrite_Fails_Answers_500_JSON_Naming_The_Reason()
     {
-        await StageAndPublishAsync(OldVersion, ("idnet-client-linux-x64", Content("old bytes")));
+        // Distinct platforms so both releases coexist under per-platform retention (plan #132) — the delete must reach the manifest rewrite.
+        await StageAndPublishAsync(OldVersion, ("idnet-android.apk", Content("old bytes")));
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("new bytes")));
 
         // Sabotage the manifest rewrite deterministically on every platform: a DIRECTORY named manifest.json makes the
@@ -527,7 +575,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     private sealed class GatedReleasePublisher : ReleasePublisher
     {
         private readonly ManualResetEventSlim _release = new(false);
-        public GatedReleasePublisher(string downloadsDir) : base(downloadsDir) { }
+        public GatedReleasePublisher(string downloadsDir, string keyFile) : base(downloadsDir, null, keyFile) { }
         public void ReleaseGate() => _release.Set();
 
         protected override DownloadsManifest PublishCore(string version, string? expectedManifestJson)

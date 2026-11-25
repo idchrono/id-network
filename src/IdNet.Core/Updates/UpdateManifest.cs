@@ -20,11 +20,12 @@ public sealed record DownloadVersionEntry
     public List<DownloadArtifact> Artifacts { get; init; } = new();
 }
 
-/// <summary>The root `<dl-dir>/manifest.json` that deploy-server.sh writes: which releases are published and which one is latest. Wire shape is camelCase with nulls omitted (repo JSON convention, cf. ControlFraming.Json / NetworkStore). This type only declares intent — the catalog cross-checks it against disk. Shared wire shape for server and clients (plan #28 off-mesh updates, task 01): the server publishes it, clients run <see cref="UpdateOffers"/> over the fetched document without ever joining the mesh.</summary>
+/// <summary>The root `<dl-dir>/manifest.json` that the publisher writes: which releases are published and which one is latest. Wire shape is camelCase with nulls omitted (repo JSON convention, cf. ControlFraming.Json / NetworkStore). This type only declares intent — the catalog cross-checks it against disk. Shared wire shape for server and clients (plan #28 off-mesh updates, task 01): the server publishes it, clients run <see cref="UpdateOffers"/> over the fetched document without ever joining the mesh.</summary>
 public sealed record DownloadsManifest
 {
     public string? Latest { get; init; }             // release to offer for updates; null = nothing marked (catalog falls back to newest stamp)
     public List<DownloadVersionEntry> Versions { get; init; } = new();
+    public string? Signature { get; init; }          // Ed25519 signature (lowercase hex) over the CANONICAL PAYLOAD — this document serialized with signature omitted (UpdateSigning.CanonicalPayload). Spec #210: the vouch the offer/hash needed since the manifest's own sha256 could only vouch for itself. Additive both ways: a signature-less document parses (null, old publisher / old client shape), an old client ignores the field it does not know.
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -39,8 +40,8 @@ public sealed record DownloadsManifest
     public string ToJson() => JsonSerializer.Serialize(this, Json);
 }
 
-/// <summary>An update offer selected from a downloads manifest for one client (plan #28 off-mesh updates, task 01): the release stamp to move to, the lowercase hex SHA-256 the downloaded bytes must match, and where to fetch it (<c>{downloadsUrl}/{version}/{file}</c>). Mirrors ApkUpdate.Offer — same triple desktop sees over the announcement path.</summary>
-public sealed record UpdateOffer(string Version, string Sha256, string Url);
+/// <summary>An update offer selected from a downloads manifest for one client (plan #28 off-mesh updates, task 01): the release stamp to move to, the lowercase hex SHA-256 the downloaded bytes must match, where to fetch it (<c>{downloadsUrl}/{version}/{file}</c>) and — since spec #278 — the artifact's declared size in bytes from the manifest (0 = unknown, so no size cap applies to the download). Mirrors ApkUpdate.Offer — same shape desktop sees over the announcement path.</summary>
+public sealed record UpdateOffer(string Version, string Sha256, string Url, long Size = 0);
 
 /// <summary>Pure client-side offer selection over a parsed <see cref="DownloadsManifest"/> (plan #28 off-mesh updates, task 01) — the manifest half of an off-mesh update check: no ASP.NET, no disk, no mesh session, so tests drive it with strings. The download itself stays unauthenticated; the sha256 is what makes swapped bytes detectable.</summary>
 public static class UpdateOffers
@@ -66,7 +67,7 @@ public static class UpdateOffers
         return SelectOffer(manifest, downloadsUrl, platformKey, currentVersion);
     }
 
-    /// <summary>Picks THIS client's offer out of a parsed manifest. First resolve the release to offer — <see cref="DownloadsManifest.Latest"/> wins when it names an existing version entry, else fall back to the newest stamp (same rule as <c>DownloadsCatalog</c>, minus its disk cross-check). Then require STRICTLY newer than <paramref name="currentVersion"/> via <see cref="AppVersion.Compare"/> and an artifact whose Platform matches <paramref name="platformKey"/>. Anything else is silently up-to-date (null, no error state) — same contract as ApkUpdate.SelectOffer: equal/older stamps never reinstall or downgrade, a release without this platform's artifact offers nothing even when other releases have one.</summary>
+    /// <summary>Picks THIS client's offer out of a parsed manifest (plan #132: per-platform selection). The release to offer is the <b>newest version entry carrying a usable artifact for <paramref name="platformKey"/></b> — a release that skipped this platform no longer hides the older retained artifact of the same platform behind it (server-side retention keeps one latest copy per platform, plan #132). The <see cref="DownloadsManifest.Latest"/> marker takes no part here (it stays the catalog's/announcement's notion of the freshly published release). Then STRICTLY newer than <paramref name="currentVersion"/> via <see cref="AppVersion.Compare"/>. Anything else is silently up-to-date (null, no error state) — same contract as ApkUpdate.SelectOffer: equal/older stamps never reinstall or downgrade, nothing is offered when no release carries this platform's artifact.</summary>
     public static UpdateOffer? SelectOffer(DownloadsManifest? manifest, string? downloadsUrl, string platformKey, string currentVersion)
     {
         var versions = manifest?.Versions;
@@ -75,54 +76,123 @@ public static class UpdateOffers
             return null; // nothing published / nowhere to download from
         }
 
-        var release = ResolveRelease(versions!, manifest!.Latest);
-        if (release is null || AppVersion.Compare(release.Version, currentVersion) <= 0)
+        var (release, artifact) = ResolvePlatformRelease(versions!, platformKey);
+        if (release is null || artifact is null || AppVersion.Compare(release.Version, currentVersion) <= 0)
         {
-            return null; // equal or older stamp: never offer a downgrade or a reinstall of the same build
+            return null; // no release carries this platform's artifact, or equal/older stamp: never offer a downgrade or a reinstall of the same build
         }
 
-        foreach (var a in release.Artifacts ?? [])
-        {
-            if (a is null || a.Platform != platformKey || string.IsNullOrWhiteSpace(a.Sha256) || string.IsNullOrWhiteSpace(a.File))
-            {
-                continue; // another platform's entry, or one with nothing verifiable/fetchable in it
-            }
-
-            var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{a.File.TrimStart('/')}"; // trailing-slash normalization on both sides of the join — no doubled separator whatever the config looks like
-            return new UpdateOffer(release.Version, a.Sha256.Trim(), url);
-        }
-
-        return null; // newer release exists but publishes nothing for this platform → silently up-to-date
+        var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}"; // trailing-slash normalization on both sides of the join — no doubled separator whatever the config looks like
+        return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url, artifact.Size); // Size rides along for the spec #278 download cap — 0 when the manifest predates the field
     }
 
-    /// <summary>The announcement hash cross-check (plan client-update-sources #38): returns the hash the connected server's
-    /// authenticated announcement carries for <paramref name="platformKey"/> when it CONTRADICTS <paramref name="offer"/>, else null.
-    /// The check applies only when all of these hold — otherwise there is nothing to compare and the answer is null:
-    /// the announcement's <see cref="UpdateAnnouncement.BaseUrl"/> IS <paramref name="sourceUrl"/> (the root the offer was read from),
-    /// its version equals the offer's and it carries a hash for this platform. The source is matched by URL rather than by the
-    /// server key of its list entry: the BaseUrl travels inside the same authenticated message as the hashes, so the announcement
-    /// itself vouches for exactly that root — whichever way the entry got into the list (auto-added server entry or a manual entry
-    /// naming the same root) and without any keying the caller would have to thread through. URLs compare after canonicalization
-    /// (scheme/host case, default port, trailing slash); paths stay case-sensitive. http and https alike.</summary>
+    /// <summary>The newest artifact this platform is offered IGNORING the version gate (spec #301): the release
+    /// <see cref="SelectOffer"/> would pick from if any stamp were acceptable — it exists so a check that selects no
+    /// offer can tell "the source publishes nothing for this RID" (null here) from "what it publishes is equal/older"
+    /// (a version here, whose <see cref="UpdateOffer.Version"/> the check names as the newest applicable one). Same
+    /// per-platform resolution, URL join and size carry-over as <see cref="SelectOffer"/>; only the strictly-newer
+    /// comparison is dropped — this is a diagnostic, never a download source of its own.</summary>
+    public static UpdateOffer? NewestForPlatform(DownloadsManifest? manifest, string? downloadsUrl, string platformKey)
+    {
+        var versions = manifest?.Versions;
+        if (versions is not { Count: > 0 } || string.IsNullOrWhiteSpace(downloadsUrl))
+        {
+            return null; // nothing published / nowhere to download from
+        }
+
+        var (release, artifact) = ResolvePlatformRelease(versions!, platformKey);
+        if (release is null || artifact is null)
+        {
+            return null; // no release carries this platform's artifact
+        }
+
+        var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}";
+        return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url, artifact.Size);
+    }
+
+    /// <summary>The announcement cross-check (plan client-update-sources #38, STRICT since spec #210): returns a non-null
+    /// conflict marker when the connected server's authenticated announcement vouches for <paramref name="sourceUrl"/>
+    /// (its <see cref="UpdateAnnouncement.BaseUrl"/> canonicalizes to the same root — the announcement vouches for exactly its
+    /// own root) AND the offer contradicts it — version differs, the announcement carries no hash for this platform, or the
+    /// hash differs (the announced hash itself is the returned value, the legacy shape). A matching version + hash returns null.
+    /// A root the announcement does NOT vouch for is null here — not "safe", merely "not this announcement's word": the caller's
+    /// signature layer (<see cref="VerifyOffer"/>) decides. URLs compare after canonicalization (scheme/host case, default port,
+    /// trailing slash); paths stay case-sensitive. http and https alike.</summary>
     public static string? AnnouncedHashConflict(UpdateAnnouncement? announcement, string? sourceUrl, string platformKey, UpdateOffer offer)
     {
-        if (announcement?.Artifacts is null || offer is null || announcement.Version != offer.Version)
+        var (vouches, reason, announcedHash) = BindToAnnouncement(announcement, sourceUrl, platformKey, offer);
+        return vouches ? reason ?? announcedHash : null;
+    }
+
+    /// <summary>The spec #210 verification gate both platforms run between fetching a manifest and landing its offer — the single
+    /// decision point replacing #38's same-version-only cross-check. Layer 1: when the connected server's announcement vouches for
+    /// the fetched root, binding is STRICT — version mismatch, no artifact for this platform, or hash mismatch reject (a stale or
+    /// contradicting announcement is never "silence"). Layer 2: no announcement vouches for this root → the manifest document itself
+    /// must carry a <c>signature</c> verifying against the client's pinned update key (learned from the server at join/registration
+    /// — never from this download); unsigned, foreign-key or corrupt signatures reject naming the failure. Layer 3: neither
+    /// announcement nor pinned key → fail closed: updates are only verifiable after the client has connected to its server once.
+    /// Returns null when the offer may land, the human-readable rejection reason otherwise (call it over the existing reject path —
+    /// no offer, nothing downloaded).</summary>
+    public static string? VerifyOffer(DownloadsManifest manifest, UpdateOffer offer, string sourceUrl, string platformKey, UpdateAnnouncement? announcement, string? pinnedSignPublicKeyHex)
+    {
+        var (vouches, reason, announcedHash) = BindToAnnouncement(announcement, sourceUrl, platformKey, offer);
+        if (vouches)
         {
-            return null; // no announcement, or it speaks about another release — nothing to compare
+            if (announcedHash is not null)
+            {
+                return $"update v{offer.Version} rejected: sha256 mismatch between the manifest at {sourceUrl}/manifest.json ({offer.Sha256}) and the connected server's announcement ({announcedHash}) for {platformKey} — the source may have been tampered with; nothing was downloaded";
+            }
+
+            return reason is null ? null : $"update v{offer.Version} rejected: {reason} — the source may have been tampered with; nothing was downloaded";
+        }
+
+        // No announcement vouches for this root: the signed manifest is the only remaining vouch (spec #210).
+        if (!string.IsNullOrWhiteSpace(pinnedSignPublicKeyHex))
+        {
+            if (string.IsNullOrWhiteSpace(manifest.Signature))
+            {
+                return $"update v{offer.Version} rejected: the manifest at {sourceUrl}/manifest.json carries no update signature — with no announcement vouching for this source the signature is the only vouch left, and this client verifies it; nothing was downloaded";
+            }
+
+            return UpdateSigning.TryVerify(manifest, pinnedSignPublicKeyHex)
+                ? null
+                : $"update v{offer.Version} rejected: the update signature on the manifest at {sourceUrl}/manifest.json does not verify against this client's pinned update key — the source may have been tampered with; nothing was downloaded";
+        }
+
+        return $"update v{offer.Version} rejected: no connected server announces updates for {sourceUrl} and this client has no update key pinned — connect to your server once to learn it before accepting updates from this source; nothing was downloaded";
+    }
+
+    /// <summary>The strict announcement binding behind <see cref="AnnouncedHashConflict"/> and <see cref="VerifyOffer"/>:
+    /// <c>Vouches</c> = the announcement is for this very root (so it binds, for good or ill); <c>Reason</c> = why the offer
+    /// contradicts it (version/platform arms); <c>AnnouncedHash</c> = the announced hash where it is the hash that differs (legacy
+    /// return shape of the cross-check).</summary>
+    private static (bool Vouches, string? Reason, string? AnnouncedHash) BindToAnnouncement(UpdateAnnouncement? announcement, string? sourceUrl, string platformKey, UpdateOffer? offer)
+    {
+        if (announcement is null || offer is null)
+        {
+            return (false, null, null); // no session announcement recorded: nothing to bind against
         }
 
         var announcedRoot = CanonicalRoot(announcement.BaseUrl);
         if (announcedRoot is null || announcedRoot != CanonicalRoot(sourceUrl))
         {
-            return null; // the selected source is not the root the connected server announced (another server's, or a foreign manual one)
+            return (false, null, null); // the announcement vouches for its own root only — another root is the signature layer's decision
         }
 
-        if (!announcement.Artifacts.TryGetValue(platformKey, out var announced) || string.IsNullOrWhiteSpace(announced))
+        if (!string.Equals(announcement.Version, offer.Version, StringComparison.Ordinal))
         {
-            return null; // the announcement carries no hash for this platform
+            return (true, $"the connected server announced v{announcement.Version} for this downloads root while the manifest offers v{offer.Version}", null);
         }
 
-        return string.Equals(announced.Trim(), offer.Sha256.Trim(), StringComparison.OrdinalIgnoreCase) ? null : announced.Trim();
+        if (announcement.Artifacts is null || !announcement.Artifacts.TryGetValue(platformKey, out var announced) || string.IsNullOrWhiteSpace(announced))
+        {
+            return (true, $"the connected server's announcement for this downloads root carries no artifact for {platformKey}", null);
+        }
+
+        announced = announced.Trim();
+        return string.Equals(announced, offer.Sha256.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? (true, null, null)
+            : (true, null, announced);
     }
 
     /// <summary>Comparable form of a downloads root: absolute http(s) only, scheme/host lower-cased and default port dropped by
@@ -137,20 +207,20 @@ public static class UpdateOffers
         return uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + "/";
     }
 
-    /// <summary>The release to offer: the Latest marker wins when it names an existing version entry, else the newest stamp. Stamps are lexicographically sortable, so ordinal order IS chronological (cf. DownloadsCatalog's resolution rule).</summary>
-    private static DownloadVersionEntry? ResolveRelease(List<DownloadVersionEntry> versions, string? latestMarker)
+    /// <summary>The release to offer this client (plan #132): the newest version entry (ordinal stamp order — stamps are chronologically sortable) carrying a usable artifact for the platform; an artifact counts only with a matching Platform and non-blank File and Sha256. Null pair when no release carries this platform. Null list elements are skipped because a hostile document can smuggle them past deserialization.</summary>
+    private static (DownloadVersionEntry? Entry, DownloadArtifact? Artifact) ResolvePlatformRelease(List<DownloadVersionEntry> versions, string platformKey)
     {
-        if (!string.IsNullOrEmpty(latestMarker))
+        foreach (var entry in versions.Where(v => v is not null).OrderByDescending(v => v.Version, StringComparer.Ordinal))
         {
-            foreach (var v in versions)
+            foreach (var a in entry.Artifacts ?? [])
             {
-                if (v?.Version == latestMarker)
+                if (a is not null && a.Platform == platformKey && !string.IsNullOrWhiteSpace(a.Sha256) && !string.IsNullOrWhiteSpace(a.File))
                 {
-                    return v;
+                    return (entry, a);
                 }
             }
         }
 
-        return versions.Where(v => v is not null).MaxBy(v => v.Version, StringComparer.Ordinal); // explicit null-skips because a hostile document can smuggle null list elements past deserialization
+        return (null, null);
     }
 }

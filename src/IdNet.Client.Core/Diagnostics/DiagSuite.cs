@@ -13,13 +13,18 @@ public static class DiagSuite
     /// <summary>Builds the registered check list for one run against <paramref name="ctx"/>.</summary>
     public static IReadOnlyList<IDiagCheck> Create(DiagContext ctx) =>
     [
-        new ServerTcpCheck(),      // Server · gate (#1)
-        new ControlSessionCheck(), // ControlPlane · gate (#2)
-        new MeshDnsCheck(),        // Dns · gate (#3) — zone resolution before provider egress
-        new DohReachabilityCheck(), // Dns (#4)
-        new TunRoutingCheck(),     // TunRouting · gate (#5) — iface+routing must hold before anything rides them
-        new PeerPathCheck(),       // DataPlane (#6) — peer paths/drops before betting on full-tunnel egress
-        new GatewayEgressCheck(),  // GatewayEgress (#7)
-        new DataPlaneHealthCheck(), // Health (#8)
+        new LeakGuardCheck(),      // LeakGuard (#0) — first, never a gate: the OS block decides whether "unreachable" even means anything (plan leak-guard-desktop)
+        new InternetFilterCheck(), // LeakGuard (#1) — never a gate: the session's own egress verdicts, right beside the machine guard (plan internet-filter #161)
+        new ServerTcpCheck(),      // Server · gate (#2)
+        new ControlSessionCheck(), // ControlPlane · gate (#3)
+        new MeshDnsCheck(),        // Dns · gate (#4) — zone resolution before provider egress
+        new DohReachabilityCheck(), // Dns (#5)
+        new SystemDnsPathCheck(),  // Dns (#6) — end-to-end system DNS path verdict (plan #171)
+        new TunRoutingCheck(),     // TunRouting · gate (#7) — iface+routing must hold before anything rides them
+        new ExitNatCheck(),        // TunRouting (#8) — exit-role NAT reality (#181), never a gate: a degraded exit shrinks who can ride, it hides nothing
+        new PeerPathCheck(),       // DataPlane (#9) — peer paths/drops before betting on full-tunnel egress
+        new GatewayEgressCheck(),  // GatewayEgress (#10)
+        new DataPlaneHealthCheck(), // Health (#11)
+        new GatewayApprovalCheck(), // ControlPlane (#12) — migration (a) visibility (#213): an exit-node whose gateway claim the server has not approved yet; appended last so the gate-walk order of the twelve existing checks stays byte-identical, and as a non-gate it runs regardless
     ];
 }

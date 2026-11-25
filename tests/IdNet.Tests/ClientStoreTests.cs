@@ -292,6 +292,74 @@ public class ClientStoreTests
     }
 
     [Fact]
+    public void Rotate_Of_A_Joined_Record_Keeps_Metadata_And_Assigned_Ip_And_Fires_Once()
+    {
+        // #197: a joined identity may be rotated on purpose (the admin confirmed the replacement). The record keeps what
+        // makes it the same device — clientId, name, created date, overlay IP — and swaps only the keypair, so the old
+        // config can never register again while the new one lands on the same address.
+        var path = TempPath();
+        try
+        {
+            var store = NewStore(path);
+            var cfg = CreateIn(store);
+            var clientId = cfg.ClientId!;
+            var oldNodeId = FindNodeId(store, clientId);
+            var oldPub = store.FindByNodeId(oldNodeId)!.PubKeyHex;
+            var createdAt = store.GetClients().Single(r => r.ClientId == clientId).CreatedAtUtc;
+            store.SetAssignedIp(oldNodeId, "100.64.0.7"); // a real registration persisted this — the durable joined proof
+
+            var events = new List<ClientIdentityRotatedEvent>();
+            store.ClientIdentityRotated += e => events.Add(e);
+
+            var rotated = store.RotateClientIdentity(clientId, "vps.example.com");
+
+            var record = store.GetClients().Single(r => r.ClientId == clientId);
+            var e = Assert.Single(events);
+            Assert.Equal((clientId, oldNodeId), (e.ClientId, e.OldNodeIdHex));
+            Assert.Equal(record.NodeIdHex, e.NewNodeIdHex);
+            Assert.NotEqual(oldNodeId, record.NodeIdHex);
+            Assert.Equal((cfg.ClientId, "phone", createdAt), (rotated.ClientId, rotated.Name, record.CreatedAtUtc));
+            Assert.True(record.EverConnected);
+            Assert.Null(store.FindByNodeId(oldNodeId)); // the old identity no longer resolves → its next handshake is refused
+            var entry = store.FindByNodeId(record.NodeIdHex)!;
+            Assert.Equal("100.64.0.7", entry.AssignedIp); // the rotated identity keeps the device's overlay IP
+            Assert.NotEqual(oldPub, entry.PubKeyHex);
+            Assert.Equal(record.NodeIdHex, Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(rotated.NodeKeyHex!)).Id));
+
+            var reloaded = NewStore(path); // persisted before the event fired — a stale key must never come back
+            Assert.Null(reloaded.FindByNodeId(oldNodeId));
+            Assert.Equal("100.64.0.7", reloaded.FindByNodeId(record.NodeIdHex)!.AssignedIp);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Rotate_Refuses_A_Revoked_Record_And_Fires_No_Event()
+    {
+        var store = NewStore(null);
+        var cfg = CreateIn(store);
+        store.RevokeClient(cfg.ClientId!);
+
+        var events = new List<ClientIdentityRotatedEvent>();
+        store.ClientIdentityRotated += e => events.Add(e);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => store.RotateClientIdentity(cfg.ClientId!, "vps.example.com"));
+        Assert.Contains("revoked", ex.Message);
+        Assert.Empty(events);
+    }
+
+    [Fact]
+    public void GetClients_Reports_EverConnected_From_The_Persisted_Assigned_Ip()
+    {
+        var store = NewStore(null);
+        var cfg = CreateIn(store);
+        Assert.False(store.GetClients().Single().EverConnected); // added but never joined
+
+        store.SetAssignedIp(FindNodeId(store, cfg.ClientId!), "100.64.0.9");
+        Assert.True(store.GetClients().Single().EverConnected); // a registration persisted its address
+    }
+
+    [Fact]
     public void Revoke_Clears_AssignedIp()
     {
         var path = TempPath();
@@ -408,5 +476,25 @@ public class ClientStoreTests
         Assert.Throws<InvalidOperationException>(() => admin.RenameClient(a.ClientId!, "zombie")); // revoked rows are audit-only
         admin.RenameClient(b.ClientId, "alpha"); // a revoked holder's name may be reused — and the identity survives the rename
         Assert.Equal(b.NodeIdHex, Assert.Single(store.GetClients(), r => r.ClientId == b.ClientId).NodeIdHex);
+    }
+
+    [Fact]
+    public void Saved_File_Is_Born_0600_And_Republish_Keeps_It()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var path = TempPath();
+        try
+        {
+            var store = NewStore(path);
+            CreateIn(store, "phone"); // first write lands on disk
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600, not the umask's 0644
+            CreateIn(store, "laptop"); // tmp+move republish must not re-expose the file at umask mode
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        }
+        finally { File.Delete(path); }
     }
 }

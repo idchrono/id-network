@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Linux;
 using Xunit;
 
@@ -188,8 +189,9 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appsReason").ValueKind); // supported → no reason (omitted on the wire)
         Assert.True(StatePlatform(app).GetProperty("appExitNodes").GetBoolean()); // plan traffic-rules-app-groups: cgroup v2 can pick a node per app group…
         Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appExitNodesReason").ValueKind); // …so no reason
+        Assert.Equal(LinuxPlatform.KernelSplitBlockReason, platform.AppBlockUnsupported); // plan refuse-app-block-on-linux #285: but the kernel split names no flow — the block gate names why the row cannot be enforced here
         Assert.True(platform.CurrentAppRoutes().IsEmpty);
-        Assert.Null(app.Routing.MergeExitBlock(false, null, null, null, [new IdNet.Client.Tunnel.AppGroup("Apps", "", ["firefox", "org.telegram.desktop"])]));
+        Assert.Null(app.Routing.MergeRules([new RoutingSettings.RuleRecord("a1", "app", "firefox", "gateway", "gw-1"), new RoutingSettings.RuleRecord("a2", "app", "org.telegram.desktop", "gateway", "gw-1")], setDefault: false, defaultRaw: null));
         Assert.Equal(["firefox", "org.telegram.desktop"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
@@ -203,11 +205,12 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
 
         Assert.Null(app.Apps); // → GET /api/apps keeps answering 404 (pinned by the apps-not-supported golden)
         Assert.False(StatePlatform(app).GetProperty("apps").GetBoolean());
-        Assert.Equal(platform.AppSplitUnsupported, StatePlatform(app).GetProperty("appsReason").GetString()); // plan route-mode-selector: the App split segment's disabled reason
+        Assert.Equal(platform.AppSplitUnsupported, StatePlatform(app).GetProperty("appsReason").GetString()); // the App split segment's disabled reason
         Assert.Contains("cgroup v2", StatePlatform(app).GetProperty("appsReason").GetString());
         Assert.False(StatePlatform(app).GetProperty("appExitNodes").GetBoolean()); // plan traffic-rules-app-groups: no app list, no node per app…
         Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appExitNodesReason").ValueKind); // …and appsReason already says why
         Assert.Equal(platform.AppSplitUnsupported, platform.AppExitNodesUnsupported); // the platform names the same cgroup reason
+        Assert.Equal(platform.AppSplitUnsupported, platform.AppBlockUnsupported); // plan refuse-app-block-on-linux #285: on cgroup v1 the block row keeps today's no-app-list gate reason
         Assert.True(platform.CurrentAppRoutes().IsEmpty);
     }
 

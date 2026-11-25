@@ -15,16 +15,22 @@
 // Plan #84 task 01: the row is re-cut — the columns read name/status/overlay ip/last seen/version/(actions) and the two
 // that earned no rows (exit traffic, created) moved into a per-row expandable detail under it (collapsed by default,
 // toggled by the row's "details" action); the revoke success toast went past tense ("revoked <name>").
+// Plan #229: the overlay-IP cell copies by clicking the address itself (the client's plan #206 kit idiom, .copy-plain);
+// the separate copy button is gone.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Checkbox, CopyButton, Dot, EmptyState, Field, fmtBytes, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
+import { Badge, Button, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
+import { isEmbeddedServerNode } from "../utils";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
 
 const POLL_MS = 30_000; // the relative-time tick's period — the SSE-down fallback polls at exactly this, never faster
 const PAGE_SIZE = 20; // #106: the online list on a phone was one ~8 500 px column of cards — the list pages by 20, "show more" grows it
 
-export default function ClientsTable() {
+// Plan #155: the toolbar state is the parent's — DevicesPage renders the controls in the Panel head and this table
+// stays a pure view. `query` filters by name/overlay-IP fragment; `onlineFirst` sorts online → waiting → offline
+// (stable, so creation order survives).
+export default function ClientsTable({ query, onlineFirst }: { query: string; onlineFirst: boolean }) {
     const { store, loadClients, openModal } = useAdmin();
     // app.js:189 — re-render every 30 s (only while rows exist) so "last seen" stays honest without refetching —
     // and plan #81 item 7, refetch while the presence stream is down: after a gateway drop nothing invalidates the
@@ -59,8 +65,6 @@ export default function ClientsTable() {
     // Plan #83 item 3 — toolbar state: the search box filters rows client-side by a case-insensitive fragment of the
     // name OR the overlay IP (linear filter, the plan's "no search index at mesh sizes"), and the online-first sort
     // (default ON) groups online → waiting to join → offline; sort is stable, so creation order survives in each group.
-    const [query, setQuery] = useState("");
-    const [onlineFirst, setOnlineFirst] = useState(true);
     const q = query.trim().toLowerCase();
     const matched = q
         ? visible.filter((c) => c.name.toLowerCase().includes(q) || (c.overlayIp || "").toLowerCase().includes(q))
@@ -72,23 +76,9 @@ export default function ClientsTable() {
     const page = rows.length > shown ? rows.slice(0, shown) : rows;
 
     return (
-        // The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
-        // The kit Table emits rt, the roles and the compact-card labels itself (AC3); TableWrap scrolls the 6 columns at medium widths.
-        <Card page>
-            {/* plan #83 item 3: the devices toolbar, above the table — search input + online-first toggle. */}
-            <div className="field clients-tools">
-                <Input
-                    id="clients-search"
-                    type="search"
-                    placeholder="search by name or overlay ip"
-                    aria-label="search devices"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                />
-                <Checkbox id="clients-online-first" checked={onlineFirst} onChange={(e) => setOnlineFirst(e.target.checked)}>
-                    online first
-                </Checkbox>
-            </div>
+        // plan #155: the Panel (DevicesPage) is the card; the table, the page line, the empty state and the revoked
+        // audit block live in its body. The kit Table emits rt, the roles and the compact-card labels itself (AC3).
+        <>
             <TableWrap>
                 {/* .wide (plan #100): the audit measured LAST SEEN clipped and details/traffic/rename/revoke off-screen at 768 px —
                     responsive.css turns the table into cards below 840 and pins the actions column above it */}
@@ -97,13 +87,15 @@ export default function ClientsTable() {
                 </Table>
             </TableWrap>
             {/* #106: first page + explicit "show more" + honest count — client-side only, the API stays one dashboard call. */}
+            {/* plan #125 C3: the count + "show more" row is the kit centered grid-toolbar — the count cell
+                stretches with its text, the button sits on its own track and never moves when the count changes */}
             {rows.length > PAGE_SIZE && (
-                <p id="clients-page" className="dim">
-                    {`showing ${Math.min(shown, rows.length)} of ${rows.length}`}
+                <GridToolbar center id="clients-page" className="dim">
+                    <span>{`showing ${Math.min(shown, rows.length)} of ${rows.length}`}</span>
                     {rows.length > shown && (
                         <Button variant="ghost" onClick={() => setShown((n) => n + PAGE_SIZE)}>show more</Button>
                     )}
-                </p>
+                </GridToolbar>
             )}
             {/* plan #82 item 2: the textual pointer at the head button became the button itself — clicking runs the
                 exact openModal DevicesPage's head button runs (AddDeviceCard imported from that flow, not duplicated).
@@ -138,7 +130,7 @@ export default function ClientsTable() {
                     ))}
                 </details>
             )}
-        </Card>
+        </>
     );
 }
 
@@ -171,20 +163,61 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
             toast((e as Error).message, true); // the card's inline error p became a sticky error toast (plan #66 decision 6)
         }
     };
-    // plan #81 item 4: a device that never joined lost its one-time link with no way back (re-adding hits 409).
-    // POST /api/clients/{id}/join-link (task 02) mints a fresh one and burns the old; its response is the
-    // AddClientResponse shape, so the same DeviceAddedCard from the add flow shows the link.
-    const regenerate = async () => {
+    // plan server-admission-hardening #213: the gateway role is a server-APPROVED device property — this row action flips
+    // the record's approval half (PATCH {"approvedGateway":…}, task 06). The confirm copy names the security meaning on both
+    // sides: only an approved device may relay traffic whose source is outside the mesh, and the effective role (the "exit"
+    // badge) stays claim && approval — approving an advertising device promotes it live, un-approving demotes it live.
+    const setGateway = async (approve: boolean) => {
+        const ok = await ask({
+            title: (approve ? "approve " : "revoke the gateway approval of ") + c.name,
+            message: approve
+                ? "Only an approved device may relay traffic whose source is outside the mesh: every receiver accepts its foreign-source packets. The role is effective while the device also advertises exit — approving an advertising device makes it an exit node immediately."
+                : "Without approval the device is a plain member even while it advertises exit: receivers drop its foreign-source packets and it stops carrying exit traffic. Its identity, join link and live session are untouched.",
+            confirmLabel: approve ? "approve" : "revoke approval",
+        });
+        if (!ok) return; // cancel / Escape — the record keeps its current approval
         try {
-            const data = await api<AddClientResponse>(`/api/clients/${encodeURIComponent(c.clientId)}/join-link`, { method: "POST" });
-            openModal("device-added", <DeviceAddedCard resp={data} />);
+            await api(`/api/clients/${encodeURIComponent(c.clientId)}`, { method: "PATCH", body: JSON.stringify({ approvedGateway: approve }) }); // 204 like rename — the refetch carries the new truth
+            toast(approve ? "approved gateway " + c.name : "gateway approval revoked for " + c.name);
+            void loadClients();
+        } catch (e) {
+            toast((e as Error).message, true); // 404/409 carry the server's own explanation
+        }
+    };
+    // plan #81 item 4: a device that never joined lost its one-time link with no way back (re-adding hits 409).
+    // POST /api/clients/{id}/join-link mints a fresh one and burns the old; its response is the AddClientResponse shape,
+    // so the same DeviceAddedCard from the add flow shows the link.
+    // #197: for a device that HAS connected the same action REPLACES its identity — the old config stops working and the
+    // session drops, so it asks first and the request carries the explicit intent {"replace":true} (the server refuses a
+    // joined device without it; a never-connected row keeps the quiet bodyless path, where nothing is in use).
+    const regenerate = async () => {
+        if (joined) {
+            const ok = await ask({
+                title: "regenerate the join link for " + c.name,
+                message: "This replaces the device's current config: it stops working immediately, its session is dropped, and the device stays offline until it imports the new link. Its name and overlay IP stay the same.",
+                confirmLabel: "regenerate",
+                danger: true,
+            });
+            if (!ok) return; // cancel / Escape / backdrop — nothing is sent
+        }
+
+        try {
+            const data = await api<AddClientResponse>(
+                `/api/clients/${encodeURIComponent(c.clientId)}/join-link`,
+                joined ? { method: "POST", body: JSON.stringify({ replace: true }) } : { method: "POST" },
+            );
+            openModal("device-added", <DeviceAddedCard resp={data} replaced={joined} />);
         } catch (e) {
             toast((e as Error).message, true); // 404/409 carry the server's own explanation — the same sticky error toast revoke uses
         }
     };
+    // #197: a device whose identity was ever used (a registration persisted its overlay IP, or it is live now) is the
+    // destructive case. The fallback keeps a not-yet-updated server (no everConnected) working from presence.
+    const joined = c.everConnected ?? (c.lastSeenUtc != null || c.online === true || c.overlayIp != null);
     // plan #82 item 1: the data for the distinction lives in every row (types.ts) — never seen AND not online is a
-    // device that was added but never came up, not one that is merely switched off.
-    const waiting = c.lastSeenUtc == null && !c.online && !c.revoked;
+    // device that was added but never came up, not one that is merely switched off. #197: a rotated row keeps
+    // everConnected true, so it reads "offline" instead of the never-connected badge.
+    const waiting = !joined && !c.revoked;
     // plan #84 task 01: exit traffic + created left the column set — they read in a detail line under the row,
     // collapsed by default. Per-row local state; nothing to persist, nothing to fetch.
     const [detailOpen, setDetailOpen] = useState(false);
@@ -197,6 +230,13 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                         // app.js:169-172 — the exit-node badge, online gateways only. Plan #66 P3: kit Badge (accent absorbs the .gw colour); the 8 px gap stays app-side.
                         <Badge tone="accent" className="gw" title="this device advertises internet exit — it is an exit node for the mesh">
                             exit
+                        </Badge>
+                    ) : null}
+                    {c.gatewayClaimed && !c.approvedGateway ? (
+                        // plan server-admission-hardening #213: the device CLAIMS exit but the record is not approved — the role
+                        // is not effective (no "exit" badge beside it) and receivers drop its foreign-source packets until approved.
+                        <Badge tone="warn" title="this device advertises internet exit but the server has not approved the gateway role — it stays a plain member until approved with this row's gateway action">
+                            gateway pending
                         </Badge>
                     ) : null}
                     {c.online && c.transport === "tcp" ? (
@@ -235,12 +275,12 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                     )}
                 </Td>
                 <Td label="overlay ip" className="mono">
+                    {/* plan #229 (the client's plan #206 idiom): the address itself IS the copy control — kit .copy-plain
+                        renders the CopyButton as plain text, the dotted underline says clickable, the 1500 ms "copied"
+                        flip is the feedback (clipboard API + execCommand fallback live in the kit). The separate
+                        "copy" button plan #83 item 3 put here is gone. */}
                     {c.overlayIp ? (
-                        // plan #83 item 3: one-click copy of the overlay IP via the kit CopyButton (MeshAccessCard's idiom —
-                        // clipboard API with the execCommand fallback + the 1500 ms "copied" flip, all inside the kit).
-                        <>
-                            {c.overlayIp} <CopyButton text={c.overlayIp} title="copy the overlay IP to the clipboard" />
-                        </>
+                        <CopyButton className="copy-plain" text={c.overlayIp} title="copy overlay IP">{c.overlayIp}</CopyButton>
                     ) : (
                         "—"
                     )}
@@ -268,12 +308,17 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                             traffic
                         </Button>
                     )}
-                    {!c.revoked && c.lastSeenUtc == null && (
-                        // plan #81 item 4: not-yet-joined device — its one-time link had exactly one copy; re-issue instead of
-                        // re-adding (which 409s on the taken name). Same ghost idiom as revoke, next to it.
+                    {!c.revoked && !isEmbeddedServerNode(c.name) && (
+                        // plan #81 item 4: a device's one-time link had exactly one copy; re-issue instead of re-adding (which
+                        // 409s on the taken name). #197: a joined device's re-issue is a confirmed replacement; never for the
+                        // server's own embedded server node (it is a client record, not a device).
                         <Button
                             variant="ghost"
-                            title="regenerate this device's join link — the old link stops working"
+                            title={
+                                joined
+                                    ? "regenerate this device's join link — the current config stops working and the device goes offline until it imports the new one"
+                                    : "regenerate this device's join link — the old link stops working"
+                            }
                             onClick={() => void regenerate()}
                         >
                             regenerate join link
@@ -289,6 +334,21 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                             onClick={() => openModal("rename-device", <RenameCard c={c} />)}
                         >
                             rename
+                        </Button>
+                    )}
+                    {!c.revoked && (c.gatewayClaimed || c.approvedGateway) && (
+                        // plan server-admission-hardening #213: approve/revoke the gateway role of the record — shown once the
+                        // role is in play (a live claim, or already approved so an offline row can still revoke it).
+                        <Button
+                            variant="ghost"
+                            title={
+                                c.approvedGateway
+                                    ? "revoke this device's approved gateway role — it drops to a plain member and receivers stop accepting its foreign-source packets"
+                                    : "approve this device as an exit-node gateway — only an approved device may relay traffic whose source is outside the mesh"
+                            }
+                            onClick={() => void setGateway(!c.approvedGateway)}
+                        >
+                            {c.approvedGateway ? "revoke gateway" : "approve gateway"}
                         </Button>
                     )}
                     {!c.revoked && (
@@ -309,7 +369,7 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                 // plan #84 task 01 — exit traffic + created, out of the columns and into this full-width line under
                 // the row. A header-less spanning cell carries data-label="" — the actions column's pattern, the one
                 // the responsive sweeps exempt. Collapsed by default; the state is local to the row.
-                <Tr className="client-detail">
+                <Tr detail>
                     <Td colSpan={6}>
                         <span className="detail-field">
                             <span className="dim">exit traffic</span> <span className="mono"><ExitTrafficDetail c={c} /></span>
@@ -366,11 +426,11 @@ function RenameCard({ c }: { c: ClientRow }) {
                     <Input value={name} placeholder="new device name — a-z, 0-9, '-'" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onOk(); } }} />
                 </Field>
                 <ModalFooter error={err}>
-                    <Button variant="primary" disabled={saving}>
-                        {saving ? "renaming…" : "OK"}
-                    </Button>
                     <Button type="button" variant="ghost" onClick={closeModal}>
                         cancel
+                    </Button>
+                    <Button variant="primary" disabled={saving}>
+                        {saving ? "renaming…" : "OK"}
                     </Button>
                 </ModalFooter>
             </form>

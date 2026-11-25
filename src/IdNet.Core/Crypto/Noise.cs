@@ -10,12 +10,15 @@ namespace IdNet.Core.Crypto;
 /// directory). The responder learns the initiator's static from message 1, which is confidential
 /// because it is sealed under a key derived from DH(eA, sR) — only the real responder can open it.
 ///
-///   m1 = eA || AEAD_{k1}(sA)          k1 = HKDF(es, "idnet-k1")        es = DH(eA,sR)
+///   m1 = eA || AEAD_{k1}(sA)          k1 = HKDF(salt = "idnet-k1", ikm = es, info = ∅)        es = DH(eA,sR)
 ///   m2 = eB || tag                    tag = MAC_{k2}(transcript)
 ///     ss = DH(sA,sR)  (mutual static binding — completing requires the matching private statics)
 ///     ee = DH(eA,eB)  (forward secrecy from ephemerals)
-///     k2 = HKDF(es || ss || ee, "idnet-k2")
+///     k2 = HKDF(salt = "idnet-k2", ikm = es || ss || ee, info = ∅)
 ///     transcript = SHA256(ProtoName || eA || eB || sA)   — also bound into the first data frame.
+///
+/// HKDF is HKDF-SHA256 (RFC 5869), 32-byte output. The label rides in the SALT slot (third positional argument of
+/// <see cref="Crypto.Hkdf"/>), with empty info — every shipped build derives k1/k2 this way, so it stays exactly so.
 ///
 /// A completed handshake authenticates both peers: an attacker without sR cannot read m1 nor derive
 /// ss; one without the claimed initiator's private static cannot produce a tag that verifies.
@@ -45,11 +48,11 @@ public sealed class Handshake
         /// <summary>Consume m2: derive keys and verify the responder's tag. Throws on tamper.</summary>
         public Handshake Complete(byte[] msg2)
         {
-            var (eB, tag) = Unframe(msg2);
+            var (eB, tag) = Unframe(msg2, M2Len);
 
-            var es = Crypto.Dh(EPriv, Rs);          // DH(eA,sR) — same value the responder computed
-            var ss = Crypto.Dh(LocalPriv, Rs);      // DH(sA_priv,sR_pub) == responder's DH(sR_priv,sA_pub)
-            var ee = Crypto.Dh(EPriv, eB);          // DH(eA,eB)
+            var es = Dh(EPriv, Rs);                 // DH(eA,sR) — same value the responder computed
+            var ss = Dh(LocalPriv, Rs);             // DH(sA_priv,sR_pub) == responder's DH(sR_priv,sA_pub)
+            var ee = Dh(EPriv, eB);                 // DH(eA,eB)
 
             var k2 = DeriveTransportKey(es, ss, ee);
             var sAPub = Crypto.PublicKeyFromPrivate(LocalPriv);
@@ -72,7 +75,7 @@ public sealed class Handshake
     {
         var ePriv = Crypto.GeneratePrivateKey();
         var eA = Crypto.PublicKeyFromPrivate(ePriv);
-        var es = Crypto.Dh(ePriv, remoteStaticPub);
+        var es = Dh(ePriv, remoteStaticPub);
 
         var k1 = DeriveKey(es, "idnet-k1");
         var sAPub = Crypto.PublicKeyFromPrivate(localStaticPriv);
@@ -86,16 +89,16 @@ public sealed class Handshake
     /// <summary>Consume m1 and produce the completed handshake + message 2. Throws if m1 is forged.</summary>
     public static (Handshake done, byte[] msg2) Respond(byte[] msg1, ReadOnlySpan<byte> localStaticPriv /* sR */)
     {
-        var (eA, ctS) = Unframe(msg1);
+        var (eA, ctS) = Unframe(msg1, M1Len);
 
-        var es = Crypto.Dh(localStaticPriv, eA);   // DH(sR,eA) == initiator's DH(eA,sR)
+        var es = Dh(localStaticPriv, eA);         // DH(sR,eA) == initiator's DH(eA,sR)
         var k1 = DeriveKey(es, "idnet-k1");
         var sAPub = Crypto.Open(k1, 0, eA, ctS) ?? throw new CryptographicFailure("m1 authentication failed");
 
         var ePrivB = Crypto.GeneratePrivateKey();
         var eB = Crypto.PublicKeyFromPrivate(ePrivB);
-        var ee = Crypto.Dh(ePrivB, eA);            // DH(eB,eA) == initiator's DH(eA,eB)
-        var ss = Crypto.Dh(localStaticPriv, sAPub);// DH(sR,sA)
+        var ee = Dh(ePrivB, eA);                  // DH(eB,eA) == initiator's DH(eA,eB)
+        var ss = Dh(localStaticPriv, sAPub);      // DH(sR,sA)
 
         var k2 = DeriveTransportKey(es, ss, ee);   // same (es,ss,ee) order -> identical key on both sides
         var transcript = Transcript(eA, eB, sAPub);
@@ -108,16 +111,46 @@ public sealed class Handshake
     // ---- shared math -----------------------------------------------------------------
 
     private static byte[] DeriveTransportKey(byte[] es, byte[] ss, byte[] ee) => HKDFConcat("idnet-k2", es, ss, ee);
+
+    /// <summary>HKDF(salt = label, ikm = <paramref name="ikm"/>, info = ∅), 32 bytes — the label is the salt, not the info.</summary>
     private static byte[] DeriveKey(byte[] ikm, string label) => Crypto.Hkdf(ikm, 32, Encoding.UTF8.GetBytes(label));
 
     /// <summary>Canonical transcript both sides compute once eA,eB,sA are known.</summary>
     public static byte[] Transcript(byte[] eA, byte[] eB, byte[] sA) => Crypto.Sha256(Concat(Encoding.ASCII.GetBytes(ProtocolName), eA, eB, sA));
 
+    /// <summary>HKDF(salt = label, ikm = parts[0] ‖ parts[1] ‖ …, info = ∅), 32 bytes — the label is the salt, not the info.</summary>
     private static byte[] HKDFConcat(string label, params byte[][] parts)
         => Crypto.Hkdf(Concat(parts), 32, Encoding.UTF8.GetBytes(label));
 
     internal static byte[] Frame(byte[] a, ReadOnlySpan<byte> b) { var o = new byte[a.Length + b.Length]; Buffer.BlockCopy(a, 0, o, 0, a.Length); b.CopyTo(o.AsSpan(a.Length)); return o; }
-    private static (byte[], byte[]) Unframe(byte[] m) => (m[..32], m[32..]);
+
+    // #212 exception discipline: every handshake primitive speaks exactly one failure — CryptographicFailure — so
+    // callers (the mesh receive loops) keep one silent-drop path and a probe never surfaces a raw CLR fault.
+    // PROTOCOL.md pins the message bodies: m1 = eA(32) || AEAD(sA 32)[=32+tag], m2 = eB(32) || tag — exact lengths.
+    internal const int M1Len = 32 + 32 + Crypto.TagLen;
+    internal const int M2Len = 32 + Crypto.TagLen;
+
+    private static (byte[], byte[]) Unframe(byte[] m, int expectedLen)
+    {
+        if (m.Length != expectedLen) // strict #270: an over-long sealed static would bind a NodeId from non-32-byte key material, a short one is a forgery — no compat shims for bytes no shipped build sends
+        {
+            throw new CryptographicFailure($"handshake message must be exactly {expectedLen} bytes, got {m.Length}");
+        }
+
+        return (m[..32], m[32..]);
+    }
+
+    private static byte[] Dh(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey)
+    {
+        try
+        {
+            return Crypto.Dh(privateKey, publicKey);
+        }
+        catch (InvalidOperationException e) // BouncyCastle's low-order-point rejection — a peer-supplied curve point is untrusted input
+        {
+            throw new CryptographicFailure($"DH rejected the public key ({e.Message})");
+        }
+    }
 
     private static byte[] Concat(params byte[][] parts) { var t = new byte[parts.Sum(p => p.Length)]; int o = 0; foreach (var p in parts) { Buffer.BlockCopy(p, 0, t, o, p.Length); o += p.Length; } return t; }
 }

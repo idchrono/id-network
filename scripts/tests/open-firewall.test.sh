@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test for scripts/open-firewall.sh — the target-side default-deny firewall setup that
-# scripts/deploy-server.sh --firewall pipes to the target over ssh stdin.
+# run on the server host: ssh root@host 'sudo sh -s' < scripts/open-firewall.sh
 #
 #   bash scripts/tests/open-firewall.test.sh
 #
@@ -173,6 +173,34 @@ check "f: nothing executed"                      test -z "$(calls)"
 check "f: manual note on stderr names the ports" grep -q '7443/tcp' "$ERR"
 check "f: note names the udp port"               grep -q '7443/udp' "$ERR"
 
+# ---- (j) direct web-port access (--web-allow) -----------------------------------------
+new_case
+run_sut "${std_args[@]}" --web-allow 192.168.1.0/24 --web-allow 10.0.0.0/8
+check "j: two --web-allow -> two web-port rules" test "$(count ' to any port 8787$')" -eq 2
+check "j: rule for the LAN CIDR"                 test "$(count '^ufw allow proto tcp from 192\.168\.1\.0/24 to any port 8787$')" -eq 1
+check "j: rule for the second network"           test "$(count '^ufw allow proto tcp from 10\.0\.0\.0/8 to any port 8787$')" -eq 1
+
+new_case
+run_sut "${std_args[@]}" --trust-proxy 172.31.99.0/24 --web-allow 192.168.1.0/24
+check "j: trust-proxy + web-allow both open the port" test "$(count ' to any port 8787$')" -eq 2
+
+new_case
+run_sut "${std_args[@]}" --web-allow not-a-cidr
+check "j: invalid --web-allow -> exit 2"         test "$RC" -eq 2
+check "j: invalid --web-allow names the option"  grep -q -- '--web-allow' "$ERR"
+
+new_case
+run_sut "${std_args[@]}" --web-allow
+check "j: missing --web-allow value -> exit 2"   test "$RC" -eq 2
+
+new_case; CASE_TOOLS="firewall-cmd id"
+run_sut "${std_args[@]}" --web-allow 192.168.1.0/24
+check "j: firewalld rich rule for --web-allow"   test "$(count '^firewall-cmd --permanent --add-rich-rule=.*192\.168\.1\.0/24.*8787')" -eq 1
+
+new_case; CASE_TOOLS="id"
+run_sut "${std_args[@]}" --web-allow 192.168.1.0/24
+check "j: manual note names the web allow"       grep -q '192.168.1.0/24 (web allow)' "$ERR"
+
 # ---- (g) --dry-run --------------------------------------------------------------------
 new_case
 run_sut "${std_args[@]}" --dry-run
@@ -211,6 +239,23 @@ check "i: non-numeric port -> nothing executed"  test -z "$(calls)"
 new_case
 run_sut "${std_args[@]}" --bogus
 check "i: unknown option -> non-zero"            test "$RC" -ne 0
+
+# ---- (k) the removed built-in TLS surface (#252): no --tls, no 80/443 ------------------
+new_case
+run_sut "${std_args[@]}" --tls
+check "k: --tls is rejected -> exit 2"            test "$RC" -eq 2
+check "k: --tls rejection names the option"       grep -q -- 'unknown option: --tls' "$ERR"
+check "k: --tls rejection prints the usage"       grep -q '^Usage: scripts/open-firewall.sh' "$ERR"
+check "k: --tls rejection runs nothing"           test -z "$(calls)"
+
+new_case
+run_sut "${std_args[@]}" --dry-run
+check "k: default dry-run opens no 80/443 rule"   test "$(grep -cE '(^|[^0-9])(80|443)/tcp' "$OUT")" -eq 0
+check "k: default dry-run mentions no --tls"      test "$(grep -c -- '--tls' "$OUT")" -eq 0
+
+new_case
+run_sut --help
+check "k: help lists no --tls"                    test "$(grep -c -- '--tls' "$OUT")" -eq 0
 
 # ---- extra: sudo prefix + fail-fast ---------------------------------------------------
 new_case; CASE_TOOLS="ufw id sudo"; CASE_UID=1000

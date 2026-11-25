@@ -2,7 +2,10 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
+using IdNet.Core.Maintenance;
+using IdNet.Server.Maintenance;
 
 namespace IdNet.Server.Backup;
 
@@ -10,6 +13,13 @@ namespace IdNet.Server.Backup;
 /// the default <c>&lt;data&gt;/backups</c>; a non-empty value must be an absolute path (it may live outside
 /// the data dir, e.g. a bigger disk).</summary>
 public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, string Directory);
+
+/// <summary>Spec #315: a run refused because the effective backup dir breaks the directory rules (it overlaps the data
+/// or downloads dir). The only failure <c>POST /api/backups</c> maps to 409 — every other failure, an
+/// <see cref="InvalidDataException"/> from a corrupt backups.json value or an archive write included, keeps surfacing as
+/// a server error. (<see cref="InvalidDataException"/> is sealed, so this is its own type; every service-side catch is a
+/// catch-all, so the run fails, logs and reports exactly as before.)</summary>
+public sealed class BackupDirectoryRejectedException(string message) : Exception(message);
 
 /// <summary>One backup archive (the backups.json manifest row and the web UI table row).</summary>
 public sealed record BackupInfo(string FileName, DateTime CreatedAtUtc, long SizeBytes, string Sha256);
@@ -28,8 +38,11 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// A backup is a tar.gz of the whole data dir (networks.json, clients.json, the server static key
 /// server-key.json, the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, the
 /// root-level security.json (its base32 TOTP secret must not ride in downloadable archives — audit
-/// finding #4), and the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
-/// consistently; logs/metrics are not credentials). Consequence: restoring an archive brings the web
+/// finding #4), the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
+/// consistently; logs/metrics are not credentials), and the root-level <c>tls/</c> subtree (the removed
+/// built-in TLS feature's leftover ACME account key and certificate keys; a restore never re-imports
+/// stale private keys) and the root-level <c>bundle-extract/</c> payload cache (regenerable single-file
+/// host cache — excluded so archives never carry ~100-150 MB per kept copy, #248). Consequence: restoring an archive brings the web
 /// admin up with 2FA OFF (re-enroll via the UI or --web-totp-reset) and empty logs/metrics. The stores
 /// persist atomically (tmp+rename), so a snapshot is always a set of complete files. The manifest
 /// (backups.json) is reconciled against the
@@ -46,6 +59,8 @@ public class BackupService
     public const string DefaultFileNamePrefix = "idnet-backup-";
     private const string ManifestName = "backups.json";
     private const string SecurityJsonName = "security.json"; // holds the TOTP secret — never archived
+    private const string TlsDirName = "tls"; // the removed built-in TLS feature's leftover keys (ACME account key + cert key) — never archived
+    private const string BundleExtractDirName = "bundle-extract"; // single-file payload cache (DOTNET_BUNDLE_EXTRACT_BASE_DIR) — regenerable, never a credential, never worth archive bytes (#248)
 
     // Root-level file names that never get archived: security.json plus the live SQLite store (idnet.db
     // and its WAL sidecars). A hot WAL database cannot be snapshotted consistently into a tar, and
@@ -53,6 +68,42 @@ public class BackupService
     // exact relative-path equality against the data-dir root only (same mechanism as security.json);
     // nested files of those names belong to other data and stay in the archive.
     private static readonly string[] RootExcludedNames = [SecurityJsonName, "idnet.db", "idnet.db-wal", "idnet.db-shm"];
+
+    /// <summary>The data-root secret files (#277): tighten-on-read targets after a restore, and the classification
+    /// fallback when a source mode cannot be read while archiving.</summary>
+    internal static readonly string[] SecretFileNames = ["server-key.json", "clients.json", "web-token"];
+
+    internal static bool IsRootSecret(string rel) => Array.IndexOf(SecretFileNames, rel) >= 0;
+
+    private const UnixFileMode LegacyFile0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+
+    /// <summary>The real Unix mode of an entry being archived (#277 mode fidelity). Null on Windows or when reading
+    /// the mode fails — the callers classify, and the writer floors files at 0600 / defaults dirs to 0755.</summary>
+    private static UnixFileMode? ReadMode(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            return File.GetUnixFileMode(path);
+        }
+        catch
+        {
+            return null; // a mode read never fails a backup
+        }
+    }
+
+    // Root-level directory NAMES never archived, with their whole subtree: <data>/tls/ holds the removed built-in TLS
+    // feature's leftover keys — the ACME account key plus a private key per issued certificate. Archives are downloadable
+    // through the admin api, so shipping them would put stale private keys on the operator's laptop; the directory is left
+    // in place on upgraded hosts but a restored archive never re-imports it. Only the data-dir ROOT is matched (the
+    // security.json rule) — a nested dir of that name belongs to other data and stays in the archive. <data>/bundle-extract/ is
+    // the single-file host's payload cache (the unit sets DOTNET_BUNDLE_EXTRACT_BASE_DIR there): ~100-150 MB of regenerable
+    // extracted assemblies — never a credential, and gzipping it into every kept archive is a disk self-DoS on small hosts (#248).
+    private static readonly string[] RootExcludedDirs = [TlsDirName, BundleExtractDirName];
     private const string TmpSuffix = ".tmp";
     private const string PartSuffix = ".part"; // a <name>.part never looks like a finished archive
     private const int SchedulerIdleSeconds = 60; // re-read the config this often while disabled
@@ -88,6 +139,14 @@ public class BackupService
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Action<LogLevel, string>? _log;
     private int _creating; // 0/1 single-flight gate
+
+    /// <summary>Scheduler failure backoff floor (spec #278): while scheduled runs keep failing, the next attempt waits
+    /// <c>min(interval, floor * 2^failures)</c> after the last attempt — never faster than this floor, capped at the
+    /// configured interval — instead of re-running instantly. Without it, a due pass with zero wait hot-loops full
+    /// data-dir walks (plus two log lines and one SSE event each) until the first ever backup succeeds.</summary>
+    public const int FailureBackoffFloorSeconds = 60;
+    private DateTime? _lastAttemptUtc; // scheduler state (_gate): the backoff basis
+    private int _consecutiveFailures;  // scheduler state (_gate): the first success clears it
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
@@ -130,6 +189,32 @@ public class BackupService
         }
     }
 
+    /// <summary>The effective backup directory as a full path — like <see cref="BackupDirectory"/> but side-effect-free
+    /// (never creates it): the downloads runtime's overlap check reads it per request (spec #315).</summary>
+    public string EffectiveDirectoryPath
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return EffectiveDirectoryPathLocked();
+            }
+        }
+    }
+
+    /// <summary>The live downloads dir (spec #315) — Program.cs sets <c>() =&gt; dlRuntime?.Dir</c>; null (or a null
+    /// answer) means no downloads dir is served, so no backup-vs-downloads rule applies. Read outside <c>_gate</c>.</summary>
+    public Func<string?>? DownloadsDirectory { get; set; }
+
+    /// <summary>This service's crashed-backup debris class for the shared temporary-files scanner (spec #237 S4):
+    /// <c>*.part</c> siblings in the EFFECTIVE directory, named from this class's own <see cref="PartSuffix"/> — the
+    /// scanner duplicates no names. A creation streams continuously, so its <c>.part</c> mtime follows the bytes and a
+    /// 10-minute window can never interrupt one; a crashed creator's survivor is same-day reclaimable instead of waiting
+    /// for a retention pass that a disabled schedule never runs. Live through a settings directory switch: the source
+    /// is read per pass.</summary>
+    public TempFilesSource BackupPartTempFiles => TempFilesSource.TopLevelFiles(
+        "backup-part", "crashed backup writes", BackupDirectory, "*" + PartSuffix, TimeSpan.FromMinutes(10));
+
     public BackupConfig Config
     {
         get
@@ -147,7 +232,9 @@ public class BackupService
     // ---- config ----------------------------------------------------------------------------
 
     /// <summary>Partial config update: nulls keep the current values. Throws ArgumentException out of range
-    /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty) — the API maps it to 400.</summary>
+    /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty, and — spec #315 — the
+    /// resulting dir may not be the data dir or one of its parents, nor overlap the downloads dir) — the API maps it
+    /// to 400. Every check runs before anything is applied, so a rejection leaves backups.json unchanged.</summary>
     public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null)
     {
         if (intervalHours is int i && i is < MinIntervalHours or > MaxIntervalHours)
@@ -163,6 +250,15 @@ public class BackupService
         if (directory is { Length: > 0 } d && !Path.IsPathRooted(d.Trim()))
         {
             throw new ArgumentException("'directory' must be an absolute path (or empty for the data-dir default)");
+        }
+
+        if (directory is not null)
+        {
+            var wanted = directory.Trim().Length == 0 ? DefaultDirectoryPath() : Path.GetFullPath(directory.Trim());
+            if (DirectoryOverlap.CheckBackupDir(_dataDir, wanted, DownloadsDirectory?.Invoke()) is { } overlap)
+            {
+                throw new ArgumentException($"'directory' rejected: {overlap}");
+            }
         }
 
         lock (_gate)
@@ -212,6 +308,7 @@ public class BackupService
             var info = await CreateCoreAsync(ct).ConfigureAwait(false);
             Log(LogLevel.Info, $"created {info.FileName} ({info.SizeBytes} bytes)");
             result = new BackupResult(true, info.FileName, null);
+            lock (_gate) { _consecutiveFailures = 0; } // any completed backup — scheduled or manual — resumes the plain interval schedule (spec #278)
             return info;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -315,8 +412,14 @@ public class BackupService
                 continue; // the clock or the config moved while waiting — recompute
             }
 
+            lock (_gate) { _lastAttemptUtc = _clock().UtcDateTime; } // the backoff basis: measured at the attempt, not at the due boundary
+
             try { await CreateAsync(ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { Log(LogLevel.Warn, $"scheduled run failed: {ex.Message}"); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log(LogLevel.Warn, $"scheduled run failed: {ex.Message}");
+                lock (_gate) { _consecutiveFailures++; } // the next due pass backs off from this attempt (spec #278)
+            }
         }
     }
 
@@ -326,11 +429,28 @@ public class BackupService
 
     private BackupConfig SnapshotConfigLocked() => SnapshotConfigLocked(_file);
 
+    private string DefaultDirectoryPath() => Path.Combine(_dataDir, "backups");
+
+    private string EffectiveDirectoryPathLocked() =>
+        string.IsNullOrEmpty(_file.Directory) ? DefaultDirectoryPath() : Path.GetFullPath(_file.Directory);
+
     private string EffectiveDirectoryLocked()
     {
-        var d = string.IsNullOrEmpty(_file.Directory) ? Path.Combine(_dataDir, "backups") : Path.GetFullPath(_file.Directory);
+        var d = EffectiveDirectoryPathLocked();
         Directory.CreateDirectory(d);
         return d;
+    }
+
+    /// <summary>The run-time half of the spec #315 directory rules: a bad dir persisted before the API checked it (or a
+    /// downloads dir moved onto it since) fails the run with <see cref="BackupDirectoryRejectedException"/> — <c>POST /api/backups</c>
+    /// answers 409 with the message — before any archive or <c>.part</c> file is written. Called only from
+    /// <see cref="CreateNow"/>; <paramref name="downloadsDir"/> is read by the caller outside <c>_gate</c>.</summary>
+    private void ValidateDirectoryLocked(string? downloadsDir)
+    {
+        if (DirectoryOverlap.CheckBackupDir(_dataDir, EffectiveDirectoryPathLocked(), downloadsDir) is { } overlap)
+        {
+            throw new BackupDirectoryRejectedException($"backup dir rejected: {overlap}");
+        }
     }
 
     private void ValidateConfigLocked()
@@ -346,24 +466,34 @@ public class BackupService
         }
     }
 
-    /// <summary>Next run = the newest archive's time + the interval; no archives yet = now.</summary>
+    /// <summary>Next run = the newest archive's time + the interval; no archives yet = now. While scheduled runs keep
+    /// failing (spec #278) the next attempt is pushed to <c>last attempt + min(interval, floor * 2^failures)</c> — the
+    /// documented "a failed run … the next interval retries" promise, but bounded: no entry has ever succeeded precisely
+    /// when no schedule exists, and the pre-backoff pass would land due again with zero wait.</summary>
     private DateTimeOffset NextRunLocked(DateTimeOffset now)
     {
-        if (_entries.Count == 0)
+        var scheduled = _entries.Count == 0
+            ? now
+            : _entries.Max(e => new DateTimeOffset(e.CreatedAtUtc, TimeSpan.Zero)).AddHours(_file.IntervalHours);
+
+        if (_consecutiveFailures > 0 && _lastAttemptUtc is { } last)
         {
-            return now;
+            var backoffSeconds = Math.Min(_file.IntervalHours * 3600.0, FailureBackoffFloorSeconds * Math.Pow(2, Math.Min(_consecutiveFailures - 1, 30)));
+            var retryAt = new DateTimeOffset(last, TimeSpan.Zero) + TimeSpan.FromSeconds(backoffSeconds);
+            return retryAt > scheduled ? retryAt : scheduled;
         }
 
-        var newest = _entries.Max(e => new DateTimeOffset(e.CreatedAtUtc, TimeSpan.Zero));
-        return newest.AddHours(_file.IntervalHours);
+        return scheduled;
     }
 
     private BackupInfo CreateNow()
     {
         string dir, fileName;
+        var downloadsDir = DownloadsDirectory?.Invoke(); // a foreign lock — read before taking ours
         lock (_gate)
         {
             ValidateConfigLocked();
+            ValidateDirectoryLocked(downloadsDir);
             dir = EffectiveDirectoryLocked();
             fileName = UniqueNameLocked(_clock().UtcDateTime);
         }
@@ -374,12 +504,7 @@ public class BackupService
             long size;
             string sha;
             CreateArchive(dir, fileName, part, out size, out sha);
-            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-            {
-                File.SetUnixFileMode(part, (UnixFileMode)(0x100 | 0x040 | 0x020)); // 0600: a credential dump
-            }
-
-            File.Move(part, Path.Combine(dir, fileName), overwrite: false);
+            File.Move(part, Path.Combine(dir, fileName), overwrite: false); // the .part was born 0600 (#211) — the rename keeps the mode
             var created = _clock().UtcDateTime;
             var info = new BackupInfo(fileName, created, size, sha);
             lock (_gate)
@@ -409,8 +534,9 @@ public class BackupService
         throw new InvalidOperationException("could not allocate a free backup file name (1000 consecutive seconds taken)");
     }
 
-    /// <summary>Walk the data dir (all directories + files, minus the backup dir, *.tmp and the root-level
-    /// excluded names in <see cref="RootExcludedNames"/>) and write the ustar archive into
+    /// <summary>Walk the data dir (all directories + files, minus the backup dir, *.tmp, the root-level
+    /// excluded names in <see cref="RootExcludedNames"/> and the root-level excluded subtrees in
+    /// <see cref="RootExcludedDirs"/>) and write the ustar archive into
     /// <paramref name="part"/>. Directory entries precede
     /// files. SHA-256 is computed over the archive bytes as they are written.</summary>
     private void CreateArchive(string dir, string fileName, string part, out long size, out string sha)
@@ -421,6 +547,17 @@ public class BackupService
             var full = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             return full.StartsWith(dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.Ordinal);
         };
+
+        // True for an entry whose FIRST path segment under the data dir is an excluded root dir — so the dir itself AND
+        // everything below it drop out (tls/account-key, tls/key.pem, …). Only the root counts: Path.GetRelativePath of a
+        // nested "sub/tls/x" starts with "sub", which is not one of ours.
+        var inExcludedDir = (string p) =>
+        {
+            var rel = Path.GetRelativePath(root, p).Replace('\\', '/');
+            var slash = rel.IndexOf('/');
+            var first = slash < 0 ? rel : rel[..slash];
+            return Array.IndexOf(RootExcludedDirs, first) >= 0;
+        };
         // The root security.json carries the base32 TOTP secret: a downloadable archive containing it
         // would be a full 2FA bypass (audit finding #4), so it never gets archived. A restore therefore
         // comes up with 2FA off — re-enroll via the UI or --web-totp-reset. Likewise the root idnet.db*
@@ -428,22 +565,23 @@ public class BackupService
         // credentials, so a restore comes up with empty logs/metrics. Only exact data-dir-root entries
         // are skipped; nested dirs may keep files of those names (not ours).
         var directories = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
-                                   .Where(d => !isBackupPath(d)).ToArray();
+                                   .Where(d => !isBackupPath(d) && !inExcludedDir(d)).ToArray();
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-                             .Where(f => !isBackupPath(f) && !f.EndsWith(TmpSuffix, StringComparison.OrdinalIgnoreCase))
+                             .Where(f => !isBackupPath(f) && !inExcludedDir(f) && !f.EndsWith(TmpSuffix, StringComparison.OrdinalIgnoreCase))
                              .Where(f => Array.IndexOf(RootExcludedNames, Path.GetRelativePath(root, f)) < 0)
                              .ToArray();
 
         using var shaAlg = SHA256.Create();
         // the part stream must be closed (buffer flushed to disk) before the size/hash are read below
-        using (var partFs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
+        try { File.Delete(part); } catch (Exception) { /* fresh name, or already gone */ } // a stale tmp keeps its mode — the writer creates new instead
+        using (var partFs = new FileStream(part, PartStreamOptions()))
         using (var tee = new TeeHashStream(partFs, shaAlg))
         using (var gz = new GZipStream(tee, CompressionLevel.Optimal, leaveOpen: true)) // the archive is tar.gz
         {
             foreach (var d in directories)
             {
                 var rel = Path.GetRelativePath(root, d).Replace('\\', '/');
-                TarGz.WriteHeader(gz, rel + "/", directory: true, 0, new DateTimeOffset(File.GetLastWriteTimeUtc(d)).ToUnixTimeSeconds());
+                TarGz.WriteHeader(gz, rel + "/", directory: true, 0, new DateTimeOffset(File.GetLastWriteTimeUtc(d)).ToUnixTimeSeconds(), mode: ReadMode(d)); // #277: the real directory mode, not a fixed 0755
             }
             foreach (var f in files)
             {
@@ -451,7 +589,7 @@ public class BackupService
                 var fi = new FileInfo(f);
                 var mtime = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeSeconds();
                 using var src = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
-                TarGz.WriteFileEntry(gz, rel, fi.Length, mtime, src);
+                TarGz.WriteFileEntry(gz, rel, fi.Length, mtime, src, mode: ReadMode(f) ?? (IsRootSecret(rel) ? ServiceFiles.Secret0600 : LegacyFile0644)); // #277: mode fidelity — a 0600 secret stays 0600 through backup+restore
             }
             // end blocks: the same convention WriteTar uses (two zero blocks)
             var zeros = new byte[512];
@@ -491,12 +629,26 @@ public class BackupService
         }
     }
 
+    /// <summary>The <c>.part</c> archive carries <c>web-token</c> and <c>server-key.json</c> — it must be BORN 0600, from the first
+    /// byte of the stream (#211), not chmod'd after the build (the old guard was IsLinux||IsMacOS: skipped Android and left a
+    /// crash-time credential dump readable). Same creation options as <see cref="ServiceFiles.WriteSecretFile"/>, applied to a
+    /// streaming <see cref="FileStream"/>; the <c>!IsWindows()</c> guard keeps them off the one platform without mode bits.</summary>
+    internal static FileStreamOptions PartStreamOptions()
+    {
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 1 << 16, Options = FileOptions.Asynchronous };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite; // 0600: a credential dump
+        }
+
+        return options;
+    }
+
     private void PersistLocked()
     {
         _file.Entries = [.. _entries];
-        var tmp = _manifest + TmpSuffix;
-        File.WriteAllText(tmp, JsonSerializer.Serialize(_file, Json) + "\n");
-        File.Move(tmp, _manifest, overwrite: true); // atomic on POSIX, same convention as the other stores
+        // #211: born 0600 via the secret writer — same as every other file in the data dir
+        ServiceFiles.WriteSecretFile(_manifest, JsonSerializer.Serialize(_file, Json) + "\n");
     }
 
     private void Log(LogLevel level, string message)

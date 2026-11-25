@@ -2,21 +2,22 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using IdNet.Core.Mesh;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Storage;
 
 /// <summary>Locally-observed loss: local drops by reason + decrypt failures + stale sessions. End-to-end UDP
 /// loss has no ACK in the protocol, so it is NOT measured — the UI says so instead of faking a rate.</summary>
 public sealed record StatsDrops(long NoPeer, long NoExit, long Unroutable, long QueueOverflow, long RxAuthFailed, long StaleSessions, long AccessBlocked, // per-peer access rules (plan mesh-inter-device-access)
-    long SpoofedSource = 0); // inbound source-IP anti-spoofing (plan server-socks5-proxy)
+    long SpoofedSource = 0, // inbound source-IP anti-spoofing
+    long RefusedFilter = 0); // a block row refused it (plan internet-filter #161, one-routing-table #283) — paired with an active TCP RST / ICMP admin-prohibited
 
 /// <summary>The live session's counters (fresh node per session, so totals are since session start).</summary>
 public sealed record StatsSessionLive(
     string Profile, string Host, string? Network, bool FullTunnel,
     DateTime StartedUtc, double UptimeSec,
     long TxBytes, long RxBytes, long TxPackets, long RxPackets,
-    long UdpTxBytes, long UdpRxBytes, StatsDrops Drops,
-    bool MeshOnly = false); // plan mesh-only-mode: the session's effective mode — appended optional, so the wire shape only grows; FullTunnel keeps its historical "not an exit node" meaning and persisted StatsSessionRecord rows stay untouched
+    long UdpTxBytes, long UdpRxBytes, StatsDrops Drops); // FullTunnel keeps its historical "not an exit node" meaning; persisted StatsSessionRecord rows stay untouched
 
 /// <summary>A finished session — what the stats history shows (and what survives restarts on disk).</summary>
 public sealed record StatsSessionRecord(
@@ -44,7 +45,8 @@ public sealed record StatsSnapshot(
     IReadOnlyList<StatsDrop> Drops,
     IReadOnlyList<StatsSessionRecord> Sessions,
     Engine.DnsObservationStatus? Dns = null, // live DNS-observation status (plan exit-node-domain-rules) — verification indicators at 1 Hz
-    Engine.ControlRttStatus? Ping = null); // the control-link RTT from the heartbeat pongs (plan client-web-ui-server-ping) — null while idle or before the first pong
+    Engine.ControlRttStatus? Ping = null, // the control-link RTT from the heartbeat pongs (plan client-web-ui-server-ping) — null while idle or before the first pong
+    Engine.ExitRttStatus? ExitPing = null); // the exit-node RTT from the active ICMP probes (plan #190) — null while idle, on a "local" target, with no gateway, or before the first probe answer
 
 /// <summary>The desktop client's traffic/drop statistics: samples the active session's counters once per second,
 /// keeps a 6-second sliding window for the current speed, accumulates the lifetime totals, records control-link
@@ -77,6 +79,7 @@ public sealed class StatsStore : IDisposable
     private Func<TrafficStats?>? _counters; // the active session's node (null when idle) — set via SetCounterSource
     private Func<Engine.DnsObservationStatus?>? _dns; // the live DNS-observation status (null when idle) — set via SetDnsSource
     private Func<Engine.ControlRttStatus?>? _ping; // the control-link heartbeat RTT (null when idle) — set via SetPingSource
+    private Func<Engine.ExitRttStatus?>? _exitPing; // the exit-node RTT (plan #190; null when idle/nothing measurable) — set via SetExitPingSource
 
     // The speed window: a ring of (txBytes, rxBytes, clockMs) — one sample per tick.
     private readonly long[] _winTx = new long[WindowSamples];
@@ -90,7 +93,7 @@ public sealed class StatsStore : IDisposable
     private TrafficStats _sessionBase = Zero; // counters at session start (0 for a fresh node)
 
     private long _cumTxBytes, _cumRxBytes, _cumTxPackets, _cumRxPackets, _cumUdpTxBytes, _cumUdpRxBytes;
-    private long _cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource;
+    private long _cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource, _cumRefusedFilter;
     private long _cumControlDrops, _cumSessions;
     private readonly List<StatsSessionRecord> _sessions = new();
     private readonly List<StatsDrop> _drops = new();
@@ -154,6 +157,15 @@ public sealed class StatsStore : IDisposable
         lock (_gate)
         {
             _ping = ping;
+        }
+    }
+
+    /// <summary>The exit-node RTT (plan #190) — null while idle, on a "local" target or before the first probe answer. Called on the sampler thread.</summary>
+    public void SetExitPingSource(Func<Engine.ExitRttStatus?>? exitPing)
+    {
+        lock (_gate)
+        {
+            _exitPing = exitPing;
         }
     }
 
@@ -246,7 +258,7 @@ public sealed class StatsStore : IDisposable
             _cumTxBytes = 0; _cumRxBytes = 0; _cumTxPackets = 0; _cumRxPackets = 0;
             _cumUdpTxBytes = 0; _cumUdpRxBytes = 0;
             _cumNoPeer = 0; _cumNoExit = 0; _cumUnroutable = 0; _cumQueueOverflow = 0;
-            _cumRxAuthFailed = 0; _cumStaleSessions = 0; _cumAccessBlocked = 0; _cumSpoofedSource = 0;
+            _cumRxAuthFailed = 0; _cumStaleSessions = 0; _cumAccessBlocked = 0; _cumSpoofedSource = 0; _cumRefusedFilter = 0;
             _cumControlDrops = 0; _cumSessions = 0;
             _sessions.Clear();
             _drops.Clear();
@@ -331,12 +343,12 @@ public sealed class StatsStore : IDisposable
                     cur.TunRxPackets - _sessionBase.TunRxPackets,
                     cur.UdpTxBytes - _sessionBase.UdpTxBytes,
                     cur.UdpRxBytes - _sessionBase.UdpRxBytes,
-                    DropsLocked(cur),
-                    s.MeshOnly); // plan mesh-only-mode: the live frame reports the session's effective mode (Engine.SessionInfo), not the current checkbox — a mid-session flip never rewrites it
+                    DropsLocked(cur));
             }
             var dns = _dns?.Invoke(); // the active session's DNS-observation status (null when idle) — verification indicators at 1 Hz
             var ping = _ping?.Invoke(); // the control-link heartbeat RTT (plan client-web-ui-server-ping; null while idle/before the first pong)
-            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, ping);
+            var exitPing = _exitPing?.Invoke(); // the exit-node RTT (plan #190; null while idle/nothing measurable)
+            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, ping, exitPing);
         }
     }
 
@@ -359,19 +371,10 @@ public sealed class StatsStore : IDisposable
             var json = JsonSerializer.Serialize(payload, FileJson);
             try
             {
-                var dir = Path.GetDirectoryName(_path);
-                if (dir is not null)
-                {
-                    Directory.CreateDirectory(dir);
-                }
-
-                var tmp = _path + ".tmp";
-                File.WriteAllText(tmp, json);
-                File.Move(tmp, _path, overwrite: true); // rename is atomic on POSIX: a reader never sees a partial file
-                if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-                {
-                    try { File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { /* best effort */ }
-                }
+                // #211: state dir 0700, file BORN 0600 through the shared secret writer (atomic tmp+move) — the old
+                // after-move chmod exposed the published file at umask mode until it ran, and skipped Android.
+                ServiceFiles.EnsureDirectory(Path.GetDirectoryName(_path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                ServiceFiles.WriteSecretFile(_path, json);
             }
             // Exception, not IOException: .NET 10's UnauthorizedAccessException (e.g. an unwritable stats.json
             // under a foreign-user home) no longer derives from IOException, and any disk problem must not take
@@ -421,6 +424,7 @@ public sealed class StatsStore : IDisposable
         _cumNoPeer = d.NoPeer; _cumNoExit = d.NoExit; _cumUnroutable = d.Unroutable;
         _cumQueueOverflow = d.QueueOverflow; _cumRxAuthFailed = d.RxAuthFailed; _cumStaleSessions = d.StaleSessions;
         _cumAccessBlocked = d.AccessBlocked; _cumSpoofedSource = d.SpoofedSource;
+        _cumRefusedFilter = d.RefusedFilter; // plan internet-filter #161: a pre-feature journal file reads it as 0
         _sessions.AddRange(file.Sessions);
         TrimLocked(_sessions);
         _drops.AddRange(file.Drops);
@@ -444,6 +448,7 @@ public sealed class StatsStore : IDisposable
         _cumStaleSessions += cur.StaleSessions - l.StaleSessions;
         _cumAccessBlocked += cur.DropAccessBlocked - l.DropAccessBlocked;
         _cumSpoofedSource += cur.DropSpoofedSource - l.DropSpoofedSource;
+        _cumRefusedFilter += cur.RefusedFilterBlocked - l.RefusedFilterBlocked; // plan internet-filter #161
     }
 
     private StatsDrops DropsLocked(TrafficStats cur) => new(
@@ -454,13 +459,14 @@ public sealed class StatsStore : IDisposable
         cur.RxAuthFailed - _sessionBase.RxAuthFailed,
         cur.StaleSessions - _sessionBase.StaleSessions,
         cur.DropAccessBlocked - _sessionBase.DropAccessBlocked,
-        cur.DropSpoofedSource - _sessionBase.DropSpoofedSource);
+        cur.DropSpoofedSource - _sessionBase.DropSpoofedSource,
+        cur.RefusedFilterBlocked - _sessionBase.RefusedFilterBlocked);
 
     private StatsCumulative CumulativeLocked() => new(
         _cumTxBytes, _cumRxBytes, _cumTxPackets, _cumRxPackets,
         _cumUdpTxBytes, _cumUdpRxBytes,
         _cumControlDrops, _cumSessions,
-        new StatsDrops(_cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource));
+        new StatsDrops(_cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource, _cumRefusedFilter));
 
     private static void TrimLocked<T>(List<T> list)
     {

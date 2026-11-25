@@ -1,5 +1,5 @@
 // The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
-// every page (+ Routing's sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
+// every page (+ Routing's and Diagnostics' sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
 // (`rt`) with explicit ARIA roles — display:block in compact drops native table semantics; (b) every td carries a data-label equal to
 // its column's header text (the card's label; "" for header-less action/checkbox columns; .rt-section group/family rows exempt);
 // (c) a button with no visible text names itself through a .btn-label (shown in compact card action rows) or an aria-label.
@@ -15,27 +15,26 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"];
+const PAGES = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // plan #144: six pages
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
-const TABLES = ["profiles", "peers", "access-rules", "port-forwards", "drops", "exit-rules", "app-groups", "capture-table"];
+const TABLES = ["peers", "access-rules", "port-forwards", "drops"]; // Traffic rules are RuleGroup cards now
 
 const SEED = {
   "/api/state": {
     state: "connected",
     status: "connected",
     appVersion: "1.0",
-    peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2", dnsName: "peer-a.mesh", online: true, lanSubnets: ["192.168.1.0/24"] }],
-    platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true }, // plan traffic-rules-app-groups: the app groups table renders only with an app list
+    peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2", dnsName: "peer-a.mesh", online: true }],
+    platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true }, // the App rules table renders only with an app list
   },
   "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
   "/api/routing": {
-    localSubnets: [],
-    exitNodes: {
-      default: "",
-      groups: [{ name: "G", gateway: "gw1" }],
-      rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }],
-      appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }], // plan traffic-rules-app-groups: one group with a member row
-    },
+    // plan one-routing-table #283: one ordered table — a direct row, a domain flow row and an app flow row
+    rules: [
+      { id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+      { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
+      { id: "a1", kind: "app", match: "firefox.desktop", action: "gateway", nodeId: "gw1", enabled: true },
+    ],
   },
   "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }] },
   "/api/port-forwards": { forwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }] },
@@ -118,13 +117,10 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
   for (const page of PAGES) {
     click(root, `[data-page="${page}"]`);
     await settle();
-    if (page === "routing") {
-      click(root, "#exit-rules tr.er-group button[aria-expanded]"); // unfold the group so its member rows (and their actions) render
-      click(root, "#app-groups tr.er-group button[aria-expanded]"); // …and the app group (plan traffic-rules-app-groups)
-    }
-    const subs = page === "routing" ? ["rules", "dns", "capture"] : [];
+    // plan one-routing-table #283: nothing to unfold — every row of the one table renders with its action trio
+    const subs = page === "routing" ? ["rules", "dns"] : page === "diagnostics" ? ["checks", "stats", "logs"] : [];
     for (const sub of subs) {
-      click(root, `[data-${page}-sub="${sub}"]`);
+      click(root, `[data-${page === "diagnostics" ? "diag" : "routing"}-sub="${sub}"]`);
       await settle();
       check(root, `${page}/${sub}`);
     }
@@ -144,20 +140,16 @@ describe("responsive conventions", () => {
 
   it("every icon-only button has a .btn-label or aria-label (c); row-action icons carry a visible-in-compact .btn-label", async () => {
     const root = await sweep(checkButtons);
-    expect([...root.querySelectorAll("#profiles .row-actions .btn-label")].map((l) => l.textContent)).toEqual(["edit", "delete"]);
-    expect([...root.querySelectorAll("#exit-rules .row-actions .btn-label")].map((l) => l.textContent)).toEqual(["move rule up", "move rule down", "delete"]);
+    expect([...root.querySelectorAll("#routing-table .btn-label")].map((l) => l.textContent)).toEqual(["move row up", "move row down", "delete", "move row up", "move row down", "delete", "move row up", "move row down", "delete"]);
   });
 
   it("the seed renders every in-scope table with rows; group/family header rows are .rt-section", async () => {
     const root = await sweep(() => {});
     // the sweep is only meaningful if every in-scope table actually had rows to check (and member rows, not just headers)
     for (const id of TABLES) expect(root.querySelectorAll(`#${id} tbody tr`).length, `#${id} body rows`).toBeGreaterThan(0);
-    expect(root.querySelector("#exit-rules tr.er-group")?.classList.contains("rt-section")).toBe(true);
-    expect(root.querySelector("#app-groups tr.er-group")?.classList.contains("rt-section")).toBe(true);
-    expect(root.querySelectorAll("#app-groups tbody tr:not(.er-group)").length, "app-group member rows").toBeGreaterThan(0);
-    expect(root.querySelector("#capture-table tr.cap-family")?.classList.contains("rt-section")).toBe(true);
-    expect(root.querySelectorAll("#exit-rules tbody tr:not(.er-group)").length, "exit-rule member rows").toBeGreaterThan(0);
-    expect(root.querySelectorAll("#capture-table tbody tr.cap-member").length, "capture member rows").toBeGreaterThan(0);
+    // plan one-routing-table #283: the one table — the pinned Direct group card plus every row as a member
+    expect(root.querySelector("#rules-direct.ui-rule-group")).not.toBeNull();
+    expect(root.querySelectorAll("#routing-table .er-member").length, "rule rows").toBeGreaterThan(0);
   });
 
   it("the kit .tab-bar rule scrolls horizontally instead of clipping at 600–820 px (plan #74 — jsdom has no layout, so the rule text is pinned; physical sweep: NavBar story OverflowScroll/Default)", () => {
@@ -213,7 +205,7 @@ describe("responsive conventions", () => {
     const root = await sweep(() => {});
     const peers = root.querySelector("#peers");
     expect(peers?.classList.contains("rt"), "#peers is an rt card table").toBe(true);
-    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its actions (block/ip/dns+ssh) clipped at 768 px").toBe(true);
+    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its name+ip columns and block action clipped at 768 px").toBe(true);
 
     let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the kit
     let css = "";
@@ -238,7 +230,7 @@ describe("responsive conventions", () => {
     expect(pin, "the edge shadow that announces the hidden columns").toContain("box-shadow:");
   });
 
-  it("plan #102 dedupe: the domain-rule 'via X' mirror cell is card-view-only — style.css hides it (and its head) above the compact zone (jsdom has no layout, so the rule text is pinned; the DOM stays, so data-label/glossary pins hold)", async () => {
+  const readStyleCss = () => {
     let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the client app's style.css
     let css = "";
     for (let up = 0; up < 8 && !css; up++) {
@@ -247,8 +239,20 @@ describe("responsive conventions", () => {
       else dir = join(dir, "..");
     }
     expect(css.length, "client src/style.css located").toBeGreaterThan(0);
-    const above = /@media \(min-width: 600px\) \{([^}]*er-gw[^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(above.length, "(min-width: 600px) er-gw block located").toBeGreaterThan(0);
-    expect(above, "the mirror cell AND its head column hide on desktop — the group header row names the gateway").toContain("#exit-rules .er-gw-col, #exit-rules .er-gw-mirror { display: none;");
+    return css;
+  };
+
+  it("plan one-routing-table #283: the rule row's own style.css pins — shared tracks on desktop, a fold to two lines in the compact zone (jsdom has no layout, so the rule text is pinned)", async () => {
+    const css = readStyleCss();
+    expect(css, "the rule row sits on shared tracks — switch | kind | match | arrow | action | node | off").toContain("#routing-table .ui-rule-member-main { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content max-content max-content max-content;");
+    const compact = /@media \(max-width: 599\.98px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(compact, "compact rule row located inside the < 600 block").toContain("#routing-table .ui-rule-member-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }"); // the phone folds with a WRAPPING flex — grid's max-content tracks overflowed the page (task 04's 390 px review); the test's first draft pinned the grid shape this replaced
   });
+
+  it("plan #102 dedupe (retired with the group headers by plan one-routing-table #283): the 'via X' mirror cell is gone from style.css entirely — every row names its own node", async () => {
+    const css = readStyleCss();
+    expect(css, "no mirror cell, no mirror head column — the one table has no group header naming a gateway").not.toMatch(/er-gw/);
+  });
+
+
 });

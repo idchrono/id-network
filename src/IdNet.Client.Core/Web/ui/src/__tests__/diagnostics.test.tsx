@@ -59,9 +59,9 @@ describe("diagnostics page", () => {
     await openDiagnostics(view);
     const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
 
-    expect([...root.querySelectorAll(".diag-layer-head")].map((h) => h.textContent)).toEqual(["Server", "DNS", "Gateway egress"]);
+    expect([...root.querySelectorAll(".diag-layer h3")].map((h) => h.textContent)).toEqual(["Server", "DNS", "Gateway egress"]);
     expect(root.querySelectorAll(".diag-row").length).toBe(4);
-    expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass", "warn", "fail", "skip"]);
+    expect([...root.querySelectorAll(".diag-row .badge")].map((b) => b.textContent)).toEqual(["pass", "warn", "fail", "skip"]);
     const toneOf = (status: string) => [...root.querySelectorAll(".badge")].find((b) => b.textContent === status)?.className; // kit Badge tones replaced the .diag-* colour classes (plan #66 P3)
     expect(toneOf("pass")).toContain("accent");
     expect(toneOf("warn")).toContain("warn");
@@ -69,7 +69,7 @@ describe("diagnostics page", () => {
     expect(toneOf("skip")).toBe("badge"); // neutral — the base class alone
 
     // hint lines appear ONLY on fail rows — the seeded warn row carries one and must not show it
-    const hints = [...root.querySelectorAll(".diag-hint")];
+    const hints = [...root.querySelectorAll(".result-hint")];
     expect(hints.length).toBe(1);
     expect(hints[0].textContent).toContain("provider blocked via tunnel");
     expect(root.querySelector("#diag-empty")).toBeNull();
@@ -113,9 +113,41 @@ describe("diagnostics page", () => {
 
     dyn.state.last = REPORT2; // the foreign run finishes → LastReport gains a new runId
     await act(async () => void (await new Promise((r) => setTimeout(r, 1400)))); // past the page's 1 s completion poll
-    expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 rendered
+    expect([...root.querySelectorAll(".diag-row .badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 rendered
     expect((root.querySelector("#diag-run") as HTMLButtonElement).disabled).toBe(false);
   });
+});
+
+// plan #124 collapsed the tabs: Diagnostics grew a sub-tab strip — checks (the doctor above), statistics and logs panels,
+// all mounted, switched via #/diagnostics/<sub>. These cases pin the panel-side mechanics: the logs console mounts LAZILY
+// on its sub's first visibility (no /api/logs request while checks shows), survives switches without a remount, and the
+describe("diagnostics sub-tabs (plan #124)", () => {
+  const logsCalls = (m: ReturnType<typeof stubServer>) => m.mock.calls.map(([u]) => String(u)).filter((u) => u.split("?")[0] === "/api/logs");
+
+  it("the logs console mounts lazily on the logs sub's first visibility and survives sub-tab switches", async () => {
+    const fetchMock = stubServer({ "/api/logs": { lines: "" } });
+    history.replaceState(null, "", "/#/diagnostics"); // the page opens on checks — the console must stay cold
+    const { view } = await renderAuthed();
+    await settle();
+    const root = view.container;
+    expect(logsCalls(fetchMock)).toHaveLength(0); // no boot fetch while checks shows…
+    expect(root.querySelector('[data-diag-panel="logs"] .log-console')).toBeNull(); // …and the console isn't even mounted
+
+    act(() => (root.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
+    await settle();
+    expect(logsCalls(fetchMock)).toHaveLength(1); // first visibility boots exactly one load…
+    expect(root.querySelector('[data-diag-panel="logs"] .log-console')).not.toBeNull();
+    expect(root.querySelector('[data-diag-panel="checks"]')!.classList.contains("hidden")).toBe(true); // exactly one visible panel
+
+    fireEvent.change(root.querySelector(".log-console-q")!, { target: { value: "draft" } }); // a component-local draft…
+    act(() => (root.querySelector('[data-diag-sub="checks"]') as HTMLButtonElement).click());
+    act(() => (root.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
+    await settle();
+    expect(logsCalls(fetchMock)).toHaveLength(1); // switching never remounts or refetches…
+    expect((root.querySelector(".log-console-q") as HTMLInputElement).value).toBe("draft"); // …the state rode through the switches
+  });
+
+
 });
 
 // The "download report" action (spec #99): the report as shown, saved as JSON — bridge first, and this jsdom run is a

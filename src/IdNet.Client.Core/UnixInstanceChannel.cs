@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Text;
+using IdNet.Core.Install;
 
 namespace IdNet.Client;
 
@@ -39,7 +40,8 @@ public sealed class UnixInstanceChannel : IInstanceChannel
                 return;
             }
 
-            try { Directory.CreateDirectory(Path.GetDirectoryName(SocketPath)!); } catch { /* raced with another start */ }
+            try { ServiceFiles.EnsureDirectory(Path.GetDirectoryName(SocketPath)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); } // #211: state dir 0700
+            catch { /* raced with another start */ }
             try { File.Delete(SocketPath); } catch { /* gone in the meantime */ }
             try
             {
@@ -48,9 +50,30 @@ public sealed class UnixInstanceChannel : IInstanceChannel
                 l.Listen(8);
                 _listener = l;
                 OwnsInstance = true;
+                TightenSocketMode(); // #211: bind first — the file's mode comes from the umask otherwise
                 _ = Task.Run(AcceptLoopAsync);
             }
             catch (SocketException) { /* lost the bind race to a concurrent start — the other instance owns it */ }
+        }
+    }
+
+    /// <summary>Best-effort 0700 on the just-bound socket file: at the process umask mode any local user could hand the
+    /// running client an <c>idnet://</c> URL (profile import + activation, #211). A failure (exotic platform, raced
+    /// unlinks) degrades to today's mode — the channel must keep working.</summary>
+    private void TightenSocketMode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Unix mode bits — the Windows channel is a named pipe and never binds here
+        }
+
+        try
+        {
+            File.SetUnixFileMode(SocketPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        catch
+        {
+            // best effort — ownership and URL handoff stand regardless
         }
     }
 

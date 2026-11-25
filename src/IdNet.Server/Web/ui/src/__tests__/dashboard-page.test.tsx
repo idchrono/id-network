@@ -2,7 +2,7 @@
 // right after sign-in, no click), host gauges + inline-SVG sparklines come from the response's host block, a missing
 // host block says "no samples yet" instead of faking zeros. Plan #84 task 07 swapped its two guests: the per-device
 // traffic table (current vs previous month, exit sub-lines, total row, empty states — every assertion kept) now
-// renders on the Devices tab, and the mesh-access card renders here, where the exit tile only counts states.
+// renders on the Devices tab, and the mesh-access card renders here, where the mesh tile only counts states.
 // Plan #6 task 05: a 1h/4h/12h selector over the store's history cache, and a 5 s poll that only runs while the tab is
 // mounted and the document visible — the first load per range is full, every later request a since= delta.
 // Plan #6 task 06: sparklines sit on a time axis over [generatedAtUtc − selected range, generatedAtUtc], break into
@@ -10,7 +10,7 @@
 // Plan #81 task 06: a poll that fails after a first success no longer pretends the numbers are live — a stale line
 // naming the reason (#dash-stale, and #mesh-stale on the mesh card) reads next to the data until a later poll succeeds;
 // the no-data path keeps its "…" placeholder / bare reason exactly as before. Plan #83 items 1/2/8: the mesh-summary
-// strip (devices online/total from the store's clients, exit-node state from /api/server/mesh, human uptime + header
+// strip (devices online/total from the store's clients, server-node state from /api/server/mesh, human uptime + header
 // #ver from the auth-status fixture), sparkline holes at null buckets, and the honest SSE-down indicator copy.
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
@@ -46,13 +46,10 @@ const full: DashboardResponse = {
     },
 };
 
-// Plan #84 task 07: the traffic table moved to the Devices tab. These tests boot on the Dashboard (its mount-time
-// GET fills the store slice the table renders from), click Devices, and run the SAME assertions there.
+// Plan #120 merged the traffic table's home (Devices) onto the Overview landing page alongside the Dashboard, so these
+// tests just boot there — DashboardPage's mount GET fills the store slice the traffic table renders from.
 async function renderAuthedDevices(overrides: Record<string, unknown> = {}) {
     const r = await renderAuthed(overrides);
-    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-    if (!tab) throw new Error("the Devices tab is missing from the tab bar");
-    fireEvent.click(tab); // wrapped in act() by testing-library — DevicesPage mounts on this discrete event
     await settle(); // the cached traffic rows are on screen
     return r;
 }
@@ -61,7 +58,7 @@ describe("Dashboard tab", () => {
     it("is the landing tab: host cards + sparklines render right after sign-in", async () => {
         const { view } = await renderAuthed({ "/api/dashboard": full });
         const root = view.container;
-        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard"); // default active tab
+        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Overview"); // default active tab
         // plan #66 P3: the cards are kit StatTiles — the tile id anchors the card, its <b> carries the value
         expect((root.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%");
         expect(root.querySelector("#dash-ram b")?.textContent).toContain("1.9 GB / 7.5 GB"); // kit fmtBytes: one decimal below 100 units
@@ -80,11 +77,11 @@ describe("Dashboard tab", () => {
         expect(root.querySelector("#dash-cpu")).toBeNull();
     });
 
-    it("renders no traffic table — plan #84 task 07 moved it to the Devices tab", async () => {
+    it("renders the mesh card and, merged onto Overview (plan #120), the traffic table too", async () => {
         const { view } = await renderAuthed({ "/api/dashboard": full });
-        expect(view.container.querySelector("#traffic")).toBeNull();
-        expect(view.container.querySelector("#traffic-empty")).toBeNull();
-        expect(view.container.querySelector("#mesh-access")).not.toBeNull(); // and the swap's other half: the mesh card is on the landing tab
+        await settle(); // the traffic table renders once the shared dashboard slice lands
+        expect(view.container.querySelector("#mesh-access")).not.toBeNull(); // the mesh card is on the landing page
+        expect(view.container.querySelector("#traffic")).not.toBeNull(); // …and plan #120 re-merged the per-device traffic table onto the same Overview page
     });
 
     it("renders the selected range's slice of the cached history, with a 1h/4h/12h selector defaulting to 1h", async () => {
@@ -112,7 +109,7 @@ describe("Dashboard tab", () => {
 // The per-device traffic table on the Devices tab (plan #84 task 07 moved it there; every assertion is the one the
 // Dashboard tests held — rows, exit sub-lines, footnote).
 describe("Device traffic table on Devices", () => {
-    it("per-device rows show both months with the exit subset only where non-zero, and no relay-only footnote", async () => {
+    it("per-device rows show both months with the exit subset only where non-zero, and the direct-path footnote", async () => {
         const { view } = await renderAuthedDevices({ "/api/dashboard": full });
         const root = view.container;
         const headers = [...root.querySelectorAll("#traffic thead th")].map((th) => th.textContent);
@@ -124,9 +121,9 @@ describe("Device traffic table on Devices", () => {
         expect(rows[0].cells[1].querySelector(".dash-exit-sub")?.textContent).toContain("exit ↑400 B ↓500 B"); // exit sub-line where non-zero
         expect(rows[0].cells[2].querySelector(".dash-exit-sub")).toBeNull(); // previous month had no exit traffic
         expect(rows[1].cells[0].textContent).toContain("bb02cc03…"); // unknown id falls back to its short nodeIdHex
-        // the data plane is relay-only, so the ledger sees all traffic — the old "only relayed traffic is counted" caveat is gone
-        expect(root.textContent).not.toContain("only traffic relayed through this server is counted");
-        expect(root.textContent).not.toMatch(/direct peer.to.peer/);
+        // plan lan-direct #178: same-subnet peers move frames directly — the ledger goes partially blind again, and the
+        // honest footnote #15 retired is restored (the same spot and wording it had before the relay-only commit 3e5209cc)
+        expect(root.textContent).toContain("only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible here.");
     });
 
     it("renders below the clients table on the same page (AC1: read next to the device list)", async () => {
@@ -421,14 +418,14 @@ describe("Dashboard refresh", () => {
         expect(dashUrls(fetchMock).length).toBe(before + 2); // cadence resumed
     });
 
-    it("leaving the Dashboard tab and coming back resumes with a delta, not a full request", async () => {
+    it("leaving the Overview page and coming back resumes with a delta, not a full request", async () => {
         const { fetchMock } = await renderAuthed({ "/api/dashboard": full });
         expect(dashUrls(fetchMock).filter(isFull).length).toBe(1);
-        await clickText(".tab-bar .tab", "Devices");
+        await clickText(".tab-bar .tab", "Logs"); // navigating to another page unmounts the dashboard poll
         const away = dashUrls(fetchMock).length;
         await advance(10_000);
         expect(dashUrls(fetchMock).length).toBe(away); // unmounted → no polling
-        await clickText(".tab-bar .tab", "Dashboard");
+        await clickText(".tab-bar .tab", "Overview");
         const urls = dashUrls(fetchMock);
         expect(urls.length).toBe(away + 1);
         expect(query(urls[urls.length - 1]).get("since")).toBe(LAST_TS);
@@ -525,7 +522,7 @@ describe("Dashboard stale signal", () => {
         const stale = root.querySelector("#dash-stale");
         expect(stale?.textContent).toBe("stale — dashboard poll boom");
         // it sits in the host head, so the age of the last good response and the reason read together …
-        expect(stale?.closest(".net-head")?.querySelector("span.dim")?.textContent).toContain("updated");
+        expect(stale?.closest(".ui-panel-head")?.querySelector("span.dim")?.textContent).toContain("updated");
         // … while the numbers from the last good response remain in the DOM
         expect((root.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%");
         setFailing(false);
@@ -598,9 +595,10 @@ describe("Mesh access card stale signal", () => {
         const mesh = view.container.querySelector("#mesh-access")!;
         expect(mesh).not.toBeNull();
         expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
-        // AC3: the merged internet-exit line keeps both meanings WITHOUT repeating the address — the card states it once.
+        // AC3 (trimmed by #189): the card states the address once and keeps the admin reminder line.
         expect(mesh.textContent?.match(/100\.64\.0\.1/g)?.length).toBe(1);
-        expect(mesh.textContent).toContain("internet exit");
+        expect(mesh.textContent).toContain("sign in with the same token as loopback");
+        expect(mesh.textContent).not.toContain("internet exit"); // the exit-role sentence is gone with the role
         expect(mesh.querySelector("#mesh-stale")).toBeNull();
         fail = true;
         await advance(30_000); // the card's own 30 s cadence
@@ -612,14 +610,11 @@ describe("Mesh access card stale signal", () => {
         expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
     });
 
-    it("does not render on the Devices tab any more (plan #84 task 07)", async () => {
+    it("renders the mesh card and the traffic table together on the merged Overview page (plan #120)", async () => {
         const { view } = await renderAuthed({ "/api/server/mesh": meshUp });
-        const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-        if (!tab) throw new Error("the Devices tab is missing from the tab bar");
-        fireEvent.click(tab);
         await settle();
-        expect(view.container.querySelector("#mesh-access")).toBeNull(); // one home, and it is the Dashboard
-        expect(view.container.querySelector("#traffic")).not.toBeNull(); // … and the tab has the traffic table instead
+        expect(view.container.querySelector("#mesh-access")).not.toBeNull(); // the mesh card is on Overview…
+        expect(view.container.querySelector("#traffic")).not.toBeNull(); // …and plan #120 re-merged the traffic table onto the same page
     });
 });
 
@@ -637,7 +632,7 @@ describe("Traffic empty state on Devices (plan #84 task 07)", () => {
         expect(empty?.textContent).toBe("no traffic has been relayed for these months yet.");
         expect(empty?.querySelector("button")).toBeNull(); // the "+ add your first device" start CTA is gone
         expect(root.querySelector("#clients-empty")).not.toBeNull(); // … and this tab's own table carries the add-device empty state
-        expect(root.querySelector("#mesh-access")).toBeNull(); // the mesh card is not here either — it lives on the Dashboard
+        expect(root.querySelector("#mesh-access")).not.toBeNull(); // …and the mesh card shares this page now too — plan #120 merged the Dashboard's mesh card and the Devices traffic table onto Overview
     });
 });
 
@@ -658,38 +653,39 @@ describe("Dashboard mesh tiles, header version, indicator copy", () => {
             { clientId: "c3", name: "old-vpn", online: true, revoked: true }, // revoked — out of both counts
         ];
         const { view } = await renderAuthed({ "/api/clients": { clients }, "/api/dashboard": DASHBOARD_EMPTY });
-        expect(view.container.querySelector("#dash-devices b")?.textContent).toBe("1 online / 2 total");
+        expect(view.container.querySelector("#dash-devices .ui-summary-value")?.textContent).toBe("1 online / 2 total");
     });
 
-    it("exit-node tile, uptime figure and header #ver come from the mesh + auth-status fixtures", async () => {
+    it("mesh tile, uptime figure and header #ver come from the mesh + auth-status fixtures", async () => {
         const { fetchMock, view } = await renderAuthed({
             "/api/server/mesh": { state: "up", overlayIp: "100.64.0.1", port: 8787 },
             "/api/auth/status": AUTH_OK,
             "/api/dashboard": DASHBOARD_EMPTY,
         });
         const root = view.container;
+        await settle(); // the mesh/auth answers land after the first render — wait for the strip before asserting it
         expect(authStatusRow(fetchMock)).toBe(true); // the version/uptime source is the gate-exempt probe task 01 extended
-        const exit = root.querySelector("#dash-exit")!;
-        expect(exit.querySelector("b")?.textContent).toBe("up");
+        const tile = root.querySelector("#dash-mesh")!;
+        expect(tile.querySelector(".ui-summary-value")?.textContent).toBe("up");
         // Plan #84 task 07 (AC3): the tile keeps the state word and drops the overlay-IP detail — the mesh card on
         // this same page states the address once, in its admin URL (asserted by the mesh card's own test).
-        expect(exit.textContent).not.toContain("100.64.0.1");
+        expect(tile.textContent).not.toContain("100.64.0.1");
         expect(root.querySelector("#mesh-access")?.textContent).toContain("100.64.0.1");
-        expect(root.querySelector("#dash-uptime b")?.textContent).toBe("3 d 1 h"); // 262 800 s rendered human
+        expect(root.querySelector("#dash-uptime .ui-summary-value")?.textContent).toBe("3 d 1 h"); // 262 800 s rendered human
         expect(root.querySelector("#ver")?.textContent).toBe("1.2.3-dev"); // kit AppHeader #ver ← the fixture's version
     });
 
     it("starting reads joining; disabled names the reason; a pre-#83 probe shows … and no version line", async () => {
         let { view } = await renderAuthed({ "/api/server/mesh": { state: "starting" }, "/api/dashboard": DASHBOARD_EMPTY });
-        expect(view.container.querySelector("#dash-exit b")?.textContent).toBe("joining");
+        expect(view.container.querySelector("#dash-mesh .ui-summary-value")?.textContent).toBe("joining");
         cleanup();
         ({ view } = await renderAuthed({ "/api/server/mesh": { state: "disabled", reason: "mesh identity is off" }, "/api/dashboard": DASHBOARD_EMPTY }));
-        const exit = view.container.querySelector("#dash-exit")!;
-        expect(exit.querySelector("b")?.textContent).toBe("disabled");
+        const exit = view.container.querySelector("#dash-mesh")!;
+        expect(exit.querySelector(".ui-summary-value")?.textContent).toBe("disabled");
         expect(exit.textContent).toContain("mesh identity is off");
         cleanup();
         ({ view } = await renderAuthed({ "/api/dashboard": DASHBOARD_EMPTY })); // the default fixture answers { totpRequired: false } — pre-#83
-        expect(view.container.querySelector("#dash-uptime b")?.textContent).toBe("…");
+        expect(view.container.querySelector("#dash-uptime .ui-summary-value")?.textContent).toBe("…");
         expect(view.container.querySelector("#ver")).toBeNull(); // no version on the wire → no #ver line (AppHeader contract)
     });
 

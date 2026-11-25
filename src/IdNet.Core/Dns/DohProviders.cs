@@ -18,6 +18,10 @@ public static class DohProviders
     /// <summary>The preset names the UI/CLI offer, in display order.</summary>
     public static readonly IReadOnlyList<string> PresetNames = ["cloudflare", "google", "adguard"];
 
+    /// <summary>The chain a never-configured machine reads (plan dns-doh-failover-cache): ordered presets, a failed
+    /// provider falls over to the next one; also what clearing the settings list restores.</summary>
+    public static readonly IReadOnlyList<string> DefaultProviders = ["cloudflare", "google", "adguard"];
+
     /// <summary>Resolves a stored/CLI value to its canonical endpoint: the preset names map to their URLs; anything else
     /// must be an http(s) URL (the DoH client POSTs there). Null when unresolvable.</summary>
     public static string? Resolve(string? urlOrPreset)

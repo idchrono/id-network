@@ -7,7 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import type { ReactNode } from "react";
 import { useToasts } from "@idnet/ui"; // plan #66 P5: the kit toast machinery — 4.2 s info, fold ×N, sticky errors, aria-live
 import type { ToastItem as KitToastItem } from "@idnet/ui";
-import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent } from "./types";
+import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent, TempReport } from "./types";
 import { createApi, type ApiFn, type AuthStatusResponse } from "./api";
 import { applyDeltaResponse, applyFullResponse, emptyDashboardCache, type DashboardCache, type DashboardRange } from "./dashboardCache";
 import { ADMIN_TOKEN_TERM } from "./glossary";
@@ -29,7 +29,15 @@ export type ToastItem = KitToastItem;
 // #conn's three visual states: absent until the first setConn(), then kit ConnState "live" / "reconnecting" (plan #66 P3).
 export type ConnLive = "init" | "live" | "down";
 
-export type TabId = "dashboard" | "devices" | "backups" | "downloads" | "proxy" | "logs" | "security";
+export type TabId = "overview" | "logs" | "access" | "maintenance";
+
+// SSE recovery (spec #321 item 16). A non-200 answer on /api/events (a proxy 502 while the server restarts) makes the browser
+// close the EventSource for good — readyState CLOSED, no native retry. The store then waits one backoff step, probes the
+// credential once with an authenticated GET /api/clients and reopens the stream only when the probe passes; a 401 probe bounces
+// to the gate through the api() wrapper, any other failure waits the next (doubled, capped) step. A stream that opens resets it.
+const EVENT_SOURCE_CLOSED = 2; // EventSource.CLOSED, spelled out — the constant is not on every EventSource implementation (tests stub it)
+const SSE_RETRY_MIN_MS = 1000;
+const SSE_RETRY_MAX_MS = 30_000;
 
 // The whole GET /api/auth/status answer plus when it arrived (plan #83 item 1): version drives the header's #ver,
 // uptimeSeconds is a snapshot the dashboard uptime tile advances against receivedAt between probes.
@@ -47,9 +55,10 @@ export interface Store {
     modalTag: string | null; // which card is open — vanilla probed DOM identity + the .hidden class instead
     modalNode: ReactNode; // the open kit <Modal> element — App renders it verbatim where ModalHost sat (plan #66 P5)
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
-    activeTab: TabId; // which tab is selected in the tab bar (default "dashboard"; not persisted — boot lands on the dashboard, or on Logs for a shared "#/logs?…" link)
+    activeTab: TabId; // which tab is selected in the tab bar (default "overview"; not persisted — boot lands on Overview, or on Logs for a shared "#/logs?…" link)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
+    tempData: TempReport | null; // cached GET /api/temp for the Maintenance temporary-files card (spec #237 S4) — never polled, the card refreshes after a clean
     dashboard: DashboardCache; // selected range + host-history cache — survives tab switches so polling resumes with a delta
     totpRequired: boolean; // live GET /api/auth/status answer — gate code field + which 401 copy is honest (plan #81 task 11)
     authStatus: AuthStatusState | null; // the whole probe answer + receivedAt — header version, dashboard uptime tile (plan #83 item 1); null until the first answer
@@ -68,6 +77,7 @@ type Action =
     | { type: "set-tab"; tab: TabId } // tab bar click — switch active tab
     | { type: "backups-data"; data: BackupsResponse | null } // loadBackups() result stored for the backups tab
     | { type: "downloads-data"; data: DownloadsResponse | null } // loadDownloads() result stored for the downloads tab
+    | { type: "temp-data"; data: TempReport | null } // loadTemp() result stored for the Maintenance temp card (spec #237 S4)
     | { type: "dashboard-range"; rangeHours: DashboardRange } // range selector — the cache is kept (a narrower range slices it)
     | { type: "dashboard-full"; resp: DashboardResponse; rangeHours: DashboardRange } // full GET /api/dashboard?range=Xh
     | { type: "dashboard-delta"; resp: DashboardResponse } // delta GET …&since= — merged into the cached history
@@ -101,6 +111,8 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, backupsData: a.data };
         case "downloads-data":
             return { ...s, downloadsData: a.data };
+        case "temp-data":
+            return { ...s, tempData: a.data };
         case "dashboard-range":
             return { ...s, dashboard: { ...s.dashboard, rangeHours: a.rangeHours } };
         case "dashboard-full":
@@ -126,9 +138,10 @@ function initStore(): Store {
         // The dashboard is the landing tab (plan sqlite-storage-and-server-dashboard task 10); a shared "#/logs?…"
         // link is the one boot-time override (plan #82 item 8) — LogsPage restores the shared filters from the same
         // hash at mount, so the link opens the console already filtered instead of the dashboard.
-        activeTab: window.location.hash.startsWith("#/logs") ? "logs" : "dashboard",
+        activeTab: window.location.hash.startsWith("#/logs") ? "logs" : "overview",
         backupsData: null,
         downloadsData: null,
+        tempData: null, // the disk inventory loads when the Maintenance card first mounts, not at sign-in (spec #237 S4)
         dashboard: emptyDashboardCache(),
         totpRequired: false, // unknown until GET /api/auth/status lands; failures keep the token-only layout
         authStatus: null, // the whole answer arrives with the same probe — version/uptime read only once it is in hand
@@ -154,6 +167,7 @@ export interface Admin {
     setTab(tab: TabId): void; // tab bar click — switch active tab
     loadBackups(): Promise<void>; // GET /api/backups and store result in store.backupsData (no modal)
     loadDownloads(): Promise<void>; // GET /api/downloads and store result in store.downloadsData (no modal)
+    loadTemp(): Promise<TempReport | null>; // GET /api/temp and store result in store.tempData; resolves the report, or null when the read failed (spec #237 S4)
     setRange(rangeHours: DashboardRange): void; // dashboard range selector — keeps the history cache
     applyFull(resp: DashboardResponse, rangeHours: DashboardRange): void; // replace the dashboard history (cache now covers rangeHours)
     applyDelta(resp: DashboardResponse): void; // merge a since= delta into the dashboard history and trim by server time
@@ -174,6 +188,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     const tokenRef = useRef<string | null>(store.token);
     const modalTagRef = useRef<string | null>(null);
     const esRef = useRef<EventSource | null>(null);
+    const sseRetryRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; delayMs: number }>({ timer: null, delayMs: SSE_RETRY_MIN_MS });
+    const connectSseRef = useRef<() => void>(() => {}); // the retry timer reopens through the latest connectSse
     const activeTabRef = useRef<TabId>(store.activeTab);
     // Auth-mode mirrors for the 401 bounce (plan #81 task 11): a live session credential (this browser logged in via
     // POST /api/auth/login) or a server that requires 2FA — either way the stored credential is a SESSION, so a 401
@@ -217,6 +233,19 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         }
     }, [toast]);
 
+    // The Maintenance temp card's inventory read (spec #237 S4). A failure resolves null WITHOUT a toast: the card
+    // itself carries the honest failure line with its retry (the client StoragePage convention) — a second toast on
+    // every Maintenance open would just echo it.
+    const loadTemp = useCallback(async (): Promise<TempReport | null> => {
+        try {
+            const data = await apiRef.current<TempReport>("/api/temp");
+            dispatch({ type: "temp-data", data });
+            return data;
+        } catch {
+            return null;
+        }
+    }, []);
+
     const setTab = useCallback((tab: TabId): void => {
         activeTabRef.current = tab;
         dispatch({ type: "set-tab", tab });
@@ -228,7 +257,13 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     }, []);
 
     const closeSse = useCallback((): void => {
-        // app.js:227 — close and drop, then setConn(false).
+        // app.js:227 — close and drop, then setConn(false). A pending reconnect step is dropped with the stream: a fresh
+        // connectSse or a sign-out both replace it.
+        const retry = sseRetryRef.current;
+        if (retry.timer !== null) {
+            clearTimeout(retry.timer);
+            retry.timer = null;
+        }
         if (esRef.current) {
             esRef.current.close();
             esRef.current = null;
@@ -248,9 +283,30 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         }
     }, [toast]);
 
+    // One backoff step of the SSE recovery (see SSE_RETRY_MIN_MS above): wait, probe the credential once, reopen on success.
+    const scheduleSseRetry = useCallback((): void => {
+        const retry = sseRetryRef.current;
+        if (retry.timer !== null) return; // a step is already pending
+        const delayMs = retry.delayMs;
+        retry.delayMs = Math.min(delayMs * 2, SSE_RETRY_MAX_MS);
+        retry.timer = setTimeout(() => {
+            retry.timer = null;
+            if (!tokenRef.current) return; // signed out while waiting
+            apiRef.current("/api/clients").then(
+                () => {
+                    if (tokenRef.current) connectSseRef.current();
+                },
+                () => {
+                    if (tokenRef.current) scheduleSseRetry(); // still unreachable — a 401 already bounced to the gate (token cleared)
+                },
+            );
+        }, delayMs);
+    }, []);
+
     const connectSse = useCallback((): void => {
-        // app.js:199-225 verbatim — one EventSource with the token query fallback; onerror only flips #conn,
-        // reconnecting is native EventSource behavior (no manual retry), close happens in showGate().
+        // app.js:199-225 — one EventSource with the token query fallback; onerror flips #conn and, while the browser is still
+        // reconnecting on its own, that is all. Once it has given up (readyState CLOSED after an HTTP error) the store takes over
+        // with scheduleSseRetry (spec #321 item 16); close happens in showGate().
         closeSse();
         // String() keeps vanilla's implicit coercion of a null token into the URL ("null") — connect only runs authed.
         // Since plan server-web-2fa-totp the credential travels under BOTH query names (EventSource cannot set headers):
@@ -279,19 +335,27 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 return;
             }
             toast(d.status === "completed" ? `backup created: ${d.fileName || ""}` : "backup failed");
-            // contract: events are cache invalidation — refetch for truth when backups tab is active
-            if (activeTabRef.current === "backups") void loadBackups();
+            // contract: events are cache invalidation — refetch for truth while the Maintenance tab (backups + downloads) is open
+            if (activeTabRef.current === "maintenance") void loadBackups();
         });
         es.addEventListener("downloads", () => {
-            // publish/delete changed the catalog server-side — refetch for truth when downloads tab is active
-            if (activeTabRef.current === "downloads") void loadDownloads();
+            // publish/delete changed the catalog server-side — refetch for truth while the Maintenance tab is open
+            if (activeTabRef.current === "maintenance") void loadDownloads();
         });
         es.onopen = () => {
+            sseRetryRef.current.delayMs = SSE_RETRY_MIN_MS; // a working stream restarts the backoff ladder
             dispatch({ type: "conn", live: true });
             void loadClients(); // the stream is live — refresh once so the table starts truthful
         };
-        es.onerror = () => dispatch({ type: "conn", live: false }); // EventSource reconnects on its own
-    }, [closeSse, toast, refreshServerAddress, loadClients, loadBackups, loadDownloads]);
+        es.onerror = () => {
+            dispatch({ type: "conn", live: false });
+            if (es.readyState !== EVENT_SOURCE_CLOSED || esRef.current !== es) return; // the browser is still retrying on its own
+            es.close();
+            esRef.current = null;
+            scheduleSseRetry();
+        };
+    }, [closeSse, toast, refreshServerAddress, loadClients, loadBackups, loadDownloads, scheduleSseRetry]);
+    connectSseRef.current = connectSse;
 
     const showGate = useCallback(
         (message?: string): void => {
@@ -341,6 +405,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             showGate("");
         }
         return () => {
+            if (sseRetryRef.current.timer !== null) clearTimeout(sseRetryRef.current.timer);
             if (esRef.current) esRef.current.close(); // teardown only; no setConn on unmount
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps — mount-only bootstrap, like the vanilla script body
@@ -375,6 +440,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             setTab,
             loadBackups: () => loadBackups(),
             loadDownloads: () => loadDownloads(),
+            loadTemp: () => loadTemp(),
             setRange(rangeHours) {
                 dispatch({ type: "dashboard-range", rangeHours });
             },
@@ -385,7 +451,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 dispatch({ type: "dashboard-delta", resp });
             },
         }),
-        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads, setAuthStatus],
+        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads, loadTemp, setAuthStatus],
     );
 
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

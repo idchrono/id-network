@@ -9,7 +9,7 @@ using IdNet.Storage;
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN
 // is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and DNS redirection is a marker block
 // in /etc/pf.conf. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins
-// straight from a web-UI join link — nothing else to set up (scripts/install-service-macos.sh installs it).
+// straight from a web-UI join link — nothing else to set up (`install-service` registers it).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
 // shared byte-for-byte with the Linux client; this project is just the Darwin layer (MacPlatform).
@@ -24,7 +24,7 @@ const string Usage = """
       idnet-client-mac                            start: profiles + web UI; connect from the browser
       idnet-client-mac --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure)
-      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the /etc/pf.conf idnet blocks and per-destination exit routes left behind by a killed process (crash recovery)
+      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the /etc/pf.conf idnet blocks, per-destination exit routes and any standing leak-guard block left behind by a killed process (crash recovery); [--keep-leak-guard] drains the routing only and keeps the block
       idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token: the flag, the env, or
                                          <config dir>/web-token — written 0600 when the token was generated)
@@ -37,9 +37,7 @@ const string Usage = """
          add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
                                             hot-reloads this file automatically
          remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
-       idnet-client-mac route-mode [full|apps|domains|mesh] print or set how this machine routes while connected (applies at the next connect):
-         full = everything via the exit node · apps = only selected apps · domains = per-domain exit rules · mesh = peers only
-       idnet-client-mac exit-rules …              manage per-domain exit-node routing (~/.config/idnet/routing.json):
+       idnet-client-mac rules …                manage the ONE ordered routing table (~/.config/idnet/routing.json):
          list                             show the domain rules switch, the default, groups + rules (switched-off ones marked "(off)"); a running instance hot-reloads this file automatically
          on|off                           switch the domain rules on/off (off keeps every group and rule, not applied); a running client in full tunnel applies it live — enable|disable are aliases
          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
@@ -65,13 +63,16 @@ const string Usage = """
       -v, --version      print the version and exit
       -h, --help         show this help
 
-    All roles are supported on macOS: every connection is full tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's own traffic to the server on the physical interface; --exit-node NATs the overlay space out the WAN via pf (needs an active uplink); per-domain exit rules work too — while they are active, apps' loopback-bound DNS is redirected through this machine's local resolver by a marker block in /etc/pf.conf.
+    All roles are supported on macOS: every connection is full tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's own traffic to the server on the physical interface; --exit-node NATs the overlay space out the WAN via pf (needs an active uplink); the routing table's domain rows work too — while they are active, apps' loopback-bound DNS is redirected through this machine's local resolver by a marker block in /etc/pf.conf.
 
     Needs root (creates a utun, edits routes, writes /etc/pf.conf): run with sudo, or install it as a launchd
-    LaunchDaemon (scripts/install-service-macos.sh).
+    LaunchDaemon (`install-service`).
     """;
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
+
+var updateSweep = SelfInstall.SweepUpdateArtifacts(); // spec #237 S2: abandoned idnet-update-* downloads in the OS temp are reclaimed at start — the 1 h floor never touches a live instance's in-flight file
+if (updateSweep.Removed > 0) { AppLog.Info($"update: swept {updateSweep.Removed} artifacts ({updateSweep.FreedBytes} bytes)"); }
 
 // plan sqlite-storage-and-server-dashboard task 12: logs persist into `<config dir>/idnet.db`; opening it must never be fatal —
 // on failure the client keeps running ring-only (one warning line says so) because broken logging storage may not kill the tunnel.

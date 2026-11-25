@@ -9,8 +9,8 @@ namespace IdNet.Client.App;
 public static class AppVpnMembership
 {
     /// <summary>The membership a tunnel established now bakes: <paramref name="appsOnlyVpn"/> → <c>Allowed</c> = the tunnel apps of
-    /// <paramref name="routes"/> (null when there are none — a connect without tunnel apps already ran mesh only); otherwise
-    /// <c>Disallowed</c> = its "this device" apps (null when there are none). Empty routes (mesh-only and exit-node sessions get
+    /// <paramref name="routes"/> (null when there are none); otherwise
+    /// <c>Disallowed</c> = its "this device" apps (null when there are none). Empty routes (exit-node sessions get
     /// <see cref="AppRoutes.Empty"/>) → both null: every app in the tunnel.</summary>
     public static (IReadOnlyList<string>? Allowed, IReadOnlyList<string>? Disallowed) For(bool appsOnlyVpn, AppRoutes routes)
     {

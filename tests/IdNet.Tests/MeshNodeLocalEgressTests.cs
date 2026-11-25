@@ -9,13 +9,14 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan macos-app-groups, phase 2 core: <see cref="MeshNode.Options.LocalEgress"/>. With the sink wired, a full tunnel's non-DNS
-/// packet that is not for a mesh member, not in the overlay space and not inside a live advertised LAN subnet gets a "local" verdict from
-/// the flow's app (the hook answers <see cref="Gateway.Local"/>), else from its first live matching rule, else from the effective default
-/// (runtime preference, else the policy default) — and is handed to the sink instead of a peer, counted as <c>reflected</c>. The app
-/// comes first: a local app beats a node rule, a node app beats a local rule. Fragments follow a local first fragment. Without the sink
-/// the very same packets follow today's order — a "local" answer falls through. End to end at the mesh level, the
-/// <see cref="AppFlowGatewayPickTests"/> harness: advertised gateways with TUN collectors, a full-tunnel client, a hook by source port.</summary>
+/// <summary>Plan macos-app-groups under plan one-routing-table #283: <see cref="MeshNode.Options.LocalEgress"/>. With the sink
+/// wired, a full tunnel's non-DNS packet that is not for a mesh member and not in the overlay space gets its <c>local</c>
+/// verdict from the ONE table — the row its app names (the identity hook says WHO, the row says WHAT), a domain or ip row, or
+/// the policy default — and is handed to the sink instead of a peer, counted as <c>reflected</c>. Which of an app row and a
+/// domain row speaks is table order, nothing else: the local app's row above the node rule reflects, the node app's row above
+/// the local rule sends. A local first fragment is remembered under the datagram's reassembly key; a domain-named local verdict
+/// re-reads identically on every fragment. Without the sink the very same packets follow the tail — a local answer falls
+/// through. End to end at the mesh level, the <see cref="AppFlowGatewayPickTests"/> harness.</summary>
 public sealed class MeshNodeLocalEgressTests
 {
 
@@ -26,7 +27,6 @@ public sealed class MeshNodeLocalEgressTests
     private static readonly IPAddress RuDst = IPAddress.Parse("93.184.216.34");      // example.ru → a node rule (gwRule)
     private static readonly IPAddress DirectDst = IPAddress.Parse("198.51.100.20");  // direct.test → a "local" rule
     private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9");     // no rule → the selection / the default
-    private static readonly IPAddress LanHost = IPAddress.Parse("192.168.50.7");     // inside gwRule's advertised LAN
     private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");         // in Options.DnsServers → a DNS packet
     private static readonly IPAddress StrayOverlay = IPAddress.Parse("100.64.99.99"); // overlay space, no such member
     private const string DeadId = "0000000000000000deadbeef00000000";                // a rule node that never registers
@@ -46,7 +46,6 @@ public sealed class MeshNodeLocalEgressTests
         new("local-rule-icmp", 1, 0, DirectDst, Via.Local, Via.Selection),                          // …and for a packet without ports
         new("plain-node-rule", 6, OtherPort, RuDst, Via.RuleAndLan, Via.RuleAndLan),                // node rules / the selection: as today
         new("plain-unmapped", 17, OtherPort, Unmapped, Via.Selection, Via.Selection),
-        new("local-app-to-lan", 6, LocalAppPort, LanHost, Via.RuleAndLan, Via.RuleAndLan),          // an advertised LAN is never reflected
         new("local-app-dns", 17, LocalAppPort, Resolver, Via.Selection, Via.Selection),             // DNS is never reflected
         new("local-app-to-mesh", 6, LocalAppPort, null, Via.Selection, Via.Selection),              // a mesh member is never reflected
         new("local-app-overlay", 6, LocalAppPort, StrayOverlay, Via.Selection, Via.Selection),      // nor is the overlay space
@@ -61,18 +60,20 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
-        await using var gwRule = await StartGatewayAsync(fx, ["192.168.50.0/24"], collectors[Via.RuleAndLan], cts.Token);
-        await using var gwApp = await StartGatewayAsync(fx, [], collectors[Via.App], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
+        await using var gwRule = await StartGatewayAsync(fx, collectors[Via.RuleAndLan], cts.Token);
+        await using var gwApp = await StartGatewayAsync(fx, collectors[Via.App], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("example.ru", [RuDst], 60);
         domains.Record("direct.test", [DirectDst], 60);
-        var policy = new ExitRoutingPolicy(gwSel.NodeIdHex,
+        var policy = new RoutePolicy(
         [
-            new ExitNodeRule("r-ru", "example\\.ru$", gwRule.NodeIdHex),
-            new ExitNodeRule("r-direct", "direct\\.test$", Gateway.Local),
-        ]);
+            new RouteRule("a-node", true, RouteMatchKind.App, "node-app", RouteActionKind.Gateway, gwApp.NodeIdHex),
+            new RouteRule("a-local", true, RouteMatchKind.App, "local-app", RouteActionKind.Local),
+            new RouteRule("r-ru", true, RouteMatchKind.Domain, "example\\.ru$", RouteActionKind.Gateway, gwRule.NodeIdHex),
+            new RouteRule("r-direct", true, RouteMatchKind.Domain, "direct\\.test$", RouteActionKind.Local),
+        ], @default: gwSel.NodeIdHex);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
@@ -80,14 +81,14 @@ public sealed class MeshNodeLocalEgressTests
             FullTunnel = true,
             PreferredGatewayNodeId = gwSel.NodeIdHex,
             DnsServers = [Resolver],
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shapes
-            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)),
-            FlowGatewayFor = flow => flow.SrcPort switch { AppPort => gwApp.NodeIdHex, LocalAppPort => Gateway.Local, _ => null },
+            RouteFor = policy.Matches, // the Engine's closure shapes — the ONE hook
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
+            PacketAppFor = flow => flow.SrcPort switch { AppPort => "node-app", LocalAppPort => "local-app", _ => null },
             LocalEgress = withEgress ? collectors[Via.Local].Record : null,
         });
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3
-            && (client.GetPeers().First(p => p.NodeIdHex == gwRule.NodeIdHex).LanSubnets ?? []).Contains("192.168.50.0/24"), 10_000);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
 
         foreach (var s in Scenarios)
         {
@@ -114,18 +115,19 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("dead.test", [RuDst], 60);
-        var policy = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r-dead", "dead\\.test$", DeadId)]);
+        var policy = new RoutePolicy([new RouteRule("r-dead", true, RouteMatchKind.Domain, "dead\\.test$", RouteActionKind.Gateway, DeadId)], @default: "local");
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
-            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)),
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
             LocalEgress = withEgress ? collectors[Via.Local].Record : null,
         });
         await client.StartAsync(cts.Token);
@@ -152,7 +154,7 @@ public sealed class MeshNodeLocalEgressTests
         await SendAsync("dead-preferred-over-local-default", Unmapped, Via.Selection);
 
         // Target "this device" as the runtime preference beats a node policy default.
-        policy.Set(gwSel.NodeIdHex, [new ExitNodeRule("r-dead", "dead\\.test$", DeadId)]);
+        policy.Set([new RouteRule("r-dead", true, RouteMatchKind.Domain, "dead\\.test$", RouteActionKind.Gateway, DeadId)], @default: gwSel.NodeIdHex);
         client.SetPreferredGateway(Gateway.Local, notifyServer: false);
         await SendAsync("preferred-local", Unmapped, withEgress ? Via.Local : Via.Selection);
 
@@ -170,20 +172,25 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("direct.test", [DirectDst], 60);
-        var policy = new ExitRoutingPolicy(null, [new ExitNodeRule("r-direct", "direct\\.test$", Gateway.Local)]);
+        var policy = new RoutePolicy(
+        [
+            new RouteRule("a-local", true, RouteMatchKind.App, "browser", RouteActionKind.Local),
+            new RouteRule("r-direct", true, RouteMatchKind.Domain, "direct\\.test$", RouteActionKind.Local),
+        ], @default: null);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
             PreferredGatewayNodeId = gwSel.NodeIdHex,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
-            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)),
-            FlowGatewayFor = flow => flow.SrcPort == LocalAppPort ? Gateway.Local : null,
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
+            PacketAppFor = flow => flow.SrcPort == LocalAppPort ? "browser" : null,
             LocalEgress = collectors[Via.Local].Record,
         });
         await client.StartAsync(cts.Token);
@@ -211,8 +218,60 @@ public sealed class MeshNodeLocalEgressTests
         await SendAsync(Datagram(client.OverlayIp!, Unmapped, 0x2004, LocalAppPort, "orphan").Skip(1), ["orphan-mid", "orphan-last"], Via.Selection);
 
         AssertOneExitEach(collectors, expected);
-        Assert.Equal(2, client.FragmentAffinityCount); // the two local first fragments; a selection pick is not remembered
+        Assert.Equal(1, client.FragmentAffinityCount); // the app's local first fragment; a domain-named local verdict needs no pin (every fragment re-reads the same row), a selection pick never remembers
         Assert.Contains(", reflected=6", client.FormatStatsHeartbeat(tcp: false));
+    }
+
+    /// <summary>Issue #286: an app row's REFUSAL of a first fragment is remembered like a peer or the local verdict — the later
+    /// fragments of that datagram drop with it: never reflected, never riding the tail, and with no refusal answer of their own
+    /// (the first fragment already got the host's RST / ICMP).</summary>
+    [Fact]
+    public async Task Fragments_Of_A_Refused_Datagram_Drop_With_Its_First()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        var collectors = NewCollectors();
+        var refused = new ConcurrentQueue<string>(); // the RouteRefuse sink: the host's refusal answers
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
+
+        var policy = new RoutePolicy([new RouteRule("a-block", true, RouteMatchKind.App, "node-app", RouteActionKind.Block)], @default: null);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gwSel.NodeIdHex, // a permissive Default: but for the block row every fragment would ride the selection
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            PacketAppFor = flow => flow.SrcPort == AppPort ? "node-app" : null,
+            LocalEgress = collectors[Via.Local].Record,
+            RouteRefuse = pkt => refused.Enqueue(Encoding.Latin1.GetString(pkt)),
+        });
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+
+        foreach (var pkt in Datagram(client.OverlayIp!, Unmapped, 0x2005, AppPort, "refused"))
+        {
+            obsC.Write(pkt);
+        }
+
+        // One refusal answer — the first fragment's — then the two later fragments are silent drops; the pump takes packets
+        // in order, so the settled counters mean all three were judged.
+        await WaitUntilAsync(() =>
+        {
+            var s = client.GetTrafficStats();
+            return s.RefusedFilterBlocked == 1 && s.DropNoExit == 2;
+        }, 10_000);
+        Assert.Contains(refused, p => p.Contains("refused-first", StringComparison.Ordinal)); // the first fragment still gets its answer
+        Assert.DoesNotContain(refused, p => p.Contains("refused-mid", StringComparison.Ordinal));
+        Assert.DoesNotContain(refused, p => p.Contains("refused-last", StringComparison.Ordinal));
+        Assert.Equal(1, client.FragmentAffinityCount); // the refusal rides the affinity table like the local verdict does
+
+        Assert.False(collectors[Via.Local].Has("refused-first")); // never reflected…
+        Assert.False(collectors[Via.Selection].Has("refused-mid")); // …and never riding the tail
+        Assert.Contains(", reflected=0", client.FormatStatsHeartbeat(tcp: false));
+        Assert.Contains("no-peer=0 no-exit=2", client.FormatStatsHeartbeat(tcp: false));
     }
 
     /// <summary>The live sink (plan macos-app-groups task 06): the engine wires <see cref="MeshNode.LocalEgress"/> only once its
@@ -226,14 +285,15 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
 
-        var policy = new ExitRoutingPolicy(Gateway.Local, []);
+        var policy = new RoutePolicy([], @default: "local");
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
-            GatewayCandidatesFor = _ => policy.Candidates(null),
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
@@ -283,11 +343,11 @@ public sealed class MeshNodeLocalEgressTests
         }
     }
 
-    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, IReadOnlyList<string> lans, EgressCollector col, CancellationToken ct)
+    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, EgressCollector col, CancellationToken ct)
     {
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         _ = obsGw.RunAsync((pkt, len, _) => { col.Record(pkt.AsSpan(0, len)); return ValueTask.CompletedTask; }, ct);
-        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, LanSubnets = lans });
+        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
         await node.StartAsync(ct);
         return node;
     }

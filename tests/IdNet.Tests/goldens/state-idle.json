@@ -7,18 +7,21 @@
     "stateSeq": -1,
     "state": "idle",
     "status": "idle",
+    "leakGuard": false,
     "exitNode": false,
-    "meshOnly": false,
     "subnet": "100.64.0.0/16",
     "appVersion": "@app-version@",
     "platform": {
       "name": "recording",
       "exitNode": true,
       "localExit": true,
+      "filterDomains": true,
       "apps": false,
       "appExitNodes": false,
       "appLocal": false,
-      "appPaths": false
+      "appPaths": false,
+      "routeTrace": false,
+      "routeTraceReason": "route trace is desktop-only"
     },
     "peers": [],
     "gateways": []

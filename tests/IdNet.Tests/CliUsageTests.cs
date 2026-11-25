@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 
 /// <summary>Plan manage-running-client task 01 — the <c>-h</c> command table of <see cref="CliUsage"/> is honest:
 /// every dispatched command is listed with its real subverbs and required flags (<c>port-forwards list|add|remove</c>,
-/// <c>exit-rules add</c> requires <c>--group</c>, access-rules documents the <c>*</c> wildcard and its outranking),
+/// the one <c>rules</c> table owns routing.json (plan one-routing-table #283), access-rules documents the <c>*</c> wildcard and its outranking),
 /// removed route modes are gone, the new one-shot session commands appear with the status-echo vs doctor-suite
 /// distinction, token acquisition reads flag/env/token-file, and the Linux-only <c>run</c> row is toggled per
 /// platform. The pinned table is then printed for real through <see cref="ClientHost.RunAsync"/> with the
@@ -34,13 +34,17 @@ public class CliUsageTests
     }
 
     [Fact]
-    public void Usage_Shows_The_Required_Group_On_Every_ExitRules_Add()
+    public void Usage_Shows_The_One_Rules_Table()
     {
-        // ExitRulesCommand refuses without --group on `add` and on `add-from-capture`; the table must show it, not hide it.
-        var block = Block("exit-rules");
+        // Plan one-routing-table #283: ONE command owns the file — the old exit-rules/internet-filter rows are gone.
+        var block = Block("rules");
 
-        Assert.Contains("add <nodeId> --pattern '…' --group <name>", block);
-        Assert.Contains("add-from-capture <nodeId> --group <name>", block);
+        Assert.Contains("add <app|domain|ip> <match> <local|block|gateway[:nodeId]> [--before ruleId]", block);
+        Assert.Contains("move <ruleId> up|down|before <targetId>", block);
+        Assert.Contains("test [--app id] [--domain name] [--ip addr]", block);
+        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", block);
+        Assert.DoesNotContain("exit-rules", Usage);
+        Assert.DoesNotContain("internet-filter", Usage);
     }
 
     [Fact]
@@ -51,20 +55,6 @@ public class CliUsageTests
         Assert.Contains("add <nodeId|*>", block);
         Assert.Contains("\"*\" covers every peer", block);
         Assert.Contains("exact-node rules outrank it", block);
-    }
-
-    [Fact]
-    public void Usage_Offers_Only_Full_Or_Mesh_Route_Modes()
-    {
-        // RouteModes accepts full|mesh only — apps/domains were removed and must not be advertised back.
-        Assert.Contains($"{Binary} route-mode [full|mesh]", Usage);
-        Assert.DoesNotContain("full|apps", Usage);
-        Assert.DoesNotContain("apps|domains", Usage);
-        Assert.DoesNotContain("domains|mesh", Usage);
-
-        var block = Block("route-mode");
-        Assert.DoesNotContain("apps", block);
-        Assert.DoesNotContain("domains", block);
     }
 
     [Fact]
@@ -141,7 +131,6 @@ public class CliUsageTests
         Assert.Equal(0, code);
         Assert.Contains(Usage, @out); // the whole table, header to footer
         Assert.Contains("port-forwards", @out);
-        Assert.Contains("--group <name>", @out);
         Assert.Contains("Needs root or CAP_NET_ADMIN", @out); // Options + footer survive the rebuild
     }
 
@@ -206,10 +195,8 @@ public class CliUsageTests
         public void RemoveGlobalTunnelDefault() => throw new PlatformNotSupportedException();
         public void AddDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void RemoveTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
-        public void RemoveTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 }

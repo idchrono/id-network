@@ -209,6 +209,20 @@ public class ProtocolVectorsTests
         Assert.Equal("""{"t":"register","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","PubKeyHex":"7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522","Hostname":"phone","Gateway":true,"Network":"default"}""",
             Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(reg, ControlFraming.Json)));
 
+        // Plan tcp-badge #186: a tcp register carries one extra optional key (declaration order: before Network) —
+        // the udp register above keeps its pre-#186 bytes, that stability is the point of this golden.
+        ControlMessage tcpReg = new Register
+        {
+            NodeIdHex = "2397429a87d7d9ba0bbcf46f399ec017",
+            PubKeyHex = PubAHex,
+            Hostname = "phone",
+            Gateway = true,
+            Network = "default",
+            Transport = "tcp",
+        };
+        Assert.Equal("""{"t":"register","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","PubKeyHex":"7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522","Hostname":"phone","Gateway":true,"Transport":"tcp","Network":"default"}""",
+            Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(tcpReg, ControlFraming.Json)));
+
         Assert.Equal("""{"t":"ping"}""", // serialized as the base type — discriminator first, nulls omitted
             Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes((ControlMessage)new ControlPing(), ControlFraming.Json)));
     }

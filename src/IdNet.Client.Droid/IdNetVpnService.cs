@@ -32,6 +32,7 @@ public sealed class IdNetVpnService : VpnService
     public const string ActionStop = "network.idnet.app.STOP";       // explicit user disconnect — clears the desire, tears down, stops self
     public const string ActionConnect = "network.idnet.app.CONNECT"; // explicit user connect (after consent in MainActivity)
     public const string ExtraProfileId = "network.idnet.app.extra.PROFILE_ID"; // optional connect target from the SPA's POST /api/connect; absent → the persisted selection
+    public const string ExtraKeepLeakGuard = "network.idnet.app.extra.KEEP_LEAK_GUARD"; // the reconnect banner's drop half: tear the session down but keep the block (and this service — its interface owns the hold)
     private const string SystemRestartAction = "android.net.VpnService"; // how the OS names its Always-on-VPN starts — treated as a restart: resume desired state, no fresh consent assumptions
 
     private ConnectivityManager? _cm;
@@ -49,13 +50,25 @@ public sealed class IdNetVpnService : VpnService
         AppHost.Platform.Attach(this); // this instance now backs Establish()/Protect() until OnDestroy — the per-app allowlist is read by the platform itself from routing.json at every establish (task 09)
         RenderNotification(); // first StartForeground of the FGS window (Android 14+ demands it promptly after start)
         if (!_subscribed) { app.StateChanged += OnEngineState; _subscribed = true; }
-        WatchNetworkChanges(); // handover → Engine.ForceReconnect (Core's supervisor then redials on the new default network)
+        WatchNetworkChanges(); // handover → Engine.ForceReconnect on loss, Engine.WakeReconnect on a new network (Core's supervisor then redials on the new default network)
 
         if (action == ActionStop)
         {
-            AppLog.Info("stop requested — tearing down tunnel");
-            app.RequestDisconnect(); // user intent wins, synchronously: desire cleared + reconnect loop disarmed before the async teardown starts
-            StopSelf();              // OnDestroy detaches + best-effort finishes the teardown
+            // Android's block IS this service's interface: a plain stop drops it with StopSelf/OnDestroy (user intent —
+            // internet restored). The reconnect banner's drop half (ExtraKeepLeakGuard, sent by the SPA's reconnect) never
+            // said "stop": RequestDisconnect(keepLeakGuard) leaves the guard armed, the dying session's gone-hook re-bakes
+            // the blocking stub, and the SERVICE STAYS — closing it would drop the very block the gap needs. The follow-up
+            // connect lands on this live instance; an explicit Disconnect later stops self as always.
+            var keepGuard = intent?.GetBooleanExtra(ExtraKeepLeakGuard, false) ?? false;
+            AppLog.Info(keepGuard
+                ? "reconnect drop requested — tearing down tunnel, leak guard stands (service stays)"
+                : "stop requested — tearing down tunnel");
+            app.RequestDisconnect(keepGuard); // user intent wins, synchronously: desire cleared + reconnect loop disarmed before the async teardown starts
+            if (!keepGuard)
+            {
+                StopSelf();       // OnDestroy detaches + best-effort finishes the teardown
+            }
+
             return StartCommandResult.NotSticky;
         }
 
@@ -75,7 +88,7 @@ public sealed class IdNetVpnService : VpnService
                 StopSelf();
                 return StartCommandResult.NotSticky;
             }
-            err = app.TryRestoreConnection(serviceMode: false); // resumes "wanted connected with profile X" across crashes/reboots/service restarts
+            err = app.TryRestoreConnection(connectAlreadyRequested: false); // resumes "wanted connected with profile X" across crashes/reboots/service restarts
         }
         else
         {
@@ -83,7 +96,11 @@ public sealed class IdNetVpnService : VpnService
         }
 
         // A synchronous validation refusal never reaches Engine.Status, so it would otherwise surface nowhere.
-        if (err is not null) PostNotification($"idnet: failed — {err}", LogLevel.Error);
+        if (err is not null)
+        {
+            PostNotification($"idnet: failed — {err}", LogLevel.Error);
+        }
+
         return StartCommandResult.NotSticky;
     }
 
@@ -91,10 +108,17 @@ public sealed class IdNetVpnService : VpnService
 
     /// <summary>The ongoing notification's text, derived from the Engine state machine and worded exactly like the old
     /// bespoke lines: "connecting…" / "connected — ip" / "reconnecting… (attempt N/10)" / "failed — …" /
-    /// "reconnect failed after 10 attempts — press Connect".</summary>
+    /// "reconnect failed after 10 attempts — press Connect". Plan android-leak-guard (#126): while the block stands and
+    /// no session holds, the guard's truth is the notification — the same overlay the desktop /api/state projects, and
+    /// silent while Connected (a guard doing its job says nothing).</summary>
     private void RenderNotification()
     {
         var e = AppHost.App.Engine;
+        if (e.State != TunnelState.Connected && AppHost.App.LeakGuardIntent()?.Armed == true)
+        {
+            PostNotification("idnet: leak guard active — internet blocked, retrying", LogLevel.Warn);
+            return;
+        }
         switch (e.State)
         {
             case TunnelState.Connected:
@@ -122,26 +146,56 @@ public sealed class IdNetVpnService : VpnService
     // ---- network handover ------------------------------------------------------------------------------------
 
     /// <summary>A default-network callback: on loss of the previous network, drop the control socket NOW (Engine.ForceReconnect)
-    /// so Core's supervisor redials on the fresh network instead of waiting out its 60 s dead-link deadline. The old loop-re-arm
-    /// on OnAvailable needs no counterpart here: DesktopApp's desired-state supervisor keeps retrying while the desire stands.</summary>
+    /// so Core's supervisor redials on the fresh network instead of waiting out its 60 s dead-link deadline. That redial usually
+    /// fails (no network yet) and parks the supervisor in its 1→30 s backoff, so OnAvailable wakes it (Engine.WakeReconnect,
+    /// spec #318) — a no-op while the link is up, so the callback's firing at registration and for non-default networks
+    /// never drops a healthy link.</summary>
     private void WatchNetworkChanges()
     {
-        if (_netCb is not null) return;
+        if (_netCb is not null)
+        {
+            return;
+        }
+
         _cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
         _netCb = new NetworkCallback(
-            net => { if (!IsVpn(net)) AppLog.Info($"network available ({DescribeNetwork()})"); },
             net =>
             {
-                if (IsVpn(net)) return;
+                if (IsVpn(net))
+                {
+                    return;
+                }
+
+                AppLog.Info($"network available ({DescribeNetwork()}) — waking a pending reconnect");
+                try
+                {
+                    if (AppHost.IsStarted)
+                    {
+                        AppHost.App.Engine.WakeReconnect();
+                    }
+                }
+                catch (Exception ex) { AppLog.Warn($"wake reconnect failed: {ex.Message}"); }
+            },
+            net =>
+            {
+                if (IsVpn(net))
+                {
+                    return;
+                }
+
                 AppLog.Info($"network change ({DescribeNetwork()}) — forcing reconnect");
-                try { if (AppHost.IsStarted) AppHost.App.Engine.ForceReconnect(); } catch (Exception ex) { AppLog.Warn($"force reconnect failed: {ex.Message}"); }
+                try { if (AppHost.IsStarted) { AppHost.App.Engine.ForceReconnect(); } } catch (Exception ex) { AppLog.Warn($"force reconnect failed: {ex.Message}"); }
             });
         try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { }
     }
 
     private bool IsVpn(Network? net)
     {
-        if (net is null) return false;
+        if (net is null)
+        {
+            return false;
+        }
+
         try
         {
             var cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
@@ -157,7 +211,11 @@ public sealed class IdNetVpnService : VpnService
         {
             var cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
             var net = cm?.ActiveNetwork;
-            if (net is null) return "none";
+            if (net is null)
+            {
+                return "none";
+            }
+
             var caps = cm!.GetNetworkCapabilities(net)!;
             var kind = caps switch
             {
@@ -176,15 +234,35 @@ public sealed class IdNetVpnService : VpnService
     {
         AppLog.Info("service destroyed");
         if (_subscribed && AppHost.IsStarted) { try { AppHost.App.StateChanged -= OnEngineState; } catch { } _subscribed = false; }
-        if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
+        if (_netCb is not null)
+        {
+            try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
+        }
+
         _netCb = null;
         // A live session cannot survive this service anyway — the interface dies with our credentials. Finish its teardown
         // best-effort so the server sees PeerLeft and the platform watchdog/responder stop touching a dead fd (the desire,
         // if any, stays on disk for the next start).
         if (AppHost.IsStarted)
+        {
             try { AppHost.App.Engine.DisconnectAsync().GetAwaiter().GetResult(); } catch (Exception ex) { AppLog.Warn($"teardown on destroy: {ex.Message}"); }
+        }
+
         AppHost.Platform.Detach(this);
         base.OnDestroy();
+    }
+
+    /// <summary>System-initiated teardown (plan android-leak-guard, #126): the user flipped the tunnel off in system
+    /// settings or a device policy revoked it — that IS the user intent the guard honors. Clear the desire and remove
+    /// the block through the same disconnect path an explicit press takes; without it the desired-state supervisor
+    /// would burn retries against a re-Establish the framework refuses until fresh consent. The engine teardown rides
+    /// the request — no interface is left half-owned.</summary>
+    public override void OnRevoke()
+    {
+        AppLog.Warn("system revoked the tunnel — clearing the desired connection (reconnecting takes a fresh Connect + consent)");
+        try { if (AppHost.IsStarted) { AppHost.App.RequestDisconnect(); } } catch (Exception ex) { AppLog.Warn($"revoke teardown: {ex.Message}"); }
+        StopSelf();
+        base.OnRevoke();
     }
 
     private void PostNotification(string text, LogLevel level)
@@ -193,7 +271,9 @@ public sealed class IdNetVpnService : VpnService
         var nm = NotificationManager.FromContext(this)!;
         const string ChannelId = "idnet-vpn";
         if (nm.GetNotificationChannel(ChannelId) is null)
+        {
             nm.CreateNotificationChannel(new NotificationChannel(ChannelId, "idnet tunnel", NotificationImportance.Low));
+        }
 
         var tap = PackageManager!.GetLaunchIntentForPackage(PackageName!);
         var pending = PendingIntent.GetActivity(this, 0, tap, PendingIntentFlags.Immutable)!;
@@ -205,13 +285,23 @@ public sealed class IdNetVpnService : VpnService
             .SetContentIntent(pending)
             .Build();
 
-        StartForeground(1, notif, (Android.Content.PM.ForegroundService)(1 << 30));
+        // The 3-arg overload with the specialUse type is API 29+ (Android 14 requires the service type); on API 26-28
+        // it doesn't exist at runtime and the call is a NoSuchMethodError that kills the service (#305) — there the
+        // 2-arg overload is the only one the OS has.
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            StartForeground(1, notif, (Android.Content.PM.ForegroundService)(1 << 30));
+        }
+        else
+        {
+            StartForeground(1, notif);
+        }
     }
 }
 
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback
 {
-    private readonly Action<Network?> _onAvailable; // a new default network appeared — diagnostics only now (the desired-state supervisor owns retries)
+    private readonly Action<Network?> _onAvailable; // a new default network appeared — wake a pending control reconnect (a no-op while the link is up)
     private readonly Action<Network?> _onLost;      // the previous default network went away — drop the control socket so Core's supervisor reconnects immediately
 
     public NetworkCallback(Action<Network?> onAvailable, Action<Network?> onLost) { _onAvailable = onAvailable; _onLost = onLost; }

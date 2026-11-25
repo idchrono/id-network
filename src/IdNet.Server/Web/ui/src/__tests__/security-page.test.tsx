@@ -20,8 +20,8 @@ const securityStatus = (enabled: boolean, hasPendingSetup = false) => ({ "/api/s
 
 async function openSecurity(overrides: Record<string, unknown>) {
     const r = await renderAuthed(overrides);
-    const btn = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Security");
-    if (!btn) throw new Error("the Security tab is missing from the tab bar");
+    const btn = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Access");
+    if (!btn) throw new Error("the Access tab is missing from the tab bar");
     fireEvent.click(btn);
     await settle(); // the page's mount-time GET /api/security/status lands before assertions run
     return r;
@@ -37,7 +37,7 @@ describe("security page", () => {
     it("renders the disabled state with an Enable button and no disable prompt", async () => {
         await openSecurity(securityStatus(false));
         expect(text("#security-status")).toBe("Two-factor authentication: disabled");
-        // plan #84 task 06: the state word rides the kit Badge — the ProxyPage password-state idiom, err on the negative.
+        // plan #84 task 06: the state word rides the kit Badge — the password-state idiom, err on the negative.
         expect(document.querySelector("#security-status .badge")?.textContent).toBe("disabled");
         expect(document.querySelector("#security-status .badge")?.className).toContain("err");
         expect(document.querySelector("#security-enable")).not.toBeNull();
@@ -49,7 +49,7 @@ describe("security page", () => {
     it("renders the enabled state with a code prompt for disabling and no Enable button", async () => {
         await openSecurity(securityStatus(true));
         expect(text("#security-status")).toBe("Two-factor authentication: enabled");
-        // The positive state rides the Badge's neutral tone, like the proxy's "password set".
+        // The positive state rides the Badge's neutral tone, like the password-set state.
         expect(document.querySelector("#security-status .badge")?.textContent).toBe("enabled");
         expect(document.querySelector("#security-status .badge.err")).toBeNull();
         expect(document.querySelector("#security-disable-code")).not.toBeNull();
@@ -164,7 +164,10 @@ describe("security page", () => {
         await settle();
 
         expect(posts(fetchMock, "/api/security/totp/setup")).toEqual([{}, {}]); // re-minted over the pending secret…
-        expect(toCanvasMock.mock.calls.length).toBe(drawsAfterEnable + 1); // …and the new setup redrew the QR…
+        // the fake server re-mints the identical secret, so the URI is unchanged and the primitive keeps its canvas;
+        // a changed URI is what redraws it (the QrCode effect keys on the value).
+        expect(toCanvasMock.mock.calls.length).toBe(drawsAfterEnable);
+        expect(document.querySelector("#security-qr")?.tagName).toBe("CANVAS");
         expect(text("#security-secret")).toBe(SECURITY_SECRET); // …from the (here identical) freshly minted secret
         expect(text("#security-error")).toBe(""); // …with the failed-confirm error gone
         expect(document.querySelector("#security-setup")).not.toBeNull(); // still in the panel — no trip back to Enable
@@ -207,8 +210,8 @@ describe("security page", () => {
         );
         vi.stubGlobal("fetch", failing);
 
-        const tab = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Security");
-        if (!tab) throw new Error("the Security tab is missing from the tab bar");
+        const tab = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Access");
+        if (!tab) throw new Error("the Access tab is missing from the tab bar");
         fireEvent.click(tab);
         await settle();
 

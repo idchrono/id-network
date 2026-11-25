@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, ProxySettings } from "../types";
+import type { BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse } from "../types";
 import { renderAuthed, settle } from "./fakeServer";
 
 afterEach(() => {
@@ -15,7 +15,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const TABS = ["Dashboard", "Devices", "Logs", "Proxy", "Security", "Downloads", "Backups"]; // every tab the TabBar lists, in its #84 frequency-of-use order (NavBar.tsx owns the order; this sweep just follows the labels)
+const TABS = ["Overview", "Logs", "Access", "Maintenance"]; // every tab the TabBar lists (NavBar.tsx owns the order; this sweep just follows the labels) — plan #120 collapsed 7 → 4
 
 const clients: ClientRow[] = [
     { clientId: "c-1", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "10.0.0.2", clientVersion: "1.0", gateway: true, transport: "tcp", exitTraffic: { aa01: { txBytes: 1, rxBytes: 2 } } },
@@ -40,17 +40,6 @@ const downloads: DownloadsResponse = {
         },
     ],
 };
-const proxy: ProxySettings = {
-    enabled: true,
-    port: 1080,
-    httpEnabled: false,
-    httpPort: 3128,
-    username: "alice",
-    hasPassword: true,
-    allowMode: "selected",
-    allowedDevices: ["aa01"],
-    status: { state: "listening", listeners: [{ protocol: "socks5", endpoint: "100.64.0.1:1080", activeConnections: 0 }] },
-};
 // A full dashboard payload (plan sqlite-storage-and-server-dashboard task 10): host block with two history points so
 // sparklines render, plus one named device with an exit sub-line and one unnamed id without — both month columns filled.
 const dashboard: DashboardResponse = {
@@ -73,7 +62,7 @@ const dashboard: DashboardResponse = {
         ],
     },
 };
-const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/proxy": proxy, "/api/dashboard": dashboard };
+const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/dashboard": dashboard };
 
 /** Each body td paired with its LOGICAL column index — earlier rowSpan/colSpan cells push later cells right, like the browser lays them out. */
 function cellsWithColumns(table: HTMLTableElement): { tr: Element; td: HTMLTableCellElement; col: number }[] {
@@ -156,32 +145,29 @@ describe("responsive conventions", () => {
 
     it("the seed renders each table-bearing tab with rows", async () => {
         const rows = await sweep(() => {});
-        // The sweep is only meaningful if the tables had rows to check. Plan #84 task 07 moved the traffic table
-        // from Dashboard to Devices: the Dashboard renders no table at all now (host tiles + mesh card), Devices
-        // counts 2 client rows + 2 traffic rows with this seed.
-        expect(rows).toMatchObject({ Dashboard: 0, Devices: 4, Backups: 1, Downloads: 2 });
+        // The sweep is only meaningful if the tables had rows to check. Plan #120 merged the tabs: Overview (dashboard +
+        // devices) shows the dashboard's no-table host/mesh tiles plus the 2 client + 2 traffic rows = 4; Maintenance
+        // (downloads + backups) shows 2 download rows + 1 backup row = 3; Access and Logs render no tables.
+        expect(rows).toMatchObject({ Overview: 4, Access: 0, Maintenance: 3, Logs: 0 });
     });
 
     it("aria-current=\"page\" sits on exactly the active .tab-bar .tab and follows a click (plan #60)", async () => {
-        await renderAuthed(SEED); // renders through the fakeServer harness, Dashboard being the landing tab
+        await renderAuthed(SEED); // renders through the fakeServer harness, Overview being the landing tab
         const check = (active: string): void => {
             const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")];
             const marked = tabs.filter((b) => b.hasAttribute("aria-current")); // exactly one aria-current in the whole strip…
             expect(marked.map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([[active, "page"]]); // …on the active tab, with value "page" — every other .tab has none
         };
-        check("Dashboard");
-        const devices = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-        if (!devices) throw new Error("the Devices tab is missing from the tab bar");
-        fireEvent.click(devices); // the real entry point: switching through the strip
+        check("Overview");
+        const access = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Access");
+        if (!access) throw new Error("the Access tab is missing from the tab bar");
+        fireEvent.click(access); // the real entry point: switching through the strip
         await settle();
-        check("Devices");
+        check("Access");
     });
 
     it("the wide-table convention (plan #100): #clients carries .wide and responsive.css keeps what .wide triggers (jsdom has no layout, so the rule text is pinned; physical sweep: demo fixture at 601/768/900 px)", async () => {
-        await renderAuthed(SEED); // the Dashboard is the landing tab — the audited table lives on Devices, so click there
-        const devices = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-        if (!devices) throw new Error("the Devices tab is missing from the tab bar");
-        fireEvent.click(devices);
+        await renderAuthed(SEED); // Overview is the landing tab and now holds the audited #clients / #traffic tables (plan #120 merged Dashboard + Devices onto Overview)
         await settle();
         expect(document.querySelector("#clients")?.classList.contains("wide"), "#clients is marked .wide — its actions clipped at 768 px").toBe(true);
         expect(document.querySelector("#traffic")?.classList.contains("wide"), "#traffic has no action column — it stays a plain table").toBe(false);

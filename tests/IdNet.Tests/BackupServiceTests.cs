@@ -145,6 +145,84 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public async Task Create_Excludes_Root_Tls_Dir_But_Archives_Nested_Decoy()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        Directory.CreateDirectory(Path.Combine(td.Path, "tls"));
+        File.WriteAllText(Path.Combine(td.Path, "tls", "account.key"), "acme-account-private-key");
+        File.WriteAllText(Path.Combine(td.Path, "tls", "cert.pem"), "private-key-leaf-and-chain");
+        Directory.CreateDirectory(Path.Combine(td.Path, "sub", "tls"));
+        File.WriteAllText(Path.Combine(td.Path, "sub", "tls", "note.txt"), "unrelated nested dir of that name");
+        var svc = new BackupService(td.Path);
+
+        // The removed built-in TLS feature (#252) left its keys in <data>/tls/: the ACME account key and the
+        // certificate's private key. The exclusion stays so stale private keys never ride a downloadable, restorable
+        // archive — importing another host's ACME account key would be a hijack, not a restore — and the directory
+        // itself stays untouched on disk (the operator may delete it or reuse the PEM pair behind a proxy).
+        var info = await svc.CreateAsync();
+        var raw = ReadArchive(svc, info);
+        var files = ExtractTar(raw);
+        Assert.False(files.Keys.Any(k => k.StartsWith("tls/", StringComparison.Ordinal)),
+            $"the tls/ subtree leaked into the archive: {string.Join(", ", files.Keys)}");
+        Assert.DoesNotContain("account.key", Encoding.UTF8.GetString(raw)); // no entry name survives under any other spelling either
+
+        // the key material is gone, the rest of the data dir is archived exactly as before
+        Assert.True(files.ContainsKey("networks.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("clients.json"), "neighbors must still be archived");
+
+        // only the data-dir-root tls/ dir is skipped; a nested dir of that name is not ours and stays in
+        Assert.Equal("unrelated nested dir of that name", Encoding.UTF8.GetString(files["sub/tls/note.txt"]));
+    }
+
+    [Fact]
+    public async Task Create_Excludes_Root_Bundle_Extract_Dir_But_Archives_Nested_Decoy()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        Directory.CreateDirectory(Path.Combine(td.Path, "bundle-extract", "nested"));
+        File.WriteAllText(Path.Combine(td.Path, "bundle-extract", "p000-IdNet.Server"), "extracted-single-file-payload-bytes");
+        File.WriteAllText(Path.Combine(td.Path, "bundle-extract", "nested", "p001-assembly"), "deeper-payload-bytes");
+        Directory.CreateDirectory(Path.Combine(td.Path, "sub", "bundle-extract"));
+        File.WriteAllText(Path.Combine(td.Path, "sub", "bundle-extract", "note.txt"), "unrelated nested dir of that name");
+        var svc = new BackupService(td.Path);
+
+        // #248: the unit points DOTNET_BUNDLE_EXTRACT_BASE_DIR at <data>/bundle-extract, where the single-file host
+        // extracts its whole ~100-150 MB payload. The tree is a regenerable cache — never a credential — and archiving
+        // it on every run turned keep archives into multi-GB files and disk self-DoS on small hosts, so it never rides one.
+        var info = await svc.CreateAsync();
+        var raw = ReadArchive(svc, info);
+        var files = ExtractTar(raw);
+        Assert.False(files.Keys.Any(k => k.StartsWith("bundle-extract/", StringComparison.Ordinal)),
+            $"the bundle-extract/ subtree leaked into the archive: {string.Join(", ", files.Keys)}");
+        Assert.DoesNotContain("p000-IdNet.Server", Encoding.UTF8.GetString(raw)); // no entry name survives under any other spelling either
+
+        // the payload cache is gone, the rest of the data dir is archived exactly as before
+        Assert.True(files.ContainsKey("networks.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("clients.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("updates/u-1a2b3c_idnet-desktop"), "update artifacts are data and stay archived");
+
+        // only the data-dir-root bundle-extract/ dir is skipped; a nested dir of that name is not ours and stays in
+        Assert.Equal("unrelated nested dir of that name", Encoding.UTF8.GetString(files["sub/bundle-extract/note.txt"]));
+
+        // staged backup → restore round-trip (#248 AC2): unpacking into an empty data dir brings back every state file
+        // and simply lacks the cache dir — the next single-file start re-extracts it, so nothing else needs restoring.
+        using var restored = new TempDataDir();
+        foreach (var (name, data) in files)
+        {
+            var target = Path.Combine(restored.Path, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, data);
+        }
+        foreach (var name in new[] { "networks.json", "clients.json", "updates/u-1a2b3c_idnet-desktop", "sub/bundle-extract/note.txt" })
+        {
+            Assert.True(File.Exists(Path.Combine(restored.Path, name)), $"restored data dir lost {name}");
+        }
+
+        Assert.False(Directory.Exists(Path.Combine(restored.Path, "bundle-extract")), "the runtime re-creates the extract cache on start");
+    }
+
+    [Fact]
     public async Task Create_Excludes_Root_IdNet_Db_Files_But_Archives_Nested_Decoy()
     {
         using var td = new TempDataDir();
@@ -307,6 +385,50 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public void Config_Rejects_A_Directory_Overlapping_The_Data_Or_Downloads_Dir_And_Leaves_The_File_Alone()
+    {
+        // spec #315: the operator types a backup dir that would empty every archive (the data dir or a parent) or put
+        // the credential dump under the public /downloads route (the downloads dir, inside it, or a parent of it)
+        using var td = new TempDataDir();
+        using var other = new TempDataDir();
+        var downloads = Path.Combine(other.Path, "dl");
+        var svc = new BackupService(td.Path) { DownloadsDirectory = () => downloads };
+        var manifest = Path.Combine(td.Path, "backups.json");
+        var before = File.ReadAllBytes(manifest);
+
+        foreach (var bad in new[] { td.Path, Path.GetDirectoryName(td.Path)!, downloads, Path.Combine(downloads, "backups"), other.Path })
+        {
+            var e = Assert.Throws<ArgumentException>(() => svc.UpdateConfig(enabled: false, directory: bad));
+            Assert.Contains("'directory' rejected", e.Message);
+            Assert.Equal(before, File.ReadAllBytes(manifest)); // nothing applied — not even the enabled flag riding along
+            Assert.True(svc.Config.Enabled);
+        }
+
+        // a dir inside the data dir stays allowed (the default <data>/backups is one)
+        var inside = Path.Combine(td.Path, "mybackups");
+        Assert.Equal(inside, svc.UpdateConfig(directory: inside).Directory);
+    }
+
+    [Fact]
+    public async Task Create_With_A_Persisted_Data_Dir_As_Backup_Dir_Fails_Before_Writing_Anything()
+    {
+        // a backups.json written before the rules existed points the backup dir at the data dir itself
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        File.WriteAllText(Path.Combine(td.Path, "backups.json"),
+            $$"""{"enabled":true,"intervalHours":24,"keep":14,"directory":{{System.Text.Json.JsonSerializer.Serialize(td.Path)}},"entries":[]}""");
+        var svc = new BackupService(td.Path); // boot never fails over it
+        BackupResult? reported = null;
+        svc.Completed += r => reported = r;
+
+        var e = await Assert.ThrowsAsync<BackupDirectoryRejectedException>(() => svc.CreateAsync()); // the one type POST /api/backups maps to 409
+        Assert.Contains("is the data dir or one of its parents", e.Message);
+        Assert.Empty(Directory.EnumerateFiles(td.Path, "*.tar.gz*", SearchOption.AllDirectories)); // no archive, no .part
+        Assert.Equal("failed", reported?.Status);
+        Assert.Empty(svc.List());
+    }
+
+    [Fact]
     public async Task Config_Persists_And_Reloads()
     {
         using var td = new TempDataDir();
@@ -438,6 +560,116 @@ public class BackupServiceTests
         }
     }
 
+    /// <summary>A service whose runs fail while <see cref="FailuresLeft"/> lasts — the backoff seam (spec #278);
+    /// once they run out the real <c>CreateCoreAsync</c> runs and fills archives.</summary>
+    private sealed class FlakyBackupService(string dataDir, Func<DateTimeOffset> clock, Func<TimeSpan, CancellationToken, Task> delay)
+        : BackupService(dataDir, clock: clock, delay: delay)
+    {
+        public volatile int FailuresLeft = int.MaxValue;
+        protected override Task<BackupInfo> CreateCoreAsync(CancellationToken ct)
+        {
+            if (FailuresLeft > 0)
+            {
+                FailuresLeft--; // consumed by this attempt — once the budget runs out, the real run fills archives
+                return Task.FromException<BackupInfo>(new IOException("simulated disk full"));
+            }
+
+            return base.CreateCoreAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task Scheduler_BacksOff_Failed_Runs_Instead_Of_Hot_Looping()
+    {
+        // Before spec #278: with no archive ever made, NextRunLocked returned `now` — every pass was due with
+        // wait zero, and a failing CreateAsync looped hot: full data-dir walks, two log lines, one SSE event each.
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var t = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc);
+        var clock = () => new DateTimeOffset(t, TimeSpan.Zero);
+        var waits = new List<TimeSpan>();
+        var svc = new FlakyBackupService(td.Path, clock, (span, ct) =>
+        {
+            lock (waits) { waits.Add(span); }
+            t = t.Add(span); // the fake clock keeps pace with the waits, exactly like the interval test above
+            return Task.Delay(10, ct);
+        });
+        svc.UpdateConfig(intervalHours: 24, keep: 10); // enabled by default — a fresh install is due at once
+
+        using var cts = new CancellationTokenSource();
+        var loop = svc.RunAsync(cts.Token);
+        try
+        {
+            await WaitUntilAsync(() => { lock (waits) { return waits.Count(w => w > TimeSpan.Zero) >= 13; } }, TimeSpan.FromSeconds(20));
+            lock (waits)
+            {
+                Assert.Equal(TimeSpan.Zero, waits[0]); // the fresh-install first attempt is untouched
+                // The recorded stream alternates: a zero wait on each due pass (the attempt itself), the backoff
+                // in between. Two consecutive zeros would be the old hot loop — the sequence pins both shapes.
+                for (var i = 1; i < waits.Count; i++)
+                {
+                    Assert.False(waits[i] == TimeSpan.Zero && waits[i - 1] == TimeSpan.Zero, "two due passes in a row — hot loop");
+                }
+                var nz = waits.Where(w => w > TimeSpan.Zero).ToList();
+                for (var k = 0; k <= 10; k++)
+                {
+                    Assert.Equal(TimeSpan.FromSeconds(60L << k), nz[k]); // doubles from the 60 s floor …
+                }
+                Assert.Equal(TimeSpan.FromHours(24), nz[11]); // … and is capped at the interval, never longer
+                Assert.Equal(TimeSpan.FromHours(24), nz[12]);
+            }
+            Assert.Empty(svc.List()); // nothing succeeded: the loop is paced by the backoff, not by a schedule entry
+        }
+        finally
+        {
+            cts.Cancel();
+            try { await loop; } catch (OperationCanceledException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Scheduler_Resumes_The_Plain_Schedule_After_The_First_Success()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var t = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc);
+        var clock = () => new DateTimeOffset(t, TimeSpan.Zero);
+        var waits = new List<TimeSpan>();
+        var svc = new FlakyBackupService(td.Path, clock, (span, ct) =>
+        {
+            lock (waits) { waits.Add(span); }
+            t = t.Add(span);
+            return Task.Delay(10, ct);
+        });
+        svc.UpdateConfig(intervalHours: 1, keep: 5);
+        svc.FailuresLeft = 3; // attempts 1..3 fail, the 4th runs the real archive
+
+        using var cts = new CancellationTokenSource();
+        var loop = svc.RunAsync(cts.Token);
+        try
+        {
+            await WaitUntilAsync(() => { lock (waits) { return waits.Count >= 7; } }, TimeSpan.FromSeconds(15));
+            lock (waits)
+            {
+                Assert.Equal(TimeSpan.FromSeconds(60), waits[1]); // the backoff is live while the list stays empty …
+                Assert.Equal(TimeSpan.FromSeconds(120), waits[3]);
+                Assert.Equal(TimeSpan.FromSeconds(240), waits[5]); // the 4th due attempt (waits[6]) runs the real archive
+            }
+
+            await WaitUntilAsync(() => svc.List().Count >= 1, TimeSpan.FromSeconds(15)); // it completed — failures cleared (the fake clock may race past the next interval, so >= not ==)
+            await WaitUntilAsync(() => { lock (waits) { return waits.Count >= 8; } }, TimeSpan.FromSeconds(15));
+            lock (waits)
+            {
+                Assert.Equal(TimeSpan.FromHours(1), waits[7]); // the plain interval schedule resumes at once
+            }
+        }
+        finally
+        {
+            cts.Cancel();
+            try { await loop; } catch (OperationCanceledException) { }
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> cond, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
@@ -450,5 +682,80 @@ public class BackupServiceTests
 
             await Task.Delay(10);
         }
+    }
+
+    [Fact]
+    public async Task Archive_And_Manifest_Are_Born_0600_And_The_Part_Stream_Is_Created_Tight()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var svc = new BackupService(td.Path);
+        var info = await svc.CreateAsync();
+
+        if (!OperatingSystem.IsWindows())
+        {
+            // #211: a rename preserves the creation mode, so the final 0600 proves the .part was born 0600 — the archive
+            // carries web-token/server-key.json and must never sit at umask mode during or after the build.
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(td.Path, "backups", info.FileName)));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(td.Path, "backups.json")));
+        }
+
+        // The creation options themselves (#211): the .part FileStream is created 0600 via UnixCreateMode under the
+        // !IsWindows() guard — Android included — instead of being chmod'd after the archive completed.
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, BackupService.PartStreamOptions().UnixCreateMode);
+        }
+    }
+
+    // ---- #277: mode fidelity — the archive records what the data dir actually holds ------------------------------
+
+    /// <summary>The mode field of one member from the raw ustar headers (the <see cref="ExtractTar"/> walk, mode instead of data).</summary>
+    private static string? ModeFieldOf(byte[] tar, string name)
+    {
+        for (int off = 0; off + 512 <= tar.Length;)
+        {
+            if (tar[off] == 0)
+            {
+                break;
+            }
+
+            string Field(int o, int n) => Encoding.ASCII.GetString(tar, off + o, n).TrimEnd('\0', ' ');
+            var size = Convert.ToInt64(Field(124, 11), 8);
+            if (Field(0, 100) == name)
+            {
+                return Field(100, 6);
+            }
+
+            off += 512 + (int)((size + 511) / 512 * 512);
+        }
+
+        return null;
+    }
+
+    [Fact]
+    public async Task The_Archive_Carries_The_Real_Modes_A_0600_Secret_Stays_0600()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        if (OperatingSystem.IsWindows())
+        {
+            return; // modes do not exist there; the writer emits the historic defaults
+        }
+
+        var secret = Path.Combine(td.Path, "server-key.json");
+        File.WriteAllText(secret, """{"privateHex":"00","publicHex":"00"}""");
+        File.SetUnixFileMode(secret, UnixFileMode.UserRead | UnixFileMode.UserWrite); // BORN 0600 — the secret rule
+        File.SetUnixFileMode(Path.Combine(td.Path, "networks.json"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        var updates = Path.Combine(td.Path, "updates");
+        File.SetUnixFileMode(updates, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute); // an off-default 0750 dir
+
+        var svc = new BackupService(td.Path);
+        var info = await svc.CreateAsync();
+        var tar = TarGz.ReadGz(File.OpenRead(Path.Combine(svc.BackupDirectory, info.FileName)));
+
+        Assert.Equal("000600", ModeFieldOf(tar, "server-key.json")); // #277: never rewritten back to the fixed 0644
+        Assert.Equal("000644", ModeFieldOf(tar, "networks.json"));   // a real 0644 keeps its own bits
+        Assert.Equal("000750", ModeFieldOf(tar, "updates/"));        // the real directory mode, not a fixed default
     }
 }

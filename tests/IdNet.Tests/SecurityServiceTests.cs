@@ -9,7 +9,8 @@ namespace IdNet.Tests;
 
 /// <summary>Web-admin 2FA state owner (plan server-web-2fa-totp, task 02): security.json persistence round-trips with the
 /// secret confined to its one base32 field, the setup→confirm→disable lifecycle including every refusal path, session
-/// create/validate/slide/expiry/cap under a fake clock, and per-source login lockout mirroring Socks5Server's thresholds.</summary>
+/// create/validate/slide/expiry/cap under a fake clock, the atomic per-source login lockout on SecurityService's own
+/// thresholds, and the #314 login second factor: sessions dropped on confirm, the replay guard and the code budget.</summary>
 public class SecurityServiceTests : IDisposable
 {
     // Unique data dir per test class run; services are constructed against files here like Program.cs does at boot.
@@ -266,27 +267,67 @@ public class SecurityServiceTests : IDisposable
 
     // ---- lockout ------------------------------------------------------------------------------------
 
+    /// <summary>One whole failed login attempt from <paramref name="source"/>: admitted, then ended as a failure.</summary>
+    private static void FailLogin(SecurityService svc, string source)
+    {
+        Assert.True(svc.TryBeginLogin(source));
+        svc.EndLogin(source, success: false);
+    }
+
     [Fact]
     public void Lockout_Trips_At_The_Fifth_Failure_And_Releases_After_The_Duration()
     {
         var clock = new FakeClock();
-        var svc = new SecurityService(clock: clock.Get);
-        for (int i = 0; i < SecurityService.LockoutFailures - 1; i++)
+        var lines = new List<string>();
+        var svc = new SecurityService(clock: clock.Get, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
         {
-            svc.RecordFailure("1.2.3.4");
-            Assert.False(svc.IsLockedOut("1.2.3.4")); // under threshold stays open
+            FailLogin(svc, "1.2.3.4"); // each admission proves the source was still open before this failure
         }
 
-        svc.RecordFailure("1.2.3.4"); // the 5th within the window trips it
-        Assert.True(svc.IsLockedOut("1.2.3.4"));
-        Assert.False(svc.IsLockedOut("9.9.9.9")); // per-source: other addresses unaffected
+        Assert.False(svc.TryBeginLogin("1.2.3.4")); // the 5th within the window tripped it
+        Assert.Single(lines, l => l.StartsWith("Warn:") && l.Contains("1.2.3.4 locked out"));
+        Assert.True(svc.TryBeginLogin("9.9.9.9")); // per-source: other addresses unaffected
+        svc.EndLogin("9.9.9.9", success: true);
 
         clock.Advance(SecurityService.LockoutDuration - TimeSpan.FromSeconds(1));
-        Assert.True(svc.IsLockedOut("1.2.3.4")); // still inside the penalty — nothing a login attempt can do "while active"
-        // changes that verdict short of waiting or succeeding elsewhere: IsLockedOut is the sole gate and says locked.
-        svc.RecordFailure("1.2.3.4");            // failures during lockout neither extend nor double-warn
+        Assert.False(svc.TryBeginLogin("1.2.3.4")); // still inside the penalty
         clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.False(svc.IsLockedOut("1.2.3.4")); // exactly LockoutDuration after the trip, the source is free again
+        Assert.True(svc.TryBeginLogin("1.2.3.4")); // exactly LockoutDuration after the trip, the source is free again
+    }
+
+    [Fact]
+    public void Concurrent_Attempts_From_One_Source_Are_Admitted_At_Most_Five_At_A_Time()
+    {
+        var clock = new FakeClock();
+        var svc = new SecurityService(clock: clock.Get);
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
+        {
+            Assert.True(svc.TryBeginLogin("7.7.7.7")); // five parallel logins still in flight…
+        }
+
+        Assert.False(svc.TryBeginLogin("7.7.7.7")); // …and the sixth is refused before anything is compared
+        Assert.True(svc.TryBeginLogin("8.8.8.8")); // the in-flight count is per source
+
+        clock.Advance(SecurityService.LockoutWindow + TimeSpan.FromSeconds(1)); // slow requests outlive the window…
+        svc.Sweep();
+        Assert.False(svc.TryBeginLogin("7.7.7.7")); // …yet the stale-source sweep keeps an entry with attempts in flight
+
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
+        {
+            svc.EndLogin("7.7.7.7", success: false); // all five fail: the fifth trips the lockout
+        }
+
+        Assert.False(svc.TryBeginLogin("7.7.7.7"));
+
+        // Failures in the window and attempts in flight share one threshold: four failures leave room for exactly one.
+        for (int i = 0; i < SecurityService.LockoutFailures - 1; i++)
+        {
+            FailLogin(svc, "6.6.6.6");
+        }
+
+        Assert.True(svc.TryBeginLogin("6.6.6.6"));
+        Assert.False(svc.TryBeginLogin("6.6.6.6"));
     }
 
     [Fact]
@@ -296,18 +337,45 @@ public class SecurityServiceTests : IDisposable
         var svc = new SecurityService(clock: clock.Get);
         for (int i = 0; i < SecurityService.LockoutFailures - 1; i++)
         {
-            svc.RecordFailure("5.6.7.8");
+            FailLogin(svc, "5.6.7.8");
         }
 
-        svc.RecordSuccess("5.6.7.8"); // operator logged in: history wiped…
+        Assert.True(svc.TryBeginLogin("5.6.7.8"));
+        svc.EndLogin("5.6.7.8", success: true); // operator logged in: history wiped…
         for (int i = 0; i < SecurityService.LockoutFailures - 1; i++)
         {
-            svc.RecordFailure("5.6.7.8"); // …so this second burst stays under threshold too
+            FailLogin(svc, "5.6.7.8"); // …so this second burst stays under threshold too
         }
 
-        Assert.False(svc.IsLockedOut("5.6.7.8"));
-        svc.RecordFailure("5.6.7.8"); // and now the 5th of the fresh window trips normally
-        Assert.True(svc.IsLockedOut("5.6.7.8"));
+        FailLogin(svc, "5.6.7.8"); // and the 5th of the fresh window still gets admitted, then trips normally
+        Assert.False(svc.TryBeginLogin("5.6.7.8"));
+    }
+
+    [Fact]
+    public void A_Success_Keeps_The_In_Flight_Count_Of_Concurrent_Attempts()
+    {
+        var clock = new FakeClock();
+        var svc = new SecurityService(clock: clock.Get);
+        FailLogin(svc, "3.3.3.3"); // one failure in the window…
+        for (int i = 0; i < SecurityService.LockoutFailures - 1; i++)
+        {
+            Assert.True(svc.TryBeginLogin("3.3.3.3")); // …plus four attempts in flight fill the threshold
+        }
+
+        svc.EndLogin("3.3.3.3", success: true); // one of them succeeds: the failure goes, three stay in flight
+        Assert.True(svc.TryBeginLogin("3.3.3.3")); // room for exactly the two the success freed…
+        Assert.True(svc.TryBeginLogin("3.3.3.3"));
+        Assert.False(svc.TryBeginLogin("3.3.3.3")); // …never a sixth evaluation beside the five in flight
+
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
+        {
+            svc.EndLogin("3.3.3.3", success: true); // all finish: the entry goes once nothing is in flight
+        }
+
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
+        {
+            Assert.True(svc.TryBeginLogin("3.3.3.3")); // a clean slate admits a full five again
+        }
     }
 
     [Fact]
@@ -317,12 +385,152 @@ public class SecurityServiceTests : IDisposable
         var svc = new SecurityService(clock: clock.Get);
         for (int i = 0; i < SecurityService.LockoutFailures - 1; i++)
         {
-            svc.RecordFailure("4.4.4.4");
+            FailLogin(svc, "4.4.4.4");
         }
 
         clock.Advance(SecurityService.LockoutWindow + TimeSpan.FromSeconds(1)); // sliding window slides past them all
-        svc.RecordFailure("4.4.4.4");                                           // alone in its window → no lockout
-        Assert.False(svc.IsLockedOut("4.4.4.4"));
+        for (int i = 0; i < SecurityService.LockoutFailures - 1; i++)
+        {
+            FailLogin(svc, "4.4.4.4"); // a fresh window's worth stays under the threshold
+        }
+
+        Assert.True(svc.TryBeginLogin("4.4.4.4"));
+    }
+
+    // ---- login second factor: replay guard and code budget (#314) ---------------------------------------
+
+    /// <summary>A service with 2FA confirmed at the clock's current time; returns the base32 secret and the confirm code.</summary>
+    private static (string SecretB32, string ConfirmCode) Enable(SecurityService svc, FakeClock clock)
+    {
+        var (secretB32, _) = svc.Setup();
+        var code = CodeFor(secretB32, clock.Now);
+        Assert.True(svc.Confirm(code));
+        return (secretB32, code);
+    }
+
+    [Fact]
+    public void Confirm_Drops_Every_Session_Minted_While_Two_Factor_Was_Off()
+    {
+        var clock = new FakeClock();
+        var svc = new SecurityService(clock: clock.Get);
+        Assert.True(svc.TryAcceptLoginCode(null, tokenOk: true)); // 2FA off: the token alone logs in…
+        var (preEnable, _) = svc.CreateSession("10.0.0.1");
+        Assert.True(svc.ValidateSession(preEnable));
+
+        Enable(svc, clock);
+
+        Assert.False(svc.ValidateSession(preEnable)); // …but that session dies the moment the gate goes up
+        Assert.Equal(0, svc.ActiveSessions);
+    }
+
+    [Fact]
+    public void A_Token_Only_Login_Accepted_Before_Confirm_Mints_No_Session_After_It()
+    {
+        var clock = new FakeClock();
+        var svc = new SecurityService(clock: clock.Get);
+        Assert.True(svc.TryAcceptLoginCode(null, tokenOk: true, out var epoch)); // 2FA off: accepted on the token alone…
+
+        Enable(svc, clock); // …then Confirm runs before that login creates its session
+
+        Assert.Null(svc.TryCreateSession("10.0.0.1", epoch)); // the stale acceptance mints nothing
+        Assert.Equal(0, svc.ActiveSessions);
+    }
+
+    [Fact]
+    public void A_Login_Accepted_Under_The_Current_Epoch_Still_Mints_Its_Session()
+    {
+        var clock = new FakeClock();
+        var svc = new SecurityService(clock: clock.Get);
+        var (secretB32, _) = Enable(svc, clock);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.True(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now), tokenOk: true, out var epoch));
+
+        var created = svc.TryCreateSession("10.0.0.1", epoch); // nothing ran in between: the session is minted
+        Assert.NotNull(created);
+        Assert.True(svc.ValidateSession(created.Value.Token));
+    }
+
+    [Fact]
+    public void A_Login_Code_Is_Accepted_Once_And_Only_A_Newer_Step_Logs_In_Again()
+    {
+        var clock = new FakeClock();
+        var svc = new SecurityService(clock: clock.Get);
+        var (secretB32, confirmCode) = Enable(svc, clock);
+
+        Assert.True(svc.TryAcceptLoginCode(confirmCode, tokenOk: true)); // the confirm code is not spent by confirming…
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.False(svc.TryAcceptLoginCode(confirmCode, tokenOk: true)); // …but a login spends it: a replay is refused
+
+        clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.True(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now), tokenOk: true)); // the next step's code works
+        Assert.False(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now - TimeSpan.FromSeconds(30)), tokenOk: true)); // an older step, though still in the ±1 window, does not
+    }
+
+    [Fact]
+    public void Disable_Refuses_A_Code_A_Login_Already_Used()
+    {
+        var clock = new FakeClock();
+        var svc = new SecurityService(clock: clock.Get);
+        var (secretB32, _) = Enable(svc, clock);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        var used = CodeFor(secretB32, clock.Now);
+        Assert.True(svc.TryAcceptLoginCode(used, tokenOk: true));
+
+        Assert.False(svc.Disable(used)); // a sniffed login code cannot turn 2FA off
+        Assert.True(svc.Enabled);
+        Assert.True(svc.Disable(CodeFor(secretB32, clock.Now + TimeSpan.FromSeconds(30)))); // the next step's code can
+        Assert.False(svc.Enabled);
+    }
+
+    [Fact]
+    public void Ten_Wrong_Codes_With_The_Right_Token_Suspend_Code_Checks_For_Fifteen_Minutes()
+    {
+        var clock = new FakeClock();
+        var lines = new List<string>();
+        var svc = new SecurityService(clock: clock.Get, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+        var (secretB32, _) = Enable(svc, clock);
+        var wrong = WrongCodeAt(secretB32, clock.Now);
+
+        for (int i = 0; i < SecurityService.CodeFailureBudget - 1; i++)
+        {
+            Assert.False(svc.TryAcceptLoginCode(wrong, tokenOk: true));
+        }
+
+        Assert.DoesNotContain(lines, l => l.StartsWith("Warn:")); // nine spent: the budget still holds
+        Assert.False(svc.TryAcceptLoginCode(wrong, tokenOk: true)); // the tenth spends it
+        Assert.False(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now), tokenOk: true)); // even the right code is refused now
+        Assert.False(svc.TryAcceptLoginCode(wrong, tokenOk: true)); // further misses during the suspension do not warn again
+
+        var warn = Assert.Single(lines, l => l.StartsWith("Warn:"));
+        Assert.Equal("Warn:[security] 10 logins with the correct admin token but a wrong code within 15 min — code checks suspended"
+            + " for 15 min; the admin token is likely compromised: rotate it (<data>/web-token or IDNET_WEB_TOKEN) and restart", warn);
+
+        clock.Advance(SecurityService.CodeSuspension - TimeSpan.FromSeconds(1));
+        Assert.False(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now), tokenOk: true));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now), tokenOk: true)); // suspension over
+    }
+
+    [Fact]
+    public void A_Wrong_Token_Neither_Spends_The_Budget_Nor_Uses_Up_A_Code()
+    {
+        var clock = new FakeClock();
+        var lines = new List<string>();
+        var svc = new SecurityService(clock: clock.Get, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+        var (secretB32, _) = Enable(svc, clock);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        var wrong = WrongCodeAt(secretB32, clock.Now);
+        var live = CodeFor(secretB32, clock.Now);
+
+        for (int i = 0; i < 50; i++)
+        {
+            Assert.False(svc.TryAcceptLoginCode(wrong, tokenOk: false)); // anonymous guessing: far past the budget…
+        }
+
+        Assert.False(svc.TryAcceptLoginCode(live, tokenOk: false)); // …and an observed live code without the token
+
+        Assert.True(svc.TryAcceptLoginCode(live, tokenOk: true)); // the operator still logs in, with that very code
+        Assert.DoesNotContain(lines, l => l.StartsWith("Warn:"));
     }
 
     // ---- log hygiene ---------------------------------------------------------------------------------
@@ -342,12 +550,20 @@ public class SecurityServiceTests : IDisposable
         var (token, _) = svc.CreateSession("9.9.9.9");
         for (int i = 0; i < SecurityService.LockoutFailures; i++)
         {
-            svc.RecordFailure("9.9.9.9");               // trips the lockout warn (the only thing logged here besides lifecycle)
+            FailLogin(svc, "9.9.9.9");                  // trips the lockout warn
         }
 
+        var wrongCode = WrongCodeAt(secretB32, clock.Now);
+        for (int i = 0; i < SecurityService.CodeFailureBudget; i++)
+        {
+            svc.TryAcceptLoginCode(wrongCode, tokenOk: true); // trips the code-budget warn
+        }
+
+        Assert.Equal(2, lines.Count(l => l.StartsWith("[security]") && !l.Contains("enabled")));
         Assert.DoesNotContain(lines, l => l.Contains(secretB32));
         Assert.DoesNotContain(lines, l => l.Contains(token));
         Assert.DoesNotContain(lines, l => l.Contains(goodCode));
+        Assert.DoesNotContain(lines, l => l.Contains(wrongCode));
     }
 
     // ---- --web-totp-reset recovery (task 04): SecurityService.ResetTotpState ---------------------
@@ -414,7 +630,17 @@ public class SecurityServiceTests : IDisposable
         while (queue.Count > 0)
         {
             var obj = queue.Dequeue();
-            if (obj is null || !seen.Add(obj)) // reference identity: cycles terminate, each object walked once
+            bool firstVisit;
+            try
+            {
+                firstVisit = seen.Add(obj); // reference identity: cycles terminate, each object walked once
+            }
+            catch (Exception)
+            {
+                continue; // framework internals whose identity hash throws hold no session token
+            }
+
+            if (obj is null || !firstVisit)
             {
                 continue;
             }
@@ -442,12 +668,19 @@ public class SecurityServiceTests : IDisposable
                     case null:
                         break;
                     case System.Collections.IEnumerable items when value is not string:
-                        foreach (var item in items) // dictionary keys/values land here too
+                        try
                         {
-                            if (item is not null)
+                            foreach (var item in items) // dictionary keys/values land here too
                             {
-                                queue.Enqueue(item);
+                                if (item is not null)
+                                {
+                                    queue.Enqueue(item);
+                                }
                             }
+                        }
+                        catch (Exception)
+                        {
+                            continue; // framework internals we cannot enumerate are not our token anyway
                         }
 
                         break;
@@ -463,5 +696,27 @@ public class SecurityServiceTests : IDisposable
         }
 
         return strings;
+    }
+
+    [Fact]
+    public void Persisted_File_Is_Born_0600_And_A_Planted_Loose_Tmp_Cannot_Keep_Its_Mode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // POSIX modes only
+        }
+
+        var path = PathFor("security.json");
+        var clock = new FakeClock();
+        var secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        File.WriteAllText(path + ".tmp", "planted"); // #211: an attacker plants a readable tmp the writer could adopt
+        File.SetUnixFileMode(path + ".tmp", secret | UnixFileMode.GroupRead | UnixFileMode.OtherRead); // 0644
+
+        var svc = new SecurityService(path, clock.Get);
+        var (setup, _) = svc.Setup();
+        Assert.True(svc.Confirm(CodeFor(setup, clock.Now))); // the persist
+
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // final file born 0600
+        Assert.False(File.Exists(path + ".tmp")); // the planted tmp is deleted, not truncated in place
     }
 }

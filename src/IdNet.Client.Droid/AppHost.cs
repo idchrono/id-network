@@ -20,17 +20,29 @@ public static class AppHost
     /// <summary>The single hosted app. Throws when <see cref="Init"/> has not run yet — callers own their startup order.</summary>
     public static DesktopApp App
     {
-        get { lock (Gate) return _app ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet"); }
+        get
+        {
+            lock (Gate)
+            {
+                return _app ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet");
+            }
+        }
     }
 
     /// <summary>The one OS layer the engine drives — created with the app, re-bound to whichever VpnService instance hosts the tunnel (<see cref="AndroidPlatform.Attach"/>).</summary>
     public static AndroidPlatform Platform
     {
-        get { lock (Gate) return _platform ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet"); }
+        get
+        {
+            lock (Gate)
+            {
+                return _platform ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet");
+            }
+        }
     }
 
     /// <summary>True once the host exists (a component that may arrive before startup can probe instead of forcing it).</summary>
-    public static bool IsStarted { get { lock (Gate) return _app is not null; } }
+    public static bool IsStarted { get { lock (Gate) { return _app is not null; } } }
 
     /// <summary>Create-once: root the config dir, construct the DesktopApp on THE shared
     /// <see cref="AndroidPlatform"/> (late-attaching service), and wire the Droid-side glue. Repeat calls return the
@@ -39,7 +51,10 @@ public static class AppHost
     {
         lock (Gate)
         {
-            if (_app is not null) return _app;
+            if (_app is not null)
+            {
+                return _app;
+            }
 
             var root = context.FilesDir?.Path ?? throw new InvalidOperationException("Context.FilesDir is unavailable"); // Java.IO.File.Path — the app-private files dir
             ConfigPaths.OverrideDirectory = root; // set ONCE before any store resolves a default path (task-01 seam)
@@ -57,7 +72,7 @@ public static class AppHost
     /// <summary>The Android-specific wirings Engine/DesktopApp cannot do themselves:</summary>
     private static void WireDroidGlue(DesktopApp app, AndroidPlatform platform, Context context)
     {
-        // The direct-doh responder answers on the PLATFORM's fd but reads the ENGINE's live peer directory + own identity.
+        // The dns-forwarding responder answers on the PLATFORM's fd but reads the ENGINE's live peer directory + own identity.
         platform.DeviceDirectoryFactory = () => new MeshDeviceDirectory(
             () => app.Engine.Peers,
             () => string.IsNullOrEmpty(app.Engine.ProfileLabel) ? null : (app.Engine.ProfileLabel!, app.Engine.OverlayIp));
@@ -68,12 +83,12 @@ public static class AppHost
         // It also keeps working when the tunnel runs in another process (the service attaches its own AppHost): read live settings
         // each time. Plan traffic-rules-app-groups (on top of plan full-tunnel-app-domain-rules): a per-app tunnel session (full tunnel,
         // unmatched target "this device", tunnel apps — DesktopApp.AppsOnlyVpn, computed at connect) admits only the tunnel apps;
-        // any other full-tunnel session keeps every app but the "this device" ones; mesh-only sessions get no routes at all, and
-        // DesktopApp already turns "this device" without tunnel apps into a mesh-only connect. Establish runs inside the session's
+        // any other full-tunnel session keeps every app but the "this device" ones (an exit-node session gets no routes at all).
+        // Establish runs inside the session's
         // ConfigureInterface, so it sees the session being connected.
         platform.VpnMembershipProvider = () => AppVpnMembership.For(app.AppsOnlyVpn, app.SessionAppRoutes());
         // Plan traffic-rules-app-groups step 6.4: on Android 10+ the platform names the exit node of a new flow's app group (owner uid →
-        // package → group, AndroidPlatform.GatewayFor); it reads the live session's routes on every new flow, so a group's node change
+        // package → row, AndroidPlatform.AppFor); it reads the live table rows on every new flow, so a row change
         // reaches new flows at once while open ones keep theirs.
         platform.AppRoutesProvider = () => app.SessionAppRoutes();
         // APK pre-download escapes the full tunnel like the control link (no server escape route on Android — protect()).
@@ -87,6 +102,8 @@ public static class AppHost
         // the announced update source is the only origin of offers. Registration announcements are NOT wired here: DesktopApp's own
         // Engine.UpdateChanged handler records them (UpdateService.LastAnnouncement), stores the announced root as the source and wakes
         // this loop; the recorded announcement is handed over for the hash cross-check of an offer from the connected server's own root.
-        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source, app.Updates.LastAnnouncement);
+        // Spec #210: the ACTIVE profile's pinned update-signing key travels too — the shared trust gate needs it for the signature layer
+        // (a root no announcement vouches for lands only on a manifest signed by exactly this key).
+        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source, app.Updates.LastAnnouncement, app.ActiveProfile?.UpdateSignPublicHex is { Length: > 0 } pin ? pin : null);
     }
 }

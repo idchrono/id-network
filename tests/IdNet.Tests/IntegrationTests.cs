@@ -177,7 +177,7 @@ public class IntegrationTests
         finally { await joiner.DisposeAsync(); } // idempotent; guarantees the socket is closed if an assert threw early
     }
 
-    /// <summary>A node that registers with AdvertiseGateway=true (e.g. the server's embedded exit node) is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
+    /// <summary>A node that registers with AdvertiseGateway=true (e.g. an external `--exit-node` host) is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
     [Fact]
     public async Task Gateway_Advertisement_Propagates_Through_Server()
     {
@@ -335,6 +335,152 @@ public class IntegrationTests
         // The node re-registers on its own: no server restart, no ForceReconnect — the second join proves it.
         await restoredTcs.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         await WaitUntilAsync(() => { lock (presences) { return presences.Count(p => p.Joined && p.NodeIdHex == node.NodeIdHex) >= 2; } }, 10_000);
+    }
+
+    /// <summary>Regression for the remove-by-id TOCTOU (#242): the reaper snapshots silent members, then evicts them
+    /// by id — when a member re-registers between the snapshot and its eviction, the bare remove-by-id drops the NEW
+    /// registration (a re-registration reuses the same Member object and rebinds its control connection, so even a
+    /// reference check on the member alone cannot tell the two sessions apart) while the sweep disposes only the OLD
+    /// socket: the client sits "connected" but invisible (FM6) until a server restart.
+    /// The race is staged deterministically on the reaper's own thread: PresenceChanged dispatches synchronously
+    /// inside the sweep, so when the first member (A, registered first → evicted first) leaves while the second (B)
+    /// is still present, the handler parks the sweep in that dispatch, lets B re-register over a SECOND raw socket
+    /// (the old one stays open — no read-loop finally can remove B first) and releases the sweep only once the
+    /// registration has landed. The sweep must then skip B: presence stays joined, B's superseded socket is closed
+    /// (by the re-registration itself), a late joiner still resolves B in its directory — while the same sweep still
+    /// fully reaps genuinely silent A (removed, EOF on its socket). When a sweep catches only A (B went stale one
+    /// tick later) the attempt retries on a fresh fixture; the "sweep skipped" diag line is what makes an accepted
+    /// attempt proof the guard fired — a passing run can never be vacuous.</summary>
+    [Fact]
+    public async Task Presence_Reaper_Keeps_Member_That_Re_Registered_During_Sweep()
+    {
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            if (await ReaperKeepsMidSweepReRegistrationOnce())
+            {
+                return;
+            }
+        }
+
+        Assert.Fail("the reaper never reported the parked member as kept — it either evicted the just-re-registered member (the #242 symptom) or never captured it in A's sweep");
+    }
+
+    private static async Task<bool> ReaperKeepsMidSweepReRegistrationOnce()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var diags = new List<string>();
+        await using var fx = MeshServerFixture.Create(
+            presenceTimeout: TimeSpan.FromMilliseconds(500), // both raw members go silent long before the 15 s heartbeat cadence, so the sweep is the only liveness judge
+            serverDiag: line => { lock (diags) { diags.Add(line); } });
+        var server = fx.Server;
+
+        var (cfgA, kpA) = fx.Mint();
+        var (cfgB, kpB) = fx.Mint();
+        string aId = kpA.Id.ToHex(), bId = kpB.Id.ToHex();
+
+        var presences = new List<MeshPresence>();
+        var parked = 0;
+        var bReregistered = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RawControlConn? bSecond = null;
+        server.PresenceChanged += p =>
+        {
+            lock (presences) { presences.Add(p); }
+
+            // This handler runs ON THE REAPER THREAD mid-sweep. Park the sweep at A's eviction while B is still
+            // present, re-register B, and release only once the registration has landed — by the time the sweep
+            // reaches B, its snapshot entry is provably stale. Every other event merely records: a registration
+            // thread must never block here.
+            if (p.Joined || p.NodeIdHex != aId || Interlocked.Exchange(ref parked, 1) != 0)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, kpB, fx.ServerKey.Public, cfgB.Network, "race-b2", CancellationToken.None);
+                    if (rej is not null || reg is null)
+                    {
+                        throw new InvalidOperationException($"B re-registration refused: {rej?.Reason ?? "no Registered reply"}");
+                    }
+
+                    bSecond = conn;
+                    bReregistered.TrySetResult(null);
+                }
+                catch (Exception e)
+                {
+                    bReregistered.TrySetResult(e);
+                }
+            });
+
+            if (!bReregistered.Task.Wait(TimeSpan.FromSeconds(10))) // parks the reaper thread deliberately — see summary
+            {
+                bReregistered.TrySetResult(new TimeoutException("B re-registration never landed while the sweep was parked"));
+            }
+        };
+
+        // A registers first (that puts it first in the sweep), then B; both fall silent.
+        var (aConn, aReg, aRej) = await ControlClient.RawRegisterAsync(server, kpA, fx.ServerKey.Public, cfgA.Network, "race-a", cts.Token);
+        Assert.Null(aRej);
+        Assert.NotNull(aReg);
+        var (bConn, bReg, bRej) = await ControlClient.RawRegisterAsync(server, kpB, fx.ServerKey.Public, cfgB.Network, "race-b", cts.Token);
+        Assert.Null(bRej);
+        Assert.NotNull(bReg);
+        await WaitUntilAsync(() => { lock (presences) { return presences.Any(p => p.Joined && p.NodeIdHex == aId) && presences.Any(p => p.Joined && p.NodeIdHex == bId); } });
+
+        // Park → re-register → the sweep's verdict on B: a skip line (guard fired), or a B leave (the #242 symptom,
+        // or B simply was not in the captured sweep — a vacuous attempt either way).
+        var sawSkip = false;
+        var bLeft = false;
+        try
+        {
+            await WaitUntilAsync(() =>
+            {
+                lock (diags) { sawSkip = diags.Any(l => l.Contains("sweep skipped", StringComparison.Ordinal)); }
+                lock (presences) { bLeft = presences.Any(p => !p.Joined && p.NodeIdHex == bId); }
+                return sawSkip || bLeft;
+            }, 10_000);
+        }
+        catch (TimeoutException) { /* no verdict on B — the race never engaged */ }
+
+        if (!sawSkip)
+        {
+            aConn.Dispose();
+            bConn.Dispose();
+            bSecond?.Dispose();
+            return false; // fresh fixture, try again
+        }
+
+        Assert.Null(bReregistered.Task.Result); // the parked re-registration must have landed
+        Assert.False(bLeft, "the sweep evicted the member that had just re-registered — its fresh entry is gone from the registry (#242)");
+
+        // The fresh registration survives: no departure for B within a window shorter than the presence timeout,
+        // so a legitimate reap can never race the assertion.
+        await Task.Delay(400, cts.Token);
+        lock (presences)
+        {
+            Assert.False(presences.Any(p => !p.Joined && p.NodeIdHex == bId), "B left the registry after the sweep — the fresh session was evicted by the stale snapshot");
+        }
+
+        // B's superseded control socket is closed (by its own re-registration, not the sweep), and the same sweep
+        // reaped genuinely-silent A the normal way: removed from presence, EOF on its control socket.
+        await ControlClient.ReadUntilClosedAsync(bConn.Tcp, 3_000);
+        lock (presences) { Assert.Contains(presences, p => !p.Joined && p.NodeIdHex == aId); }
+        await ControlClient.ReadUntilClosedAsync(aConn.Tcp, 3_000);
+
+        // Peers resolve B: a member registering after the sweep receives B in its directory — the FM6 symptom was
+        // exactly this entry missing while B still believed it was connected.
+        var (cConn, cReg, cRej, _) = await ControlClient.RegisterAsync(fx, "race-c", cts.Token);
+        Assert.Null(cRej);
+        Assert.NotNull(cReg);
+        Assert.Contains(cReg!.Peers, pe => pe.NodeIdHex == bId);
+
+        aConn.Dispose();
+        bConn.Dispose();
+        bSecond?.Dispose();
+        cConn.Dispose();
+        return true;
     }
 
     /// <summary>Regression for a silently dead control loop: ControlSupervisorAsync runs fire-and-forget, so an unhandled
@@ -640,10 +786,10 @@ public class IntegrationTests
     [Fact]
     public async Task Per_Domain_Rules_Steer_Full_Tunnel_Egress_To_Matching_Gateways()
     {
-        // Plan exit-node-domain-rules, end to end at the mesh level: two advertised gateways + a full-tunnel client whose
-        // GatewayCandidatesFor closure reads an ExitRoutingPolicy over a pre-populated IP→domain map (what the local
-        // forwarding resolver feeds in production). Mapped traffic must leave through the rule's gateway; unmapped and
-        // dead-rule-gateway traffic falls through to the default.
+        // Plan exit-node-domain-rules under plan one-routing-table #283, end to end at the mesh level: two advertised
+        // gateways + a full-tunnel client whose ONE hook closes over a RoutePolicy and a pre-populated IP→domain map (what
+        // the local forwarding resolver feeds in production). Mapped traffic must leave through the row's gateway; unmapped
+        // and dead-row-gateway traffic falls through the tail to the default.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create();
 
@@ -665,15 +811,18 @@ public class IntegrationTests
         domains.Record("example.ru", [IPAddress.Parse("93.184.216.34")], 60);   // mapped to the RU domain...
         domains.Record("dead.example", [IPAddress.Parse("93.184.216.35")], 60); // ...and one whose rule names a dead gateway
 
-        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw1.NodeIdHex,
-            [new IdNet.Client.Tunnel.ExitNodeRule("r-dead", "dead\\.example$", DeadId),   // first in file order — but its gateway is gone
-             new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex)]);
+        var policy = new IdNet.Core.Mesh.RoutePolicy(
+            [new IdNet.Core.Mesh.RouteRule("r-dead", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "dead\\.example$", IdNet.Core.Mesh.RouteActionKind.Gateway, DeadId),   // first in table order — but its gateway is gone
+             new IdNet.Core.Mesh.RouteRule("r-ru", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "example\\.ru$", IdNet.Core.Mesh.RouteActionKind.Gateway, gw2.NodeIdHex)],
+            @default: gw1.NodeIdHex);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shape
+            RouteFor = policy.Matches, // the Engine's closure shape — the ONE hook
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
         });
 
         await client.StartAsync(cts.Token);
@@ -737,18 +886,20 @@ public class IntegrationTests
         domains.Record("dead.example", [IPAddress.Parse("93.184.216.35")], 60);
         domains.Record("local.example", [IPAddress.Parse("93.184.216.36")], 60);
 
-        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw3.NodeIdHex,
-            [new IdNet.Client.Tunnel.ExitNodeRule("r-dead", "dead\\.example$", DeadId),
-             new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex),
-             new IdNet.Client.Tunnel.ExitNodeRule("r-local", "local\\.example$", IdNet.Client.Tunnel.Gateway.Local)]);
+        var policy = new IdNet.Core.Mesh.RoutePolicy(
+            [new IdNet.Core.Mesh.RouteRule("r-dead", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "dead\\.example$", IdNet.Core.Mesh.RouteActionKind.Gateway, DeadId),
+             new IdNet.Core.Mesh.RouteRule("r-ru", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "example\\.ru$", IdNet.Core.Mesh.RouteActionKind.Gateway, gw2.NodeIdHex),
+             new IdNet.Core.Mesh.RouteRule("r-local", true, IdNet.Core.Mesh.RouteMatchKind.Domain, "local\\.example$", IdNet.Core.Mesh.RouteActionKind.Local)],
+            @default: gw3.NodeIdHex);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
             PreferredGatewayNodeId = gw1.NodeIdHex,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
-            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)), // the Engine's closure shape
+            RouteFor = policy.Matches, // the Engine's closure shape — the ONE hook
+            RouteDefault = policy.DefaultAsDecision,
+            DomainsFor = ip => domains.DomainsFor(ip),
         });
 
         await client.StartAsync(cts.Token);
@@ -781,7 +932,8 @@ public class IntegrationTests
     [Fact]
     public async Task Without_The_Rule_Hook_The_Selected_Gateway_Still_Dominates()
     {
-        // Null RuleGatewaysFor (Android) = plain selection order: the selection beats even a matching candidate.
+        // No policy hooks on the node at all (the shape of a session without a routing table) = plain selection order: the
+        // selection carries traffic a table would otherwise have steered (plan one-routing-table #283).
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create();
 
@@ -798,16 +950,11 @@ public class IntegrationTests
         var (gw1, col1) = await StartGatewayAsync(fx, cts.Token);
         var (gw2, col2) = await StartGatewayAsync(fx, cts.Token);
 
-        var domains = new IdNet.Client.Tunnel.IpDomainMap();
-        domains.Record("example.ru", [IPAddress.Parse("93.184.216.34")], 60);
-        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw1.NodeIdHex, [new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex)]);
-
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
-            PreferredGatewayNodeId = gw1.NodeIdHex,
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
+            PreferredGatewayNodeId = gw1.NodeIdHex, // no RouteFor hook: nothing steers ahead of the selection
         });
 
         await client.StartAsync(cts.Token);
@@ -852,11 +999,17 @@ public class IntegrationTests
         Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
-    // ---- the embedded exit node (plan server-embedded-exit-node step 2.3) -------------------------------------
+    // ---- the embedded server node as the built-in exit (spec #334; plan server-embedded-exit-node step 2.3) ----------
+    // The node ALWAYS advertises the gateway claim, but the effective role is claim && approval (#213): the operator
+    // approves the `server` device record in Devices, and until then the node stays a plain member. The two tests below
+    // are the two halves of that gate — before the approval there is no exit to reach, and the live approval (no
+    // reconnect) turns the very same traffic into egress through the node's TUN.
 
-    /// <summary>The data dir + stores + server fixture the embedded exit node runs against — production shape (a real
-    /// clients.json inside the dir, so the exit's identity + IP lease persist), everything on ephemeral loopback ports.
-    /// The caller deletes the dir in its finally.</summary>
+    /// <summary>The data dir + stores + server fixture the embedded server node runs against — production shape (a real
+    /// clients.json inside the dir, so the node's identity + IP lease persist), everything on ephemeral loopback ports.
+    /// The caller deletes the dir in its finally. <see cref="MeshServerFixture"/> already carries the production approval
+    /// wiring (<c>clients.ClientGatewayApprovalChanged → server.UpdateGatewayApproval</c>, exactly Program.cs), so
+    /// <see cref="ClientStore.SetApprovedGateway"/> flips the live directory entry without a reconnect.</summary>
     private static (MeshServerFixture Fx, NetworkStore Networks, ClientStore Clients, string DataDir) StartExitFixture()
     {
         var dataDir = Path.Combine(Path.GetTempPath(), $"idnet-int-exit-{Guid.NewGuid():N}");
@@ -869,35 +1022,75 @@ public class IntegrationTests
     }
 
     [Fact]
-    public async Task Full_Tunnel_Client_Egresses_Through_The_Embedded_Exit_Node_Over_The_Relay()
+    public async Task Full_Tunnel_Client_Gets_No_Egress_From_The_Unapproved_Embedded_Node()
     {
-        // Mirrors Full_Tunnel_Client_Reaches_Gateway_Via_Session_Relay with the EMBEDDED exit as the gateway
-        // (plan server-embedded-exit-node step 2.3): a full-tunnel client with no exit preference sends non-mesh
-        // traffic — client → server public socket → relay → loopback data-link → embedded node → (its TUN, where
-        // NAT/MASQUERADE would send it out the host's NIC in production). The launch is unconditional in Program.cs;
-        // the seams here only stand in for the host routing CI must never touch.
+        // #334/#213: the embedded node advertises the gateway CLAIM, but its effective role is claim && approval and this
+        // device record is not approved yet. The directory entry reaches the client WITHOUT the gateway bit, and non-mesh
+        // traffic never arrives at (let alone egresses) the node's TUN. The claim itself is proven by the partner test
+        // below, where approving the same node turns this same traffic into egress.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var (fx, networks, clients, dataDir) = StartExitFixture();
         try
         {
             await using var _fx = fx;
             var (tunEx, obsEx) = LoopbackTun.CreatePair();
-            await using var exit = EmbeddedExitNode.Launch(clients, dataDir, fx.ServerKey.Public, fx.Server.TcpPort, fx.Server.UdpPort,
+            await using var exit = EmbeddedServerNode.Launch(clients, dataDir, fx.ServerKey.Public, fx.Server.TcpPort, fx.Server.UdpPort,
                 tunFactoryOverride: () => tunEx);
             await exit.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
-            Assert.True(exit.State.Status == ExitNodeStatus.Up, $"exit node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
+            Assert.True(exit.State.Status == ServerNodeStatus.Up, $"server node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
 
-            var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _ = obsEx.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+            var arrivedEgress = 0;
+            _ = obsEx.RunAsync((pkt, len, _) => { Interlocked.Increment(ref arrivedEgress); return ValueTask.CompletedTask; }, cts.Token);
 
             var (tunC, obsC) = LoopbackTun.CreatePair();
             await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
             await client.StartAsync(cts.Token);
-            Assert.True(client.HasGateway); // the embedded exit's directory entry (the gateway role) reached the client
+            await ControlClient.WaitUntilAsync(() => client.GetPeers().Any(p => p.OverlayIp == exit.State.OverlayIp?.ToString()), cts.Token, 8_000); // the node's directory entry reached the client…
+            Assert.False(client.HasGateway); // …with no effective gateway role on it — the claim is not approved (#213)
 
-            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "embedded-exit-egress", src: client.OverlayIp));
-            var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
-            Assert.Equal("embedded-exit-egress", System.Text.Encoding.UTF8.GetString(arrived[20..])); // non-mesh egress left through the embedded exit
+            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "no-embedded-egress", src: client.OverlayIp)); // non-mesh traffic: nowhere to go
+            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); // grace window — the approved egress lands well under this (partner test)
+            Assert.Equal(0, Volatile.Read(ref arrivedEgress)); // nothing reached the node's TUN
+        }
+        finally
+        {
+            try { Directory.Delete(dataDir, recursive: true); } catch (IOException) { /* temp dir is ours; best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Full_Tunnel_Client_Egresses_Through_The_Embedded_Node_After_Live_Approval()
+    {
+        // #334: same node, same traffic as the test above, but the operator approves the `server` record on the LIVE session
+        // — SetApprovedGateway → the store's ClientGatewayApprovalChanged → server.UpdateGatewayApproval → directory
+        // re-broadcast, exactly the Program.cs wiring. No reconnect: the client's directory view gains the gateway and its
+        // non-mesh packet then surfaces on the embedded node's TUN (in production NAT/MASQUERADE would send it out the NIC).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (fx, networks, clients, dataDir) = StartExitFixture();
+        try
+        {
+            await using var _fx = fx;
+            var (tunEx, obsEx) = LoopbackTun.CreatePair();
+            await using var exit = EmbeddedServerNode.Launch(clients, dataDir, fx.ServerKey.Public, fx.Server.TcpPort, fx.Server.UdpPort,
+                tunFactoryOverride: () => tunEx);
+            await exit.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+            Assert.True(exit.State.Status == ServerNodeStatus.Up, $"server node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
+
+            var gotEgress = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = obsEx.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token); // the FakeIpv4 payload marker
+
+            var (tunC, obsC) = LoopbackTun.CreatePair();
+            await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
+            await client.StartAsync(cts.Token);
+            await ControlClient.WaitUntilAsync(() => client.GetPeers().Any(p => p.OverlayIp == exit.State.OverlayIp?.ToString()), cts.Token, 8_000);
+            Assert.False(client.HasGateway); // unapproved so far: the claim alone grants nothing
+
+            var clientId = clients.FindByNodeId(exit.NodeIdHex!)!.ClientId;
+            clients.SetApprovedGateway(clientId, true); // the operator's live approve — the session is not restarted
+            await ControlClient.WaitUntilAsync(() => client.HasGateway, cts.Token, 10_000); // the re-broadcast reached the client's directory
+
+            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "approved-egress", src: client.OverlayIp));
+            Assert.Equal("approved-egress", await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token)); // sealed handshake + relayed egress — ceiling only; the payload equality is the assertion
         }
         finally
         {

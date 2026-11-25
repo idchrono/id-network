@@ -1,3 +1,4 @@
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Updates;
 using IdNet.Client.Windows;
@@ -8,7 +9,7 @@ using IdNet.Client.Windows;
 // 0.0.0.0/1 + 128.0.0.0/1 split on the adapter plus a host escape that keeps this client's own traffic to the server
 // on the physical interface (Windows has no fwmark). The same binary doubles as a headless Windows service:
 // `idnet-client-win --config FILE|URL` joins straight from it — nothing else to set up
-// (scripts/install-service-windows.ps1 installs it; scripts/url-scheme-windows.ps1 makes idnet:// join links clickable).
+// (`install-service` registers it; scripts/url-scheme-windows.ps1 makes idnet:// join links clickable).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
 // shared byte-for-byte with the Linux/Mac clients; this project is just the Win32 layer (WinPlatform).
@@ -20,7 +21,7 @@ const string Usage = """
       idnet-client-win --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure); a bare
                                            argument works too, which is how the idnet:// URL scheme hands it over
-      idnet-client-win cleanup-routing            remove the full-tunnel /1 routes, restore any adapter-DNS override and drop per-destination exit routes left behind by a killed process (crash recovery; run elevated)
+      idnet-client-win cleanup-routing            remove the full-tunnel /1 routes, restore any adapter-DNS override, drop per-destination exit routes and lift any standing leak-guard block left behind by a killed process (crash recovery; run elevated); [--keep-leak-guard] drains the routing only and keeps the block
       idnet-client-win peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
       idnet-client-win doctor [--json]        run the layered connectivity checklist on the running instance's
@@ -32,9 +33,7 @@ const string Usage = """
          add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
                                             hot-reloads this file automatically
          remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
-       idnet-client-win route-mode [full|apps|domains|mesh] print or set how this machine routes while connected (applies at the next connect):
-         full = everything via the exit node · apps = only selected apps · domains = per-domain exit rules · mesh = peers only
-       idnet-client-win exit-rules …              manage per-domain exit-node routing (%LOCALAPPDATA%\idnet\routing.json):
+       idnet-client-win rules …                manage the ONE ordered routing table (%LOCALAPPDATA%\idnet\routing.json):
          list                             show the domain rules switch, the default, groups + rules (switched-off ones marked "(off)"); a running instance hot-reloads this file automatically
          on|off                           switch the domain rules on/off (off keeps every group and rule, not applied); a running client in full tunnel applies it live — enable|disable are aliases
          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
@@ -60,13 +59,16 @@ const string Usage = """
       -v, --version      print the version and exit
       -h, --help         show this help
 
-    Not available on Windows yet (the web UI says so too): --exit-node — NATting the overlay range needs a WFP callout driver, deferred to v2; run the exit node on a Linux or macOS member. Everything else is at parity with them: every connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this client's own traffic to the server on the physical interface and LAN-bypass subnets from routing.json staying out; per-domain exit rules work too — while they are active, the default-route-owning network interface's DNS servers point at this machine's local resolver (restored exactly when done).
+    Not available on Windows yet (the web UI says so too): --exit-node — NATting the overlay range needs a WFP callout driver, deferred to v2; run the exit node on a Linux or macOS member. Everything else is at parity with them: every connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this client's own traffic to the server on the physical interface and the table's local rows staying out; the routing table's domain rows work too — while they are active, the default-route-owning network interface's DNS servers point at this machine's local resolver (restored exactly when done).
 
     Needs elevation (creates/opens the Wintun adapter, edits routes): run from an administrator terminal, or install
-    it as a service (scripts/install-service-windows.ps1). State lives under %LOCALAPPDATA%\idnet\.
+    it as a service (`install-service`). State lives under %LOCALAPPDATA%\idnet\.
     """;
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
+
+var updateSweep = SelfInstall.SweepUpdateArtifacts(); // spec #237 S2: abandoned idnet-update-* downloads in the OS temp are reclaimed at start (the service too — its --service branch is below) — the 1 h floor never touches a live instance's in-flight file
+if (updateSweep.Removed > 0) { AppLog.Info($"update: swept {updateSweep.Removed} artifacts ({updateSweep.FreedBytes} bytes)"); }
 
 // plan windows-client-real-service: `--service` is the installer's machine-facing contract (binPath = "<exe> --service"),
 // deliberately NOT in the user-facing usage above — it enters the SCM dispatcher (ServiceRuntime), which only means

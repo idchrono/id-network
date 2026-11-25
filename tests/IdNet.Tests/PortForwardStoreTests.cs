@@ -114,8 +114,6 @@ public class PortForwardStoreTests : IDisposable
         Assert.Throws<ArgumentException>(() => s.Add(7005, "not-an-ip", 80));        // unparseable
         var v6 = Assert.Throws<ArgumentException>(() => s.Add(7005, "fe80::1", 80)); // IPv6
         Assert.Equal("target IP must be IPv4", v6.Message);
-        Assert.Throws<ArgumentException>(() => s.Add(7005, "127.0.0.1", 80));        // loopback
-        Assert.Throws<ArgumentException>(() => s.Add(7005, "127.254.9.9", 80));      // the whole 127/8 range, not just .1
         Assert.Throws<ArgumentException>(() => s.Add(7005, "0.0.0.0", 80));          // unspecified
         Assert.Throws<ArgumentException>(() => s.Add(7005, "224.0.0.1", 80));        // multicast 224/4 low edge
         Assert.Throws<ArgumentException>(() => s.Add(7005, "239.1.2.3", 80));        // multicast 224/4 high edge
@@ -131,6 +129,23 @@ public class PortForwardStoreTests : IDisposable
         Assert.Equal(7006, kept.ListenPort); // the failed merges left the original intact
         Assert.Equal("192.168.1.5", kept.TargetIp);
         Assert.Equal(80, kept.TargetPort);
+    }
+
+    [Fact]
+    public void Loopback_Targets_Are_Accepted_And_Canonicalized()
+    {
+        using var s = NewStore();
+        var rule = s.Add(7007, "127.0.0.1", 8788);
+        Assert.NotNull(rule);
+        Assert.Equal("127.0.0.1", rule.TargetIp);
+
+        // the whole 127/8 range is a valid local target, not just .1 — and Update validates the same way
+        var (updated, result) = s.Update(rule.Id, null, "127.254.9.9", null);
+        Assert.Equal(PortForwardUpdateResult.Updated, result);
+        Assert.NotNull(updated);
+        Assert.Equal("127.254.9.9", updated.TargetIp);
+        Assert.Equal(7007, updated.ListenPort); // the untouched fields survive the merge
+        Assert.Single(s.Forwards);
     }
 
     [Fact]
@@ -202,12 +217,14 @@ public class PortForwardStoreTests : IDisposable
         {
             new("good", 7011, "192.168.1.5", 80),
             new("v6", 7012, "fe80::1", 80),        // invalid — skipped, never reaches the relay
+            new("loop", 7013, "127.0.0.1", 8788),  // valid — a local-only service (the client web UI)
             new("dup", 7011, "10.0.0.2", 90),      // duplicate listen port — skipped
             new("badport", 0, "192.168.1.6", 80),  // invalid — skipped
         }));
         using var s = new PortForwardStore(path);
-        var r = Assert.Single(s.Forwards); // the watcher path never surfaces invalid data
-        Assert.Equal("good", r.Id);
+        Assert.Equal(2, s.Forwards.Count); // the watcher path never surfaces invalid data, and loopback is no longer invalid
+        Assert.Contains(s.Forwards, f => f.Id == "good");
+        Assert.Contains(s.Forwards, f => f.Id == "loop" && f.TargetIp == "127.0.0.1" && f.TargetPort == 8788);
     }
 
     // ---- CLI ------------------------------------------------------------------------------
@@ -294,6 +311,12 @@ public class PortForwardStoreTests : IDisposable
             Assert.Equal(0, idRemoveCode); // removal by full id works
             Assert.Empty(new PortForwardStore(path).Forwards);
 
+            var (_, loopErr, loopCode) = RunCli(["port-forwards", "add", "9000", "127.0.0.1", "8788"], path);
+            Assert.Equal(0, loopCode); // a loopback target is a valid forward — the local web UI recipe
+            Assert.Equal("", loopErr);
+            var (loopList, _, _) = RunCli(["port-forwards", "list"], path);
+            Assert.Contains("127.0.0.1:8788", loopList);
+
             var (rmOut, _, rmMissingCode) = RunCli(["port-forwards", "remove", "7013"], path);
             Assert.Equal(1, rmMissingCode); // unknown → error exit 1
             Assert.Contains("no forward matches", rmOut); // not-found note rides stdout (same style as access-rules remove)
@@ -305,5 +328,20 @@ public class PortForwardStoreTests : IDisposable
             Assert.Equal(1, badCode); // store validation surfaces verbatim
             Assert.Contains("target IP must be IPv4", badErr);
         }
+    }
+
+    [Fact]
+    public void Saved_Forwards_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var store = NewStore("secret-mode.json");
+        store.Add(25565, "127.0.0.1", 25565);
+        var path = Path.Combine(_dir, "secret-mode.json");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_dir)); // state dir 0700
     }
 }

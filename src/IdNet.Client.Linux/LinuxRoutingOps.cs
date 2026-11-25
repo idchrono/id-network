@@ -16,6 +16,11 @@ internal interface ILinuxRoutingOps
     void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets);
     void AddTunnelRoute(IPAddress ip);
 
+    /// <summary>The full <c>cleanup-routing</c> drain (idnet's own rule forms, chains and DNS redirection — best effort, never
+    /// throws; foreign prio-100 rules survive). Plan service-start-cleanup-drain #148: the base-install retry uses it when a
+    /// killed run left a rule the idempotent teardown's single prio-100 delete could not converge over.</summary>
+    void CleanupRouting();
+
     // ---- app mode (app groups routing at least one app, plan traffic-rules-app-groups), on top of either base ----
     void SetupAppMode(string iface, IPAddress overlayIp);
     void TeardownAppMode();
@@ -31,13 +36,6 @@ internal interface ILinuxRoutingOps
     /// <summary>The "this device" apps' rule at <see cref="Rt.PrioDirect"/> (plan traffic-rules-app-groups), after draining any a killed
     /// run left — installed for the whole app session, whatever the routes say right now (a group may turn to "this device" live).</summary>
     void InstallAppLocalRule();
-
-    /// <summary>Keep one advertised LAN in the tunnel for the "this device" apps (their rule at <see cref="Rt.PrioAppTunnel"/>).
-    /// Idempotent; throws on failure.</summary>
-    void AddAppLocalSubnet(string cidr);
-
-    /// <summary>Remove one of those (best effort, never throws).</summary>
-    void RemoveAppLocalSubnet(string cidr);
 }
 
 /// <summary>Production <see cref="ILinuxRoutingOps"/>: forwards to <see cref="NetConfig"/> exactly as <see cref="LinuxPlatform"/> did before the seam.</summary>
@@ -52,6 +50,7 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
     public void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => NetConfig.InstallGlobalTunnelDefault(localSubnets);
     public void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => NetConfig.RemoveGlobalTunnelDefault(localSubnets);
     public void AddTunnelRoute(IPAddress ip) => NetConfig.AddTunnelRoute(ip);
+    public void CleanupRouting() => NetConfig.CleanupRouting();
 
     public void SetupAppMode(string iface, IPAddress overlayIp) => NetConfig.SetupAppMode(iface, overlayIp);
     public void TeardownAppMode() => NetConfig.TeardownAppMode();
@@ -65,6 +64,4 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
     public void RemoveAppTunnelDefault() => NetConfig.RemoveAppTunnelDefault();
 
     public void InstallAppLocalRule() => NetConfig.InstallAppLocalRule();
-    public void AddAppLocalSubnet(string cidr) => NetConfig.AddAppLocalSubnet(cidr);
-    public void RemoveAppLocalSubnet(string cidr) => NetConfig.RemoveAppLocalSubnet(cidr);
 }

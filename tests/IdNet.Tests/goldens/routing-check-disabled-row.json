@@ -1,0 +1,14 @@
+{
+  "method": "POST",
+  "path": "/api/routing/check",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "errors": [],
+    "match": {
+      "rowIndex": 1,
+      "action": "gateway",
+      "nodeId": "gwOn"
+    }
+  }
+}

@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.Net;
+using IdNet.Core.Install;
 
 namespace IdNet.Core.Net;
 
@@ -34,7 +34,9 @@ public static class MacNetConfig
 
     /// <summary>Full tunnel: two /1 default routes via the utun (all of IPv4, without touching the real default
     /// route) plus a host route for the server out the physical gateway, so idnet's own control/data traffic
-    /// escapes instead of looping back into the tunnel. <paramref name="localSubnets"/> are CIDRs that must stay
+    /// escapes instead of looping back into its own tunnel. Order is load-bearing: LAN bypass first (the /1 split
+    /// would swallow it), then the server escape, then the /1 pair — the control path must never stand carved
+    /// out of nothing while the tunnel defaults install. <paramref name="localSubnets"/> are CIDRs that must stay
     /// on the physical interface (LAN bypass). On macOS 26 the rewritten <c>route(8)</c> no longer resolves
     /// interface names as gateways, so the utun's own <paramref name="overlayIp"/> is used instead.</summary>
     public static void SetupFullTunnel(string iface, IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
@@ -75,12 +77,15 @@ public static class MacNetConfig
                 }
             }
         }
-        list.Add(("route", $"add -net 0.0.0.0/1 {tunGw}"));
-        list.Add(("route", $"add -net 128.0.0.0/1 {tunGw}"));
+        // The escape is installed BEFORE the /1 flip (the #177 invariant, matching InstallGlobalTunnelDefault and the
+        // other platforms): if a later command fails, the control path is already carved out of the tunnel — the
+        // reverse order left the /1s dragging idnet's own traffic into its own tunnel: a permanent FM2 self-DoS.
         if (gw is not null)
         {
             list.Add(("route", $"add -host {serverIp} {gw}"));
         }
+        list.Add(("route", $"add -net 0.0.0.0/1 {tunGw}"));
+        list.Add(("route", $"add -net 128.0.0.0/1 {tunGw}"));
 
         return list;
     }
@@ -93,6 +98,68 @@ public static class MacNetConfig
         {
             RunIpcQuiet(cmd, args);
         }
+    }
+
+    /// <summary>Re-establish the server escape route after an OS network change (plan #177): converge the escape host route
+    /// onto the CURRENT physical gateway, delete-then-add. The fresh gateway comes from the plain default route
+    /// (<c>route -n get default</c>) — the /1 split deliberately never touches 0.0.0.0/0, so it still answers with the
+    /// physical WAN even with the tunnel installed; <see cref="ResolveGateway"/> asks about the server IP and would now
+    /// answer with the utun itself (the very FM2 loop the escape exists to avoid). Best effort like the teardown.</summary>
+    public static void RefreshControlEscape(IPAddress serverIp)
+    {
+        string defaultRoute;
+        try
+        {
+            defaultRoute = CaptureIpc("route", "-n get default"); // failing (non-zero) = no default route YET mid-handover — leave the old line, the next re-dial retries
+        }
+        catch
+        {
+            return;
+        }
+
+        foreach (var (cmd, args) in RefreshEscapeCommands(defaultRoute, serverIp))
+        {
+            RunIpcQuiet(cmd, args);
+        }
+    }
+
+    /// <summary>The pure judgement behind <see cref="RefreshControlEscape"/>: the converged escape commands (delete-then-add
+    /// via the default route's gateway), or NO commands when the default route is not physical (a utun answer would install
+    /// the loop we are repairing), carries no parseable gateway (link default — the old line is as good as any), or the
+    /// interface is unresolvable. Testable seam — <paramref name="defaultRouteOutput"/> is real <c>route(8)</c> output.</summary>
+    internal static IReadOnlyList<(string Cmd, string Args)> RefreshEscapeCommands(string defaultRouteOutput, IPAddress serverIp)
+    {
+        if (!MacProbe.EscapeRouteIsPhysical(defaultRouteOutput)
+            || MacProbe.ParseField(defaultRouteOutput, "gateway") is not { } gwText || !IPAddress.TryParse(gwText, out var gw))
+        {
+            return [];
+        }
+
+        return [("route", $"delete -host {serverIp}"), ("route", DirectHostRouteCommand(serverIp, gw))];
+    }
+
+    /// <summary>Shared bounded runner (#245) — every ifconfig/route/pfctl spawn waits under a bound; a hung tool
+    /// kills its tree and names itself (with the timeout) in the thrown/carried message.</summary>
+    private static readonly ProcessRunner Runner = new();
+
+    /// <summary>Seconds-scale bound for the reads/probes (route -n get, pfctl -s …).</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Bound for the mutating route/ifconfig commands — each answers in milliseconds; the bound is for a wedged tool.</summary>
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>Run <paramref name="command"/> and return its stdout, throwing with the command's stderr on a non-zero exit
+    /// (the same behavior as before, now shared): the leak-guard anchor verify, the <c>pfctl -s info</c> probe and the
+    /// Apple/exit-node reads all need the output, not just the exit code. <see cref="RunIpc"/> stays the exit-code-only path.</summary>
+    internal static string CaptureIpc(string command, string arguments)
+    {
+        var result = Runner.Run(command, ProcessRunner.SplitArguments(arguments), ProbeTimeout);
+        if (result.ExitCode != 0)
+        {
+            throw new Exception($"`{command} {arguments}` failed: {result.StandardError.Trim()}");
+        }
+
+        return result.StandardOutput;
     }
 
     internal static IReadOnlyList<(string Cmd, string Args)> TeardownCommands(IPAddress? serverIp, IReadOnlyList<string>? localSubnets = null)
@@ -199,11 +266,8 @@ public static class MacNetConfig
     {
         try
         {
-            var psi = new ProcessStartInfo("route", $"-n get -inet {serverIp}")
-            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            string? line;
-            while ((line = p.StandardOutput.ReadLine()) is not null)
+            var result = Runner.Run("route", ["-n", "get", "-inet", serverIp.ToString()], ProbeTimeout);
+            foreach (var line in result.StandardOutput.Split('\n'))
             {
                 // route(8) indents its fields ("    gateway: 192.168.x.x") — trim before matching, or this never hits on macOS.
                 var t = line.TrimStart();
@@ -212,7 +276,7 @@ public static class MacNetConfig
                     return IPAddress.Parse(t["gateway:".Length..].Trim());
                 }
             }
-            p.WaitForExit();
+
             return null;
         }
         catch { return null; } // best effort: no escape route rather than a failed full-tunnel setup
@@ -225,12 +289,8 @@ public static class MacNetConfig
     {
         try
         {
-            var psi = new ProcessStartInfo("route", "-n get default")
-            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            var output = p.StandardOutput.ReadToEnd();
-            p.WaitForExit();
-            return ParseInterface(output);
+            var result = Runner.Run("route", ["-n", "get", "default"], ProbeTimeout);
+            return ParseInterface(result.StandardOutput);
         }
         catch { return null; } // best effort: no NAT rather than a failed exit-node setup
     }
@@ -272,13 +332,10 @@ public static class MacNetConfig
 
     public static void RunIpc(string command, string arguments)
     {
-        var psi = new ProcessStartInfo(command, arguments) { RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        if (p.ExitCode != 0)
+        var result = Runner.Run(command, ProcessRunner.SplitArguments(arguments), CommandTimeout);
+        if (result.ExitCode != 0)
         {
-            throw new Exception($"`{command} {arguments}` failed: {err.Trim()}");
+            throw new Exception($"`{command} {arguments}` failed: {result.StandardError.Trim()}");
         }
     }
 
@@ -286,11 +343,8 @@ public static class MacNetConfig
     {
         try
         {
-            var psi = new ProcessStartInfo(command, arguments) { RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            p.StandardError.ReadToEnd();
-            p.WaitForExit();
+            Runner.Run(command, ProcessRunner.SplitArguments(arguments), CommandTimeout);
         }
-        catch { /* ignore — teardown/cleanup path */ }
+        catch { /* ignore — teardown/cleanup path; a #245 timeout is swallowed like every other failure here */ }
     }
 }

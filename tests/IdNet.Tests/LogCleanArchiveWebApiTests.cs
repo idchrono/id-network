@@ -30,7 +30,11 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
     private HttpClient _http = null!;
     private SqliteLogStore? _seed; // lazily opened on first seeding call so tests that never seed never create the DB file.
 
-    public LogCleanArchiveWebApiTests() => ServerLog.ResetForTests();
+    public LogCleanArchiveWebApiTests()
+    {
+        ServerLog.ResetForTests();
+        ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — these fixtures log at Info.
+    }
 
     public Task InitializeAsync()
     {

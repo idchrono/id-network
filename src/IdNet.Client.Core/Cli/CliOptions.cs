@@ -17,8 +17,12 @@ public sealed record StartOptions(
     // Plan tcp-data-transport: --transport udp|tcp overrides routing.json's machine-wide choice for this run (any role,
     // exit node included); null = not given, so routing.json decides at each connect.
     DataTransport? Transport = null,
-    // Plan log-levels-serilog: file/ring/UI minimum — explicit --log-level beats env IDNET_LOG_LEVEL, default debug (both resolved here).
-    LogLevel LogLevel = IdNetLogging.DefaultLevel,
+    // Plan lan-direct #178: --direct off|lan overrides routing.json's machine-wide LAN direct policy for this run;
+    // null = not given, so routing.json decides at each connect.
+    bool? Direct = null,
+    // Plan log-levels-serilog: file/ring/UI minimum — explicit --log-level beats env IDNET_LOG_LEVEL (both resolved here); the built-in
+    // fallback is the client's own debug default (AppLog.ClientDefaultLevel — spec #236 moved only the SERVER's default to warn).
+    LogLevel LogLevel = AppLog.ClientDefaultLevel,
     // Plan sqlite-storage-and-server-dashboard task 13: the RAW --log-level value when the flag was given (null when absent) — ClientHost's
     // startup precedence (flag > env > settings.json > default, see App.StartupLogLevel) needs the raw presence signal that the resolved
     // LogLevel above cannot express. opts.LogLevel stays the effective flag > env > default answer for every other reader.
@@ -26,7 +30,14 @@ public sealed record StartOptions(
     // Plan silent-state-traps task 04: true when ConfigPath came from a BARE `idnet://` argument (the URL-scheme handler's payload),
     // false for `--config FILE|URL`. ClientHost uses the difference to refuse a deep link with "no running client instance" when no
     // instance was reachable, while an explicit --config run keeps its service-mode semantics (that run IS the instance).
-    bool ConfigFromDeepLink = false);
+    bool ConfigFromDeepLink = false,
+    // Plan #211: true when the web token came from the --web-token FLAG (env IDNET_WEB_TOKEN is not the argv channel and leaves this
+    // false). ClientHost logs one leveled Warn for it — argv is world-readable via ps/proc; the value itself is never echoed.
+    bool WebTokenFromArgs = false,
+    // Plan #220: true when the transport guard's escape hatch is on — the --allow-insecure-config-url flag (or env
+    // IDNET_ALLOW_INSECURE_CONFIG_URL). FetchAsync then fetches plain http to public addresses anyway; ClientHost logs
+    // one Warn per fetch it lets through. The desktop web UI import and Android have no override — the flag's absence is the refusal there.
+    bool AllowInsecureConfigUrl = false);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -48,9 +59,12 @@ internal static class CliOptions
         var webOff = false;
         var webHost = "127.0.0.1";
         string? webToken = null;
+        var webTokenFromArgs = false; // plan #211: flag-vs-env origin for the argv Warn
         var exitNodeFlag = false;
+        var allowInsecureConfig = false; // plan #220: explicit operator override for the plain-http transport guard (flag > env IDNET_ALLOW_INSECURE_CONFIG_URL)
         bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
         DataTransport? transport = null; // plan tcp-data-transport: explicit --transport udp|tcp — wins over routing.json for this run
+        bool? direct = null; // plan lan-direct #178: explicit --direct off|lan — wins over routing.json for this run
         string? logLevelFlag = null; // plan log-levels-serilog: explicit --log-level — wins over IDNET_LOG_LEVEL
 
         for (var i = 0; i < args.Length; i++)
@@ -92,8 +106,10 @@ internal static class CliOptions
                     }
 
                     webToken = args[i];
+                    webTokenFromArgs = true; // #211: flag ≠ env — only this channel earns the ps/proc Warn
                     break;
                 case "--exit-node": exitNodeFlag = true; break;
+                case "--allow-insecure-config-url": allowInsecureConfig = true; break; // plan #220: bare switch — env resolves below
                 case "--auto-update": // plan client-auto-update: service installs opt in at deploy time; precedence flag > env IDNET_AUTO_UPDATE > update-settings.json (documented on StartOptions.AutoUpdate)
                     if (++i >= args.Length)
                     {
@@ -117,6 +133,24 @@ internal static class CliOptions
                     if (transport is null)
                     {
                         return (null, $"error: --transport '{args[i]}' is not 'udp' or 'tcp'");
+                    }
+
+                    break;
+                case "--direct": // plan lan-direct #178: LAN direct policy for this run; routing.json keeps its own value
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --direct needs 'off' or 'lan'");
+                    }
+
+                    direct = (args[i]).Trim().ToLowerInvariant() switch
+                    {
+                        "off" => false,
+                        "lan" => true,
+                        _ => (bool?)null,
+                    };
+                    if (direct is null)
+                    {
+                        return (null, $"error: --direct '{args[i]}' is not 'off' or 'lan'");
                     }
 
                     break;
@@ -164,6 +198,10 @@ internal static class CliOptions
         // like the exit-node env) > persisted file — null here means "the file decides" (DesktopApp.IsAutoUpdateEnabled).
         var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(getEnv("IDNET_AUTO_UPDATE"));
 
+        // Plan #220 precedence: explicit --allow-insecure-config-url > env IDNET_ALLOW_INSECURE_CONFIG_URL (on/1/true;
+        // anything else reads as unset, the lenient idiom above — a typo must not silently open the transport).
+        allowInsecureConfig = allowInsecureConfig || ParseBoolFlag(getEnv("IDNET_ALLOW_INSECURE_CONFIG_URL")) == true;
+
         // Plan deploy-scripts-token-and-trust-proxy precedence: explicit --web-token > env IDNET_WEB_TOKEN (a blank read is
         // unset, so auto-generate stays possible) > generated at start. Lets service units keep the token out of argv via a
         // systemd EnvironmentFile; a non-null WebToken here is exactly what a flag produced, so ClientHost treats it as
@@ -179,7 +217,7 @@ internal static class CliOptions
             return (null, $"{logLevelError}\n{usage}");
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, logLevel, logLevelFlag, configFromDeepLink), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, direct, logLevel, logLevelFlag, configFromDeepLink, webTokenFromArgs, allowInsecureConfig), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

@@ -6,7 +6,7 @@ namespace IdNet.Server.Web;
 
 /// <summary>The server's public update source (plan client-update-sources #38, task 07): the downloads root it announces to
 /// clients as <see cref="UpdateAnnouncement.BaseUrl"/> — e.g. <c>https://vpn.example.com/downloads/</c> behind Nginx Proxy
-/// Manager. Effective value = the deploy-time pin (<c>--public-downloads-url</c> / <c>IDNET_PUBLIC_DOWNLOADS_URL</c>) &gt; the
+/// Manager. Effective value = the deploy-time pin (<c>--public-url</c> / <c>IDNET_PUBLIC_URL</c>) &gt; the
 /// value stored in <c>&lt;data&gt;/settings.json</c> under <see cref="SettingsKey"/> (written by the admin Web UI) &gt; the
 /// mesh root <c>http://{overlayIp}:{web}/downloads/</c> while the web host's mesh listener is bound (issue #40 — /downloads
 /// lives on the web port). Constructed by Program.cs only when downloads are enabled, read per registration by the
@@ -25,10 +25,10 @@ public sealed class PublicDownloadsSource
     public const string SettingsKey = "publicDownloadsUrl";
 
     /// <summary>The deploy-time pin flag; wins over the stored value.</summary>
-    public const string Flag = "--public-downloads-url";
+    public const string Flag = "--public-url";
 
     /// <summary>The env twin of <see cref="Flag"/> (the flag wins when both are given).</summary>
-    public const string EnvVar = "IDNET_PUBLIC_DOWNLOADS_URL";
+    public const string EnvVar = "IDNET_PUBLIC_URL";
 
     private readonly SettingsStore _settings;
     private readonly Func<string?> _meshRoot;

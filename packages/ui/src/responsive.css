@@ -11,7 +11,7 @@
      and the sr-only .btn-label, invisible at every width until a compact card action row reveals it (the compact-only ☰ page menu and its
      all-widths display:none line now live in @idnet/ui/ui.css — plan #57 task 04).
    - selectors: generic elements (header, main, button, input, select, textarea, table/th/td) and the convention classes both apps share
-     (.card, .modal-backdrop, .btns, .single, .header-right, #toasts/.toast, .btn-label, .rt, .rt.wide), plus the known control rows
+     (.card, .modal-backdrop, .btns, .single, .header-right, #toasts/.toast, .btn-label, .rt, .rt.wide, .rows-grid, .grid-toolbar), plus the known control rows
      and nav bars named below. Id- or page-specific fixes belong in the app's own style.css, inside its own zone block.
    - variables: only tokens BOTH apps define in :root (--s*, --fs-*, --r-card, the colour tokens; not the client-only --tx).
    - cascade: this file loads first, so an app rule of equal specificity wins. A rule here that must override an app BASE rule
@@ -21,6 +21,11 @@
 @media (max-width: 599.98px) {
   /* fixed control minimums (client select 220 px) would push the page sideways; a control may shrink to its row */
   :root select, :root input { min-width: 0; max-width: 100%; }
+  /* the rows-grid (plan #125) collapses to one column: the label stacks above its control;
+     the grid-toolbar collapses to one control per line (the fixed tracks keep their order) */
+  .rows-grid { grid-template-columns: minmax(0, 1fr); }
+  .rows-grid .row-span { grid-column: auto; }
+  .grid-toolbar, .grid-toolbar.gt-center { grid-template-columns: minmax(0, 1fr); grid-auto-flow: row; justify-content: stretch; }
   /* rows that hold controls wrap instead of overflowing (most already do — listed anyway so the compact guarantee lives in one place) */
   .conn-primary, .peer-bar, .capture-bar, .btns, .mesh-url-row, .update-row, .hero-head, .net-head, header, .header-right { flex-wrap: wrap; }
   header { row-gap: var(--s2); } /* space-between alone leaves wrapped header rows glued together */
@@ -62,7 +67,7 @@
 
 /* ---- card tables (table.rt, .btn-label) — plan task 04 ---- */
 /* all widths: an icon button's text twin is for screen readers only (sr-only, not display:none); compact card action rows show it below */
-.btn-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.btn-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: calc(0px - 1px); /* plan #125: the sr-only 1 px overlap is not rhythm — calc() keeps the exact value, the sweep's documented exclusion */ overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 /* its button is its containing block: otherwise the label anchors to the page, escapes the .table-wrap scroller of a wide table and
    gives the whole page a horizontal scrollbar (found by task 08 at 768/1280 px). Relative without offsets moves nothing. */
 :where(button):has(> .btn-label) { position: relative; }
@@ -156,4 +161,16 @@
      base `#toasts { right; bottom }` / `.toast { max-width }`. The client lifts it further while its Connect bar is pinned (its style.css). */
   :root #toasts { left: var(--s3); right: var(--s3); bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
   :root .toast { max-width: none; }
+}
+
+
+/* ---- plan #155: the server page stylesheet retired into these shared zones ---- */
+@media (max-width: 839.98px) {
+  /* the phone Devices audit (#106): device cards get a fixed 3-column action grid so buttons land in the same slots */
+  table.rt.wide td.row-actions { display: grid; grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 599.98px) {
+  /* the shared card-table rules turn tbody/tr into blocks; the totals footer must follow, or it stays a table-footer-group */
+  table.rt tfoot { display: block; }
+  .compact-only { display: block; flex-basis: 100%; }
 }

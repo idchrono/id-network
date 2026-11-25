@@ -3,15 +3,14 @@ import { useAdmin } from "../store";
 import type { TabId } from "../store";
 
 // exported: the same tabs also drive the compact ☰ sheet (the kit NavBar's menu form) — plan mobile-responsive-web-ui task 05
-// ordered by frequency of use (plan #84 finding 6): frequent/diagnostic first, set-and-forget last.
+// ordered by frequency of use (plan #84 finding 6): monitoring + diagnostics first, set-and-forget last. Plan #120 collapsed
+// the 7 tabs into 4 task-oriented pages — Overview (dashboard + devices), Logs, Access (2fa), Maintenance
+// (downloads + backups); one click reaches every destination.
 export const TABS: { id: TabId; label: string }[] = [
-    { id: "dashboard", label: "Dashboard" }, // plan sqlite-storage-and-server-dashboard task 10 — first + default tab
-    { id: "devices", label: "Devices" },
+    { id: "overview", label: "Overview" }, // plan #120: dashboard + devices on one landing page
     { id: "logs", label: "Logs" },
-    { id: "proxy", label: "Proxy" },
-    { id: "security", label: "Security" }, // plan server-web-2fa-totp task 06
-    { id: "downloads", label: "Downloads" },
-    { id: "backups", label: "Backups" },
+    { id: "access", label: "Access" }, // plan #120: two-factor + proxies — "who can reach the server, with what credential"
+    { id: "maintenance", label: "Maintenance" }, // plan #120: downloads + backups — the set-and-forget server files
 ];
 
 export default function NavBar({ menuInto }: { menuInto?: HTMLElement | null }) {

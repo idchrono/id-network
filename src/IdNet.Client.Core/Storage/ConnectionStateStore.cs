@@ -1,4 +1,5 @@
 using System.Text.Json;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Storage;
 
@@ -80,20 +81,11 @@ public sealed class ConnectionStateStore
     {
         try
         {
-            var dir = Path.GetDirectoryName(_path);
-            if (dir is not null)
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             var json = JsonSerializer.Serialize(new FileShape(_connectOnStart, _profileId), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, _path, overwrite: true); // rename is atomic on POSIX — a reader never sees a partial file
-            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-            {
-                try { File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { /* best effort */ }
-            }
+            // #211: state dir 0700, file BORN 0600 through the shared secret writer (atomic tmp+move) — the old
+            // after-move chmod exposed the published file at umask mode until it ran, and skipped Android.
+            ServiceFiles.EnsureDirectory(Path.GetDirectoryName(_path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ServiceFiles.WriteSecretFile(_path, json);
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }

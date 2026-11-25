@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using IdNet.Core.Settings;
 using IdNet.Core.Updates;
 
 namespace IdNet.Server.Web;
@@ -12,10 +13,14 @@ namespace IdNet.Server.Web;
 /// latest marker, plus whether the public endpoint is on (<c>enabled</c>) and where its dir lives — and the admin
 /// write surface for publishing uploads in-process: <c>PUT /api/downloads/artifact/{version}/{name}</c> streams one
 /// artifact into <c>&lt;dl-dir&gt;/.staging-&lt;version&gt;/</c>, <c>POST /api/downloads/publish</c> finalizes a
-/// staged release (atomic move + manifest merge + prune), <c>DELETE /api/downloads/{version}</c> rolls one back.
-/// Publishing happens from the web UI now, not only by deploy-server.sh. Every write route is Bearer-gated like all
+/// staged release (atomic move + manifest merge + prune), <c>DELETE /api/downloads/{version}</c> rolls one back
+/// (or, spec #236, deletes a version that exists only as an interrupted <c>.staging-&lt;version&gt;/</c> upload — still a 204, but a 409 while that version's upload or publish is running on this server).
+/// Publishing happens from the web UI, from `idnet-server publish-release`, or by an external rsync. Every write route is Bearer-gated like all
 /// other /api routes and answers 503 until a <see cref="ReleasePublisher"/> is wired (<see cref="WebOptions.DownloadsPublisher"/>);
-/// the loopback bind of WebServer stays untouched and the public <c>/downloads</c> surface stays read-only.</summary>
+/// the loopback bind of WebServer stays untouched and the public <c>/downloads</c> surface stays read-only.
+/// Spec #236 task 02 adds <c>GET/PUT /api/downloads/config</c> — the LIVE enable/dir switch on the shared
+/// <see cref="DownloadsRuntime"/> (404/503/announcement effects documented there); with a runtime wired, every read
+/// above answers from it per request.</summary>
 internal static class DownloadsEndpoints
 {
     // Publish body: { version, manifest? } — manifest is the staged folder's own manifest.json text, optional; the
@@ -31,11 +36,18 @@ internal static class DownloadsEndpoints
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            // The holder is null when the download endpoint is off — nothing published to show. Otherwise the card
-            // reads its CURRENT snapshot per request (plan task 03), so a publish appears here without a restart. The
-            // versions are newest-first and cross-checked against disk (a manifest entry without its files on disk never
-            // appears), so this just reshapes them for the wire; sha256/size ride verbatim from the manifest.
-            var catalog = o.DownloadsState?.Current;
+            // Spec #236 task 02: with a live runtime the card reads enabled/dir/CURRENT per request — a toggle or dir
+            // switch appears here without a restart. Without one (bare test hosts) the boot-snapshot fields answer
+            // exactly as before: the holder is null when the endpoint is off — nothing published to show. Otherwise the
+            // card reads the holder's CURRENT snapshot per request (plan task 03), so a publish appears here without a
+            // restart. The versions are newest-first and cross-checked against disk (a manifest entry without its files
+            // on disk never appears), so this just reshapes them for the wire; sha256/size ride verbatim from the manifest.
+            var dl = o.Downloads;
+            var enabled = dl?.Enabled ?? o.DownloadsEnabled;
+            var dir = dl?.Dir ?? o.DownloadsDir;
+            var catalog = dl is not null
+                ? enabled ? dl.State.Current : null // disabled ⇒ empty card regardless of what the dir holds
+                : o.DownloadsState?.Current;
             var latest = catalog?.Latest?.Version; // null when off or nothing published — no version is marked then
             var versions = new List<object>();
             foreach (var v in catalog?.Versions ?? Array.Empty<DownloadVersionEntry>())
@@ -51,11 +63,16 @@ internal static class DownloadsEndpoints
             // Staging leftovers (plan #83 item 7): the bytes an interrupted upload leaves in <dl-dir>/.staging-* — invisible
             // to the version scan above, so they ride their own additive array (empty when nothing is left; consumers that
             // ignore the new field keep working). A static scan of the dir: this GET answers even with no publisher wired,
-            // and a server that HAS one already pruned anything older than 24 h when it constructed it at startup.
-            var staging = ReleasePublisher.EnumerateStaging(o.DownloadsDir)
+            // and a server that HAS one prunes anything older than 24 h at startup AND on the hourly sweep (spec #236).
+            var staging = ReleasePublisher.EnumerateStaging(string.IsNullOrEmpty(dir) ? null : dir)
                 .Select(s => new { version = s.Version, sizeBytes = s.SizeBytes });
 
-            return ApiResults.Ok(ctx, new { enabled = o.DownloadsEnabled, dir = o.DownloadsDir ?? "", versions, staging });
+            // Undeleted (spec #236, additive): paths a best-effort delete named but could not remove — the foreign-owner
+            // artifact tree the retention pass cannot erase is listed here for the operator to clean by hand instead of
+            // vanishing silently. The publisher records them against its own dir; a host without one wired has nothing to report.
+            IReadOnlyList<string> undeleted = (o.Downloads?.Publisher ?? o.DownloadsPublisher) is { } pub ? pub.Undeleted : [];
+
+            return ApiResults.Ok(ctx, new { enabled, dir = dir ?? "", versions, staging, undeleted });
         });
 
         // Stage one artifact: the body streams straight into ReleasePublisher.Stage (SHA-256 computed on the fly —
@@ -69,9 +86,12 @@ internal static class DownloadsEndpoints
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            if (o.DownloadsPublisher is not { } p)
+            var p = o.Downloads?.Publisher ?? o.DownloadsPublisher; // spec #236: with a live runtime the publisher exists iff enabled
+            if (p is null)
             {
-                return ApiResults.Err(ctx, "publishing is not wired on this server", StatusCodes.Status503ServiceUnavailable);
+                return ApiResults.Err(ctx,
+                    o.Downloads is { Enabled: false } ? "downloads are disabled on this server" : "publishing is not wired on this server",
+                    StatusCodes.Status503ServiceUnavailable);
             }
 
             // Stage reads the body with synchronous Stream.Read chunks (the kernel, by design); ASP.NET Core forbids
@@ -104,9 +124,12 @@ internal static class DownloadsEndpoints
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            if (o.DownloadsPublisher is not { } p)
+            var p = o.Downloads?.Publisher ?? o.DownloadsPublisher; // spec #236: with a live runtime the publisher exists iff enabled
+            if (p is null)
             {
-                return ApiResults.Err(ctx, "publishing is not wired on this server", StatusCodes.Status503ServiceUnavailable);
+                return ApiResults.Err(ctx,
+                    o.Downloads is { Enabled: false } ? "downloads are disabled on this server" : "publishing is not wired on this server",
+                    StatusCodes.Status503ServiceUnavailable);
             }
 
             PublishBody? body;
@@ -142,13 +165,16 @@ internal static class DownloadsEndpoints
             }
             catch (PublishRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
             catch (VersionAlreadyPublishedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (VersionOlderThanPublishedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // plan #132: the fresh publish is the newest stamp, never an older one
+            catch (NothingChangedToPublishException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // plan #132: identical bytes against the retained per-platform latest — nothing to publish
             catch (PublishInProgressException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
             catch (PublishStorageException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError); } // the OS reason beats a bare 500 (permissions on the dl dir)
         });
 
         // Roll back a release: drop the version dir + its manifest entry. Unknown stamp → 404; refusing to remove
-        // the only published release → 409 (≥1 must survive); success is a bodyless 204. latest is left for the
-        // catalog's newest-surviving fallback to re-announce (DownloadsCatalog).
+        // the only published release → 409 (≥1 must survive); a staging-only version whose upload/publish THIS server
+        // is running right now → 409 (its bytes belong to the write in flight — spec #236 review); success is a
+        // bodyless 204. latest is left for the catalog's newest-surviving fallback to re-announce (DownloadsCatalog).
         app.MapDelete("/api/downloads/{version}", (HttpContext ctx, string version) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
@@ -156,9 +182,12 @@ internal static class DownloadsEndpoints
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            if (o.DownloadsPublisher is not { } p)
+            var p = o.Downloads?.Publisher ?? o.DownloadsPublisher; // spec #236: with a live runtime the publisher exists iff enabled
+            if (p is null)
             {
-                return ApiResults.Err(ctx, "publishing is not wired on this server", StatusCodes.Status503ServiceUnavailable);
+                return ApiResults.Err(ctx,
+                    o.Downloads is { Enabled: false } ? "downloads are disabled on this server" : "publishing is not wired on this server",
+                    StatusCodes.Status503ServiceUnavailable);
             }
 
             try
@@ -169,6 +198,7 @@ internal static class DownloadsEndpoints
             catch (PublishRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
             catch (ReleaseNotFoundException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status404NotFound); }
             catch (LastReleaseDeleteException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (StagingInUseException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // the staging dir of the upload/publish in flight stays — the admin retries after it lands
             catch (PublishStorageException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError); } // the OS reason beats a bare 500 — the live shape was an rsync-published tree the service user cannot delete
         });
 
@@ -176,7 +206,7 @@ internal static class DownloadsEndpoints
         // BaseUrl. GET reads { publicUrl (the stored value, omitted when unset), effectiveBaseUrl (what clients get: pin >
         // stored > http://{ip}:{dl}/downloads/, omitted until resolvable), pinned }. PUT { "publicUrl": string | null } stores
         // the normalized root (null/blank clears) and answers the GET body; the store's Changed pushes update-notify to every
-        // live member. 503 when downloads are off (no source wired), 409 while --public-downloads-url pins it.
+        // live member. 503 when downloads are off (no source wired), 409 while --public-url pins it.
         app.MapGet("/api/downloads/source", (HttpContext ctx) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
@@ -184,7 +214,8 @@ internal static class DownloadsEndpoints
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            if (o.DownloadsSource is not { } src)
+            var src = o.Downloads?.Source ?? o.DownloadsSource; // spec #236: the source exists whenever the web host runs — the runtime's ENABLED flag is what answers 503 now
+            if (src is null || o.Downloads is { Enabled: false })
             {
                 return ApiResults.Err(ctx, "downloads are disabled on this server", StatusCodes.Status503ServiceUnavailable);
             }
@@ -199,7 +230,8 @@ internal static class DownloadsEndpoints
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            if (o.DownloadsSource is not { } src)
+            var src = o.Downloads?.Source ?? o.DownloadsSource; // spec #236: the source exists whenever the web host runs — the runtime's ENABLED flag is what answers 503 now
+            if (src is null || o.Downloads is { Enabled: false })
             {
                 return ApiResults.Err(ctx, "downloads are disabled on this server", StatusCodes.Status503ServiceUnavailable);
             }
@@ -238,6 +270,142 @@ internal static class DownloadsEndpoints
             }
 
             return ApiResults.Ok(ctx, SourceView(src));
+        });
+
+        // ---- live enable/dir switch (spec #236 task 02) ---------------------------------------------------
+        // GET /api/downloads/config — the card state: { enabled, dir }. 503 without a wired runtime (a bare test host
+        // has nothing to switch).
+        app.MapGet("/api/downloads/config", (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Downloads is not { } dl)
+            {
+                return ApiResults.Err(ctx, "downloads are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
+            return ApiResults.Ok(ctx, new { enabled = dl.Enabled, dir = dl.Dir });
+        });
+
+        // PUT /api/downloads/config {"enabled": bool?, "dir": string?} — at least one field. LIVE effects, no restart:
+        // enabling loads the catalog holder/publisher and the update-signing key (minted IF ABSENT — an existing or
+        // corrupt file is never overwritten; a corrupt key answers a clear 500 and leaves downloads off), disabling
+        // flips the gate (public 404, writes 503, announcements dropped), a dir switch re-reads the catalog. Everything
+        // is validated before anything moves; each accepted field persists to settings.json for the next start (where
+        // env IDNET_DL / IDNET_DL_DIR still hard-override). Dir applies BEFORE enable so the two-field body starts the
+        // NEW dir's catalog. PARTIAL APPLICATION is the documented shape of the corrupt-key 500: by the time the enable
+        // attempt fails, a dir field in the SAME body HAS already been applied and persisted (dir-before-enable) — the
+        // operator fixes the key file and re-sends the toggle; the dir needs no re-apply. A dir the OS cannot name at
+        // all (a NUL riding in the JSON string) is caught BEFORE anything moves: 400, store and live dir untouched; so is
+        // a dir overlapping the data dir or the effective backup dir (spec #315).
+        app.MapPut("/api/downloads/config", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Downloads is not { } dl)
+            {
+                return ApiResults.Err(ctx, "downloads are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
+            JsonElement body;
+            try
+            {
+                body = await ctx.Request.ReadFromJsonAsync<JsonElement>(ApiResults.Json, ctx.RequestAborted);
+            }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) // bad JSON / missing content-type → 400, like every other PUT
+            {
+                return ApiResults.Err(ctx, $"invalid JSON body: {e.Message}", StatusCodes.Status400BadRequest);
+            }
+
+            if (body.ValueKind != JsonValueKind.Object
+                || !(body.TryGetProperty("enabled", out var enabledEl) || body.TryGetProperty("dir", out _)))
+            {
+                return ApiResults.Err(ctx, "a JSON body with \"enabled\" (bool) and/or \"dir\" (string) is required", StatusCodes.Status400BadRequest);
+            }
+
+            bool? wantEnabled = null;
+            if (body.TryGetProperty("enabled", out enabledEl))
+            {
+                if (enabledEl.ValueKind is JsonValueKind.True)
+                {
+                    wantEnabled = true;
+                }
+                else if (enabledEl.ValueKind is JsonValueKind.False)
+                {
+                    wantEnabled = false;
+                }
+                else
+                {
+                    return ApiResults.Err(ctx, "bad 'enabled' — expected true|false", StatusCodes.Status400BadRequest);
+                }
+            }
+
+            string? wantDir = null;
+            if (body.TryGetProperty("dir", out var dirEl))
+            {
+                if (dirEl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(dirEl.GetString()))
+                {
+                    return ApiResults.Err(ctx, "bad 'dir' — expected a non-empty path string", StatusCodes.Status400BadRequest);
+                }
+
+                wantDir = dirEl.GetString()!.Trim();
+            }
+
+            // Apply + persist: dir first (a switch while enabled reloads the catalog in place), then the toggle.
+            // GetFullPath rejects strings no path can hold (an embedded NUL in the JSON beats Path's own check) —
+            // that is the caller's invalid input, answered 400 with the store and the live dir untouched.
+            if (wantDir is not null)
+            {
+                string fullDir;
+                try
+                {
+                    fullDir = System.IO.Path.GetFullPath(wantDir);
+                }
+                catch (ArgumentException)
+                {
+                    return ApiResults.Err(ctx, "bad 'dir' — not a valid path", StatusCodes.Status400BadRequest);
+                }
+
+                // spec #315 directory rules: a dir overlapping the data dir or the effective backup dir is refused
+                // before SetDir or any settings write — store and live dir untouched.
+                if (dl.CheckDir(fullDir) is { } overlap)
+                {
+                    return ApiResults.Err(ctx, $"bad 'dir' — {overlap}", StatusCodes.Status400BadRequest);
+                }
+
+                if (!string.Equals(fullDir, System.IO.Path.GetFullPath(dl.Dir), System.StringComparison.Ordinal))
+                {
+                    dl.SetDir(wantDir);
+                    o.Settings?.Set(SettingsStore.DownloadsDirKey, wantDir);
+                }
+            }
+
+            if (wantEnabled == true && !dl.Enabled)
+            {
+                try
+                {
+                    dl.Enable(); // mints update-sign-key.json when absent, NEVER overwrites; corrupt key → InvalidDataException below
+                }
+                catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    return ApiResults.Err(ctx, $"cannot enable downloads: {e.Message}", StatusCodes.Status500InternalServerError);
+                }
+
+                o.Settings?.Set(SettingsStore.DownloadsEnabledKey, true);
+            }
+            else if (wantEnabled == false && dl.Enabled)
+            {
+                dl.Disable();
+                o.Settings?.Set(SettingsStore.DownloadsEnabledKey, false);
+            }
+
+            return ApiResults.Ok(ctx, new { enabled = dl.Enabled, dir = dl.Dir });
         });
     }
 

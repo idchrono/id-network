@@ -1,34 +1,50 @@
 // The Connection page (old #page-connection): the status hero (state, summary, overlay IP, exit line, live rates), then
-// the hoisted ConnectBar (profile picker + THE connect toggle — sticky at desktop widths), then the card with the machine-wide setting lines
-// (Routing mode, Transport, Exit node — Full tunnel's target picker, a line of the card since plan exit-node-picker-in-connection-card; it was
-// its own Exit Node card in column 2) and the clickable profile table with edit/delete. The DNS card and Updates moved to their own tabs
-// (plan web-ui-dns-updates-pages). No exit-node card is left beside the Connection card. Markup ids/classes are the old index.html's verbatim
-// so the carried-over style.css keeps applying. A thin composition: every card under
-// ./connection subscribes to its own store slices; the page owns only which modal is open.
+// the card with the machine-wide setting lines (Transport, Exit node — the tunnel's target picker, a line of the card since
+// plan exit-node-picker-in-connection-card; it was its own Exit Node card in column 2; the hoisted ConnectBar is gone —
+// plan #146 gave the hero the connect toggle and the profile table its own page) and the clickable profile table with edit/delete.
+// The DNS card and the Updates card moved back
+// from their retired tabs onto this page (plan #124 collapsed the eight tabs into four — settings-shaped cards belong with the
+// settings card; the update offer stays visible via the nav badge). No exit-node card is left beside the Connection card. Markup
+// ids/classes are the old index.html's verbatim so the carried-over style.css keeps applying. A thin composition: every card under
+// ./connection (and the moved dns/updates cards) subscribes to its own store slices; the page owns only which modal is open.
 import { useState } from "react";
-import { Section } from "@idnet/ui";
+import { Button, Section, Split, Stack } from "@idnet/ui";
 import type { Profile } from "../types";
-import ConnectBar from "./connection/ConnectBar";
-import ConnectionCard from "./connection/ConnectionCard";
+import { useStore } from "../store";
+import ConnectionHero from "./connection/ConnectionHero";
+import ConnectionSettings from "./connection/ConnectionSettings";
 import ImportModal from "./connection/ImportModal";
 import ProfileModal from "./connection/ProfileModal";
-import ProfilesTable from "./connection/ProfilesTable";
-import StatusHero from "./connection/StatusHero";
+import DnsSummary from "./connection/DnsSummary";
+import { ProfileSelectConnected } from "./connection/ProfileSelect";
+import UpdatePanel from "./updates/UpdatePanel";
 
 export default function ConnectionPage({ hidden }: { hidden: boolean }) {
   const [modal, setModal] = useState<null | { kind: "profile"; profile: Profile } | { kind: "import" }>(null); // "profile" = rename an existing one (plan import-only-profiles: no create)
+  const profiles = useStore((x) => x.profiles);
 
   return (
     <div id="page-connection" className={"single page" + (hidden ? " hidden" : "")}>
-      <StatusHero onImport={() => setModal({ kind: "import" })} />
+      <ConnectionHero />
 
-      <ConnectBar />
-
-      {/* plan #74: the profiles list comes first after the connect bar, the card below it — first paint shows the list above the fold */}
-      <Section>
-        <ProfilesTable onEdit={(profile) => setModal({ kind: "profile", profile })} onImport={() => setModal({ kind: "import" })} />
-        <ConnectionCard onImport={() => setModal({ kind: "import" })} />
-      </Section>
+      {profiles.length === 0 ? (
+        <Section>
+          <div id="profiles-empty" className="profiles-empty">
+            <h3>No profile yet</h3>
+            <p className="dim">Import the one-time config the server's web UI generates for this device.</p>
+            <Button id="profiles-empty-import" variant="primary" onClick={() => setModal({ kind: "import" })}>import config</Button>
+          </div>
+        </Section>
+      ) : (
+        <Split ratio="wide-left">
+          <ConnectionSettings />
+          <Stack gap="md">
+            <ProfileSelectConnected />
+            <DnsSummary />
+            <UpdatePanel />
+          </Stack>
+        </Split>
+      )}
 
       {modal?.kind === "profile" && <ProfileModal profile={modal.profile} onClose={() => setModal(null)} />}
       {modal?.kind === "import" && <ImportModal onClose={() => setModal(null)} />}

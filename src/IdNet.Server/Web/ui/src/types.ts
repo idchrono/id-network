@@ -9,7 +9,8 @@ export interface ExitTrafficStats {
 export interface ClientRow {
     clientId: string;
     name: string;
-    nodeIdHex?: string | null; // the record's node key fingerprint — exit-traffic labels and the proxy allow-list key on it
+    nodeIdHex?: string | null; // the record's node key fingerprint — exit-traffic labels and identity rotation key on it
+    everConnected?: boolean; // #197: the record's identity has been used (a registration persisted its overlay IP) — the destructive row gate
     online?: boolean | null;
     overlayIp?: string | null;
     lastSeenUtc?: string | null;
@@ -17,6 +18,8 @@ export interface ClientRow {
     revoked?: boolean | null;
     clientVersion?: string | null;
     gateway?: boolean | null;
+    approvedGateway?: boolean | null; // plan #213: the device record's server-APPROVED gateway role — the toggle's truth
+    gatewayClaimed?: boolean | null; // plan #213: the live session's raw gateway claim — an unapproved claim reads "gateway pending"
     transport?: "udp" | "tcp" | null; // data-plane path of the live session; absent (null-omitted) while offline
     exitTraffic?: Record<string, ExitTrafficStats> | null; // keyed by exit nodeIdHex
 }
@@ -38,20 +41,24 @@ export interface JoinLinkStatus {
 }
 
 // GET /api/server/address — `host` is absent (null-omission) while nothing is detected, source then "none".
+// Source tokens (PublicAddress): "pin" (a set pin wins) | "http" (IP echo) | "none" (nothing known).
 export interface ServerAddress {
     host?: string | null;
     source: string;
 }
 
 // GET /api/server/mesh (plan single-server-mesh-identity task 01) — the server's ONE embedded mesh node (device
-// exit-node): both the admin UI's overlay host and the internet exit, so one object describes both roles.
-// overlayIp is absent (null-omission) unless state is "up"; port only while the mesh listener is bound; reason
-// only while disabled.
+// `server`): the admin UI's overlay host and the mesh's built-in internet exit (spec #334). overlayIp is absent
+// (null-omission) unless state is "up"; port only while the mesh listener is bound; reason only while disabled;
+// gateway true only while up AND the `server` record is approved in Devices (#213); exitNat only once the
+// forwarding/MASQUERADE setup ran ({ ok: false, reason } on failure).
 export interface MeshStatus {
     state: "up" | "starting" | "disabled";
     overlayIp?: string | null;
     port?: number | null;
     reason?: string | null;
+    gateway?: boolean;
+    exitNat?: { ok: boolean; reason?: string | null } | null;
 }
 
 // SSE payloads on GET /api/events (the three data events the admin SPA handles + the address change).
@@ -119,6 +126,7 @@ export interface DownloadsResponse {
     dir: string;
     versions: DownloadVersion[];
     staging?: StagingEntry[]; // additive field (plan #83 item 7): always present in answers since then, empty when nothing is left — optional here keeps older answers valid too
+    undeleted?: string[]; // spec #236 task 02: paths a best-effort delete (prune/rollback) could not remove — manual cleanup, reported whenever non-empty
 }
 
 // GET / PUT /api/downloads/source (plan #38) — the downloads root the server announces to clients as their update source.
@@ -204,42 +212,30 @@ export interface StagedArtifactResult {
     size: number;
 }
 
-// GET/PUT /api/proxy (plans server-socks5-proxy + server-http-proxy) — the SOCKS5 and HTTP proxies on the server's mesh
-// IP, independent toggles. The password is write-only: responses carry `hasPassword`, never the secret. status lists one
-// entry per BOUND listener ("ip:port" + its active connections); reason only while unavailable (null-omitted otherwise);
-// allowedDevices holds nodeIdHex values and only matters in "selected" mode.
-export interface ProxyListener {
-    protocol: "socks5" | "http";
-    endpoint: string;
-    activeConnections: number;
+// GET /api/temp + POST /api/temp/clean (spec #237 S4) — the Maintenance temporary-files card. The wire is the client's
+// S3 shape byte-for-byte (one kit panel renders both hosts' inventory): one row per debris class with matches; the
+// clean answers what went and what refused.
+export interface TempItem {
+    id: string; // the debris class id (release-staging, backup-part, data-tmp, downloads-tmp) — stable, from the source owner
+    label: string;
+    root: string; // the folder the class lives in — the card shows what a clean would walk
+    bytes: number; // total of the class's stale entries (recursive for directory classes)
+    count: number;
 }
 
-export interface ProxyStatus {
-    state: "listening" | "stopped" | "unavailable";
-    reason?: string | null;
-    listeners: ProxyListener[];
+export interface TempReport {
+    totalBytes: number;
+    totalCount: number;
+    items: TempItem[];
 }
 
-export interface ProxySettings {
-    enabled: boolean;
-    port: number;
-    httpEnabled: boolean;
-    httpPort: number;
-    username?: string | null;
-    hasPassword: boolean;
-    allowMode: "all" | "selected";
-    allowedDevices: string[];
-    status: ProxyStatus;
+export interface TempFailure {
+    path: string;
+    error: string;
 }
 
-// PUT /api/proxy body — partial: omitted fields keep the current values; `password` sets a new one.
-export interface ProxyUpdate {
-    enabled?: boolean;
-    port?: number;
-    httpEnabled?: boolean;
-    httpPort?: number;
-    username?: string;
-    password?: string;
-    allowMode?: "all" | "selected";
-    allowedDevices?: string[];
+export interface TempCleanResult {
+    freedBytes: number;
+    removed: number;
+    failed: TempFailure[];
 }

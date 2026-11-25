@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.NetworkInformation;
 using IdNet.Core;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
@@ -35,6 +36,12 @@ public sealed class HandshakeRejectedException(Exception? inner = null) : Except
 /// last sample was taken. The whole snapshot is null until the first sample.</summary>
 public sealed record ControlRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc);
 
+/// <summary>Round-trip to the effective exit node measured by active ICMP probes (plan #190). Same ring semantics as
+/// <see cref="ControlRttSample"/> — <see cref="LastMs"/> most recent, <see cref="AvgMs"/>/<see cref="JitterMs"/> over the
+/// last 12 samples (null until ≥2 exist), <see cref="AtUtc"/> when the last sample landed — plus
+/// <see cref="NodeIdHex"/>, the exit node the ring belongs to; the ring retargets (and the snapshot goes null) on a change.
+public sealed record ExitRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc, string? NodeIdHex);
+
 /// <summary>The mesh agent. Wires a TUN device to an encrypted UDP data plane, discovering peers through the
 /// coordination server and relaying every data-plane frame through it.</summary>
 public sealed class MeshNode : IAsyncDisposable
@@ -48,18 +55,19 @@ public sealed class MeshNode : IAsyncDisposable
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
     /// <param name="Access">Optional per-peer access rules (plan mesh-inter-device-access): consulted for every packet whose
     /// destination resolves to a known peer; blocked packets are dropped silently and counted in DropAccessBlocked. Null = allow all.</param>
-    /// <param name="GatewayCandidatesFor">Optional per-destination exit-node candidates (plan exit-node-domain-rules): the host's
-    /// closure maps the destination IP to its observed domains and returns matching policy gateways in priority order — first
-    /// consulted after a runtime preference, before the anchored/first-available tail. Called with null when no destination is
-    /// known (the "which gateway is active" state read). Null delegate or empty result = no opinion: behavior stays byte-identical
-    /// to before this feature.</param>
-    /// <param name="RuleGatewaysFor">Optional per-destination RULE gateways (plan rules-override-gateway-pick): only the
-    /// gateways of rules matching the destination's observed domains, file order, never the default. Consulted FIRST in
-    /// the pick — above the runtime preference — so a matched domain follows its rule whatever node is selected; empty
-    /// (unmapped / no match) or a null delegate leaves the default order untouched.</param>
-    /// <param name="LanSubnets">Optional LAN CIDRs this device can reach on its physical interfaces (plan exit-node-lan-access):
-    /// sent in Register — sanitized, and only while <see cref="AdvertiseGateway"/> is active — so peers route per-subnet to us.
-    /// Null/empty = advertise nothing; the pick path of OTHER nodes consumes what we send through their directory.</param>
+    /// <param name="RouteFor">The ONE routing hook (plan one-routing-table #283): the host's compiled ordered table asked with
+    /// this packet's <see cref="RouteQuery"/> (destination, the flow's app where the host can name one, the session's observed
+    /// domains), answering the matching rows in table order. The node owns the walk: first live <c>gateway</c> wins, a
+    /// <c>block</c> refuses through <paramref name="RouteRefuse"/>, a <c>local</c> row is the kernel's / the router's business
+    /// (or the reflection sink's in app mode) and falls through here; then the tail (<see cref="RouteDefault"/> first).
+    /// Null = no table: the pick is the plain tail order, byte-identical to the pre-table node.</param>
+    /// <param name="RouteDefault">The policy default as a decision (plan one-routing-table #283) — consulted in the tail after
+    /// the runtime preference: a node id wins while advertising, <c>block</c> refuses unmatched internet traffic (the default
+    /// picker's "refuse everything else") except the destinations <paramref name="RouteDefaultExempt"/> names, <c>local</c> is
+    /// a verdict only for a session with a <paramref name="LocalEgress"/>
+    /// sink. Null = auto: the tail is the anchored/first-available pick.</param>
+    /// <param name="DomainsFor">The session's observed IP→domains lookup feeding <see cref="RouteQuery"/>s (plan
+    /// one-routing-table #283) — the host's capture registry; null for a session that observes nothing.</param>
     /// <param name="Transport">Data-plane transport (plan tcp-data-transport). <see cref="DataTransport.Tcp"/> carries every
     /// frame over a TCP data-link to the server (relay-only, no UDP datagrams), opened with the registration's
     /// <c>Registered.DataToken</c>. See <see cref="ActiveTransport"/>.</param>
@@ -71,29 +79,55 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="RekeyTimeout">How long a rekey may wait for the server's <c>rekey-ok</c> before the node tears the control
     /// link down and reconnects with a full handshake. Null = 30 s; tests shrink it.</param>
     /// <param name="RekeyGrace">How long the previous udp / link receive keys keep opening datagrams after a rekey. Null = 10 s.</param>
-    /// <param name="FlowGatewayFor">Optional per-flow app gateway (plan traffic-rules-app-groups): the host's answer to "which exit
-    /// node is THIS flow's app pinned to" — a node id, or null for no opinion. Consulted FIRST in the pick — above
-    /// <see cref="RuleGatewaysFor"/> and the runtime preference — for non-DNS IPv4 TCP/UDP packets of a full tunnel only; an
-    /// offline / unknown id, or a destination inside a live advertised LAN subnet, leaves the unchanged order in charge. Runs on
-    /// the packet path: it must be cheap. Null (the server's embedded exit node, exit-node sessions, Mesh only, hosts without app
-    /// identity) = one null check per packet, nothing parsed.</param>
+    /// <param name="PacketAppFor">The flow's app id where the host can name one (plan one-routing-table #283: Android's
+    /// per-flow owner uid, macOS's socket owner) — it rides the <see cref="RouteQuery"/>, so the table's own app rows decide
+    /// what that app's traffic does, IN TABLE ORDER with the domain/IP rows (an app row no longer beats a block row written
+    /// above it). Consulted for non-DNS IPv4 TCP/UDP packets of a full tunnel only; runs on the packet path: it must be cheap.
+    /// Null (hosts without flow identity — Linux routes apps in the kernel and answers <paramref name="KernelRouteFor"/>
+    /// instead) = one null check per packet, nothing parsed.</param>
+    /// <param name="KernelRouteFor">The node the KERNEL already routed this flow to (plan linux-per-app-split-tunnel under plan
+    /// one-routing-table #283): Linux marks each app's cgroup from the table's gateway rows and SNATs its flows into that
+    /// node's port slot, so the flow's decision was made upstream — this hook echoes it and it LEADS the walk (the kernel
+    /// cannot echo a dead node's fate: one stopped advertising, the packet takes the flow-less walk). Null = nothing was
+    /// decided below the tunnel.</param>
     /// <param name="LocalEgress">Optional "leave through this device" sink for a full tunnel's packets (plan macos-app-groups — the macOS
     /// app mode, where a direct verdict goes to the local relay: TCP is written back into the utun for pf to <c>route-to</c> over
     /// <c>lo0</c> to the relay's listener, UDP and ICMP echo leave on the relay's own sockets — all out the physical interface). When wired,
-    /// a non-DNS packet that is not addressed to a mesh member, not in the overlay space and not inside a live advertised LAN subnet gets a
-    /// <see cref="LocalGatewayId"/> verdict from the flow's app (<see cref="FlowGatewayFor"/>), else from its first live matching rule,
-    /// else from the effective default (the runtime preference, else the policy default) — and is handed here instead of to a peer
+    /// a non-DNS packet that is not addressed to a mesh member and not in the overlay space gets a
+    /// <see cref="LocalGatewayId"/> verdict from the ONE table (plan one-routing-table #283: a <c>local</c> row — its own app, domain
+    /// or IP row — or the policy default; the kernel echo leads) — and is handed here instead of to a peer
     /// (counted as <c>reflected</c> in the minute <c>stats:</c> line, never as a drop). An <see cref="Action{T}"/> over the packet span
     /// because the outbound path holds the packet as a span of the TUN pump's pooled buffer: the span is valid only during the call, so
     /// the sink must consume it synchronously (hand it to the relay / write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
     /// pick order — a <c>local</c> answer falls through — at the cost of one null check per full-tunnel packet.</param>
+    /// <param name="RouteRefuse">Sink for a packet the walk refused (plan one-routing-table #283, the refusal channel plan
+    /// internet-filter #161 opened): handed the offending packet to synthesize and inject the ACTIVE refusal (TCP RST / ICMP
+    /// admin-prohibited — the host's <c>EgressRefusal</c>) back into the session TUN. Called on the packet path once per
+    /// blocked packet after the <c>RefusedFilterBlocked</c> count; like <see cref="LocalEgress"/> the span is valid only
+    /// during the call and the sink must not throw. Null with rows that block = counted silent drop (tests).</param>
+    /// <param name="OnBeforeControlReconnect">Best-effort repair step at the top of every control-plane RE-DIAL (plan #177):
+    /// the supervisor awaits it after backoff, immediately before <c>ConnectAndRegisterAsync</c>, so a host can carve the
+    /// control path out of its own routes first (the desktop full-tunnel escape: after a network handover the stale escape
+    /// made the dial itself unreachable — FM2, the tunnel swallowing its own control traffic, forever). Exceptions are
+    /// reported via <see cref="Diag"/> and never abort the attempt; cancellation still abandons it. Never called before the
+    /// FIRST dial (routes do not exist yet there). Null = nothing to repair (every non-desktop host).</param>
+    /// <param name="ExitPingInterval">Optional shrink of the exit-peer RTT probe cadence (plan #190) for tests that force
+    /// probes quickly — production keeps the 5 s default; the probe itself and the RTT ring are unaffected either way.</param>
+    /// <param name="RouteDefaultExempt">Destinations a block <paramref name="RouteDefault"/> must not refuse (plan
+    /// one-routing-table #283, AC6): the host's own DNS egress — the same addresses its <see cref="RouteFor"/> closure
+    /// already exempts from block rows — so a machine sealed by the default still resolves its own names. Consulted for a
+    /// block default only; null = nothing exempt beyond DNS packets and overlay space (the pre-exemption node).</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
-        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
-        TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null);
+        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<RouteQuery, IReadOnlyList<RouteDecision>>? RouteFor = null,
+        Func<RouteDecision>? RouteDefault = null, Func<IPAddress, IReadOnlyCollection<string>?>? DomainsFor = null, DataTransport Transport = DataTransport.Udp,
+        TimeSpan? PingInterval = null, Func<FlowKey, string?>? PacketAppFor = null, Func<FlowKey, string?>? KernelRouteFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
+        TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
+        Action<ReadOnlySpan<byte>>? RouteRefuse = null,
+        bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null,
+        Func<CancellationToken, Task>? OnBeforeControlReconnect = null, TimeSpan? ExitPingInterval = null,
+        Func<IPAddress, bool>? RouteDefaultExempt = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -101,165 +135,129 @@ public sealed class MeshNode : IAsyncDisposable
     /// macos-app-groups).</summary>
     public const string LocalGatewayId = "local";
 
-    private readonly KeyPair _kp;
-    private readonly byte[] _serverPub; // the server's static public key (config serverPubHex): the IK responder key the control session authenticates (plan per-client-keys)
-    private readonly ITun _tun;
-    private readonly Options _opt;
-    private volatile IReadOnlyList<IPAddress>? _dnsServers;
-    private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
+    /// <summary>The remembered verdict of a first fragment whose app row refused (<see cref="FragmentAffinity"/>, plan
+    /// one-routing-table #283's follow-up issue #286): the later fragments of that datagram are silently dropped — no peer,
+    /// no reflection, no refusal answer of their own (the first fragment already got the RST / ICMP admin-prohibited).
+    /// Like <see cref="LocalGatewayId"/> this is a verdict, not a node — never confused, node ids are hex.
+    /// #294: the string itself lives with <see cref="EgressRouter"/>, the collaborator that writes it into the affinity.</summary>
+    internal const string RefusedVerdictId = EgressRouter.RefusedVerdictId;
 
-    // ---- TCP data-link state (plan tcp-data-transport) ----
-    private volatile int _activeTransport;           // (int)DataTransport — Tcp once registered with Options.Transport = Tcp
-    private volatile string? _dataToken;             // the latest registration's Registered.DataToken (null until registered)
-    private volatile DataLinkConn? _link;            // the live data-link (null while down)
-    private CancellationTokenSource? _linkCts;       // the current link supervisor's lifetime — cancelled on control loss / re-registration / dispose
-    private readonly object _linkGate = new();
-    private volatile bool _disposed;
+    private readonly MeshNodeContext _ctx = new(); // #294: the shared state — formerly these node fields; the context rename is plumbing only, memory semantics unchanged
+    private volatile IReadOnlyList<IPAddress>? _dnsServers;
+
+    // ---- LAN direct plane (plan lan-direct #178) -------------------------------------------------------------
+
+    /// <summary>True when <paramref name="ip"/> falls in the prefix <paramref name="net"/>/<paramref name="len"/> — the pure
+    /// predicate behind the on-link gate (tested directly). #294: the body moved with the prefix cache to <see cref="PeerDirectory"/>;
+    /// this forwarder stays because LanDirectPathTests tests the predicate directly.</summary>
+    internal static bool IpInPrefix(uint ip, uint net, int len) => PeerDirectory.IpInPrefix(ip, net, len);
+
+    /// <summary>True when an address belongs to one of this host's live local subnets — the gate every LAN candidate
+    /// must pass before a frame is ever aimed at it (the announced list alone never authorizes a send).</summary>
+    private bool IsOnLink(IPAddress ip) => _dir.IsOnLink(ip); // #294: the prefix cache behind the gate is owned by PeerDirectory
+
+    private readonly LanHandshakeBudget _hsBudget; // plan lan-direct #178: raw-LAN handshakes are answered only during a control outage, on a budget
+
+    // ---- TCP data-link state (plan tcp-data-transport) ---- #294 slice 6: the state moved to DataLinkPump (_pump).
 
     /// <summary>The effective data-plane transport: <see cref="DataTransport.Tcp"/> once registered when <see cref="Options.Transport"/>
     /// asks for it; else <see cref="DataTransport.Udp"/> (also before the first registration).</summary>
-    public DataTransport ActiveTransport => (DataTransport)_activeTransport;
+    public DataTransport ActiveTransport => (DataTransport)_ctx.ActiveTransport;
 
     /// <summary>Test hook — whether the TCP data-link is currently connected and accepted.</summary>
-    internal bool DataLinkUp => _link is not null;
+    internal bool DataLinkUp => _pump.IsUp;
 
     /// <summary>Test hook — UDP data-plane frames this node sent (tcp transport must keep this at zero).</summary>
-    internal long UdpFramesSent => _stats.UdpFramesSent;
+    internal long UdpFramesSent => _ctx.Stats.UdpFramesSent;
+
+    /// <summary>Test hook — LAN-direct frames this node sent (plan lan-direct #178).</summary>
+    internal long DirectFramesSent => _ctx.Stats.DirectFramesSent;
+
+    /// <summary>Test hook — LAN-direct frames this node received (plan lan-direct #178).</summary>
+    internal long DirectFramesReceived => _ctx.Stats.DirectFramesReceived;
+
+    /// <summary>Test hook — this node's bound UDP data port: the address a loopback LAN candidate must name (plan lan-direct #178).</summary>
+    internal int TestUdpPort => ((IPEndPoint)_ctx.Udp.Client.LocalEndPoint!).Port;
+
+    /// <summary>Test hook — replace a peer's LAN candidates directly, bypassing the server sanitizer so a single host
+    /// can inject 127.0.0.1 candidates (production path: UpsertPeer → <see cref="ApplyLanCandidates"/>).</summary>
+    internal void TestInjectLanCandidates(string nodeIdHex, IReadOnlyList<string> endpoints)
+    {
+        if (_peers.TryGetValue(nodeIdHex, out var p))
+        {
+            ApplyLanCandidates(p, endpoints);
+        }
+    }
+
+    /// <summary>Test hook — the endpoint pinned for <paramref name="nodeIdHex"/> (an authenticated direct frame's source), null when unpinned.</summary>
+    internal IPEndPoint? TestPeerDirectEp(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.DirectEp : null;
 
     /// <summary>Test hook — frames this node sent over its TCP data-link.</summary>
-    internal long LinkFramesSent => _stats.LinkFramesSent;
+    internal long LinkFramesSent => _ctx.Stats.LinkFramesSent;
 
-    /// <summary>The first fragments the flow hook routed, remembered for their datagram's later fragments (plan traffic-rules-app-groups);
-    /// null without a hook — such a node never allocates it.</summary>
-    private FragmentAffinity? _fragmentAffinity; // plan macos-app-groups: also allocated by the first non-null LocalEgress set after construction
+    /// <summary>Test hook — datagrams the fragment affinity remembers right now; null when the node has no flow hook (no table at all).
+    /// #294: the table itself is owned by <see cref="EgressRouter"/>.</summary>
+    internal int? FragmentAffinityCount => _router.FragmentAffinityCount;
 
-    /// <summary>The live <see cref="Options.LocalEgress"/> sink (plan macos-app-groups): seeded from the options, replaced by
-    /// <see cref="LocalEgress"/>. Read once per full-tunnel packet.</summary>
-    private Action<ReadOnlySpan<byte>>? _localEgress;
-
-    /// <summary>Test hook — datagrams the fragment affinity remembers right now; null when the node has no flow hook (no table at all).</summary>
-    internal int? FragmentAffinityCount => _fragmentAffinity?.Count;
-
-    private TcpClient? _control;  // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
-    private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
-    private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
-
-    // The supervisor's pings are writers on _controlStream; interleaved
-    // length-prefixed frames would corrupt the stream, so every write takes this gate (the server side mirrors it
-    // with Member.SendGate).
-    private readonly SemaphoreSlim _sendGate = new(1, 1);
+    // ---- Control plane (#294 slice 7): the dial+register with the #250 plane rollback, the supervisor (heartbeat pings,
+    // dead-link detection, reconnect with capped backoff), session rekey and the heartbeat RTT ring live in
+    // ControlPlaneLink.cs. MeshNode keeps the façade: the ctor wiring (registration, directory frames, data-link and
+    // exit-probe edges, the datagram planes), the event forwarding below, and the status surfaces.
+    private readonly ControlPlaneLink _control; // wired in the ctor
 
     // Diagnostics: optional sink + cheap counters so the host app can see what the data plane is actually doing.
     // EVENT-BASED ONLY (handshakes, reconnects, the minute stats heartbeat) — never
     // per-packet lines: on a busy mesh they flood the log and load the system. Traffic volume stays visible via
     // the stats heartbeat's tx/rx counters.
-    private Action<string>? Diag => _opt.Diag;
+    private Action<string>? Diag => _ctx.Opt.Diag;
 
-    // Traffic accounting lives in its own type (TrafficCounters) — the hot paths increment, hosts sample a snapshot.
-    private readonly TrafficCounters _stats = new();
-    private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
-    private int _reconnects;                           // supervisor reconnect count for log lines
-    private DateTime _linkUpAtUtc = DateTime.UtcNow;   // last (re)registration — the clock for link-uptime on drop
-    private DateTime? _linkLostAtUtc;                  // pending downtime for the next LinkRestored
+    public TrafficStats GetTrafficStats() => _ctx.Stats.Snapshot();
 
-    public TrafficStats GetTrafficStats() => _stats.Snapshot();
-
-    /// <summary>Raised from the control thread when the control link drops — the host surfaces it as a drop stat.</summary>
-    public event Action<ControlLinkLost>? LinkLost;
+    /// <summary>Raised from the control thread when the control link drops — the host surfaces it as a drop stat.
+    /// #294: the control link raises it (SafeInvoke contract), the façade forwards to the public surface.</summary>
+    public event Action<ControlLinkLost>? LinkLost
+    {
+        add { _control.LinkLost += value; }
+        remove { _control.LinkLost -= value; }
+    }
 
     /// <summary>Raised from the control thread when the post-drop reconnect re-registered successfully.</summary>
-    public event Action<ControlLinkRestored>? LinkRestored;
-
-    private void NoteLinkLost(string reason, string detail)
+    public event Action<ControlLinkRestored>? LinkRestored
     {
-        Volatile.Write(ref _pingSentTicks, 0); // an outstanding stamp belongs to the dying link — it must never attribute to (or outlive) a reconnect
-        var now = DateTime.UtcNow;
-        _linkLostAtUtc = now;
-        LinkLost?.Invoke(new ControlLinkLost(now, reason, detail, now - _linkUpAtUtc, _reconnects + 1));
+        add { _control.LinkRestored += value; }
+        remove { _control.LinkRestored -= value; }
     }
-
-    /// <summary>Heartbeat cadence: ping this often to refresh NAT state; if nothing arrives (not even a Pong) for
-    /// DeadLinkTimeout the control channel is treated as half-open and reconnected.</summary>
-    private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan DeadLinkTimeout = TimeSpan.FromSeconds(60); // ~3 missed pings + margin
-
-    /// <summary>Budget for one heartbeat WRITE. A stalled TCP send (buffer full, peer not ACKing, no RST arriving)
-    /// would otherwise block the supervisor inside ControlWriteAsync forever — and with it BOTH the heartbeat AND the
-    /// DeadLinkTimeout check that runs after it on this same task: pings stop reaching the server (which then reaps us
-    /// as "silent") while we never notice, until something hard-fails the socket. Bounding the write keeps the
-    /// liveness check running no matter how wedged the send path is.</summary>
-    private static readonly TimeSpan PingWriteTimeout = TimeSpan.FromSeconds(10);
-
-    // ---- Heartbeat RTT measurement (plan client-web-ui-server-ping): purely additive observation points on the
-    // ping/pong paths below — the stamp is taken after a successful heartbeat write, the Pong arm turns its age into
-    // the round trip, and link loss clears the stamp so a stale timestamp can never produce a bogus sample after a
-    // reconnect. Intervals, backoff and the dead-link check stay untouched.
-    private long _pingSentTicks;                    // UtcNow ticks of the last successful ControlPing write; 0 = none outstanding
-    private readonly object _rttGate = new();       // protects the sample ring and the last-sample state below
-    private readonly List<double> _rttSamples = []; // last 12 heartbeat RTTs in ms, oldest first
-    private DateTime? _rttLastAtUtc;
-    private TimeSpan _pingInterval = PingInterval;  // the const above; Options.PingInterval (test knob) may shrink it
-
-    // ---- Session rekey (plan per-client-keys): every RekeyInterval the node runs a fresh IK handshake inside the sealed
-    // control channel (rekey-init m1 / rekey-ok m2) and switches the tcp keys and its udp / link send keys; the previous
-    // udp / link receive keys stay valid for RekeyGrace. No rekey-ok within RekeyTimeout = tear down + full reconnect.
-    private readonly TimeSpan _rekeyInterval = TimeSpan.FromMinutes(5);
-    private readonly TimeSpan _rekeyTimeout = TimeSpan.FromSeconds(30);
-    private readonly TimeSpan _rekeyGrace = TimeSpan.FromSeconds(10);
-    private PendingRekey? _pendingRekey; // the rekey-init awaiting its rekey-ok (null when none is in flight)
-    private long _rekeys;
-
-    /// <summary>A sent rekey-init: the session it was sent on, the initiator state that completes it, and the signal the rekey
-    /// loop waits on.</summary>
-    private sealed record PendingRekey(ControlSession Session, ControlSession.RekeyInitiator Initiator, TaskCompletionSource Done);
 
     /// <summary>Test hook — rekeys completed since start.</summary>
-    internal long RekeyCount => Interlocked.Read(ref _rekeys);
+    internal long RekeyCount => _control.RekeyCount;
 
     /// <summary>Snapshot of the control-link RTT measured on the heartbeat pongs — null until the first sample.
-    /// Thread-safe read for hosts and the UI; aggregates see the ring whole under its lock.</summary>
-    public ControlRttSample? ControlRtt
-    {
-        get
-        {
-            lock (_rttGate)
-            {
-                if (_rttSamples.Count == 0)
-                {
-                    return null;
-                }
+    /// Thread-safe read for hosts and the UI; aggregates see the ring whole under its lock (#294: the ring lives on the
+    /// control link).</summary>
+    public ControlRttSample? ControlRtt => _control.Rtt;
 
-                var mean = _rttSamples.Average();
-                int n = _rttSamples.Count;
-                return new(
-                    LastMs: _rttSamples[^1],
-                    AvgMs: n >= 2 ? mean : null,
-                    JitterMs: n >= 2 ? _rttSamples.Sum(s => Math.Abs(s - mean)) / n : null,
-                    AtUtc: _rttLastAtUtc);
-            }
+    // ---- Exit-peer RTT probing (plan #190) lives in the ExitProber collaborator (#294 slice 3) — see ExitProber.cs.
+    // MeshNode keeps the target walk (the same gate + PickExitPeer), the ExitRtt façade forwarder, and the two edges:
+    // the RecordReply call in OnData and the stamp clear in NoteLinkLost.
+    private readonly ExitProber _prober; // wired in the ctor
+
+    /// <summary>The exit probe's target: our overlay IP plus the effective exit peer, or null when nothing is measurable —
+    /// an exit-role/forwarding node has no exit to measure (it IS one) and a non-tunnel session has no gateway target.</summary>
+    private ExitProbeTarget? ResolveExitProbeTarget()
+    {
+        if (OverlayIp is not { } ourIp || _ctx.Opt.AdvertiseGateway || !_ctx.Opt.FullTunnel || PickExitPeer() is not { } peer || peer.OverlayIp is not { } peerIp)
+        {
+            return null;
         }
+
+        return new ExitProbeTarget(ourIp, peer, peerIp);
     }
 
-    /// <summary>Folds one heartbeat round trip into the ring. Control thread only (the supervisor's Pong arm).</summary>
-    private void RecordHeartbeatRtt(long sentTicks, DateTime now)
-    {
-        var ms = (now.Ticks - sentTicks) / 10_000.0;
-        if (ms < 0)
-        {
-            return; // a backward system-clock step must not poison the ring with a negative sample
-        }
-
-        lock (_rttGate)
-        {
-            _rttSamples.Add(ms);
-            if (_rttSamples.Count > 12)
-            {
-                _rttSamples.RemoveAt(0); // drop-oldest: the aggregates stay on the last 12 heartbeats (~3 min at the default cadence)
-            }
-
-            _rttLastAtUtc = now;
-        }
-    }
+    /// <summary>Snapshot of the RTT to the effective exit node measured by the active ICMP probes — null while nothing is
+    /// measurable (idle, exit role, no advertising gateway, no full tunnel) or before the first reply. Shape mirrors
+    /// <see cref="ControlRtt"/> plus <see cref="ExitRttSample.NodeIdHex"/> naming the measured node; a target change
+    /// clears the ring, so a snapshot never mixes samples from two exits.</summary>
+    public ExitRttSample? ExitRtt => _prober.Snapshot();
 
     /// <summary>A handshake with no reply for this long is abandoned and re-initiated on the next packet — a lost
     /// HsInit/HsReply datagram must not wedge the peer in Pending forever (its OutQueue would grow drop-oldest).
@@ -269,6 +267,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Test hook — this node's handshake retry window (default: the 8 s above). Shrinking it lets a test drive
     /// re-initiations without waiting real seconds; set before StartAsync.</summary>
     internal TimeSpan HandshakeRetryWindow { get => _handshakeRetryAfter; set => _handshakeRetryAfter = value; }
+
+    /// <summary>Test hook (spec #318) — the control link's clock: wall time (event stamps, heartbeat RTT) reads its
+    /// <see cref="TimeProvider.GetUtcNow"/>, the ping deadline and the dead-link check its monotonic timestamps. A test
+    /// swaps in a provider whose wall clock it can step; set before StartAsync.</summary>
+    internal TimeProvider Clock { get => _ctx.Clock; set => _ctx.Clock = value; }
 
     /// <summary>IP packets buffered per peer while its handshake is in flight; oldest are dropped when full.</summary>
     private const int MaxQueuedPackets = 256;
@@ -286,7 +289,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// misconfigured) peer must not turn every packet into a log line; the DropSpoofedSource counter still sees them all.</summary>
     private static readonly TimeSpan SpoofDiagThrottle = TimeSpan.FromSeconds(30);
 
-    public string NodeIdHex { get; }
+    public string NodeIdHex => _ctx.NodeIdHex;
 
     /// <summary>The device hostname this node registers under (plan resolver-self-name-nxdomain): one source of truth for both the Register frame and self-resolution — a client's local zone answers its own <c>&lt;name&gt;.idnet</c> from this plus <see cref="OverlayIp"/>. <see cref="Options.Name"/> when set and non-blank, else the OS hostname.</summary>
     public string RegisteredName { get; }
@@ -297,6 +300,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>The coordination server's build stamp, learned from its Registered reply (null until registered).
     /// Lets clients log/report version parity with the server — a support requirement across phone/CLI builds.</summary>
     public string? ServerVersion { get; private set; }
+
+    /// <summary>Spec #210: hex Ed25519 public half of the server's update-signing key, learned from Registered (null until a
+    /// registration carries it — old servers never do). The LAST-LEARNED value: a re-registration that carries the key refreshes
+    /// it (the rotation carrier); one that omits it keeps what was known, so a downloads-off answer never un-pins a learned key.</summary>
+    public string? UpdateSignPublicHex { get; private set; }
 
     /// <summary>Raised when a peer's presence changes as seen through the directory: first sight = joined(true);
     /// PeerLeft from the server = left(false). A known peer's re-registration does NOT fire this. Carries the device hostname for display.</summary>
@@ -310,6 +318,10 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Raised from the control thread when the announcement changes (a new version published, or downloads switched off).
     /// Fires only on an actual value change — a (re)registration repeating the same announcement is silent. Subscribers must marshal.</summary>
     public event Action<UpdateAnnouncement?>? UpdateChanged;
+
+    /// <summary>Raised (spec #210) when a (re)registration carried an update-signing key DIFFERENT from the one already learned —
+    /// including the first time. Host layers persist it (desktop: the profile pin). Control thread; the property is settled when it fires.</summary>
+    public event Action<string>? UpdateKeyLearned;
 
     /// <summary>Applies the registration's update announcement: stores it and fires <see cref="UpdateChanged"/> when the value actually changed. Control thread.</summary>
     private void SetUpdate(UpdateAnnouncement? announcement)
@@ -332,74 +344,16 @@ public sealed class MeshNode : IAsyncDisposable
             && a.Artifacts.Count == b.Artifacts.Count
             && b.Artifacts.All(kv => a.Artifacts.TryGetValue(kv.Key, out var v) && v == kv.Value));
 
-    private readonly ConcurrentDictionary<string, Peer> _peers = new();          // nodeIdHex -> peer
-    private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
-    private volatile string? _gatewayNodeId;   // first advertised exit node (default-route anchor)
-    private readonly ConcurrentDictionary<string, Peer> _gateways = new();       // nodeIdHex -> peer for every peer currently advertising exit
-    private volatile string? _preferredGatewayNodeId; // user-selected preferred gateway (null = auto-pick)
-
-    /// <summary>Advertised LAN subnet routes (plan exit-node-lan-access): every live gateway's CIDRs as (parsed CIDR, advertiser),
-    /// sorted by prefix length DESCENDING so the first match in <see cref="PickExitPeer"/> is the longest one; exact ties break on node id for determinism. Rebuilt on directory changes and swapped atomically behind a volatile reference — readers never lock.</summary>
-    private volatile IReadOnlyList<(LanCidr.Parsed Cidr, string NodeIdHex)> _subnetRoutes = [];
-
-    /// <summary>Raised from the control thread when the set of advertised LAN subnets actually CHANGED (a gateway joined/left/was demoted or its list moved). Re-registrations that leave the list as it was are silent. Subscribers must marshal — the client layer uses it to re-apply LOCAL-default into-tunnel rules.</summary>
-    public event Action? AdvertisedSubnetRoutesChanged;
-
-    /// <summary>The currently advertised LAN subnet routes: (CIDR, advertising node id) in longest-prefix order — for UI/CLI display and the local-exit router. A snapshot copy, safe to iterate off-thread.</summary>
-    public IReadOnlyList<(string Cidr, string NodeIdHex)> AdvertisedSubnetRoutes => _subnetRoutes.Select(r => (r.Cidr.Cidr, r.NodeIdHex)).ToList();
-
-    /// <summary>Recomputes the advertised-subnet snapshot from the directory and swaps it in atomically; fires
-    /// <see cref="AdvertisedSubnetRoutesChanged"/> only when the content actually changed. Control thread.</summary>
-    private void RebuildSubnetRoutes()
-    {
-        var list = new List<(LanCidr.Parsed Cidr, string NodeIdHex)>();
-        foreach (var p in _peers.Values)
-        {
-            if (!p.IsGateway)
-            {
-                continue; // only CURRENTLY advertised gateways can reach a LAN — demoted/left peers fall out here and at pick time alike
-            }
-            else
-            {
-                foreach (var cidr in p.LanSubnets)
-                {
-                    // Defense in depth: the server already sanitizes, but a hand-crafted frame must not pollute routing.
-                    if (LanCidr.TryParse(cidr, out var parsed) && LanCidr.ValidatePolicy(parsed) is null)
-                    {
-                        list.Add((parsed, p.NodeIdHex));
-                    }
-                }
-            }
-        }
-
-        // Longest prefix first — the pick walks this order and returns the first live hit; exact ties by node id for determinism.
-        list.Sort(static (a, b) => a.Cidr.PrefixLen != b.Cidr.PrefixLen ? b.Cidr.PrefixLen.CompareTo(a.Cidr.PrefixLen) : string.CompareOrdinal(a.NodeIdHex, b.NodeIdHex));
-
-        var next = list.ToArray();
-        if (!SameSubnetRoutes(_subnetRoutes, next))
-        {
-            _subnetRoutes = next; // volatile swap: readers see either the old or the new snapshot whole
-            AdvertisedSubnetRoutesChanged?.Invoke();
-        }
-    }
-
-    private static bool SameSubnetRoutes(IReadOnlyList<(LanCidr.Parsed Cidr, string NodeIdHex)> a, (LanCidr.Parsed Cidr, string NodeIdHex)[] b)
-    {
-        if (a.Count != b.Length)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < a.Count; i++)
-        {
-            if (a[i] != b[i])
-            {
-                return false; // ValueTuple equality — the CIDR record and node id compare by value
-            }
-        }
-
-        return true;
-    }
+    // #294: the directory state moved to PeerDirectory; these one-line forwarders keep the transport/routing cluster on the
+    // façade compiling unchanged (the spec's "MeshNode stays the façade" — call sites were not rewritten).
+    private readonly PeerDirectory _dir; // owns _peers/_ipToNode/_gateways, the gateway anchor + preferred state, and the local-prefix cache
+    private readonly EgressRouter _router; // owns the ONE routing walk, the fragment-affinity table and the local-egress sink (#294)
+    private readonly DataLinkPump _pump; // owns the live TCP data-link and its supervisor — wired in the ctor (#294 slice 6)
+    private ConcurrentDictionary<string, Peer> _peers => _dir.Peers; // nodeIdHex -> peer
+    private ConcurrentDictionary<IPAddress, string> _ipToNode => _dir.IpToNode; // overlay IP -> nodeIdHex
+    private ConcurrentDictionary<string, Peer> _gateways => _dir.Gateways; // nodeIdHex -> peer for every peer currently advertising exit
+    private string? _gatewayNodeId { get => _dir.GatewayNodeId; set => _dir.GatewayNodeId = value; } // first advertised exit node (default-route anchor)
+    private string? _preferredGatewayNodeId { get => _dir.PreferredGatewayNodeId; set => _dir.PreferredGatewayNodeId = value; } // user-selected preferred gateway (null = auto-pick)
 
     /// <summary>Raised when the set of available gateways changes or the active gateway switches. Carries the current
     /// list of gateway peers and the node id of the one currently selected for routing (null when none available).</summary>
@@ -415,6 +369,8 @@ public sealed class MeshNode : IAsyncDisposable
     // link keys for the TCP data-link (link-c2s / link-s2c, which also seal its hello / accept). Replaced whole on every
     // (re)registration and rekeyed in place by a session rekey (DatagramPlane: the previous receive key keeps opening for the
     // grace period); null before the first registration. Plain datagrams are neither sent nor accepted.
+    // NOTE (#294 slice 2): the spec lists these two with the shared context state, but they stay on the façade verbatim —
+    // MeshNodeConnectLeakTests reflects them by name (PlaneField) to prove the #250 rollback, and no test file may change.
     private volatile DatagramPlane? _udpPlane;
     private volatile DatagramPlane? _linkPlane; // the data-link plane of the same session — a link opened for this registration carries it (DataLinkConn.Plane)
 
@@ -429,69 +385,42 @@ public sealed class MeshNode : IAsyncDisposable
             throw new ArgumentException("the server public key must be 32 bytes (X25519)", nameof(serverPub));
         }
 
-        _kp = kp; _serverPub = (byte[])serverPub.Clone(); _tun = tun; _opt = opt;
+        _ctx.Keys = kp; _ctx.Tun = tun; _ctx.Opt = opt; // #294: serverPub is cloned by the control link the ctor wires below
         RegisteredName = string.IsNullOrWhiteSpace(opt.Name) ? System.Net.Dns.GetHostName() : opt.Name!.Trim(); // the hostname we register under — also what our own local zone answers for us (plan resolver-self-name-nxdomain)
         _dnsServers = opt.DnsServers;
+        _dir = new PeerDirectory(_ctx, () => (OverlayIp?.ToString(), OverlaySubnet), p => PeerPresenceChanged?.Invoke(p), FireGatewaySelectionChanged, () => _staleSessionAfter); // #294: the directory collaborator — presence and gateway-selection edges re-fire on the façade, the outage cache reads our own assignment lazily
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
-        _fragmentAffinity = opt.FlowGatewayFor is null && opt.LocalEgress is null ? null : new FragmentAffinity(); // plan traffic-rules-app-groups: only a hooked node can route a fragment by app (plan macos-app-groups: or reflect one)
-        _localEgress = opt.LocalEgress;
+        _router = new EgressRouter(_ctx, _dir); // #294: the router collaborator — the affinity-allocation rule and the sink seed read the fixed options inside it
+        _pump = new DataLinkPump(_ctx, (frame, link) => HandleDatagramAsync(frame, link)); // #294: the pump owns the TCP link's lifecycle; an incoming frame is decrypted by the transport machinery that stays on the façade
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
-        if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
-        _rekeyInterval = opt.RekeyInterval ?? _rekeyInterval; // test knobs — production keeps 5 min / 30 s / 10 s
-        _rekeyTimeout = opt.RekeyTimeout ?? _rekeyTimeout;
-        _rekeyGrace = opt.RekeyGrace ?? _rekeyGrace;
-        NodeIdHex = Identity.Display(kp.Id);
-        _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
+        _ctx.NodeIdHex = Identity.Display(kp.Id);
+        _prober = new ExitProber(_ctx, ResolveExitProbeTarget, SendIpPacketAsync); // exit-peer RTT probes (plan #190) — the collaborator owns the ring, the cadence (ExitPingInterval test knob included) and the loop
+        _control = new ControlPlaneLink(
+            _ctx, serverPub, RegisteredName,
+            onRegistered: ApplyRegistration, // the assignment + snapshot still apply on the façade (its state: overlay IP, directory seed, data token)
+            capturePlanes: () => (_udpPlane, _linkPlane), // #250 capture / rollback / swap — the planes stay MeshNode fields (the leak test reflects them by name)
+            writePlanes: (udpPlane, linkPlane) => { _udpPlane = udpPlane; _linkPlane = linkPlane; },
+            rekeyPlanes: (udpKeys, linkKeys, grace) => { _udpPlane?.Rekey(udpKeys, grace); _linkPlane?.Rekey(linkKeys, grace); },
+            onLinkLost: _prober.ClearProbeStamp, // an outstanding exit probe's replies die with the link (plan #190)
+            onDirectoryMessage: HandleControlFrame, // the presence upsert / removal / update-push arms stay on the façade
+            onDataLink: restartCt => _pump.Restart(restartCt, _linkPlane), // the data-link belongs to the live registration's token
+            onStopDataLink: _pump.Stop); // #294 slice 7: the supervisor, rekey and the RTT ring live in ControlPlaneLink.cs
+        _hsBudget = new LanHandshakeBudget(opt.DirectHsPerSourcePerMinute, opt.DirectHsGlobalPerMinute);
+        _ctx.Udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
         // Windows reports an ICMP port-unreachable for an earlier send as WSAECONNRESET on the NEXT receive — on a socket
         // that talks to many peers that is noise, not a failure. SIO_UDP_CONNRESET off makes it behave like Linux/macOS.
         if (OperatingSystem.IsWindows())
         {
-            _udp.Client.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null);
+            _ctx.Udp.Client.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null);
         }
 
         // Socket exemption: every data-plane frame goes to the server from this socket, so under a full tunnel it must bypass our own TUN.
-        if (_opt.FullTunnel && OperatingSystem.IsLinux())
+        if (_ctx.Opt.FullTunnel && OperatingSystem.IsLinux())
         {
-            TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN)
+            TryMark(_ctx.Udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN)
         }
 
-        _opt.ProtectSocket?.Invoke(_udp.Client); // Android: VpnService.protect keeps our traffic out of the TUN
-    }
-
-    /// <summary>Per-peer link state: identity, directory attributes, and the established session (if any).</summary>
-    private sealed class Peer(byte[] pubKey)
-    {
-        public required string NodeIdHex { get; init; }
-        public byte[] PubKey = pubKey;
-        public IPAddress? OverlayIp;
-        public string Hostname = "";                      // device name from the directory (display label)
-        public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
-        public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
-        public DateTime LastSpoofDiagUtc;                 // last inbound source-policy drop logged for this peer (Diag throttle)
-
-        // LAN subnets this gateway advertises reaching (plan exit-node-lan-access): copy-on-write behind a volatile reference —
-        // written whole on a directory update, read off-thread by GetPeers and the subnet-route rebuild. Empty for non-gateways.
-        private volatile IReadOnlyList<string> _lanSubnets = [];
-        public IReadOnlyList<string> LanSubnets { get => _lanSubnets; set => _lanSubnets = value ?? []; } // whole-snapshot swap — readers never see a torn list
-
-        // Session (populated once the handshake completes on either side).
-        public CipherState? Send, Recv;
-        public Handshake.PendingInitiator? Pending;   // set while we wait for HsReply
-        public readonly Queue<byte[]> OutQueue = new();  // IP packets buffered until the session is ready (bounded: drop-oldest)
-
-        public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
-        public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
-        public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
-        public DateTime LastKeepaliveTxUtc;           // last keepalive probe we sent (throttle replies to avoid ping-pong)
-
-        /// <summary>True when a session exists but authenticated replies stopped while we keep sending: the peer most
-        /// likely restarted (its replay window/keys reset), so every frame we send fails its AEAD silently forever.</summary>
-        public bool SessionLooksStale(TimeSpan staleAfter) =>
-            Send is not null && Recv is not null
-            && LastDataTxUtc > LastEncryptedRxUtc
-            && DateTime.UtcNow - LastEncryptedRxUtc >= staleAfter;
-
-        public bool SessionReady => Send is not null && Recv is not null;
+        _ctx.Opt.ProtectSocket?.Invoke(_ctx.Udp.Client); // Android: VpnService.protect keeps our traffic out of the TUN
     }
 
     /// <summary>The TUN data-plane pump task, assigned by <see cref="StartAsync"/> once registration completes (null before).
@@ -512,19 +441,18 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Connect to the server, register, and start all loops. Returns once registration completes.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
-        var (control, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // first failure must surface to the caller
-        _control = control;
+        RestoreFromCache(); // plan lan-direct #178: seed the directory from the outage cache BEFORE dialing — a node that starts (or restarts) while the server is unreachable still knows whom it can reach on the LAN; the first registration seeds from it and every registration then reconciles the directory against the snapshot (spec #251) — not a wholesale replace: a live-sessioned entry the snapshot lacks survives until session teardown
 
-        Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-        _controlStream = stream;
-        _ = Task.Run(() => ControlSupervisorAsync(ct), CancellationToken.None);           // reads updates, pings, reconnects across drops
+        await _control.ConnectAndRegisterAsync(ct).ConfigureAwait(false); // first failure must surface to the caller (#294: the link installs its own socket + stream on the success exit)
+        _ = Task.Run(() => _control.RunAsync(ct), CancellationToken.None);           // reads updates, pings, reconnects across drops
         _ = Task.Run(() => UdpReceiveLoopAsync(ct), CancellationToken.None);
         _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);                  // keep our observed addr fresh on server
         _ = Task.Run(() => KeepaliveSweepAsync(ct), CancellationToken.None);              // idle-peer probes + stale-session teardown
+        _ = Task.Run(() => _prober.RunAsync(ct), CancellationToken.None);                 // active exit-peer RTT probes (plan #190) — self-gating, silent when nothing is measurable
 
         // Tcp transport: bring the data-link up before the TUN pump starts, so the first packets don't hit a down link.
         // Bounded — a slow/unreachable link keeps retrying in the background and StartAsync still returns.
-        if (RestartDataLink(ct) is { } firstLinkAttempt)
+        if (_pump.Restart(ct, _linkPlane) is { } firstLinkAttempt)
         {
             try { await firstLinkAttempt.WaitAsync(TimeSpan.FromSeconds(12), ct).ConfigureAwait(false); }
             catch (TimeoutException) { /* still connecting — the link supervisor carries on */ }
@@ -533,13 +461,25 @@ public sealed class MeshNode : IAsyncDisposable
         // Drive the data plane in the background so StartAsync returns once we're registered.
         // A single bad packet (e.g. a queued ICMP-refused SocketException from a dead endpoint) must not
         // kill the reader loop — the control plane staying up would hide a silent data-plane death.
-        TunPump = Task.Run(() => _tun.RunAsync(async (pkt, len, c) =>
+        TunPump = Task.Run(() => _ctx.Tun.RunAsync(async (pkt, len, c) =>
         {
             try { await OnTunPacketAsync(pkt, len, c).ConfigureAwait(false); }
             catch (OperationCanceledException) { throw; }
-            catch (Exception e) { _diagThrottle.Log(Diag, "tun-packet-handler", $"tun: packet handler failed: {e.Message} — data plane continues"); }
+            catch (Exception e) { _ctx.DiagThrottle.Log(Diag, "tun-packet-handler", $"tun: packet handler failed: {e.Message} — data plane continues"); }
         }, ct), CancellationToken.None);
     }
+
+    /// <summary>True while a control session object is installed. The supervisor nulls it the moment a reconnect cycle
+    /// begins (<c>Interlocked.Exchange</c> before the dial), so "not up" means: the link dropped or never came up — the
+    /// outage window the LAN handshake responder listens in (plan lan-direct #178). Internal for the spec #318 wake tests.</summary>
+    internal bool ControlUp => _control.IsUp;
+
+    // #294 slice 3: the directory cluster moved to PeerDirectory — WriteCache lives there (directory-internal now);
+    // these one-line forwarders keep the transport/routing cluster and the test hooks on the façade compiling unchanged.
+    /// <summary>Seed members from the outage cache (plan lan-direct #178). Only the LOCAL node's view of the world is
+    /// restored — identity, overlay address, LAN claims — sessions are never cached (the point of the outage handshake
+    /// is to build a fresh one). Entries are placeholders the directory will re-confirm or replace.</summary>
+    internal void RestoreFromCache() => _dir.RestoreFromCache();
 
     private void ApplyRegistration(Registered reg)
     {
@@ -549,107 +489,79 @@ public sealed class MeshNode : IAsyncDisposable
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
         OverlaySubnet = reg.Subnet ?? throw new InvalidDataException("Registered carries no Subnet");
         ServerVersion = reg.ServerVersion;
-        SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
-        foreach (var p in reg.Peers)
+        if (reg.UpdateSignPublicHex is { } signKey)
         {
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+            if (!string.Equals(signKey, UpdateSignPublicHex, StringComparison.Ordinal))
+            {
+                UpdateSignPublicHex = signKey; // spec #210: learn/refresh the pinned update key (an omitted field keeps the last-learned key — never un-pin from the wire)
+                UpdateKeyLearned?.Invoke(signKey);
+            }
         }
+
+        SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
+        GatewayApproved = reg.GatewayApproved; // plan server-admission-hardening #213: the server's verdict on OUR gateway claim (null = no claim / pre-#213 server)
+        // plan lan-direct #178 + spec #251: upsert the registration snapshot into the directory and reconcile against it
+        // (session-guarded prune of outage-cache zombies), then refresh the outage cache — all inside PeerDirectory.
+        _dir.ApplySnapshot(reg.Peers);
     }
 
     /// <summary>Plan tcp-data-transport: records the registration's data-link token and derives the effective transport.</summary>
     private void ApplyTransport(string dataToken)
     {
-        _dataToken = dataToken;
-        _activeTransport = (int)_opt.Transport;
+        _ctx.DataToken = dataToken;
+        _ctx.ActiveTransport = (int)_ctx.Opt.Transport;
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null)
-    {
-        var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
-        // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
-        // static key once known; otherwise that peer could never be handshaked and every packet to it would blackhole.
-        if (pub.Length == Crypto.KeyLen && peer.PubKey.Length != Crypto.KeyLen)
-        {
-            lock (peer)
-            {
-                if (peer.PubKey.Length != Crypto.KeyLen)
-                {
-                    peer.PubKey = pub;
-                }
-            }
-        }
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null)
+        => _dir.UpsertPeer(nodeIdHex, pub, overlayIpStr, hostname, gateway, clientVersion, lanAddresses, transport);
 
-        if (!string.IsNullOrEmpty(hostname))
-        {
-            peer.Hostname = hostname; // device name is authoritative once known
-        }
+    /// <summary>Departure bookkeeping for a peer already removed from <see cref="_peers"/>: overlay/gateway indexes, the
+    /// outage cache, its direct escape routes, the gateway anchors, and the presence event. ONE path serves both departures
+    /// the directory can see — the live <c>PeerLeft</c> broadcast and the registration-snapshot reconcile (spec #251: a
+    /// member that left while this node was offline vanishes with exactly the bookkeeping the live broadcast would have done).</summary>
+    private void RemoveDepartedPeer(string nodeIdHex, Peer gone) => _dir.RemoveDepartedPeer(nodeIdHex, gone);
 
-        if (gateway)
-        {
-            var wasGateway = peer.IsGateway;
-            peer.IsGateway = true;
-            _gatewayNodeId ??= nodeIdHex; // remember an exit node for full-tunnel default routing
-            _gateways[nodeIdHex] = peer;
-        }
-        else if (peer.IsGateway)
-        {
-            // The server's directory is authoritative: a (re)registration without the flag stops the exit service.
-            peer.IsGateway = false;
-            _gateways.TryRemove(nodeIdHex, out _);
-        }
-        peer.LanSubnets = gateway && lanSubnets is not null ? [.. lanSubnets] : []; // plan exit-node-lan-access: same authority as IsGateway — a demoted peer advertises nothing from this moment on
-        if (!string.IsNullOrEmpty(clientVersion))
-        {
-            peer.ClientVersion = clientVersion;
-        }
-
-        if (overlayIpStr is not null && IPAddress.TryParse(overlayIpStr, out var ip))
-        {
-            peer.OverlayIp = ip;
-            _ipToNode[ip] = nodeIdHex;
-        }
-        RebuildSubnetRoutes(); // the advertisement set may have moved — cheap no-op when nothing changed
-    }
+    private void ApplyLanCandidates(Peer peer, IReadOnlyList<string> claims) => _dir.ApplyLanCandidates(peer, claims);
 
     /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag), plus the
-    /// peer-panel extras (plan mesh-inter-device-access): last-seen time, liveness, and the DNS name it answers under —
-    /// and the LAN subnets its exit node advertises reaching (plan exit-node-lan-access).</summary>
+    /// peer-panel extras (plan mesh-inter-device-access): last-seen time, liveness, and the DNS name it answers under.</summary>
     public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(
         p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "",
-        LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p), LanSubnets: p.LanSubnets)).ToList();
+        LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p),
+        SameSubnet: p.DirectEp is not null || p.LanCandidates.Any(c => IsOnLink(c.Address)), DirectActive: p.DirectEp is not null,
+        DirectEligible: ActiveTransport != DataTransport.Tcp && p.Transport != "tcp")).ToList(); // plan lan-direct #178: pinned OR at least one announced endpoint on a live local subnet — a display hint, computed even with direct=off (the pin itself reports direct traffic); plan tcp-badge #186: DirectEligible — the direct copy is UDP-only, so a direct path is possible only when this node's effective transport AND the peer's declared one are UDP
 
     /// <summary>Display liveness for the peer panels: a live session, or authenticated traffic within the stale-session
     /// window. A directory entry alone is not proof of life (the server may not have noticed a dead member yet).</summary>
-    private bool PeerOnline(Peer p) => p.SessionReady || DateTime.UtcNow - p.LastEncryptedRxUtc < _staleSessionAfter;
+    private bool PeerOnline(Peer p) => _dir.PeerOnline(p);
 
     /// <summary>The DNS name this peer answers under — <c>&lt;device&gt;.&lt;network&gt;.idnet</c>, exactly what the local
     /// resolver (DnsServer + MeshDeviceDirectory) matches: normalized device label, lowercased network id. Null until
     /// both are known or the name normalizes to nothing.</summary>
-    private string? DnsNameFor(Peer p)
-    {
-        if (string.IsNullOrEmpty(p.Hostname) || _opt.NetworkId is not { Length: > 0 } net)
-        {
-            return null;
-        }
-
-        var label = DnsServer.NormalizeName(p.Hostname);
-        return label.Length == 0 ? null : $"{label}.{net.ToLowerInvariant()}.idnet";
-    }
+    private string? DnsNameFor(Peer p) => _dir.DnsNameFor(p);
 
     /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
+    /// <summary>The server's verdict on this session's gateway claim (plan server-admission-hardening #213):
+    /// true = role effective (claim && approval), false = the claim is waiting for the device's approval in the server
+    /// web UI, null = this registration claimed nothing or the server predates the echo. Set from every
+    /// <see cref="Registered"/> (additive wire field); refreshed on each re-registration.</summary>
+    public bool? GatewayApproved { get; private set; }
+
     public bool HasGateway => !_gateways.IsEmpty;
 
     // ---- TUN -> encrypted UDP --------------------------------------------------------
 
     private async ValueTask OnTunPacketAsync(byte[] pkt, int len, CancellationToken ct)
     {
-        _stats.TunPacketSent(len);
+        _ctx.Stats.TunPacketSent(len);
         var span = pkt.AsSpan(0, len);
         var ip = IpV4.Destination(span);
         if (ip is null)
         {
             return;
         }
+
+        var tapped = TapOutbound(span); // spec #300: the armed flow tap's flow (null — one volatile read — while disarmed)
 
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
         // route it through an exit node — the policy's rule for the destination's domain when one is set.
@@ -661,52 +573,54 @@ public sealed class MeshNode : IAsyncDisposable
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
             directPeerHit = true;
         }
-        else if (_opt.FullTunnel || isDns)
+        else if (_ctx.Opt.FullTunnel || isDns)
         {
             // Plan traffic-rules-app-groups: a full-tunnel (non-DNS) TCP/UDP packet hands its flow to the pick so the host can name
             // the exit node its app is pinned to, and the fragments of a datagram whose first fragment it routed follow that one — only
             // while a hook is wired; without one this is a single null check, nothing parsed.
             // Plan macos-app-groups: with a LocalEgress sink wired, a "local" verdict (app, rule or default) leaves through this device
-            // instead of a peer; not wired = one more null check, then today's order.
-            if (Volatile.Read(ref _localEgress) is { } localEgress && !isDns)
+            // instead of a peer; not wired = one more null check, then today's order. #294: that dispatch is the router's Route,
+            // and egress is the sink it captured once for this packet — the same delegate Reflect below delivers through.
+            peer = _router.Route(span, ip, dns: isDns, out var reflect, out var refused, out var egress);
+            if (refused)
             {
-                peer = PickEgressPeer(span, ip, out var reflect);
-                if (reflect)
-                {
-                    _stats.Reflected(); // not a drop: the minute `stats:` heartbeat counts it separately
-                    localEgress(span);
-                    return;
-                }
+                tapped?.Record(FlowTapResult.VerdictRefused, null);
+                _router.RefuseFiltered(span); // plan one-routing-table #283: a block row refused it — active refusal, counted, neither a delivery nor a silent drop (the refusal channel of plan internet-filter #161)
+                return;
             }
-            else
+
+            if (reflect)
             {
-                peer = _opt.FlowGatewayFor is not null && !isDns
-                    ? PickFlowExitPeer(span, ip)
-                    : PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
+                tapped?.Record(FlowTapResult.VerdictReflected, null);
+                _ctx.Stats.Reflected(); // not a drop: the minute `stats:` heartbeat counts it separately
+                _router.Reflect(span, egress);
+                return;
             }
 
             if (peer is null)
             {
+                tapped?.Record(FlowTapResult.VerdictNoRoute, null);
                 if (IpV4.IsOverlaySpace(ip))
                 {
-                    _stats.DropNoPeer(); // counted, not logged per packet — the minute `stats:` heartbeat shows it
+                    _ctx.Stats.DropNoPeer(); // counted, not logged per packet — the minute `stats:` heartbeat shows it
                 }
                 else
                 {
-                    _stats.DropNoExit();
+                    _ctx.Stats.DropNoExit();
                 }
                 return;
             }
         }
         else
         {
+            tapped?.Record(FlowTapResult.VerdictNoRoute, null);
             if (IpV4.IsOverlaySpace(ip))
             {
-                _stats.DropNoPeer();
+                _ctx.Stats.DropNoPeer();
             }
             else
             {
-                _stats.DropUnroutable(); // split mode, foreign destination — not tunneled by design
+                _ctx.Stats.DropUnroutable(); // split mode, foreign destination — not tunneled by design
             }
 
             return; // 100.64.0.0/16
@@ -715,13 +629,102 @@ public sealed class MeshNode : IAsyncDisposable
         // Per-peer access control (plan mesh-inter-device-access): only traffic addressed to a specific member is
         // rule-checked — exit-gateway routing (full tunnel / DNS) is not peer-addressed and stays untouched. The drop
         // is SILENT by design: no ICMP unreachable back, so a blocked peer learns nothing about our rules or topology.
-        if (directPeerHit && _opt.Access is { } access && !access.IsAllowed(peer.NodeIdHex, IpV4.DstPort(span)))
+        if (directPeerHit && _ctx.Opt.Access is { } access && !access.IsAllowed(peer.NodeIdHex, IpV4.DstPort(span)))
         {
-            _stats.DropAccessBlocked(); // visible in /api/stats; no per-packet log line (a retrying client would flood it)
+            tapped?.Record(FlowTapResult.VerdictRefused, null);
+            _ctx.Stats.DropAccessBlocked(); // visible in /api/stats; no per-packet log line (a retrying client would flood it)
             return;
         }
 
+        tapped?.Record(FlowTapResult.VerdictPeer, peer.NodeIdHex);
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
+    }
+
+    // ---- Route trace (spec #300): the prediction from the walk itself, and the one-shot flow tap ----------------------
+
+    /// <summary>The single flow-tap slot (spec #300): null while disarmed — the packet path's whole cost is one volatile read.</summary>
+    private FlowTap? _flowTap;
+
+    /// <summary>The outbound packet path's tap check (spec #300): the armed tap when <paramref name="pkt"/> belongs to its
+    /// flow (counted there), else null. Disarmed it is one volatile read of a null field — no parse, no allocation.</summary>
+    internal FlowTap? TapOutbound(ReadOnlySpan<byte> pkt) => Volatile.Read(ref _flowTap) is { } tap && tap.MatchOutbound(pkt) ? tap : null;
+
+    /// <summary>The inbound delivery path's tap check (spec #300), right before the TUN write: counts an answer of the
+    /// tapped flow. Disarmed it is one volatile read of a null field.</summary>
+    internal void TapInbound(ReadOnlySpan<byte> pkt) => Volatile.Read(ref _flowTap)?.ObserveInbound(pkt);
+
+    /// <summary>Where a data packet to <paramref name="dest"/> would go, explained (spec #300, route trace) — the packet path's
+    /// own dispatch and walk (<see cref="EgressRouter"/>) run with a recorder, for a packet that no app names (app rows are not
+    /// evaluated; the kernel's per-app slot is not consulted) and with the session's observed domains for the destination
+    /// (<see cref="Options.DomainsFor"/>). No side effects: no stats, no fragment affinity, no refusal sent.
+    /// A mesh member's address — or any overlay-space address on a session that does not tunnel the internet — is the mesh
+    /// path: <see cref="RouteExplanation.ActionMesh"/> with source <see cref="RouteExplanation.SourceOverlay"/> and the owning
+    /// member as the node; an overlay-space address no member owns on a full tunnel is reported the same way, naming the node
+    /// the walk hands it to. A configured DNS resolver takes the DNS walk (rows never refuse it). A foreign destination on a
+    /// split tunnel is not routed into the tunnel: <see cref="RouteExplanation.ActionLocal"/> with source
+    /// <see cref="RouteExplanation.SourceNone"/>. A non-IPv4 destination answers <see cref="RouteExplanation.ActionNone"/>.</summary>
+    public RouteExplanation ExplainRoute(IPAddress dest)
+    {
+        ArgumentNullException.ThrowIfNull(dest);
+        var rec = new RouteTraceRecorder();
+        if (dest.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            rec.Session("destination", "not IPv4 — the data plane is IPv4");
+            return rec.NotIpv4();
+        }
+
+        var isDns = _dnsServers?.Contains(dest) == true;
+        if (!isDns && _ipToNode.TryGetValue(dest, out var member))
+        {
+            rec.Session($"mesh member {member}", "the mesh path — sent to the member directly");
+            return rec.Mesh(member);
+        }
+
+        var overlay = IpV4.IsOverlaySpace(dest);
+        if (!_ctx.Opt.FullTunnel && !isDns)
+        {
+            rec.Session("destination", overlay ? "no mesh member owns this overlay address — dropped" : "split tunnel — not routed into the tunnel");
+            return overlay ? rec.Mesh(null) : rec.NotTunneled();
+        }
+
+        if (isDns)
+        {
+            rec.Session("destination", "a configured DNS resolver — rows never refuse a DNS packet");
+        }
+        else if (overlay)
+        {
+            rec.Session("destination", "no mesh member owns this overlay address — the walk decides");
+        }
+
+        var explained = _router.Explain(dest, isDns, rec);
+        return overlay && !isDns ? rec.Mesh(explained.NodeId) : explained;
+    }
+
+    /// <summary>Arms the one-shot flow tap (spec #300, route trace) for the flow to <paramref name="dest"/>:<paramref name="destPort"/>
+    /// from the source port the caller binds with <see cref="IFlowTap.BindSourcePort"/>: the outbound TUN-packet path records
+    /// the engine's FIRST verdict for a packet of that flow and counts its outbound packets; the inbound delivery path counts
+    /// its answers. ONE tap at a time: arming while one is live throws <see cref="InvalidOperationException"/> — dispose the
+    /// live one first. The tap disarms on Dispose or after <paramref name="ttl"/>, whichever comes first.</summary>
+    /// <exception cref="ArgumentException"><paramref name="dest"/> is not IPv4.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="ttl"/> is not positive.</exception>
+    /// <exception cref="InvalidOperationException">A tap is already armed.</exception>
+    public IFlowTap ArmFlowTap(IPAddress dest, ushort destPort, TimeSpan ttl)
+    {
+        ArgumentNullException.ThrowIfNull(dest);
+        if (dest.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            throw new ArgumentException("the data plane is IPv4 — a flow tap needs an IPv4 destination", nameof(dest));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ttl, TimeSpan.Zero);
+        var tap = new FlowTap(dest, destPort, t => Interlocked.CompareExchange(ref _flowTap, null, t));
+        if (Interlocked.CompareExchange(ref _flowTap, tap, null) is not null)
+        {
+            throw new InvalidOperationException("a flow tap is already armed — dispose it first");
+        }
+
+        tap.StartTtl(ttl);
+        return tap;
     }
 
     private void AccountExitTx(Peer peer, int bytes)
@@ -746,270 +749,14 @@ public sealed class MeshNode : IAsyncDisposable
         _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
     }
 
-    /// <summary>Pick the exit peer for internet-bound traffic: the exit node the flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>,
-    /// plan traffic-rules-app-groups — only with a <paramref name="flow"/>, only while that node advertises, and never for a
-    /// destination inside a live advertised LAN subnet) → first advertised gateway among the destination's matching
-    /// rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — explicit user intent outranks the selection) →
-    /// the advertiser of a LAN subnet containing the destination (plan exit-node-lan-access, longest prefix wins — it is the only gateway that can reach that address) →
-    /// preferred gateway (if set and still advertising) → first policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
-    /// exit-node-domain-rules — null when no destination IP is known, e.g. the "which gateway is active" state read) →
-    /// anchored gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
-    /// <see cref="Options.PreferredGatewayNodeId"/>. Without a flow (no hook, DNS, non-TCP/UDP, the state read) the first step
-    /// is skipped and the order below is exactly the pre-app-groups one.</summary>
-    private Peer? PickExitPeer(IPAddress? destinationIp = null, FlowKey? flow = null)
-    {
-        // Plan traffic-rules-app-groups: the app's own exit node outranks the rules and the selection below.
-        if (flow is { } f && AppFlowPeer(f) is { } app)
-        {
-            return app;
-        }
-
-        // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the subnet check below.
-        if (destinationIp is not null && _opt.RuleGatewaysFor is { } ruleGateways)
-        {
-            foreach (var id in ruleGateways(destinationIp))
-            {
-                if (TryGetAdvertisedGateway(id, out var r))
-                {
-                    return r;
-                }
-            }
-        }
-
-        // An advertised LAN subnet beats the selection (plan exit-node-lan-access): only its advertiser can reach that address. The snapshot is longest-prefix-first — a dead/demoted advertiser falls through to the next match, then to today's order below. Overlay space never matches: no advertisement may claim it (LanCidr policy).
-        if (destinationIp is not null && !IpV4.IsOverlaySpace(destinationIp))
-        {
-            foreach (var route in _subnetRoutes)
-            {
-                if (LanCidr.Contains(route.Cidr, LanCidr.ToUInt32(destinationIp)) && TryGetAdvertisedGateway(route.NodeIdHex, out var s))
-                {
-                    return s;
-                }
-            }
-        }
-
-        var preferred = _preferredGatewayNodeId;
-        if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref))
-        {
-            return pref;
-        }
-
-        // A dead candidate falls through to the next one — a rule whose gateway left must not blackhole its domains.
-        if (_opt.GatewayCandidatesFor is { } candidates && candidates(destinationIp) is { } ids)
-        {
-            foreach (var id in ids)
-            {
-                if (TryGetAdvertisedGateway(id, out var p))
-                {
-                    return p;
-                }
-            }
-        }
-
-        if (_gatewayNodeId is not null && TryGetAdvertisedGateway(_gatewayNodeId, out var anchor))
-        {
-            return anchor;
-        }
-
-        foreach (var p in _gateways.Values)
-        {
-            return p;
-        }
-
-        return null;
-    }
-
-    /// <summary>The first step of <see cref="PickExitPeer"/> on its own (plan traffic-rules-app-groups): the advertised exit node the
-    /// flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>), or null for no opinion. A destination a live advertised LAN subnet
-    /// claims stays with the unchanged order (only its advertiser can reach it — the host is not even asked); an offline / unknown /
-    /// non-node ("local") answer is no opinion too.</summary>
-    private Peer? AppFlowPeer(FlowKey f) =>
-        _opt.FlowGatewayFor is { } flowGateway && !InAdvertisedSubnet(f.DstIp) && flowGateway(f) is { } id && TryGetAdvertisedGateway(id, out var app)
-            ? app
-            : null;
-
-    /// <summary>The pick for a full tunnel's non-DNS packet while a flow hook is wired (plan traffic-rules-app-groups). A whole
-    /// TCP/UDP datagram takes <see cref="PickExitPeer"/> with its flow, the app step first. A FIRST fragment carries the ports too, but
-    /// the fragments after it do not: when the hook routes the first one, its node is remembered under the datagram's reassembly key
-    /// (<see cref="FragmentAffinity"/>) and a later fragment follows it while that node still advertises — otherwise the datagram would
-    /// leave through two exits and be lost. Everything else (other protocols, a fragment the hook did not route) takes the unchanged
-    /// order.</summary>
-    private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip)
-    {
-        if (IpV4.TryFlow(pkt, out var flow))
-        {
-            if (!IpV4.TryFragment(pkt, out var key, out _))
-            {
-                return PickExitPeer(ip, flow); // a whole datagram
-            }
-
-            if (AppFlowPeer(flow) is { } app)
-            {
-                _fragmentAffinity?.Remember(key, app.NodeIdHex, Environment.TickCount64);
-                return app;
-            }
-
-            return PickExitPeer(ip); // a first fragment without an app opinion: what PickExitPeer(ip, flow) answers, without asking the host twice
-        }
-
-        return IpV4.TryFragment(pkt, out var tail, out var first) && !first
-            && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } nodeId && TryGetAdvertisedGateway(nodeId, out var pinned)
-            ? pinned
-            : PickExitPeer(ip);
-    }
-
-    /// <summary>The pick for a full tunnel's non-DNS packet while <see cref="Options.LocalEgress"/> is wired (plan macos-app-groups):
-    /// a peer, or <paramref name="local"/> = true (the packet leaves through this device; the result is then null). A destination in the
-    /// overlay space or inside a live advertised LAN subnet is never local — it takes exactly today's pick. Otherwise: the flow's app
-    /// answer (<see cref="Options.FlowGatewayFor"/>) — a live node, or <see cref="LocalGatewayId"/> → local, so a local app beats a node
-    /// rule and a node app beats a local rule — then <see cref="RuleOrDefaultEgress"/>. A first fragment's local verdict, and its
-    /// app's node, are remembered in <see cref="FragmentAffinity"/> (local as <see cref="LocalGatewayId"/>) so the later fragments of
-    /// the datagram follow it; a later fragment without a remembered verdict takes the rule / default order.</summary>
-    private Peer? PickEgressPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool local)
-    {
-        local = false;
-        if (IpV4.IsOverlaySpace(ip) || InAdvertisedSubnet(LanCidr.ToUInt32(ip)))
-        {
-            return _opt.FlowGatewayFor is not null ? PickFlowExitPeer(pkt, ip) : PickExitPeer(ip); // mesh space / an advertised LAN: never reflected
-        }
-
-        if (!IpV4.TryFlow(pkt, out var flow))
-        {
-            // No ports: another protocol, or a later fragment — which follows its first fragment's verdict while one is remembered.
-            if (IpV4.TryFragment(pkt, out var tail, out var first) && !first && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } pinned)
-            {
-                if (pinned == LocalGatewayId)
-                {
-                    local = true;
-                    return null;
-                }
-
-                if (TryGetAdvertisedGateway(pinned, out var node))
-                {
-                    return node;
-                }
-            }
-
-            return RuleOrDefaultEgress(ip, out local);
-        }
-
-        Peer? app = null;
-        var answer = _opt.FlowGatewayFor?.Invoke(flow);
-        local = answer == LocalGatewayId;
-        if (!local && answer is not null)
-        {
-            TryGetAdvertisedGateway(answer, out app); // an offline / unknown node: no opinion
-        }
-
-        var peer = local || app is not null ? app : RuleOrDefaultEgress(ip, out local);
-        if ((local || app is not null) && IpV4.TryFragment(pkt, out var key, out _)) // a FIRST fragment (it carries ports): remember the verdict
-        {
-            _fragmentAffinity?.Remember(key, local ? LocalGatewayId : app!.NodeIdHex, Environment.TickCount64);
-        }
-
-        return peer;
-    }
-
-    /// <summary>The rule / selection / default part of <see cref="PickExitPeer"/> with local verdicts (plan macos-app-groups), for a
-    /// destination outside the overlay space and every live advertised LAN subnet (so <see cref="PickExitPeer"/>'s subnet step cannot
-    /// match and is skipped): the first matching rule that is live or <see cref="LocalGatewayId"/> (a dead rule node falls through to the
-    /// next, as today) → the preferred gateway (<see cref="LocalGatewayId"/> → local; a live node → it) → the policy candidates, whose
-    /// <see cref="LocalGatewayId"/> is the policy default and counts only while no runtime preference is set (a real pick replaces the
-    /// default, exactly as <c>LocalExitRouter</c> reads the effective default) → anchored gateway → first available → null.</summary>
-    private Peer? RuleOrDefaultEgress(IPAddress ip, out bool local)
-    {
-        local = false;
-        if (_opt.RuleGatewaysFor is { } ruleGateways)
-        {
-            foreach (var id in ruleGateways(ip))
-            {
-                if (id == LocalGatewayId)
-                {
-                    local = true;
-                    return null;
-                }
-
-                if (TryGetAdvertisedGateway(id, out var r))
-                {
-                    return r;
-                }
-            }
-        }
-
-        var preferred = _preferredGatewayNodeId;
-        if (preferred == LocalGatewayId)
-        {
-            local = true; // target "this device"
-            return null;
-        }
-
-        if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref))
-        {
-            return pref;
-        }
-
-        if (_opt.GatewayCandidatesFor is { } candidates && candidates(ip) is { } ids)
-        {
-            foreach (var id in ids)
-            {
-                if (id == LocalGatewayId)
-                {
-                    if (preferred is null)
-                    {
-                        local = true; // the policy default is "this device"
-                        return null;
-                    }
-
-                    continue;
-                }
-
-                if (TryGetAdvertisedGateway(id, out var p))
-                {
-                    return p;
-                }
-            }
-        }
-
-        // The tail of PickExitPeer, unchanged.
-        if (_gatewayNodeId is not null && TryGetAdvertisedGateway(_gatewayNodeId, out var anchor))
-        {
-            return anchor;
-        }
-
-        foreach (var p in _gateways.Values)
-        {
-            return p;
-        }
-
-        return null;
-    }
-
-    /// <summary>True when a CURRENTLY advertised gateway's LAN subnet contains the destination — exactly when the advertised-subnet
-    /// step of <see cref="PickExitPeer"/> answers, so an app gateway must not pre-empt it (plan traffic-rules-app-groups). Takes the
-    /// flow's raw big-endian address (<see cref="FlowKey"/>, the form <see cref="LanCidr.Contains"/> matches) and walks one snapshot
-    /// with an index loop: no allocation on the packet path.</summary>
-    private bool InAdvertisedSubnet(uint destination)
-    {
-        var routes = _subnetRoutes; // one volatile read — the walk sees a single snapshot
-        for (var i = 0; i < routes.Count; i++)
-        {
-            if (LanCidr.Contains(routes[i].Cidr, destination) && TryGetAdvertisedGateway(routes[i].NodeIdHex, out _))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    /// <summary>The pick with the unchanged order — for callers a refusal cannot apply to (state reads) or that simply
+    /// delegate a refused packet onward; the packet path in <c>OnTunPacketAsync</c> takes the out-refused overload.
+    /// #294: the walk itself is owned by <see cref="EgressRouter"/>.</summary>
+    private Peer? PickExitPeer(IPAddress? destinationIp = null, FlowKey? flow = null) => _router.PickExitPeer(destinationIp, flow);
 
     /// <summary>True when the node is a CURRENTLY advertised exit gateway — directory membership plus the live flag, so a
     /// left or demoted peer stops being picked on its very next packet.</summary>
-    private bool TryGetAdvertisedGateway(string nodeIdHex, out Peer? peer)
-    {
-        var hit = _peers.TryGetValue(nodeIdHex, out var p);
-        peer = hit && p!.IsGateway ? p : null;
-        return peer is not null;
-    }
+    private bool TryGetAdvertisedGateway(string nodeIdHex, out Peer? peer) => _dir.TryGetAdvertisedGateway(nodeIdHex, out peer);
 
     /// <summary>The "leave through this device" sink, live (plan macos-app-groups): starts as <see cref="Options.LocalEgress"/> and may be
     /// wired or cleared at any time — the macOS app mode wires it only once its pf reflection block is installed, which needs the overlay
@@ -1018,16 +765,8 @@ public sealed class MeshNode : IAsyncDisposable
     /// hook allocates its fragment table on the spot.</summary>
     public Action<ReadOnlySpan<byte>>? LocalEgress
     {
-        get => Volatile.Read(ref _localEgress);
-        set
-        {
-            if (value is not null && Volatile.Read(ref _fragmentAffinity) is null)
-            {
-                Interlocked.CompareExchange(ref _fragmentAffinity, new FragmentAffinity(), null);
-            }
-
-            Volatile.Write(ref _localEgress, value);
-        }
+        get => _router.LocalEgress;
+        set => _router.LocalEgress = value;
     }
 
     /// <summary>The currently configured preferred gateway id (null = auto-pick). May be a non-node sentinel the client layer
@@ -1052,14 +791,14 @@ public sealed class MeshNode : IAsyncDisposable
 
         _ = Task.Run(async () =>
         {
-            try { await ControlWriteAsync(new SelectGateway { NodeIdHex = nodeIdHex }, CancellationToken.None).ConfigureAwait(false); }
+            try { await _control.WriteAsync(new SelectGateway { NodeIdHex = nodeIdHex }, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception e) { Diag?.Invoke($"gateway: failed to send select-gateway to server: {e.Message}"); }
         });
     }
 
-    /// <summary>Snapshot of currently-known gateways for UI consumption — including the LAN subnets each advertises reaching (plan exit-node-lan-access).</summary>
+    /// <summary>Snapshot of currently-known gateways for UI consumption.</summary>
     public IReadOnlyList<MeshPeer> GetAvailableGateways() =>
-        _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "", LanSubnets: p.LanSubnets)).ToList();
+        _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "")).ToList();
 
     /// <summary>The node id of the currently selected gateway — preferred if set and still advertising, then the policy's
     /// default (plan exit-node-domain-rules), else anchored/first available — or null when none. No destination IP is known
@@ -1082,7 +821,7 @@ public sealed class MeshNode : IAsyncDisposable
                 if (peer.OutQueue.Count >= MaxQueuedPackets)
                 {
                     peer.OutQueue.Dequeue();
-                    _stats.DropQueueOverflow(); // the oldest queued packet is what actually dies
+                    _ctx.Stats.DropQueueOverflow(); // the oldest queued packet is what actually dies
                 }
                 peer.OutQueue.Enqueue(ipPacket);
             }
@@ -1116,7 +855,7 @@ public sealed class MeshNode : IAsyncDisposable
             }
 
             // Either no attempt yet or the previous one went unanswered (lost datagram / dead path): replace it and retry.
-            (pending, m1) = Handshake.Initiate(_kp.Private, peer.PubKey);
+            (pending, m1) = Handshake.Initiate(_ctx.Keys.Private, peer.PubKey);
             retrying = peer.Pending is not null;
             peer.Pending = pending;
             peer.LastHandshakeAttemptUtc = DateTime.UtcNow;
@@ -1127,6 +866,22 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         await SendFrameAsync(UdpType.HsInit, peer.NodeIdHex, m1, peer, ct).ConfigureAwait(false);
+
+        // Outage mode (plan lan-direct #178, spec step 4): while the control link is down the relayed HsInit goes into
+        // the void — additionally bare-send it to the peer's on-link LAN candidates, where the other side (also in the
+        // dark) is allowed to answer frames arriving at an endpoint the directory knew. While control is alive the
+        // server stays the sole handshake carrier and this line never fires.
+        if (_ctx.Opt.Direct && !ControlUp && ActiveTransport == DataTransport.Udp && peer.LanCandidates.Count > 0)
+        {
+            var m1Envelope = Wire.Encode(UdpType.HsInit, _ctx.Keys.Id, Identity.FromDisplay(peer.NodeIdHex), m1);
+            foreach (var cand in peer.LanCandidates)
+            {
+                if (IsOnLink(cand.Address))
+                {
+                    await TrySendDirectAsync(m1Envelope, cand, peer, ct).ConfigureAwait(false);
+                }
+            }
+        }
     }
 
     /// <summary>Send a data-plane frame (handshake, Data, keepalive) to a peer — always through the server, which forwards
@@ -1139,10 +894,10 @@ public sealed class MeshNode : IAsyncDisposable
             return; // no session yet: nothing the server could open
         }
 
-        var envelope = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
+        var envelope = Wire.Encode(type, _ctx.Keys.Id, Identity.FromDisplay(dstNodeIdHex), body);
         if (type == UdpType.Data && peer is not null && body.Length > 0)
         {
-            peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
+            peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector: every Data frame, keepalive probes included (a sealed probe is never empty), counts as sent — so unanswered probes stale an idle session to a vanished peer
         }
 
         if (ActiveTransport == DataTransport.Tcp)
@@ -1150,13 +905,13 @@ public sealed class MeshNode : IAsyncDisposable
             // Tcp transport (plan tcp-data-transport): the envelope rides the data-link sealed under its session's link-c2s
             // key; the server relays it as if it had arrived on UDP. A down link drops it (counted) — handshake retries and
             // keepalives heal that.
-            if (_link is { } link && link.Plane.Tx.Seal(envelope) is var sealedFrame && link.TryEnqueue(sealedFrame))
+            if (_pump.Current is { } link && link.Plane.Tx.Seal(envelope) is var sealedFrame && link.TryEnqueue(sealedFrame))
             {
-                _stats.LinkFrameSent(sealedFrame.Length);
+                _ctx.Stats.LinkFrameSent(sealedFrame.Length);
             }
             else
             {
-                _stats.DropDataLink();
+                _ctx.Stats.DropDataLink();
             }
 
             return;
@@ -1167,8 +922,65 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
-        await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
-        _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
+        // plan lan-direct #178: the UDP plane may additionally speak straight to a same-subnet peer, and a PINNED peer is
+        // served direct-only (the pin was earned by an authenticated frame; the relay copy stops). An unpinned peer with
+        // on-link candidates gets a DUAL COPY — the relay send plus one bare envelope per candidate until one
+        // authenticates. Handshakes never go direct while the control link is alive (task 04 gates the outage responder),
+        // and the TCP data-link transport has no LAN plane — everything else stays byte-identical to today's relay path.
+        var directData = _ctx.Opt.Direct && type == UdpType.Data && peer is not null && ActiveTransport == DataTransport.Udp;
+        var pin = directData ? peer!.DirectEp : null;
+
+        if (pin is null)
+        {
+            await _ctx.Udp.SendAsync(datagram, _ctx.Opt.ServerUdp, ct).ConfigureAwait(false);
+            _ctx.Stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
+        }
+
+        if (directData)
+        {
+            if (pin is { } ep)
+            {
+                if (!await TrySendDirectAsync(envelope, ep, peer!, ct).ConfigureAwait(false) && SealDatagram(envelope) is { } rescue)
+                {
+                    await _ctx.Udp.SendAsync(rescue, _ctx.Opt.ServerUdp, ct).ConfigureAwait(false); // the pinned interface died mid-session: this packet rides the relay, the next re-dual-copies
+                    _ctx.Stats.UdpFrameSent(rescue.Length);
+                }
+            }
+            else
+            {
+                foreach (var cand in peer!.LanCandidates)
+                {
+                    if (IsOnLink(cand.Address)) // the announced list is a hint, never authority: only our own subnets may be dialed
+                    {
+                        await TrySendDirectAsync(envelope, cand, peer!, ct).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>One bare <see cref="Wire"/> envelope (no outer session seal — the peer-session AEAD inside is the whole
+    /// authentication) to a peer's LAN endpoint. LAN candidates are speculative: a failure never throws (the relay copy
+    /// covers it); a failed send TO THE PIN drops the pin — the caller's fallback re-covers the packet and the next send
+    /// re-dual-copies — and reports the failure to the caller. Returns true when the datagram left.</summary>
+    private async Task<bool> TrySendDirectAsync(byte[] envelope, IPEndPoint ep, Peer peer, CancellationToken ct)
+    {
+        try
+        {
+            await _ctx.Udp.SendAsync(envelope, ep, ct).ConfigureAwait(false);
+            _ctx.Stats.DirectFrameSent(envelope.Length);
+            return true;
+        }
+        catch (SocketException e)
+        {
+            if (peer.DirectEp is { } pin && pin.Equals(ep))
+            {
+                peer.DirectEp = null;
+            }
+
+            _ctx.DiagThrottle.Log(Diag, "lan-direct", $"lan: direct send to {peer.NodeIdHex}@{ep} failed ({e.SocketErrorCode}) — relay path continues");
+            return false;
+        }
     }
 
     /// <summary>Seal one <see cref="Wire"/> envelope under the current session's udp-c2s key (next seq, padding 0..32 so
@@ -1182,26 +994,26 @@ public sealed class MeshNode : IAsyncDisposable
         while (!ct.IsCancellationRequested)
         {
             UdpReceiveResult r;
-            try { r = await _udp.ReceiveAsync(ct).ConfigureAwait(false); }
+            try { r = await _ctx.Udp.ReceiveAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
             catch (SocketException e) when (!ct.IsCancellationRequested)
             {
                 // This loop runs fire-and-forget: letting a socket error escape would end ALL receives silently (the
                 // symptom: every handshake "went unanswered"). Log it, back off briefly so a persistent error can't spin, go on.
-                _diagThrottle.Log(Diag, "udp-receive", $"udp: receive failed ({e.SocketErrorCode}: {e.Message}) — loop continues");
+                _ctx.DiagThrottle.Log(Diag, "udp-receive", $"udp: receive failed ({e.SocketErrorCode}: {e.Message}) — loop continues");
                 try { await Task.Delay(100, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
                 continue;
             }
 
             try // a single malformed or foreign packet must never kill the receive loop — log and keep going
             {
-                await HandleDatagramAsync(r.Buffer).ConfigureAwait(false);
+                await HandleDatagramAsync(r.Buffer, remote: r.RemoteEndPoint as IPEndPoint).ConfigureAwait(false);
             }
             catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } // teardown in flight — end the loop cleanly
             catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; } // tun/udp disposed by a racing teardown
-            catch (Exception e) { _diagThrottle.Log(Diag, "udp-receive-handler", $"udp: receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, loop continues"); }
+            catch (Exception e) { _ctx.DiagThrottle.Log(Diag, "udp-receive-handler", $"udp: receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, loop continues"); }
         }
     }
 
@@ -1210,21 +1022,29 @@ public sealed class MeshNode : IAsyncDisposable
     /// same rules as UDP ones; <paramref name="link"/> (the link it was read from, null for UDP) picks the plane that opens
     /// it — the link's session link-s2c key, else the session's udp-s2c key — and the traffic counter.
     /// Throws on handler faults — the caller's loop logs and continues.</summary>
-    private async Task HandleDatagramAsync(byte[] buffer, DataLinkConn? link = null)
+    private async Task HandleDatagramAsync(byte[] buffer, DataLinkConn? link = null, IPEndPoint? remote = null)
     {
         var plane = link is null ? _udpPlane : link.Plane;
         if (plane is null || !plane.TryOpen(buffer, out var envelope) || !Wire.TryParse(envelope, out var env))
         {
-            return; // not sealed under our session (foreign traffic, stale keys after a reconnect) or a replay — dropped silently
+            // Not sealed under our session (foreign traffic, stale keys after a reconnect) or a replay — dropped silently…
+            // …unless it is a LAN-direct peer frame: the bare envelope carrying its peer-session AEAD, from a non-server
+            // source. Only what authenticates survives; everything else dies without a reply (plan lan-direct #178).
+            if (_ctx.Opt.Direct && link is null && remote is not null && !remote.Equals(_ctx.Opt.ServerUdp))
+            {
+                await HandleDirectFrameAsync(buffer, remote).ConfigureAwait(false);
+            }
+
+            return;
         }
 
         if (link is not null)
         {
-            _stats.LinkFrameReceived(buffer.Length);
+            _ctx.Stats.LinkFrameReceived(buffer.Length);
         }
         else
         {
-            _stats.UdpFrameReceived(buffer.Length);
+            _ctx.Stats.UdpFrameReceived(buffer.Length);
         }
 
         switch (env.Type)
@@ -1235,21 +1055,119 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
+    /// <summary>A datagram that failed the outer session open and arrived from a non-server source (plan lan-direct #178):
+    /// parse it as a bare envelope. Only <see cref="UdpType.Data"/> frames are handled, and only under the sender's
+    /// peer-session AEAD — a bad AEAD, an unknown sender or our own id draws a silent drop and zero replies. Raw
+    /// HsInit/HsReply on the direct line stay unhandled while the control link is alive: the server is the sole
+    /// rendezvous, and answering handshakes on an unauthenticated line is the outage responder's gated job (task 04).</summary>
+    private async Task HandleDirectFrameAsync(byte[] buffer, IPEndPoint from)
+    {
+        if (!Wire.TryParse(buffer, out var env) || !env.DstId.AsSpan().SequenceEqual(_ctx.Keys.Id) || env.SrcId.AsSpan().SequenceEqual(_ctx.Keys.Id))
+        {
+            return; // junk, not addressed to us, or our own packet reflected by a weird LAN
+        }
+
+        if (!_peers.TryGetValue(Identity.Display(env.SrcId), out var srcPeer))
+        {
+            return; // unknown source on the direct line: never handshake off it while control is up — silent
+        }
+
+        if (env.Type == UdpType.Data)
+        {
+            _ctx.Stats.DirectFrameReceived(buffer.Length); // socket-level receive, counted before the AEAD decision (mirrors the relay line)
+            await OnData(env.SrcId, env.Body.ToArray(), directFrom: from).ConfigureAwait(false);
+            return;
+        }
+
+        // Outage handshake responder (plan lan-direct #178, spec step 4). While the control link is alive the server is
+        // the sole handshake carrier and this stays silent (the task-03 contract). During the outage a bare HsInit/HsReply
+        // is served ONLY when it arrives from an endpoint the directory already recorded for the member it claims to be
+        // from (the announced list is the whole allow-list) and the token bucket has room — everything else: silence.
+        if (_ctx.Opt.Direct && (env.Type == UdpType.HsInit || env.Type == UdpType.HsReply) && !ControlUp
+            && srcPeer.LanCandidates.Any(c => c.Address.Equals(from.Address)) && IsOnLink(from.Address))
+        {
+            _ctx.Stats.DirectFrameReceived(buffer.Length);
+            if (env.Type == UdpType.HsInit)
+            {
+                if (!_hsBudget.TryAllow(from.Address.ToString(), DateTime.UtcNow))
+                {
+                    _ctx.DiagThrottle.Log(Diag, "lan-outage", $"lan: outage handshake budget spent for {from} — frame dropped");
+                    return;
+                }
+
+                await OnDirectHandshakeInit(env.SrcId, env.Body.ToArray(), from).ConfigureAwait(false);
+            }
+            else if (srcPeer.Pending is not null)
+            {
+                await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); // completes the in-flight initiator side, flushes the queue
+            }
+        }
+    }
+
+    /// <summary>Answer an HsInit that arrived bare on the LAN line during an outage (plan lan-direct #178) — the responder
+    /// core mirrors <see cref="OnHandshakeInit"/> (including the simultaneous-open tie), but the HsReply goes straight
+    /// back to the source socket instead of riding the (gone) server.</summary>
+    private async Task OnDirectHandshakeInit(byte[] srcId, byte[] m1, IPEndPoint from)
+    {
+        Handshake done; byte[] msg2;
+        try
+        {
+            (done, msg2) = Handshake.Respond(m1, _ctx.Keys.Private); // forged or stale m1 -> silent, exactly like the relay path
+        }
+        catch (CryptographicFailure)
+        {
+            return;
+        }
+
+        if (!Identity.Fingerprint(done.PeerStaticPub).AsSpan().SequenceEqual(srcId))
+        {
+            throw new CryptographicFailure("outage handshake claims a static key whose fingerprint is not the source id"); // #212: the caller drops it silently — never bind, never poison the peer entry
+        }
+
+        var peer = _peers.TryGetValue(Identity.Display(srcId), out var known) ? known : GetOrCreatePeer(srcId, done.PeerStaticPub);
+        lock (peer)
+        {
+            if (peer.Pending is not null)
+            {
+                var cmp = _ctx.Keys.Public.AsSpan().SequenceCompareTo(peer.PubKey.AsSpan());
+                if (cmp > 0)
+                {
+                    return; // simultaneous open: the higher static key keeps its initiator side and lets its own HsInit complete
+                }
+
+                peer.Pending = null;
+            }
+
+            peer.Send = new CipherState(done.SendKey!);
+            peer.Recv = new CipherState(done.RecvKey!);
+            peer.LastEncryptedRxUtc = DateTime.UtcNow;
+        }
+
+        await TrySendDirectAsync(Wire.Encode(UdpType.HsReply, _ctx.Keys.Id, srcId, msg2), from, peer, CancellationToken.None).ConfigureAwait(false);
+        _ctx.DiagThrottle.Log(Diag, "lan-outage", $"lan: answered an outage handshake from {peer.NodeIdHex}@{from}");
+    }
+
     private async Task OnHandshakeInit(byte[] srcId, byte[] m1)
     {
-        if (srcId.AsSpan().SequenceEqual(_kp.Id))
+        if (srcId.AsSpan().SequenceEqual(_ctx.Keys.Id))
         {
             return; // our own id (self-directed entry, relay loop) — never a session with ourselves
         }
 
-        var (done, msg2) = Handshake.Respond(m1.ToArray(), _kp.Private); // throws if forged -> ignore silently upstream? guard:
+        var (done, msg2) = Handshake.Respond(m1.ToArray(), _ctx.Keys.Private); // forged m1 -> CryptographicFailure, dropped silently by the caller's receive loop (#212)
+
+        if (!Identity.Fingerprint(done.PeerStaticPub).AsSpan().SequenceEqual(srcId))
+        {
+            throw new CryptographicFailure("handshake claims a static key whose fingerprint is not the source id"); // #212: m1 does not prove the static — accepting a mismatch would poison the victim's peer entry forever (the directory only backfills EMPTY keys)
+        }
+
         var peer = GetOrCreatePeer(srcId, done.PeerStaticPub);
 
         lock (peer)
         {
             if (peer.Pending is not null)
             {
-                var cmp = _kp.Public.AsSpan().SequenceCompareTo(peer.PubKey.AsSpan());
+                var cmp = _ctx.Keys.Public.AsSpan().SequenceCompareTo(peer.PubKey.AsSpan());
                 if (cmp > 0)
                 {
                     return;
@@ -1288,7 +1206,7 @@ public sealed class MeshNode : IAsyncDisposable
         await FlushQueueAsync(peer).ConfigureAwait(false); // deliver IP packets buffered during the handshake
     }
 
-    private async Task OnData(byte[] srcId, byte[] frame)
+    private async Task OnData(byte[] srcId, byte[] frame, IPEndPoint? directFrom = null)
     {
         var nodeIdHex = Identity.Display(srcId);
         if (!_peers.TryGetValue(nodeIdHex, out var peer))
@@ -1304,20 +1222,27 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (ipPacket is null)
         {
-            _stats.RxAuthFailed(); // counted, not logged per frame — the minute `stats:` heartbeat shows it
+            _ctx.Stats.RxAuthFailed(); // counted, not logged per frame — the minute `stats:` heartbeat shows it
             return;
         }
 
         peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
+
+        if (directFrom is not null)
+        {
+            peer.DirectEp = directFrom; // an AUTHENTICATED direct frame: the endpoint is proven reachable — pin it (the announced list never pins; plan lan-direct #178)
+        }
 
         if (ipPacket.Length == 0)
         {
             // A keepalive probe from the peer's sweep: it already refreshed the liveness clock above.
             // Answer with our own keepalive so the sender knows we're alive (otherwise their stale-session
             // detector fires after 60s of one-way probes). Throttle: only reply if we haven't sent a
-            // keepalive ourselves in the last interval — this prevents runaway ping-pong while still
-            // confirming the session is live.
-            if (peer.SessionReady && peer.Send is not null && DateTime.UtcNow - peer.LastKeepaliveTxUtc >= _keepaliveInterval)
+            // keepalive ourselves in the last half interval — this prevents runaway ping-pong (the prober's own
+            // stamp is only an RTT old when our reply lands, so it never answers the answer) while still
+            // answering every sweep probe: out-of-phase sweeps can deliver probes slightly less than one
+            // interval apart, and a full-interval throttle would swallow every other reply (spec #318).
+            if (peer.SessionReady && peer.Send is not null && DateTime.UtcNow - peer.LastKeepaliveTxUtc >= TimeSpan.FromTicks(_keepaliveInterval.Ticks / 2))
             {
                 _ = SendFrameAsync(UdpType.Data, nodeIdHex, peer.Send.Seal(KeepaliveProbe), peer, CancellationToken.None);
                 peer.LastKeepaliveTxUtc = DateTime.UtcNow;
@@ -1325,11 +1250,19 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
-        // Anti-spoofing (plan server-socks5-proxy): AEAD proved which peer sent this, not that the inner source is theirs.
+        // The answer to our exit RTT probe (plan #190): an RTT sample for the ring, never traffic — it is swallowed here,
+        // before the anti-spoof verdict and the TUN write, so the host's stack never sees an echo it did not send.
+        if (IcmpProbe.IsPeerEchoReply(ipPacket))
+        {
+            _prober.RecordReply(nodeIdHex, peer.OverlayIp, ipPacket);
+            return;
+        }
+
+        // Anti-spoofing: AEAD proved which peer sent this, not that the inner source is theirs.
         var verdict = InboundSourcePolicy.Evaluate(ipPacket, peer.OverlayIp, peer.IsGateway);
         if (verdict != InboundSourceVerdict.Allow)
         {
-            _stats.DropSpoofedSource();
+            _ctx.Stats.DropSpoofedSource();
             var now = DateTime.UtcNow;
             if (now - peer.LastSpoofDiagUtc >= SpoofDiagThrottle) // counted every time, logged at most once per peer per window
             {
@@ -1341,12 +1274,14 @@ public sealed class MeshNode : IAsyncDisposable
 
         AccountExitRx(peer, ipPacket.Length);
 
-        _stats.TunPacketReceived(ipPacket.Length);
-        _tun.Write(ipPacket);
+        _ctx.Stats.TunPacketReceived(ipPacket.Length);
+        TapInbound(ipPacket); // spec #300: an answer of the tapped flow (one volatile read while disarmed)
+        _ctx.Tun.Write(ipPacket);
     }
 
     /// <summary>Periodic data-plane sweep: tear down sessions that stopped answering with authenticated frames (the peer
-    /// restarted — its counters/keys reset, so our traffic now fails AEAD silently forever) and probe idle peers.
+    /// restarted — its counters/keys reset, so our traffic now fails AEAD silently forever) and probe every peer we have not
+    /// heard from for ¾ of a keepalive interval.
     /// Session-ready peers get an encrypted empty-Data keepalive; not-yet-sessioned ones are left to the handshake.</summary>
     private async Task KeepaliveSweepAsync(CancellationToken ct)
     {
@@ -1359,8 +1294,10 @@ public sealed class MeshNode : IAsyncDisposable
                 if (peer.SessionLooksStale(_staleSessionAfter))
                 {
                     // Drop only the dead session: the relay follows the restarted peer's fresh ObservedUdp on its own.
+                    // The direct pin goes with it — after a restart the peer may sit behind a different interface (plan lan-direct #178).
                     lock (peer) { peer.Send = null; peer.Recv = null; peer.Pending = null; }
-                    _stats.NoteStaleSession();
+                    peer.DirectEp = null;
+                    _ctx.Stats.NoteStaleSession();
                     Diag?.Invoke($"udp: session to {peer.NodeIdHex} went stale (no authenticated reply for {(int)_staleSessionAfter.TotalSeconds}s) — torn down, re-handshaking on next packet");
                     continue; // re-handshake on the next packet before probing
                 }
@@ -1374,9 +1311,14 @@ public sealed class MeshNode : IAsyncDisposable
                 {
                     if (peer.SessionReady)
                     {
-                        var send = peer.Send; // only probe when the link is idle — recent traffic already keeps NAT bindings warm
-                        var lastActivity = peer.LastEncryptedRxUtc > peer.LastDataTxUtc ? peer.LastEncryptedRxUtc : peer.LastDataTxUtc;
-                        if (send is not null && DateTime.UtcNow - lastActivity >= _keepaliveInterval)
+                        // Probe on RX silence, whatever we send (spec #318): a steady one-way flow keeps our tx busy while the
+                        // peer answers nothing, so only a probe it answers (OnData) keeps SessionLooksStale from firing. Two-way
+                        // traffic refreshes the rx clock and needs no probe; one sweep sends at most one probe per peer. The
+                        // threshold is ¾ of the interval, not the full interval: the sweep itself runs once per interval, so a
+                        // full-interval threshold lets a peer that went quiet just after one sweep wait two sweeps for its probe
+                        // (rx age up to 2×interval + reply RTT); at ¾ the next sweep always catches it.
+                        var send = peer.Send;
+                        if (send is not null && DateTime.UtcNow - peer.LastEncryptedRxUtc >= TimeSpan.FromTicks(_keepaliveInterval.Ticks * 3 / 4))
                         {
                             await SendFrameAsync(UdpType.Data, peer.NodeIdHex, send.Seal(KeepaliveProbe), peer, ct).ConfigureAwait(false);
                             peer.LastKeepaliveTxUtc = DateTime.UtcNow;
@@ -1417,347 +1359,67 @@ public sealed class MeshNode : IAsyncDisposable
 
     // ---- control plane (heartbeat, directory updates, auto-reconnect) -----------------
 
-    /// <summary>Plan exit-node-lan-access: what this node advertises in Register — the configured LAN CIDRs sanitized to their canonical form and policy-checked (<see cref="LanCidr"/>), sent ONLY while the exit role is active. Null when there is nothing to advertise (non-exit nodes never do, even with a saved list).</summary>
-    private List<string>? OwnLanSubnetsForRegistration()
-    {
-        if (!_opt.AdvertiseGateway || _opt.LanSubnets is not { Count: > 0 } list)
-        {
-            return null;
-        }
-
-        var clean = new List<string>(list.Count);
-        foreach (var raw in list.Select(s => s.Trim()).Where(s => s.Length > 0))
-        {
-            if (LanCidr.TryParse(raw, out var parsed) && LanCidr.ValidatePolicy(parsed) is null && !clean.Contains(parsed.Cidr))
-            {
-                clean.Add(parsed.Cidr); // canonical: host bits masked off — "192.168.50.7/24" and ".0/24" are one subnet
-            }
-        }
-
-        return clean.Count > 0 ? clean : null;
-    }
-
     /// <summary>What a silently refused handshake surfaces as (the server closed right after m1 — it never says why): the text of
     /// every <see cref="HandshakeRejectedException"/>, carried verbatim into the client's status line and connect-failure event.</summary>
     public const string HandshakeRefusedMessage = "the server did not accept the connection — the device may be revoked, or the config is outdated / the server key changed; import a new config";
 
-    /// <summary>Opens the control channel and registers; returns once the server's assignment + snapshot arrived.
-    /// Throws on failure — callers decide whether that is fatal (first connect) or retryable (reconnect).</summary>
-    private async Task<(TcpClient Client, Stream Stream)> ConnectAndRegisterAsync(CancellationToken ct)
+    /// <summary>#294: the directory arms of the supervisor's frame switch (moved here verbatim — the presence upsert /
+    /// removal / update-push); the control link calls this for every <see cref="PeerJoined"/> / <see cref="PeerLeft"/> /
+    /// <see cref="UpdateNotify"/> control frame.</summary>
+    private void HandleControlFrame(ControlMessage msg)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew(); // one clock for the whole dial+register so failures show where time went
-        Diag?.Invoke($"tcp: dialing {_opt.ServerControlTcp}…");
-        var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
-        if (_opt.FullTunnel && OperatingSystem.IsLinux())
+        switch (msg)
         {
-            TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
-        }
+            case PeerJoined j:
+                bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
+                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, lanAddresses: j.Peer.LanAddresses ?? [], transport: j.Peer.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
+                if (isNew)
+                {
+                    PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are re-registrations
+                }
 
-        _opt.ProtectSocket?.Invoke(control.Client);            // Android: protect BEFORE connecting — a connected socket already inside the tunnel can't be moved out
-        await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
-        Diag?.Invoke($"tcp: connected to {_opt.ServerControlTcp} in {sw.ElapsedMilliseconds} ms");
-        control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
+                if (j.Peer.Gateway)
+                {
+                    FireGatewaySelectionChanged();
+                }
 
-        // Plan per-client-keys: a Noise IK handshake against the server's static key. The Register rides inside m1 (the
-        // handshake proves our node key, so it carries no MAC) and the Registered comes back inside m2; every later control
-        // frame is sealed under the session's tcp keys. LanSubnets is an unverified claim at the same trust level as the
-        // Gateway flag (plan exit-node-lan-access).
-        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId! };
-        Diag?.Invoke("tcp: session handshake (m1 carries the register), waiting for m2…");
+                break;
 
-        // A silent server (one that never answers m1, or a middlebox eating the reply) must not hang us.
-        using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        responseTimeout.CancelAfter(TimeSpan.FromSeconds(10));
-        ControlSession session;
-        try
-        {
-            (session, var reply) = await ControlSession.ConnectAsync(control.GetStream(), _kp.Private, _serverPub, ControlFraming.Serialize(register), responseTimeout.Token).ConfigureAwait(false);
-            _udpPlane = new DatagramPlane(session.LocalKeys.Udp); // every datagram from now on rides this session's keys (the server bound them before m2)
-            _linkPlane = new DatagramPlane(session.LocalKeys.Link);
-            if (ControlFraming.Deserialize(reply) is not Registered reg)
-            {
-                Diag?.Invoke($"tcp: unexpected m2 payload after {sw.ElapsedMilliseconds} ms (expected Registered)");
-                throw new InvalidOperationException("expected Registered response from server");
-            }
+            case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
+                RemoveDepartedPeer(left.NodeIdHex, gone);
+                break;
 
-            ApplyRegistration(reg);
-            Diag?.Invoke($"tcp: registered ok in {sw.ElapsedMilliseconds} ms — ip={reg.AssignedIp} peers={reg.Peers.Count}");
+            case UpdateNotify un: // plan update-push-on-publish: runtime announcement push — dedup and event semantics live in SetUpdate (same as the registration seed)
+                SetUpdate(un.Announcement);
+                break;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            throw new TimeoutException("coordination server accepted the TCP connection but never answered our register");
-        }
-        catch (EndOfStreamException e) // the server read m1 and closed without m2: its silent refusal (unknown / revoked key, replay, wrong server key) — the explicit-rejection class
-        {
-            Diag?.Invoke($"tcp: server closed the connection after m1 ({sw.ElapsedMilliseconds} ms) — handshake refused");
-            throw new HandshakeRejectedException(e);
-        }
-        return (control, session);
     }
 
-    /// <summary>Starts the next control read. The fault-observation continuation matters because a dead link is detected
-    /// by timeout while this read is still in flight; when we abandon it, its eventual exception must not go unobserved.</summary>
-    private Task<ControlMessage?> StartPendingRead(Stream stream, CancellationToken ct)
-    {
-        var t = ControlFraming.ReadAsync(stream, ct);
-        _ = t.ContinueWith(static f => _ = f.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted | System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously);
-        return t;
-    }
-
-    /// <summary>Owns the control channel for our lifetime: reads directory updates until the link dies, then reconnects
-    /// with capped exponential backoff. Between frames it pings to refresh NAT state and watches for silence — a
-    /// half-open TCP (blackholed by NAT) never errors on its own; only missed Pong replies reveal that it is gone.</summary>
     /// <summary>Drops the current control connection so the supervisor reconnects immediately — used when the platform
-    /// reports a network change (Wi-Fi -> LTE) instead of waiting out the dead-link deadline on the old path.</summary>
-    public void ForceReconnect() { Diag?.Invoke("network change reported — dropping control socket for immediate reconnect"); try { _control?.Dispose(); } catch { /* already gone; supervisor will notice */ } }
+    /// reports a network change (Wi-Fi -> LTE) instead of waiting out the dead-link deadline on the old path.
+    /// #294: the control link disposes its own socket.</summary>
+    public void ForceReconnect() => _control.ForceReconnect();
 
-    private async Task ControlSupervisorAsync(CancellationToken ct)
-    {
-        var backoff = TimeSpan.FromSeconds(1);
-        while (!ct.IsCancellationRequested)
-        {
-            // The read phase only runs with a live channel. After a failed reconnect _controlStream is null and its
-            // stream disposed — a read there would just fabricate a bogus link-loss event on every backoff round.
-            if (_controlStream is { } liveStream)
-            {
-                Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-                _linkUpAtUtc = DateTime.UtcNow; // top of the outer loop = (re)registered: the link-uptime clock starts
-
-                // Session rekey (plan per-client-keys): a timer per live session; its failure (no rekey-ok in time) ends this read phase.
-                using var rekeyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var rekeyFailed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var liveSession = liveStream as ControlSession;
-                if (liveSession is not null)
-                {
-                    _ = Task.Run(() => RekeyLoopAsync(liveSession, rekeyFailed, rekeyCts.Token), CancellationToken.None);
-                }
-
-                // Exactly one read is ever in flight per stream: starting a second would corrupt the length-prefixed framing.
-                var pendingRead = StartPendingRead(liveStream, ct);
-                while (!ct.IsCancellationRequested)
-                {
-                    var woke = await Task.WhenAny(pendingRead, Task.Delay(_pingInterval), rekeyFailed.Task).ConfigureAwait(false);
-                    if (woke == rekeyFailed.Task)
-                    {
-                        var why = rekeyFailed.Task.Result;
-                        NoteLinkLost("rekey-timeout", why);
-                        Diag?.Invoke($"control: {why} — reconnecting with a full handshake");
-                        break;
-                    }
-
-                    if (woke != pendingRead)
-                    {
-                        // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
-                        bool pingFailed = false;
-                        using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        pingCts.CancelAfter(PingWriteTimeout); // a stalled write must not starve the liveness check below — see PingWriteTimeout
-                        try { await ControlWriteAsync(new ControlPing(), pingCts.Token).ConfigureAwait(false); Volatile.Write(ref _pingSentTicks, DateTime.UtcNow.Ticks); } // stamp only after the write succeeded — a failed heartbeat must not start the clock
-                        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
-                        catch (Exception e) { pingFailed = true; Diag?.Invoke($"control: ping write failed ({e.GetType().Name}: {e.Message})"); }
-
-                        if (pingFailed) { NoteLinkLost("link-dead", "ping write failed — the socket is gone or stalled"); Diag?.Invoke("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
-                        if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { NoteLinkLost("no-reply", $"no control reply for {(int)DeadLinkTimeout.TotalSeconds}s (half-open link)"); Diag?.Invoke($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
-                        continue; // pendingRead stays in flight across the ping
-                    }
-
-                    ControlMessage? msg;
-                    try { msg = await pendingRead.ConfigureAwait(false); }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
-                    catch (Exception e) { NoteLinkLost("read-error", $"{e.GetType().Name}: {e.Message}"); Diag?.Invoke($"control: read error — {e.GetType().Name}: {e.Message}"); break; } // link dropped -> reconnect below
-                    if (msg is null) { NoteLinkLost("server-closed", "server closed the control connection (clean EOF)"); Diag?.Invoke("control: server closed the connection (clean EOF), reconnecting"); break; }
-
-                    Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-                    try // this task is fire-and-forget: an unhandled fault here would kill ALL of control-plane liveness silently — no more pings, so the server reaps us as "silent" and nothing ever reconnects. A bad frame or a throwing handler must cost one clean reconnect, never the loop itself.
-                    {
-                        switch (msg)
-                        {
-                            case PeerJoined j:
-                                bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
-                                if (isNew)
-                                {
-                                    PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are re-registrations
-                                }
-
-                                if (j.Peer.Gateway)
-                                {
-                                    FireGatewaySelectionChanged();
-                                }
-
-                                break;
-
-                            case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
-                                if (gone.OverlayIp is not null)
-                                {
-                                    _ipToNode.TryRemove(gone.OverlayIp, out _);
-                                }
-
-                                _gateways.TryRemove(left.NodeIdHex, out _);
-                                RebuildSubnetRoutes(); // its advertised subnets leave the pick set — LOCAL-default rules for them go away on this same change (plan exit-node-lan-access)
-                                if (_gatewayNodeId == left.NodeIdHex)
-                                {
-                                    _gatewayNodeId = null;
-                                    foreach (var gw in _gateways.Values) { _gatewayNodeId = gw.NodeIdHex; break; }
-                                }
-                                if (_preferredGatewayNodeId == left.NodeIdHex)
-                                {
-                                    _preferredGatewayNodeId = null;
-                                    Diag?.Invoke($"gateway: preferred exit-node {left.NodeIdHex} left — preference cleared");
-                                }
-                                PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
-                                if (gone.IsGateway)
-                                {
-                                    FireGatewaySelectionChanged();
-                                }
-
-                                break;
-
-                            case UpdateNotify un: // plan update-push-on-publish: runtime announcement push — dedup and event semantics live in SetUpdate (same as the registration seed)
-                                SetUpdate(un.Announcement);
-                                break;
-
-
-                            case ControlUnknown uk:
-                                Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
-                                break;
-
-                            case RekeyOk rekeyOk when liveSession is not null:
-                                await CompleteRekeyAsync(liveSession, rekeyOk, ct).ConfigureAwait(false);
-                                break;
-
-                            case ControlPong: // liveness clock already refreshed above — heartbeat RTT observation, purely additive
-                                var pingSent = Volatile.Read(ref _pingSentTicks);
-                                if (pingSent != 0)
-                                {
-                                    Volatile.Write(ref _pingSentTicks, 0); // one pong consumes one stamp — it must never attribute to the next heartbeat
-                                    RecordHeartbeatRtt(pingSent, DateTime.UtcNow);
-                                }
-
-                                break;
-                        }
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down mid-handling — not a link problem
-                    catch (Exception e) { NoteLinkLost("bad-frame", $"{e.GetType().Name}: {e.Message}"); Diag?.Invoke($"control: frame handling failed ({e.GetType().Name}: {e.Message}) — reconnecting for a clean directory snapshot"); break; }
-
-                    pendingRead = StartPendingRead(liveStream, ct); // next frame only after consuming this one
-                }
-
-                rekeyCts.Cancel(); // this session is over: its rekey timer stops (a reconnect starts a fresh one)
-                Interlocked.Exchange(ref _pendingRekey, null);
-                if (ct.IsCancellationRequested)
-                {
-                    return;
-                }
-            }
-
-            try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
-            if (_disposed)
-            {
-                return; // a disposed node never re-registers: its session would displace a live incarnation of the same identity (plan per-client-keys: the newest registration owns the node's datagram keys)
-            }
-            backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2)); // server may be briefly down or restarting
-
-            var dead = Interlocked.Exchange(ref _control, null); // close the broken socket so the server observes our departure...
-            try { dead?.Dispose(); } catch { /* already gone */ }
-            _controlStream = null; // no live channel until the dial below lands — the read phase above must not touch it
-            StopDataLink(); // the data-link belongs to the dead registration — re-opened with the next registration's token
-            Diag?.Invoke($"tcp: reconnect attempt #{++_reconnects} to {_opt.ServerControlTcp}…");
-            try
-            {
-                var (client, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // ...only after the new session is live
-                _control = client;
-                Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-                _controlStream = stream;
-                Volatile.Write(ref _pingSentTicks, 0); // fresh link — a stamp that somehow survived must not attribute to it (mirrors the NoteLinkLost clear)
-                backoff = TimeSpan.FromSeconds(1);
-                _ = RestartDataLink(ct); // tcp transport: a fresh link bound to this registration's token (no-op on udp)
-                if (_linkLostAtUtc is { } lostAt) // the first loop pass is a fresh start, not a restore
-                {
-                    var now = DateTime.UtcNow;
-                    LinkRestored?.Invoke(new ControlLinkRestored(now, now - lostAt));
-                    _linkLostAtUtc = null;
-                }
-            }
-            catch (OperationCanceledException) { return; } // shutting down mid-reconnect
-            catch (Exception e) when (!ct.IsCancellationRequested) { Diag?.Invoke($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / dropped handshake */ }
-        }
-    }
-
-    /// <summary>Rekey timer of one live control session (plan per-client-keys): every <see cref="Options.RekeyInterval"/> it
-    /// sends a <see cref="RekeyInit"/> carrying a fresh IK m1 and waits for the read loop to complete it
-    /// (<see cref="CompleteRekeyAsync"/>). No <see cref="RekeyOk"/> within <see cref="Options.RekeyTimeout"/> — or a failed
-    /// write — completes <paramref name="failed"/> with the reason, and the supervisor tears the link down and reconnects
-    /// with a full handshake. Ends when <paramref name="ct"/> (this session's lifetime) is cancelled.</summary>
-    private async Task RekeyLoopAsync(ControlSession session, TaskCompletionSource<string> failed, CancellationToken ct)
-    {
-        try
-        {
-            while (!ct.IsCancellationRequested)
-            {
-                await Task.Delay(_rekeyInterval, ct).ConfigureAwait(false);
-                var pending = new PendingRekey(session, ControlSession.BeginRekey(_kp.Private, _serverPub), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-                Volatile.Write(ref _pendingRekey, pending); // before the write: the rekey-ok may race back before WriteAsync returns
-                using (var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-                {
-                    writeCts.CancelAfter(PingWriteTimeout); // a stalled write must not hold the timer past its own deadline
-                    await _sendGate.WaitAsync(writeCts.Token).ConfigureAwait(false);
-                    try { await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(pending.Initiator.Message1) }, writeCts.Token).ConfigureAwait(false); }
-                    finally { _sendGate.Release(); }
-                }
-
-                try { await pending.Done.Task.WaitAsync(_rekeyTimeout, ct).ConfigureAwait(false); }
-                catch (TimeoutException)
-                {
-                    Interlocked.CompareExchange(ref _pendingRekey, null, pending);
-                    failed.TrySetResult($"no rekey-ok within {_rekeyTimeout.TotalSeconds:0.#}s");
-                    return;
-                }
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* the session ended */ }
-        catch (Exception e) { failed.TrySetResult($"rekey-init failed ({e.GetType().Name}: {e.Message})"); }
-    }
-
-    /// <summary>Completes the in-flight rekey on its <see cref="RekeyOk"/> (control read loop, between frames). The server
-    /// switched its tcp send key right after that frame, so the receive key switches first; then the udp / link planes get
-    /// the new keys (send switched now, the old receive keys open for <see cref="Options.RekeyGrace"/> more), then the tcp
-    /// send key. The ping that follows is the first frame under the new tcp key — it tells the server we hold the new keys,
-    /// which is when it switches its own udp / link send keys. Throws on an unsolicited or invalid m2 (the caller reconnects).</summary>
-    private async Task CompleteRekeyAsync(ControlSession session, RekeyOk ok, CancellationToken ct)
-    {
-        if (Interlocked.Exchange(ref _pendingRekey, null) is not { } pending || !ReferenceEquals(pending.Session, session))
-        {
-            throw new InvalidDataException("rekey-ok without a rekey in flight");
-        }
-
-        var keys = pending.Initiator.Complete(Convert.FromBase64String(ok.M2)).ForInitiator();
-        session.SwitchReceiveKey(keys.Tcp.Recv);
-        _udpPlane?.Rekey(keys.Udp, _rekeyGrace);
-        _linkPlane?.Rekey(keys.Link, _rekeyGrace);
-        await session.SwitchSendKeyAsync(keys.Tcp.Send, ct).ConfigureAwait(false);
-        Interlocked.Increment(ref _rekeys);
-        pending.Done.TrySetResult();
-        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        writeCts.CancelAfter(PingWriteTimeout);
-        await ControlWriteAsync(new ControlPing(), writeCts.Token).ConfigureAwait(false);
-        Diag?.Invoke("control: session rekeyed");
-    }
+    /// <summary>Skips the reconnect backoff while the control link is down so the supervisor redials now — used when the
+    /// platform reports a new network (Android OnAvailable). No-op on a healthy link, unlike <see cref="ForceReconnect"/>
+    /// (spec #318).</summary>
+    public void WakeReconnect() => _control.WakeReconnect();
 
     /// <summary>Periodically ask the server for our observed public endpoint, keeping its relay target and our NAT binding fresh. On the tcp
     /// transport no probe is sent (the node has no UDP presence) — the loop only keeps the stats heartbeat; it resumes
     /// probing if a later registration falls back to UDP.</summary>
     private async Task WhoAmILoopAsync(CancellationToken ct)
     {
-        var envelope = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
+        var envelope = Wire.Encode(UdpType.WhoAmI, _ctx.Keys.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
         for (var tick = 0; !ct.IsCancellationRequested; tick++)
         {
             var tcp = ActiveTransport == DataTransport.Tcp;
             if (!tcp && SealDatagram(envelope) is { } probe) // sealed per probe: every datagram needs its own seq (a repeat is a replay), under the CURRENT session
             {
-                try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
+                try { await _ctx.Udp.SendAsync(probe, _ctx.Opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
             }
 
-            if (_opt.Diag is not null && tick % 6 == 5) // ~every minute: a heartbeat of the data plane so "connected but silent" is visible in logs
+            if (_ctx.Opt.Diag is not null && tick % 6 == 5) // ~every minute: a heartbeat of the data plane so "connected but silent" is visible in logs
             {
                 Diag?.Invoke(FormatStatsHeartbeat(tcp));
             }
@@ -1771,285 +1433,30 @@ public sealed class MeshNode : IAsyncDisposable
     /// data-link), and the packets handed to <see cref="Options.LocalEgress"/> (reflected, plan macos-app-groups).</summary>
     internal string FormatStatsHeartbeat(bool tcp)
     {
-        var linkPart = tcp ? $", link tx={_stats.LinkFramesSent} rx={_stats.LinkFramesReceived} {(_link is not null ? "up" : "down")}" : "";
-        var t = _stats.Snapshot();
-        return $"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}"
-            + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_stats.DataLinkDrops}"
-            + $", reflected={_stats.ReflectedPackets}"; // plan macos-app-groups: LocalEgress deliveries (always 0 unless wired)
-    }
-
-    // ---- TCP data-link (plan tcp-data-transport) -----------------------------------------
-
-    /// <summary>Budget for dial + DataLinkHello + DataLinkAccepted on one link attempt.</summary>
-    private static readonly TimeSpan DataLinkOpenTimeout = TimeSpan.FromSeconds(10);
-
-    /// <summary>The server closed a data-link right after our hello (stale/unknown token) — retrying with the same token
-    /// is pointless; the next registration brings a fresh one.</summary>
-    private sealed class DataLinkRefusedException() : Exception("the server refused the data-link hello");
-
-    /// <summary>One accepted data-link: the socket, its raw stream (binary <see cref="DataLinkFraming"/> after the
-    /// accept) and a bounded drop-oldest send queue drained by a single writer — producers (TUN pump, receive handlers,
-    /// keepalive sweep) never block on a slow TCP send.</summary>
-    private sealed class DataLinkConn
-    {
-        private const int QueueCapacity = 1024;
-        private readonly TcpClient _client;
-        private readonly Channel<byte[]> _queue;
-        private int _closed;
-
-        public Stream Raw { get; }
-
-        /// <summary>The link plane of the session this link was opened for (plan per-client-keys): link-c2s seals what we
-        /// send on it, link-s2c opens what the server relays to us over it.</summary>
-        public DatagramPlane Plane { get; }
-
-        public DataLinkConn(TcpClient client, Stream raw, DatagramPlane plane, Action onDropped)
-        {
-            _client = client;
-            Raw = raw;
-            Plane = plane;
-            _queue = Channel.CreateBounded<byte[]>(
-                new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
-                _ => onDropped());
-        }
-
-        /// <summary>Never blocks: a full queue evicts its oldest frame. False once the link is closed.</summary>
-        public bool TryEnqueue(byte[] datagram) => Volatile.Read(ref _closed) == 0 && _queue.Writer.TryWrite(datagram);
-
-        /// <summary>The single writer: drains the queue onto the socket until the link closes or a write fails.</summary>
-        public async Task WriterAsync()
-        {
-            try
-            {
-                await foreach (var d in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
-                {
-                    await DataLinkFraming.WriteAsync(Raw, d, CancellationToken.None).ConfigureAwait(false); // a stalled write is unblocked by Close disposing the socket
-                }
-            }
-            catch { /* socket gone — the reader observes it too */ }
-            finally { Close(); }
-        }
-
-        public void Close()
-        {
-            if (Interlocked.Exchange(ref _closed, 1) != 0)
-            {
-                return;
-            }
-
-            _queue.Writer.TryComplete();
-            try { _client.Dispose(); } catch { /* already gone */ }
-        }
-    }
-
-    /// <summary>Tears down the current data-link (and its supervisor) and — when the tcp transport is active and the
-    /// last registration carried a token — starts a fresh supervisor for it. Returns a task that completes after the
-    /// new supervisor's FIRST open attempt (success or not), or null when no link is wanted. Called after every
-    /// successful (re)registration.</summary>
-    private Task? RestartDataLink(CancellationToken nodeCt)
-    {
-        var token = _dataToken;
-        var plane = _linkPlane; // the same registration's session as the token: the server checks both against it
-        CancellationTokenSource? old, next = null;
-        lock (_linkGate)
-        {
-            old = _linkCts;
-            _linkCts = null;
-            if (!_disposed && ActiveTransport == DataTransport.Tcp && token is not null && plane is not null)
-            {
-                next = CancellationTokenSource.CreateLinkedTokenSource(nodeCt);
-                _linkCts = next;
-            }
-        }
-
-        CancelQuietly(old);
-        if (next is null)
-        {
-            return null;
-        }
-
-        var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = Task.Run(() => DataLinkSupervisorAsync(token!, plane!, next, firstAttempt), CancellationToken.None);
-        return firstAttempt.Task;
-    }
-
-    /// <summary>Stops the data-link supervisor and closes its link (control loss, dispose). Idempotent.</summary>
-    private void StopDataLink()
-    {
-        CancellationTokenSource? old;
-        lock (_linkGate)
-        {
-            old = _linkCts;
-            _linkCts = null;
-        }
-
-        CancelQuietly(old);
-    }
-
-    private static void CancelQuietly(CancellationTokenSource? cts)
-    {
-        try { cts?.Cancel(); } catch (ObjectDisposedException) { /* its supervisor already ended */ }
-    }
-
-    /// <summary>Owns one registration's data-link: opens it, runs it until it drops, and reconnects with capped backoff
-    /// (1→2→4…30 s) using the same token and link plane. A refusal ends the supervisor — the next registration starts a new one.</summary>
-    private async Task DataLinkSupervisorAsync(string token, DatagramPlane plane, CancellationTokenSource cts, TaskCompletionSource firstAttempt)
-    {
-        var ct = cts.Token;
-        var backoff = TimeSpan.FromSeconds(1);
-        try
-        {
-            while (!ct.IsCancellationRequested)
-            {
-                DataLinkConn? link = null;
-                string? failure = null;
-                try { link = await OpenDataLinkAsync(token, plane, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-                catch (DataLinkRefusedException) { Diag?.Invoke("transport: data-link refused by the server — waiting for the next registration"); return; }
-                catch (Exception e) { failure = $"{e.GetType().Name}: {e.Message}"; }
-
-                if (link is not null)
-                {
-                    _link = link;
-                    firstAttempt.TrySetResult();
-                    Diag?.Invoke($"transport: tcp data-link up to {_opt.ServerControlTcp}");
-                    backoff = TimeSpan.FromSeconds(1);
-                    var reason = await RunDataLinkAsync(link, ct).ConfigureAwait(false);
-                    if (ct.IsCancellationRequested)
-                    {
-                        Diag?.Invoke("transport: tcp data-link closed");
-                        return;
-                    }
-
-                    Diag?.Invoke($"transport: tcp data-link down ({reason}) — reconnecting in {(int)backoff.TotalSeconds}s");
-                }
-                else
-                {
-                    firstAttempt.TrySetResult();
-                    Diag?.Invoke($"transport: tcp data-link failed ({failure}) — retrying in {(int)backoff.TotalSeconds}s");
-                }
-
-                try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
-                backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2));
-            }
-        }
-        finally
-        {
-            firstAttempt.TrySetResult();
-            cts.Dispose();
-        }
-    }
-
-    /// <summary>Dials the server's control port with a fresh socket (marked/protected like the control socket), sends
-    /// <see cref="DataLinkHello"/> sealed under the session's link-c2s key (<see cref="DataLinkFraming.SealOpening"/>) and
-    /// waits for <see cref="DataLinkAccepted"/> sealed under link-s2c. Throws <see cref="DataLinkRefusedException"/> when the
-    /// server closes instead (or answers anything that does not open under our link key).</summary>
-    private async Task<DataLinkConn> OpenDataLinkAsync(string token, DatagramPlane plane, CancellationToken ct)
-    {
-        var client = new TcpClient(AddressFamily.InterNetwork); // created up front so it can be marked/protected before connect
-        try
-        {
-            if (_opt.FullTunnel && OperatingSystem.IsLinux())
-            {
-                TryMark(client.Client); // route the data-link out the real gateway, not into the TUN
-            }
-
-            _opt.ProtectSocket?.Invoke(client.Client); // Android: protect BEFORE connecting
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(DataLinkOpenTimeout);
-            try
-            {
-                await client.ConnectAsync(_opt.ServerControlTcp, timeout.Token).ConfigureAwait(false);
-                client.NoDelay = true; // small frames (handshakes, keepalives, interactive traffic) must not wait for Nagle
-                client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-                var raw = client.GetStream();
-                await raw.WriteAsync(DataLinkFraming.SealOpening(plane.Tx, new DataLinkHello { NodeIdHex = NodeIdHex, Token = token }), timeout.Token).ConfigureAwait(false);
-                if (await DataLinkFraming.ReadOpeningAsync(raw, timeout.Token).ConfigureAwait(false) is not { } reply
-                    || DataLinkFraming.OpenOpening(plane.Rx, reply) is not DataLinkAccepted)
-                {
-                    throw new DataLinkRefusedException();
-                }
-
-                return new DataLinkConn(client, raw, plane, _stats.DropDataLink);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                throw new TimeoutException($"no data-link answer within {(int)DataLinkOpenTimeout.TotalSeconds}s");
-            }
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
-        }
-    }
-
-    /// <summary>Runs an accepted link until it drops or <paramref name="ct"/> fires: the writer drains the send queue,
-    /// this method reads frames and dispatches them as relayed datagrams (from = ServerUdp). Returns the drop reason.</summary>
-    private async Task<string> RunDataLinkAsync(DataLinkConn link, CancellationToken ct)
-    {
-        var writer = link.WriterAsync();
-        var reason = "closed";
-        try
-        {
-            using var stop = ct.Register(link.Close);
-            while (true)
-            {
-                var frame = await DataLinkFraming.ReadAsync(link.Raw, ct).ConfigureAwait(false);
-                if (frame is null)
-                {
-                    reason = "server closed the link";
-                    break;
-                }
-
-                try { await HandleDatagramAsync(frame, link).ConfigureAwait(false); }
-                catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-                catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
-                catch (Exception e) { _diagThrottle.Log(Diag, "link-receive-handler", $"tcp: data-link receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, link continues"); }
-            }
-        }
-        catch (Exception e) when (!ct.IsCancellationRequested) { reason = $"{e.GetType().Name}: {e.Message}"; }
-        catch (Exception) { /* cancelled: torn down on purpose */ }
-        finally
-        {
-            Interlocked.CompareExchange(ref _link, null, link); // only the CURRENT link unbinds
-            link.Close();
-        }
-
-        await writer.ConfigureAwait(false); // never throws — it ends once Close completed the queue
-        return reason;
+        var linkPart = tcp ? $", link tx={_ctx.Stats.LinkFramesSent} rx={_ctx.Stats.LinkFramesReceived} {(_pump.IsUp ? "up" : "down")}" : "";
+        var t = _ctx.Stats.Snapshot();
+        return $"stats: udp tx={_ctx.Stats.UdpFramesSent} rx={_ctx.Stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(_control.IsUp ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}"
+            + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_ctx.Stats.DataLinkDrops}"
+            + $", reflected={_ctx.Stats.ReflectedPackets}" // plan macos-app-groups: LocalEgress deliveries (always 0 unless wired)
+            + $", refused-filter={t.RefusedFilterBlocked}" // plan internet-filter #161: refusals (always 0 unless the filter is armed)
+            + (_ctx.Opt.Direct ? $", direct tx={_ctx.Stats.DirectFramesSent} rx={_ctx.Stats.DirectFramesReceived}" : ""); // plan lan-direct #178: the LAN line (relay tx already counts a dual-copy's relay half; pinned peers move off the relay line entirely)
     }
 
     // ---- helpers ---------------------------------------------------------------------
-
-    /// <summary>Serializes our control-channel writes (pings) — see <see cref="_sendGate"/>.</summary>
-    private async Task ControlWriteAsync(ControlMessage msg, CancellationToken ct)
-    {
-        var stream = _controlStream;
-        if (stream is null)
-        {
-            throw new InvalidOperationException("no control channel");
-        }
-
-        await _sendGate.WaitAsync(ct).ConfigureAwait(false);
-        try { await ControlFraming.WriteAsync(stream, msg, ct).ConfigureAwait(false); }
-        finally { _sendGate.Release(); }
-    }
 
     private Peer GetOrCreatePeer(byte[] srcId, byte[] pubKey) => _peers.GetOrAdd(Identity.Display(srcId), id => new Peer(pubKey) { NodeIdHex = id });
 
     /// <summary>Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel
     /// loop avoidance). Needs CAP_NET_ADMIN — best-effort, ignored otherwise (see <see cref="SocketMarking"/>).</summary>
-    private static bool TryMark(Socket s) => SocketMarking.TryMark(s, SocketMark);
+    internal static bool TryMark(Socket s) => SocketMarking.TryMark(s, SocketMark); // internal for DataLinkPump (#294) — same marking rule for every socket we dial
 
 
     public async ValueTask DisposeAsync()
     {
-        _disposed = true;
-        StopDataLink(); // closes the data-link socket — the server unbinds it
-        _udp.Dispose();
-        _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
+        _ctx.Disposed = true;
+        _pump.Stop(); // closes the data-link socket — the server unbinds it
+        _ctx.Udp.Dispose();
+        _control.Close(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
         await Task.CompletedTask;
     }
 }

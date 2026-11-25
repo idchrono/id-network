@@ -7,7 +7,8 @@ public sealed record TrafficStats(
     long UdpTxBytes, long UdpRxBytes,
     long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions,
     long DropAccessBlocked, // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
-    long DropSpoofedSource = 0); // inbound: the inner source is not one the sending peer may use (InboundSourcePolicy) — appended, so additive
+    long DropSpoofedSource = 0, // inbound: the inner source is not one the sending peer may use (InboundSourcePolicy) — appended, so additive
+    long RefusedFilterBlocked = 0); // a block row refused it (plan internet-filter #161, one-routing-table #283) — NOT a silent drop: the host answers with an active TCP RST / ICMP admin-prohibited
 
 /// <summary>The mutable counter state behind a MeshNode's <see cref="TrafficStats"/> snapshot. Every method is an
 /// atomic increment from the data-plane hot paths; hosts sample via <see cref="Snapshot"/> without touching this type.</summary>
@@ -22,9 +23,12 @@ internal sealed class TrafficCounters
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
     private long _dropAccessBlocked;                   // per-peer access rules said no
     private long _dropSpoofedSource;                   // inbound source-IP anti-spoofing said no
+    private long _refusedFilterBlocked;                // a block row refused it, the sink answered (plan internet-filter #161)
     private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
     private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down or its queue overflowed
     private long _reflected;                           // full-tunnel packets handed to Options.LocalEgress (plan macos-app-groups) — delivered, not dropped
+    private long _directFramesSent, _directBytesSent;   // plan lan-direct #178: bare envelopes sent straight to a peer's LAN endpoint (never counted as UDP relay wire bytes — a separate line in the stats heartbeat)
+    private long _directFramesReceived, _directBytesReceived; // bare envelopes that failed the server-plane open and parsed as ours on the direct line (counted before the AEAD decision, like the UDP line)
 
     /// <summary>One IP packet left the TUN toward the mesh (bytes + one packet).</summary>
     public void TunPacketSent(int bytes) { Interlocked.Add(ref _tunTxBytes, bytes); Interlocked.Increment(ref _tunTxPackets); }
@@ -71,6 +75,18 @@ internal sealed class TrafficCounters
     /// <summary>Tcp transport: a frame was dropped because the data-link was down, or evicted from its full send queue (drop-oldest).</summary>
     public void DropDataLink() => Interlocked.Increment(ref _dropDataLink);
 
+    /// <summary>One bare envelope went straight to a peer's LAN endpoint (plan lan-direct #178) — counted separately from the
+    /// relay's UDP frames: an unpinned dual-copy frame appears on both lines.</summary>
+    public void DirectFrameSent(int wireBytes) { Interlocked.Increment(ref _directFramesSent); Interlocked.Add(ref _directBytesSent, wireBytes); }
+
+    /// <summary>A direct-line frame arrived and parsed as one of ours (counted before the AEAD decision, like the UDP line;
+    /// a failed open additionally counts as <see cref="RxAuthFailed"/>).</summary>
+    public void DirectFrameReceived(int wireBytes) { Interlocked.Increment(ref _directFramesReceived); Interlocked.Add(ref _directBytesReceived, wireBytes); }
+
+    /// <summary>An internet-bound full-tunnel packet a block row refused — the host's sink answers it with an active
+    /// refusal (plan internet-filter #161); the packet never reaches a peer, so it is neither a delivery nor a silent drop.</summary>
+    public void RefusedFilterBlocked() => Interlocked.Increment(ref _refusedFilterBlocked);
+
     /// <summary>A full-tunnel packet got a "this device" verdict and was handed to <c>MeshNode.Options.LocalEgress</c> (plan
     /// macos-app-groups) — delivered outside the mesh, not a drop.</summary>
     public void Reflected() => Interlocked.Increment(ref _reflected);
@@ -81,6 +97,12 @@ internal sealed class TrafficCounters
 
     /// <summary>Frames sent over the TCP data-link since start.</summary>
     public long LinkFramesSent => Interlocked.Read(ref _linkFramesSent);
+
+    /// <summary>Bare envelopes sent on the LAN-direct line since start (plan lan-direct #178) — the minute <c>stats:</c> line.</summary>
+    public long DirectFramesSent => Interlocked.Read(ref _directFramesSent);
+
+    /// <summary>Direct-line frames received since start (plan lan-direct #178) — the minute <c>stats:</c> line.</summary>
+    public long DirectFramesReceived => Interlocked.Read(ref _directFramesReceived);
 
     /// <summary>Frames received over the TCP data-link since start.</summary>
     public long LinkFramesReceived => Interlocked.Read(ref _linkFramesReceived);
@@ -102,5 +124,5 @@ internal sealed class TrafficCounters
         Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
         Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
         Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions),
-        Interlocked.Read(ref _dropAccessBlocked), Interlocked.Read(ref _dropSpoofedSource));
+        Interlocked.Read(ref _dropAccessBlocked), Interlocked.Read(ref _dropSpoofedSource), Interlocked.Read(ref _refusedFilterBlocked));
 }

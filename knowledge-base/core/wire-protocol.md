@@ -4,14 +4,26 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T23:40:00+05:00 }
 sources:
+  - id: spec-329
+    resource: https://github.com/idchrono/id-network/issues/329
+    title: "Whole-project review 2026-11-25: minor findings sweep"
+  - id: spec-313
+    resource: https://github.com/idchrono/id-network/issues/313
+    title: "Coordination admission: refuse replayed in-window m1s, keep out-of-order control frames non-fatal, cap the data-link trial-open"
+  - id: spec-213
+    resource: https://github.com/idchrono/id-network/issues/213
+    title: "Server admission hardening: pre-auth rate limits (flood guard) and a server-approved gateway role (claim && approval, registration echo)"
+  - id: spec-186
+    resource: https://github.com/idchrono/id-network/issues/186
+    title: "UI: LAN badge grey for tcp-transport peers — direct needs UDP on both sides"
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
-    title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
+    title: 'Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -30,11 +42,17 @@ sources:
   - id: session-cipher
     resource: src/IdNet.Core/Crypto/SessionCipher.cs
     title: session datagram / control frame seal
+  - id: plan-lan-direct
+    resource: https://github.com/idchrono/id-network/issues/178
+    title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
+  - id: spec-249
+    resource: https://github.com/idchrono/id-network/issues/249
+    title: "Control frame of a known type missing a required field tears down the session (ControlUnknown discipline)"
 ---
 
 # Wire protocol
 
-Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory). The data plane is relay-only: every peer-directed datagram goes node → server → node. Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
+Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory). The data plane is relay-first: every peer-directed datagram goes node → server → node — except frames already handed to the [LAN-direct lane](#lan-direct-envelope-on-the-lan-wire) to a same-subnet peer. Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
 
 > **Identity vs. authorization:** a node's identity is a server-minted node key (web-UI "Add device"). Every
 > connection to the server starts with a Noise IK handshake that proves that key to the server (whose public key the
@@ -60,7 +78,7 @@ offset  size  field
 37      ..    body        — type-specific payload
 ```
 
-`Wire.TryParse` rejects anything shorter than the header or with a bad magic (returns `false`, caller ignores). The body is copied out so receive buffers can be reused.
+`Wire.TryParse` rejects anything shorter than the header, with a bad magic, or with a **type byte that is not a defined `UdpType` value** — an undefined byte (including the retired `4`/`5`) returns `false` and the caller ignores the datagram, so no code downstream ever switches on a bogus enum value (#329). The body is copied out so receive buffers can be reused.
 
 ### Message types (`UdpType`)
 
@@ -68,8 +86,8 @@ offset  size  field
 |---|---|---|---|---|
 | 1 | `HsInit` | initiator → responder | Noise message **m1** (80 bytes) | yes — runs the handshake as responder; an unanswered attempt is re-initiated after ~8 s |
 | 2 | `HsReply` | responder → initiator | Noise message **m2** (48 bytes) | yes — completes the pending initiator |
-| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness but is **not answered** (an echo is itself a probe — two answering nodes would bounce empty frames at line rate forever), and never written to the TUN |
-| 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong` (plan #15); **never reuse** — an old peer may still send them, and receivers keep dropping them as unknown types |
+| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness, is **answered in kind** with the receiver's own empty-payload `Data` frame (throttled — see [Keepalive](#keepalive--stale-session-recovery)), and is never written to the TUN |
+| 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong` (plan #15); **never reuse** — an old peer may still send them, and `Wire.TryParse` fails their type byte as undefined (#329), so they are dropped before any handler sees them |
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
 | 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | ignored by the node (informational) |
 
@@ -77,13 +95,19 @@ offset  size  field
 
 A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idle sessions (and the node's NAT binding toward the server) warm and heals dead sessions:
 
-- **Session-ready peer, link idle** → an *encrypted* empty-payload `Data` probe. The receiver does **not** answer in kind — a probe is itself an empty-payload frame, so mutual echoing would bounce at line rate forever (regression-tested). Each node probes on its own sweep instead: on a live link both sides' sweeps keep both liveness clocks fresh; on a broken one, the sender's clock simply goes stale and the 3×-interval teardown below does its job.
+- **Session-ready peer, rx silent** → an *encrypted* empty-payload `Data` probe, sent when nothing authenticated has been received from the peer for ¾ × the interval — whatever our own tx activity (a steady one-way flow keeps the sender's tx busy while the receiver writes nothing; probing only idle links let such a session go stale). At most one probe per peer per sweep; two-way traffic keeps the rx clock fresh and needs none.
+- **Probe answer** → the receiver answers a probe in kind with its own empty-payload `Data` frame, which refreshes the prober's liveness clock. The answer is throttled to one per ½ × the interval per peer (measured from the answerer's own last keepalive tx), so there is no ping-pong: when the answer lands, the prober's own throttle stamp is only an RTT old, so it does not answer the answer. ½ (not a full interval) keeps every probe of an out-of-phase sweep answered. The answer is an ordinary empty-payload `Data` frame, like the probe — there is no dedicated keepalive type.
+- **Probes count as sent data** — every sealed `Data` frame, probes and answers included, refreshes the sender's tx clock, so an idle session to a vanished peer is still torn down within ~3× the interval by its own unanswered probes.
 - **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + any pending handshake), and the next packet re-handshakes through the relay — which already delivers to the restarted peer's fresh observed endpoint. Buffered traffic is queued drop-oldest (256 packets) meanwhile.
 
 ### Relay semantics
-Nodes send every peer-directed datagram (`HsInit`, `HsReply`, `Data`) to the server — never to a peer's address. The server finds the sender's session (by source endpoint, else by trial over the active sessions), opens the datagram, drops it unless the envelope's `srcId` is that session's node (anti-spoof), and treats *any* peer-directed type (everything except `WhoAmI`) uniformly: for a UDP datagram it records the sender's source as the sender's observed endpoint, then it looks up `dstId`'s member and **re-seals the same envelope under the recipient's session** (its next `seq`) — over that member's TCP data-link when one is bound (link keys), else to its observed UDP endpoint (udp keys). The end-to-end payload inside is untouched, so the server still cannot read member-to-member traffic; a replayed or foreign datagram opens under no session and is dropped without a reply. The receiver parses an identical envelope whether it arrived through the UDP relay or over a data-link — routing is transparent. See [server.md](../server/server.md).
+Nodes send every peer-directed datagram (`HsInit`, `HsReply`, `Data`) to the server — never to a peer's address. The server finds the sender's session (by source endpoint, else by trial over the active sessions), opens the datagram, drops it unless the envelope's `srcId` is that session's node (anti-spoof), and treats *any* peer-directed type (everything except `WhoAmI`) uniformly: for a UDP datagram it records the sender's source as the sender's observed endpoint, then it looks up `dstId`'s member and **re-seals the same envelope under the recipient's session** (its next `seq`) — over that member's TCP data-link when one is bound (link keys), else to its observed UDP endpoint (udp keys). The end-to-end payload inside is untouched, so the server still cannot read member-to-member traffic; a replayed or foreign datagram opens under no session and is dropped without a reply. The receiver parses an identical envelope whether it arrived through the UDP relay or over a data-link — routing is transparent. See [server.md](../server/server.md). A third carrier exists for same-subnet members: the [LAN-direct envelope](#lan-direct-envelope-on-the-lan-wire) below, and the receiver still cannot tell.
 
-### TCP data-link (optional data-plane carrier)
+#### LAN-direct envelope (on the LAN wire)
+
+For peers on a shared local subnet (plan #178), the same inner envelope travels **unsealed**: the bare `Wire` datagram is written straight to the peer's LAN `ip:port` candidate — no session seal; the two peers' end-to-end Noise XK session inside is the only protection, which is exactly what the relay itself never had access to. Only `HsInit`/`HsReply`/`Data` appear here (handshakes raw only while the control connection is down — outage mode; gating is normative in [PROTOCOL.md](PROTOCOL.md#lan-direct-data-plane-plan-178)), and the receiving code path is identical: routing transparency across all three carriers lives in routing, not in new message types.
+
+## TCP data-link (optional data-plane carrier)
 
 With the machine-wide **tcp** transport (plan tcp-data-transport) a node sends the very same envelopes — sealed under the session's `link-*` keys instead of `udp-*` — over a second TCP connection to the server's **control port** instead of UDP. Sequence:
 
@@ -100,6 +124,8 @@ Used in `WhoAmIResp` bodies:
 [ family : u8 (0 = IPv4, 1 = IPv6) ][ address (4 or 16 bytes) ][ port : u16 big-endian ]
 ```
 
+`Wire.DecodeEndpoint` returns `null` for a truncated body and for any **family byte other than 0 or 1** — those two are the only ones `EncodeEndpoint` ever writes, so anything else is malformed input, not a v4/v6 choice (#329).
+
 ---
 
 ## TCP control plane (`Control.cs`)
@@ -110,8 +136,8 @@ Node ↔ server only. The connection opens with the [session handshake](PROTOCOL
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none; server strips it from non-gateways and drops malformed entries), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused). Sent as the m1 payload; `NodeIdHex` / `PubKeyHex` must name the key the handshake proves (a mismatch is a silent refusal). Unknown fields are ignored |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet` (the joined network's overlay CIDR; always sent), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off; runtime changes are pushed to live members as an [`update-notify`](#messages) frame. `BaseUrl` is the server's public update source (pin > admin-UI value > the mesh root `http://{overlayIp}:{web}/downloads/` while the web host's mesh listener is bound, issue #40). Since plan #38 current clients do not take offers from this field: they store `BaseUrl` as their ONE update source (#53), check its `manifest.json` at once, and use the authenticated per-platform SHA-256 map only to cross-check a manifest read from that same root (older clients still land it as an offer and download from `BaseUrl`) — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken` (required; lowercase hex of 32 random bytes, fresh per registration) — the credential that opens a [TCP data-link](#tcp-data-link-optional-data-plane-carrier). Unknown fields are ignored |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node CLAIMS internet exit — the effective role additionally needs the device record's server approval, #213; see [server.md](../server/server.md#registration-flow)), `LanAddresses?` (LAN-direct candidates, plan #178), `Transport?` (only `"tcp"` is written — declares the data transport the node connects with, plan #186), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused). Sent as the m1 payload; `NodeIdHex` / `PubKeyHex` must name the key the handshake proves (a mismatch is a silent refusal). Unknown fields are ignored |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet` (the joined network's overlay CIDR; always sent), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or downloads are off (the live switch, #236); runtime changes are pushed to live members as an [`update-notify`](#messages) frame. `BaseUrl` is the server's public update source (pin > admin-UI value > the mesh root `http://{overlayIp}:{web}/downloads/` while the web host's mesh listener is bound, issue #40). Since plan #38 current clients do not take offers from this field: they store `BaseUrl` as their ONE update source (#53), check its `manifest.json` at once, and use the authenticated per-platform SHA-256 map only to cross-check a manifest read from that same root (older clients still land it as an offer and download from `BaseUrl`) — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken` (required; lowercase hex of 32 random bytes, fresh per registration) — the credential that opens a [TCP data-link](#tcp-data-link-optional-data-plane-carrier); `GatewayApproved?` (`bool?`, `WhenWritingNull`, plan [#213](https://github.com/idchrono/id-network/issues/213)) — the server's verdict on THIS registration's gateway claim, sent ONLY when it declared `gateway: true`: true = the role is effective (claim && approval), false = the claim awaits the device's approval in the web UI (the client doctor's `gateway-approval` check turns it into a Warn); absent = no claim, or a pre-#213 server never echoes. Additive both directions: an old client ignores the field, an old server is answered as before; `UpdateSignPublicHex?` (`string?`, `WhenWritingNull`, trailing field, spec [#210](https://github.com/idchrono/id-network/issues/210)) — the server's update-signing public key (64 lowercase hex), the client's PIN: stored in the profile, refreshed by every registration that carries one, and NEVER un-set by a registration that omits it (a keyless server cannot un-pin a device); together with the join-config field of the same name it is how clients learn the key that verifies `manifest.json` signatures — see [client self-update](../features/client-updates/client-self-update.md#pinning-the-update-key-210). Unknown fields are ignored |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — sent to the other members when a node (re-)registers |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
 | `select-gateway` | `SelectGateway` | node → server | `NodeIdHex?` — this client's preferred exit-node gateway (`null`/absent = clear, auto-pick). The server stores it on the member; no reply is sent and no DNS follows the selection (each client's DNS mode is its own choice) |
@@ -130,22 +156,43 @@ unknown type (a newer peer broadcasting a message this build predates) is skippe
 mesh would loop into reconnect storms every time the newer side sends something new. `ControlUnknown` is never
 serialized (it has no wire discriminator).
 
+The same never-fatal discipline covers a **known type whose body this build cannot decode** (#249): a frame whose
+deserialize throws `JsonException` / `InvalidOperationException` (a missing `required` member, a wrong field type —
+mixed-version senders evolve message fields) or `NotSupportedException` (a `"t"` that is not the first property, #313 —
+out-of-order metadata stays off, so there is one canonical form) is also skipped as `ControlUnknown(type)` on both readers,
+never thrown — one malformed frame from an authenticated member must not tear the session down into a reconnect loop.
+`ControlFraming.Deserialize` (the m1-payload and opening-frame decoder) returns null for the same shapes, so a pre-auth
+m1 whose `register` has `"t"` out of order is refused silently like any other non-`register` payload. The skip is
+visible, not silent: a one-in-N throttled diagnostic (N = 64: first occurrence + every 64th skip, static counter)
+rides the reader's diag sink. Skipping cannot desync the stream — the sealed session decrypts and sequence-checks
+the frame before any JSON decode. The deserializer *itself* still throws on required-member shapes (pinned by
+`ProtocolVectorsTests`); live-session survival and the throttled diagnostic are covered by
+`tests/IdNet.Tests/UndecodableControlFrameTests.cs`.
+
 ### `PeerEntry` (directory record)
 ```jsonc
 { "nodeIdHex": "...", "pubKeyHex": "...", "overlayIp": "100.64.x.y", "hostname": "office-pc",
-  "gateway": true,        // peer advertises internet exit (an exit node in the mesh)
-  "lanSubnets": ["192.168.50.0/24"],   // physical LANs behind this gateway — subnet-aware pick + into-tunnel rules; absent = none (plan lan-subnet-access); server strips it from non-gateways, drops malformed entries
+  "gateway": true,        // effective exit-node role (#213): the peer claimed exit AND its device record is server-approved — an unapproved claim publishes false (plain member)
   "clientVersion": "2026.09.18.120000" }
 ```
 
-No peer addresses: the data plane is relay-only, so the directory carries none. Unknown fields (e.g. a `dns` key, or the `endpoints` list an older server still sends) are ignored by the reader.
+Optional `lanAddresses`: up to 8 `"ip:port"` strings (RFC1918 only, server-sanitized) — the peer's LAN-direct candidates (plan #178); absent when the peer publishes none. Optional `Transport`: the literal `"tcp"` — the data transport the member declared at registration (plan #186). Only that value is ever written (an udp register keeps its pre-#186 bytes), the server stores and echoes `Register.Transport` verbatim, and a member reconnecting on the other transport converges through the re-registration broadcast; absent means udp, so an old member reads as udp. Directory readers use it for the grey "direct needs UDP on both sides" LAN badge — display only, routing never consults it. No public peer addresses: the relay reads only session state, so the directory carries none of those. Unknown fields (e.g. a `dns` key, or the `endpoints` list an older server still sends) are ignored by the reader.
 
 ### Admission (session handshake)
-Joining is gated by the node's **own key** and its **per-client record** — there is no shared secret. The client's m1
+Joining is gated by the node's **own key** and its **per-client record** — there is no shared secret. In front of that
+sits the [#213](https://github.com/idchrono/id-network/issues/213) flood guard (always on — the `on|off` switch was
+removed by [#236](https://github.com/idchrono/id-network/issues/236)): token buckets
+budget new TCP connections (5/s + 100/s global) and m1 handshakes (3/s per source) — over budget the connection closes
+with zero bytes written, the same silent-refusal shape as a wrong key ([server.md](../server/server.md#server-admission-hardening-floodguard-213)). The client's m1
 proves its static key (the server-minted node key) to the server key it dialled; the server then requires, in order:
 a parseable `register` naming that key, `Network` = `default`, a `clients.json` record for fingerprint(key) that exists,
 is not revoked and stores that pubkey, and a TAI64N stamp newer than the last one accepted for that node (replay
-protection; in memory). Any failure closes the connection without writing a byte — a prober learns nothing, not even
+protection; in memory; #269 admits an **unseen** stamp strictly inside its 5-minute past window without ever rewinding
+the floor — any stamp already accepted for that node, at registration or rekey, is a replay and is refused (#313); the
+remaining residuals are the one after a server restart, when the in-memory table starts empty, and an m1 the server
+never received (lost in transit), which an observer who recorded it can replay once inside the window —
+[security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
+Any failure closes the connection without writing a byte — a prober learns nothing, not even
 that the port speaks idnet. The client maps "EOF right after m1" to one clear error ("the server did not accept the
 connection — the device may be revoked, or the config is outdated / the server key changed; import a new config").
 Revoking a record therefore both evicts the live session and makes every later handshake of that key fail silently.

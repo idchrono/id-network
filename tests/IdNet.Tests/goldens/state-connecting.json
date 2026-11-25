@@ -7,10 +7,9 @@
     "stateSeq": -1,
     "state": "connecting",
     "status": "connecting to 127.0.0.1 (control :@port@, data udp :@port@)…",
+    "leakGuard": false,
     "profile": "golden-live",
     "exitNode": false,
-    "meshOnly": false,
-    "routeMode": "full",
     "transport": "udp",
     "requestedTransport": "udp",
     "subnet": "100.64.0.0/16",
@@ -20,10 +19,13 @@
       "name": "recording",
       "exitNode": true,
       "localExit": true,
+      "filterDomains": true,
       "apps": false,
       "appExitNodes": false,
       "appLocal": false,
-      "appPaths": false
+      "appPaths": false,
+      "routeTrace": false,
+      "routeTraceReason": "route trace is desktop-only"
     },
     "peers": [],
     "gateways": []

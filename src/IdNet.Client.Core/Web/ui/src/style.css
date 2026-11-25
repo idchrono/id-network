@@ -8,14 +8,14 @@
    everything below is client-only override. From plan #66 P2 the select / textarea element rules,
    .toggle-line, .field-row and .field-label too are the kit's forms-zone rules — the copies that
    used to load later + identical here are gone (task 06), so the kit's win unchanged. */
-button.big { font-size: 15px; padding: 9px 22px; }
+button.big { font-size: 15px; padding: var(--s2) var(--s6); }
 button.big.active { background: var(--err-dim); border-color: var(--err-dim); }
 button.big.active:hover { background: var(--err); border-color: var(--err); color: var(--on-err); }
 
 .warn-text { color: var(--warn); } /* inline warnings (LAN collision, DNS-mode degradation, update error) — after ui.css's .dim so it wins */
 
 /* ---- layout ---- */
-.single { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-width: 1480px; margin: 0 auto; }
+.single { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s5); max-width: 1480px; margin: 0 auto; }
 /* the .section page panel + .section.inset sub-panel chrome is the kit Section's rule in ui.css (plan #66 task 12) — no client twin */
 
 .conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile label + big Connect toggle (sticky target) */
@@ -24,18 +24,39 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 .apps-list { max-height: 340px; overflow-y: auto; list-style: none; margin: 0 0 var(--s3); padding: 0; } /* the add-app picker (plan full-tunnel-app-domain-rules, traffic-rules-app-groups): a launcher list can be long — scroll inside instead of stretching the page */
 .apps-list button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; gap: var(--s1); } /* same box as .row-actions icons */
 .app-picker button.app-pick { width: 100%; justify-content: flex-start; text-align: left; border-color: transparent; } /* a whole picker entry is one button */
-.add-app-path-row { display: flex; gap: var(--s2); align-items: center; } /* the add-app modal's "add by path" (plan macos-app-groups): the path input fills, its button keeps its size */
-#add-app-path { flex: 1 1 auto; min-width: 0; width: auto; }
-.conn-setting { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge */
-#summary { margin: 2px 0; font-size: 12.5px; }
-#dns-provider-url { margin-top: 6px; }
-.status { font-size: 15px; margin: 4px 0 0; }
+/* plan #125 C1: the add-app modal's "add by path" row is a kit grid-toolbar (.gt-fill input + button) — the .add-app-path-row flex hack and the #add-app-path fill rule retire */
+.conn-setting:not(.rows-grid) { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge — :not(.rows-grid) since plan #125: the card's wrapper carries the class for the stacked-lines selector but keeps the kit grid's display */
+#summary { margin: var(--s1) 0; font-size: 12.5px; }
+/* Plan exit-node-role honesty (#181): a disabled exit-role gate dims the whole surface to the house off-level (.72, as
+   .policy-card.off) — entries stay readable while the page is clearly inert. */
+fieldset.role-gate:disabled { opacity: .72; }
+#dns-provider-url { margin-top: var(--s2); }
+
+/* transport chip per saved entry (plan dns-forwarding #135): DoH presets/URLs vs plain IPv4 forwarders, same pill shape,
+   tinted by kind — token colors only, like every other status pill on the page. */
+.dns-entry-chip {
+  flex: 0 0 auto;
+  padding: 0 var(--s2);
+  border: 1px solid var(--border-soft, #333);
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.dns-entry-chip.doh {
+  color: var(--accent, #7aa2ff);
+}
+.dns-entry-chip.plain {
+  color: var(--ok, #4ec97a);
+}
+.status { font-size: 15px; margin: var(--s1) 0 0; }
 .status.ok { color: var(--accent); }
 .status.err { color: var(--err); }
 /* .hint / details.hint rules live in @idnet/ui's ui.css P1-atoms zone (kit Hint); .toggle-line in its forms zone (kit SettingLine) */
-.section h3 { margin: 16px 0 8px; }
+.section h3 { margin: var(--s4) 0 var(--s2); }
 /* .section.inset is the bordered sub-panel inside a card (#dns-obs, #capture) — the kit Section's inset (plan #66 task 12); its one client hook: */
-.section.inset .toggle-line { margin-bottom: 10px; }
+.section.inset .toggle-line { margin-bottom: var(--s3); }
 
 /* ---- status hero (top of the Connection page) ---- */
 .hero-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
@@ -45,30 +66,31 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 .hero-line { margin: var(--s1) 0 0; font-size: var(--fs-md); }
 /* fact chips under the hero head (server · transport · mode) — each its own element, replacing the old glued #summary string */
 .chips-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin-top: var(--s1); }
-button.small { font-size: 12px; padding: 2px 8px; }
-.sparkline { margin: 8px 0 12px; } /* host-side margin over @idnet/ui's ui.css .sparkline (kept per plan: app-side sparkline geometry; the rx/tx line colours ride the kit Sparkline's series colours) */
-.hero-spark { margin: 8px 0 0; } /* height comes from the kit Sparkline's height prop (28) */
+.hero-action-line { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: baseline; column-gap: var(--s2); } /* plan #125 C2: hero text+action lines — the action sits on the right track, never after the text */
+button.small { font-size: 12px; padding: var(--s1) var(--s2); }
+.sparkline { margin: var(--s2) 0 var(--s3); } /* host-side margin over @idnet/ui's ui.css .sparkline (kept per plan: app-side sparkline geometry; the rx/tx line colours ride the kit Sparkline's series colours) */
+.hero-spark { margin: var(--s2) 0 0; } /* height comes from the kit Sparkline's height prop (28) */
 
 /* ---- statistics ---- */
-.stats-speed { display: flex; align-items: baseline; gap: 18px; margin-bottom: 12px; flex-wrap: wrap; }
-.stats-speed b { font-size: 19px; margin-left: 4px; }
-.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.stats-speed { display: flex; align-items: baseline; gap: var(--s5); margin-bottom: var(--s3); flex-wrap: wrap; }
+.stats-speed b { font-size: 19px; margin-left: var(--s1); }
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--s2); margin-bottom: var(--s3); }
 /* the .stat tile block is the kit StatTile's rule now (plan #66 P3 decision 7 — it moved to ui.css verbatim) */
-#cum-line { font-size: 12.5px; margin: 0 0 8px; }
+#cum-line { font-size: 12.5px; margin: 0 0 var(--s2); }
 
 /* card heads (.net-head) and their h2 are kit rules now — these are the client-only variants */
 .net-head.sub { margin-top: var(--s5); }
 .net-head h3 { font-size: var(--fs-md); color: var(--text); margin: 0; } /* a section head under a card's h2 (Traffic rules: App groups, Domain rules) */
 
 /* form fields inside a page card (the DNS section) — mirroring the modal's .card rules */
-.section .field { margin: 12px 0 0; }
-.section .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
-.section .check { margin: 12px 0 0; }
+.section .field { margin: var(--s3) 0 0; }
+.section .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: var(--s1); }
+.section .check { margin: var(--s3) 0 0; }
 
 td.name .ver { font-weight: 400; }
 /* calm palette (plan dashboard-redesign): the client's data-badge tones are kit Badge tones now (.badge.accent/.err in ui.css) */
 /* the zero-profiles empty state in place of the Connection card's profile table (plan import-only-profiles #20): the line + its import button */
-.profiles-empty { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; margin: var(--s3) 0; }
+.profiles-empty { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; column-gap: var(--s3); margin: var(--s3) 0; } /* plan #125 C2: onboarding copy | action — the import button keeps its slot whatever the text length (was trailing it via flex-wrap) */
 .profiles-empty p { margin: 0; }
 /* row-action icons (plan dashboard-redesign item 8): same button box, the glyph centred inside it — hover colours stay per the existing conventions (button:hover / button.danger:hover) */
 /* the .icon sizing lives in @idnet/ui's ui.css P1-atoms zone (kit Icon) */
@@ -79,49 +101,41 @@ tr.prof-row { cursor: pointer; }
 tr.prof-row:hover > td { background: var(--panel-2); }
 tr.prof-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* rule-group header rows (plan exit-node-rule-groups): one band per group — name + its ONE gateway, members below inherit it;
-   the app groups table (plan traffic-rules-app-groups) reuses the same band for its group headers */
-#exit-rules tr.er-group > td, #app-groups tr.er-group > td { background: var(--panel-2); border-top: 1px solid var(--line); padding: 6px 10px; }
-#exit-rules .er-group-cell, #app-groups .er-group-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-#exit-rules .er-gname, #app-groups .er-gname { width: auto; min-width: 220px; max-width: 340px; font-weight: 600; }
-/* #106: the "→" and the gateway picker are one flex unit — the separator never wraps away from the select it reads with */
-#exit-rules .er-ggateway, #app-groups .er-ggateway { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-#exit-rules .er-group-cell button, #app-groups .er-group-cell button { font-size: 12px; flex-shrink: 0; }
-#exit-rules th.er-pattern-col { width: 42%; }
-/* plan #102 dedupe: the per-rule "via X" mirror cell repeats the group header's gateway pick in the table view — above the compact
-   zone the column is hidden (the header row names the group's gateway); the < 600 px card tables keep the mirror row per rule card */
-@media (min-width: 600px) { #exit-rules .er-gw-col, #exit-rules .er-gw-mirror { display: none; } }
-/* plan traffic-rules-switches: the on/off switches are plain checkboxes — a section's in its head (.toggle-line without the block margin),
-   a group's first in its header band (glyph-sized, never stretched by `input { width: 100% }`); a switched-off group's header and member
-   rows are dimmed with the existing --dim token (kept, editable, not applied) and the header carries a small "off" tag */
-.net-head .toggle-line.section-switch { margin-bottom: 0; gap: var(--s1); }
-.net-head .toggle-line.section-switch input, .er-group-cell input.group-switch { width: auto; flex: none; margin: 0; }
-.rt tr.off > td, .rt tr.off input:not([type="checkbox"]), .rt tr.off select { color: var(--dim); }
-.badge.group-off { border: 1px solid var(--line); flex-shrink: 0; }
-#app-groups select.needs-gateway { border-color: var(--warn); } /* a migrated "not chosen" app group where a node can be picked — the save refuses it until one is */
+/* one ordered routing rule table (plan one-routing-table #283) — the pinned Direct band is the kit RuleGroup, rows are kit
+   RuleMembers; the app half only lays the row out. The dry-run check (POST /api/routing/check) is ADVISORY: the check's own
+   message sits under the toolbar and the per-row outline + .rr-error line never block save. */
+.rules-toolbar { grid-template-columns: none; grid-auto-columns: max-content; margin-top: var(--s3); } /* the kit's 1fr first track would stretch the first "+ row" button into a bar — every control here is its own max-content track */
+.tb-item { display: inline-flex; align-items: center; gap: var(--s1); }
+#routing-table .ui-rule-member-main { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content max-content max-content max-content; align-items: center; column-gap: var(--s2); } /* plan #125 C1: row controls on shared tracks — switch | kind | match (the 1fr) | "→" | action | node | off — so actions line up across every row whatever the match is */
+.rr-matchwrap { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
+.rr-matchwrap .rr-match { flex: 1 1 auto; min-width: 0; }
+.rr-browse { flex-shrink: 0; font-size: 12px; }
+.rr-arrow { text-align: center; }
+.rr-error { grid-column: 1 / -1; color: var(--err); font-size: 12px; }
+.rt tr.off > td, .rt tr.off input:not([type="checkbox"]), .rt tr.off select { color: var(--dim); } /* capture table keeps the dimmed-row truth */
 /* the dry-run check (POST /api/routing/check): advisory — the outline + message never block save */
 input.input-error, input.input-error:focus { border-color: var(--err); }
-.er-error { color: var(--err); font-size: 12px; margin-top: 3px; }
-.er-test { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
-#exit-test-domain { width: auto; flex: 0 1 320px; }
+.er-error { color: var(--err); font-size: 12px; margin-top: var(--s1); }
+.er-test { margin-top: var(--s2); grid-template-columns: minmax(var(--w-control-min), 1fr) minmax(var(--w-control-min), 1fr) auto; } /* plan #125 C3/C7: kit grid-toolbar tracks — the two test inputs share the fill tracks, the result line wraps on an auto track */
 
 /* the firewall's peer list: search + all/online/blocked chips + the "online first" sort */
-.peer-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-#peer-search { flex: 1; min-width: 180px; width: auto; }
 /* .chips + button.chip(+.active) live in @idnet/ui's ui.css P1-atoms zone (kit ChipGroup) */
 
 /* captured-domain families (plan captured-domains-grouping): a band per registrable domain, its member names indented below */
 #capture-table tr.cap-family > td { background: var(--panel-2); border-top: 1px solid var(--line); }
-#capture-table tr.cap-member > td:nth-child(2) { padding-left: 28px; }
+#capture-table tr.cap-member > td:nth-child(2) { padding-left: var(--s6); } /* plan #125 C6: the off-scale 28 px indent lands on the 24 px token */
 #capture-table th.cap-check-col { width: 24px; }
 /* flex-wrap at the BASE (plan #92): with the kit select's min-width 220px the filter + sort + group row overflowed its card
    from 600–1199px too, where responsive.css's compact wrap does not apply; the compact override there stays harmless. */
-.capture-bar { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
-#capture-filter { flex: 1; min-width: 0; } /* shrink to the line's remainder (flex-basis 0 alone lets the input's content set a floor) — the selects keep the kit's 220px min and wrap below */
+.capture-bar { margin-bottom: var(--s2); } /* plan #125 C3: the row itself is the kit grid-toolbar; only its breathing room stays here */
+.capture-bar > select { min-width: 0; width: auto; } /* plan #125 C3/C7: the sort/target pickers are segmented controls — they fit their own words (the kit's 220 min is for long-content selects), so the filter gets the real space */
+@media (min-width: 600px) and (max-width: 1199.98px) {
+  .capture-bar { grid-template-columns: minmax(180px, 1fr) auto auto; row-gap: var(--s1); } /* the medium belt: filter | sort | target on the line, the note + add button flow to the second — the flex-wrap behaviour this bar had, on grid tracks */
+}
 
 /* the DNS-observation panel (#dns-obs): the health dot's colour stays inline — it is the one dynamic value */
 #dns-obs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
-#dns-obs-recent { margin-top: 6px; white-space: pre-line; }
+#dns-obs-recent { margin-top: var(--s2); white-space: pre-line; }
 
 /* ---- toasts — every toast rule (the #toasts/.toast/.toast.err shell + entry animation AND the flex/count/close
    parts the kit Toasts renders) lives in @idnet/ui's ui.css since plan #66 P5; only the client-only extras stay:
@@ -129,7 +143,7 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
 
 /* modal backdrop, .card, .card h2/p, .card .field, .card.page and .btns live in ui.css (plan #66 P0);
    .card .field-row, .card .field .field-label and the textarea box joined the kit's forms zone in P2 (task 06) */
-#page-logs.page { margin: 18px; }        /* the position the server's main padding gives its card (the client has no padded main) */
+#page-logs.page { margin: var(--s5); }        /* the position the server's main padding gives its card (the client has no padded main) */
 
 /* ---- apply semantics (when a setting takes effect): the kit ApplyBadge's rules moved to ui.css verbatim in P0 — no client copy ---- */
 
@@ -142,9 +156,6 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 /* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Only Firewall uses the grid; Connection/Routing/DNS/Updates/Logs/Statistics are not in its selector, so they never see it ---- */
 @media (min-width: 1200px) {
   /* two card columns on Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto. Connection left the grid with plan exit-node-picker-in-connection-card: the Exit Node card that filled column 2 became a line of the Connection card, so the hero, the connect bar and that card stack in the plain .single column */
-  #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
-  /* Devices takes the whole first row; Access rules + Port forwards share the second row at their natural half widths */
-  #page-firewall.single.page > .section:first-child { grid-column: 1 / -1; }
   /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush. Sticky works the same in the flex column ---- */
   #connect-bar { position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
 }
@@ -156,7 +167,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 .diag-body { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; } /* long details/hints wrap instead of pushing the duration off-card */
 .diag-title { font-weight: 600; }
 /* the per-status chip colours are kit Badge tones now (pass→accent, warn→warn, fail→err, skip→neutral) */
-.diag-hint { color: var(--warn); font-size: var(--fs-md); margin: 2px 0 0; }
+.diag-hint { color: var(--warn); font-size: var(--fs-md); margin: var(--s1) 0 0; }
 .diag-dur { white-space: nowrap; }
 .diag-stale { opacity: .5; }               /* previous verdict shown while this run hasn't re-reported the row yet */
 .cta-dim { opacity: .45; }                 /* plan #113 D4: a secondary CTA while the hero's decoded error carries the action — dimmed, still clickable, never hidden */
@@ -167,16 +178,23 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 /* ---- compact (< 600px, plan mobile-responsive-web-ui): the id/page-specific half of the shared responsive.css zone — generic fixes live there ---- */
 @media (max-width: 599.98px) {
   .conn-setting { width: auto; flex-wrap: wrap; } /* max-content would keep a long setting line wider than the phone */
-  #exit-rules .er-gname, #app-groups .er-gname { min-width: 0; flex: 1 1 160px; } /* the group-name input shares its band with the gateway picker + buttons */
-  /* card tables (responsive.css table.rt): the group/family bands' id rules outrank the shared section-header look — drop their table-band fill + padding */
-  #exit-rules tr.er-group > td, #app-groups tr.er-group > td, #capture-table tr.cap-family > td { background: none; border-top: none; padding: 0; }
-  #exit-rules .er-group-cell, #app-groups .er-group-cell { flex: 1 1 100%; min-width: 0; } /* fill the section line, never wider: a long gateway label wraps the picker instead of overflowing the card */
-  #exit-rules .er-ggateway, #app-groups .er-ggateway { flex: 0 1 auto; } /* #106: wrapping phone bands put the arrow+picker unit on the line below the name — the "→" leads the picker line, mid-air separators no more */
+  /* card tables (responsive.css table.rt): the family bands' id rules outrank the shared section-header look — drop their table-band fill + padding */
+  #capture-table tr.cap-family > td { background: none; border-top: none; padding: 0; }
+  /* plan one-routing-table #283: the phone folds the rule row with a WRAPPING flex — grid's max-content tracks refuse to shrink below
+     the kit select clamp and the row overflowed the page; flex lets match take the free line, the node the next */
+  #routing-table .ui-rule-member-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+  #routing-table .ui-rule-member-main .switch { flex: none; }
+  #routing-table .rr-matchwrap { flex: 1 1 150px; }
+  #routing-table .rr-arrow { display: none; } /* the "→" separator reads with the columns; on the folded line it would dangle */
+  #routing-table select.rr-kind, #routing-table select.rr-action { flex: none; width: auto; }
+  #routing-table select.rr-node { flex: 1 1 160px; min-width: 0; }
+  #routing-table .rr-error { flex-basis: 100%; }
+  .er-test { grid-template-columns: minmax(0, 1fr); }
+  .rules-toolbar { display: flex; flex-wrap: wrap; gap: var(--s2); } /* the phone folds the add buttons + Default + Observe onto two lines */
+  .rules-toolbar .tb-item { flex: 1 1 200px; min-width: 0; } /* the Default picker takes the free line — its select keeps the kit clamp down to 100 %, never past the phone */
+  .rules-toolbar #routing-default-select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
   #capture-table tr.cap-member > td:nth-child(2) { padding-left: 0; } /* the member indent is the card itself now */
-  #exit-rules .er-error { flex-basis: 100%; text-align: left; } /* the dry-run message on its own line under the pattern input */
-  #exit-test-domain { flex: 1 1 100%; } /* its own row; the check button wraps below */
   .stats-speed { gap: var(--s2) var(--s4); }
-  #peer-search { min-width: 0; flex-basis: 100%; } /* search on its own row, the filter chips below it */
   #page-diagnostics .diag-row { flex-wrap: wrap; gap: var(--s1) var(--s2); } /* the duration wraps under the body instead of squeezing the detail text */
   #page-logs.page { margin: var(--s3); } /* the Logs card's 18 px page margin shrinks like the server's main padding / `:root .single` (responsive.css) */
   /* Connect pinned to the viewport bottom (thumb reach). fixed, not sticky: the bar sits near the TOP of the page, and `sticky; bottom: 0`
@@ -213,3 +231,65 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   /* toasts stack above the bar while it shows (outranks the shared `:root #toasts` bottom) */
   body:has(#page-connection:not(.hidden)) #toasts { bottom: calc(var(--connect-bar-h) + var(--s3) + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* ---- plan #144: Profiles page and Connection profile dropdown ---- */
+.profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--s3); }
+.profile-manage-card { padding: var(--s4) var(--s5); }
+.profile-manage-card.selected { border-color: var(--accent-dim); box-shadow: inset 3px 0 0 var(--accent); }
+.profile-manage-card.live:not(.selected) { border-color: var(--accent-dim); }
+.profile-manage-card .pm-head { display: flex; align-items: flex-start; gap: var(--s2); }
+.profile-manage-card .pm-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.profile-manage-card .pm-actions { display: flex; gap: var(--s1); flex: none; }
+.profile-manage-card .pm-server { margin-top: var(--s1); color: var(--dim); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
+.profile-manage-card .pm-meta { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; margin-top: var(--s3); }
+.profile-manage-card .profiles-note { margin-top: var(--s2); }
+.profiles-page-note { color: var(--dim); font-size: 11.5px; line-height: 1.5; margin: 0; max-width: 74ch; }
+.profile-empty-action { margin-top: var(--s3); }
+.profile-select-card { padding: var(--s4) var(--s5); }
+.profile-select-card select { width: 100%; min-width: 0; max-width: none; font-size: 13px; padding: var(--s2) var(--s3); }
+.profile-select-meta { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; margin-top: var(--s2); font-size: 11px; }
+.profile-select-card .profiles-note { margin-top: var(--s2); }
+.card2 { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: var(--s4); }
+.card2-head { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s3); flex-wrap: wrap; }
+.card2-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.card2-head .spacer { flex: 1; }
+.btn-link { border: 0; background: transparent; color: var(--accent); padding: 0; font-size: 12px; }
+.btn-link:hover { text-decoration: underline; }
+.count { display: inline-flex; align-items: center; justify-content: center; min-width: 19px; height: 18px; padding: 0 var(--s1); border-radius: 999px; background: var(--panel-2); color: var(--dim); font-size: 10.5px; font-weight: 600; }
+@media (max-width: 599.98px) {
+  .profile-grid { grid-template-columns: 1fr; }
+  .profile-select-card, .profile-manage-card { padding: var(--s3) var(--s4); }
+}
+
+/* ---- plan #144: DNS page summary ---- */
+.dns-summary-mode { margin: var(--s2) 0; font-size: 12.5px; }
+.dns-summary-chain { display: flex; gap: var(--s1); flex-wrap: wrap; }
+.dns-summary-chain .badge { border: 1px solid var(--line); background: var(--bg); padding: var(--s1) var(--s2); }
+.dns-page-chain { margin-top: var(--s4); }
+.dns-provider-name { display: inline-flex; align-items: center; gap: var(--s1); min-width: 0; }
+
+/* ---- plan #144: Connection two-column composition and hero-owned primary action ---- */
+.connection-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
+.connection-grid > .col { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+.connection-grid .profile-select-card, .connection-grid .section, .connection-grid .update-panel { width: 100%; min-width: 0; }
+#status-hero #connect-bar { position: static; inset: auto; margin: var(--s3) 0 0; padding: 0; border: 0; background: transparent; min-height: 0; height: auto; }
+#page-connection { padding-bottom: var(--s5); }
+@media (max-width: 899.98px) {
+  .connection-grid { grid-template-columns: 1fr; }
+  .connection-grid > .col { display: contents; }
+  .connection-grid .col-main { order: 2; }
+  .connection-grid .profile-select-card { order: 1; }
+  .connection-grid .col-side { order: 2; }
+  .connection-grid #dns-summary { order: 3; }
+  .connection-grid .update-panel { order: 4; }
+}
+@media (max-width: 599.98px) {
+  body:has(#page-connection:not(.hidden)) #toasts { bottom: var(--s3); }
+}
+.update-panel .update-line { margin: 0 0 var(--s1); font-size: 13px; }
+.hero-utility { margin: 0; }
+.hero-utility-link { margin-left: var(--s2); }
+
+/* staleness flag (issue #271): the pressable wrapper of the kit warn badge that rides the header version line (#ver) and
+   the ☰ footer — flat, no button chrome: the badge IS the affordance, the cursor and the title carry the press */
+.stale-flag { border: 0; background: transparent; padding: 0; margin-left: var(--s2); display: inline-flex; align-items: center; vertical-align: baseline; }

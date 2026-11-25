@@ -9,6 +9,8 @@
          Cross-compiles from any host (`dotnet publish -r osx-arm64`); no macOS toolchain needed to build. -->
     <AssemblyName>idnet-client-mac</AssemblyName>
     <RootNamespace>IdNet.Client.Mac</RootNamespace>
+    <!-- #270: unsafe lives where it is used (BpfDevice, MacSocketOwner). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />

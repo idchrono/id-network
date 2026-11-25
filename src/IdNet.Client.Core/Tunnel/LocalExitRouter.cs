@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using IdNet.Client;
 using IdNet.Client.Platform;
+using IdNet.Core.Mesh;
 
 namespace IdNet.Client.Tunnel;
 
@@ -14,19 +15,16 @@ namespace IdNet.Client.Tunnel;
 /// </list>
 /// A REAL preferred gateway only replaces the default (plan rules-override-gateway-pick): it keeps the TUN-default base, yet per-destination bypass routes for local rules stay installed — matched rules outrank the selection, which covers unmatched traffic only. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
 /// <para/>
-/// Every change source (connect, preferred-gateway switch, policy hot-reload, map <see cref="IpDomainMap.Changed"/>, advertised-subnet directory changes) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.
-/// <para/>
-/// Advertised LAN subnets (plan exit-node-lan-access): in LOCAL-default mode every CIDR some gateway says it can reach gets an into-tunnel rule of its own — that is the only way such traffic enters the mesh without a catch-all; in TUN-default mode the set is empty because the catch-all already covers everything. A platform without CIDR routing (macOS/Windows v1) refuses once and keeps working with per-IP rules.</summary>
+/// Every change source (connect, preferred-gateway switch, policy hot-reload, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.</summary>
 public sealed class LocalExitRouter : IDisposable
 {
     private readonly IClientPlatform _platform;
-    private readonly Func<ExitRoutingPolicy?> _policyProvider; // the shared policy, read live (hot reloads included)
+    private readonly Func<RoutePolicy?> _policyProvider; // the shared compiled table, read live (hot reloads included)
     private readonly IpDomainMap? _map;                        // null = no observation this session — nothing to route per-destination
     private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick)
     private readonly Action<string> _diag;
     private readonly string _statePath;
     private readonly Func<IPAddress, bool>? _excluded;         // IPs another session-owned helper routes (plan client-dns-modes: pinned DoH provider addresses) — never ours to add or remove
-    private readonly Func<IReadOnlyList<string>>? _advertisedSubnetsProvider; // plan exit-node-lan-access: the directory's currently advertised LAN CIDRs, read live
     private readonly string? _missingDefault;                  // plan route-mode-selector: what an unset policy default means; null = no default (auto — the engine passes null since plan full-tunnel-app-domain-rules)
     private readonly bool _noCarveOuts;                        // plan macos-app-groups: app mode — the effective default is tracked, but no route is ever installed or removed
 
@@ -34,25 +32,21 @@ public sealed class LocalExitRouter : IDisposable
     private bool _isLocalMode;          // which base this session runs under — drives Install/RemoveGlobalTunnelDefault on a switch
     private HashSet<IPAddress> _appliedDirect = [];  // what the kernel currently has, per our last successful apply: diff source AND state-file content
     private HashSet<IPAddress> _appliedTunnel = [];
-    private HashSet<string> _appliedSubnets = [];    // plan exit-node-lan-access: advertised CIDRs with an into-tunnel rule installed — same diff/state role as the IP sets
-    private bool _subnetsUnsupported;   // set once when the platform refuses CIDR rules (macOS/Windows v1) — subnet application stops for this session, per-IP routing keeps working
 
     /// <param name="initialLocalMode">Whether the session's base install was already done in local-default mode (the engine chose it at connect time).</param>
     /// <param name="excluded">Destinations owned by another route owner (the DoH provider routes, plan client-dns-modes) — skipped when computing the per-IP sets, so the two owners never add/remove the same route. Null = none.</param>
-    /// <param name="advertisedSubnetsProvider">Plan exit-node-lan-access: live source of the LAN CIDRs gateways currently advertise reaching (the mesh directory's snapshot) — installed as into-tunnel rules in LOCAL-default mode only. Null/empty = nothing to install; a change is picked up on the next <see cref="Apply"/> (the engine re-applies from the node's subnet-routes event).</param>
     /// <param name="missingDefault">Plan route-mode-selector: the default to assume while neither a preferred gateway nor the policy names one. Null = no default (TUN-default), what the engine passes since plan full-tunnel-app-domain-rules (a missing default is auto).</param>
     /// <param name="noCarveOuts">Plan macos-app-groups: the macOS app mode — the session keeps the TUN base whatever the default and every
     /// direct verdict is made per flow in the mesh node (reflected), so this router only tracks the effective default
     /// (<see cref="IsLocalDefault"/>, what the API reports as the active gateway): it never calls <c>Install/RemoveGlobalTunnelDefault</c>,
-    /// <c>AddDirectRoute</c>, <c>AddTunnelRoute</c> or <c>AddTunnelSubnet</c>. <paramref name="initialLocalMode"/> is then the effective
+    /// <c>AddDirectRoute</c> or <c>AddTunnelRoute</c>. <paramref name="initialLocalMode"/> is then the effective
     /// default at connect, not the base. False = the routing router above, unchanged.</param>
-    public LocalExitRouter(IClientPlatform platform, Func<ExitRoutingPolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
-        Func<IPAddress, bool>? excluded = null, Func<IReadOnlyList<string>>? advertisedSubnetsProvider = null, string? missingDefault = null, bool noCarveOuts = false)
+    public LocalExitRouter(IClientPlatform platform, Func<RoutePolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
+        Func<IPAddress, bool>? excluded = null, string? missingDefault = null, bool noCarveOuts = false)
     {
         _noCarveOuts = noCarveOuts;
         _missingDefault = missingDefault;
         _excluded = excluded;
-        _advertisedSubnetsProvider = advertisedSubnetsProvider;
         _platform = platform;
         _policyProvider = policyProvider;
         _map = map;
@@ -75,6 +69,14 @@ public sealed class LocalExitRouter : IDisposable
 
     /// <summary>Whether the session currently runs in local-default mode (everything direct unless carved into the tunnel).</summary>
     public bool IsLocalDefault { get { lock (_gate) { return _isLocalMode; } } private set => _isLocalMode = value; }
+
+    /// <summary>Read-only (spec #300 route trace): whether the last apply installed a per-destination bypass route for
+    /// <paramref name="ip"/> — the OS sends it out this device before the tunnel sees it.</summary>
+    public bool HasDirectRoute(IPAddress ip) { lock (_gate) { return _appliedDirect.Contains(ip); } }
+
+    /// <summary>Read-only (spec #300 route trace): whether the last apply installed an into-tunnel route for
+    /// <paramref name="ip"/> (local-default mode carves only these into the tunnel).</summary>
+    public bool HasTunnelRoute(IPAddress ip) { lock (_gate) { return _appliedTunnel.Contains(ip); } }
 
     /// <summary>(Re-)compute the desired routing from live policy + observation and apply only the delta. Called on connect, after a preferred-gateway switch, on policy hot-reload, and from the map's Changed event — all marshalled through one lock.</summary>
     public void Apply()
@@ -130,7 +132,7 @@ public sealed class LocalExitRouter : IDisposable
                     continue; // another owner's route (plan client-dns-modes) — leave it alone
                 }
 
-                var firstRule = policy?.FirstRuleMatch(map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
+                var firstRule = FirstRuleGateway(policy, map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
                 if (firstRule is null)
                 {
                     continue; // no rule opinion → follows the mode default: tunnel in TUN-mode, direct in LOCAL-mode. Nothing to install either way.
@@ -153,25 +155,6 @@ public sealed class LocalExitRouter : IDisposable
         ApplySet(ref _appliedTunnel, wantTunnel, _platform.AddTunnelRoute, _platform.RemoveTunnelRoute, "tunnel");
         ApplySet(ref _appliedDirect, wantDirect, _platform.AddDirectRoute, _platform.RemoveDirectRoute, "direct");
 
-        // Advertised LAN subnets (plan exit-node-lan-access): LOCAL-default only — without the catch-all these rules are what puts that traffic in the mesh; TUN-default wants none. The user's own localSubnets bypass rules sit at a lower priority and still win over them (see plan Risks).
-        var wantSubnets = new HashSet<string>(StringComparer.Ordinal);
-        if (_isLocalMode && _advertisedSubnetsProvider is { } provider)
-        {
-            foreach (var cidr in provider())
-            {
-                if (!string.IsNullOrWhiteSpace(cidr))
-                {
-                    wantSubnets.Add(cidr.Trim());
-                }
-            }
-        }
-
-        // A platform without CIDR routing refuses by name — once per session, then subnets are skipped entirely so the refusal never floods the log on every map change.
-        if (!_subnetsUnsupported)
-        {
-            ApplySet(ref _appliedSubnets, wantSubnets, AddTunnelSubnetOnce, _platform.RemoveTunnelSubnet, "subnet");
-        }
-
         SaveState();
         if (switched)
         {
@@ -179,24 +162,13 @@ public sealed class LocalExitRouter : IDisposable
         }
     }
 
-    private void ApplySet<T>(ref HashSet<T> applied, HashSet<T> wanted, Action<T> add, Action<T> remove, string what) where T : notnull // IPAddress sets and the advertised-CIDR set (plan exit-node-lan-access) share one diff loop
+    private void ApplySet<T>(ref HashSet<T> applied, HashSet<T> wanted, Action<T> add, Action<T> remove, string what) where T : notnull
     {
         foreach (var item in applied.Except(wanted).ToList()) { remove(item); applied.Remove(item); } // removes are best-effort by platform contract — drop either way; a stale route dies with cleanup-routing
         foreach (var item in wanted.Except(applied))
         {
             try { add(item); applied.Add(item); }   // throws on failure → stays out of "applied" and is retried on the next change
             catch (Exception e) { _diag($"could not install a {what} route for {item}: {e.Message}"); }
-        }
-    }
-
-    /// <summary>Plan exit-node-lan-access: an add that remembers a platform-level refusal. A transient kernel failure rethrows like any other apply error (retried on the next change); a PlatformNotSupportedException is permanent for this session — flagged once, logged once.</summary>
-    private void AddTunnelSubnetOnce(string cidr)
-    {
-        try { _platform.AddTunnelSubnet(cidr); }
-        catch (PlatformNotSupportedException e)
-        {
-            if (!_subnetsUnsupported) { _subnetsUnsupported = true; _diag($"advertised-LAN subnet routing is not supported on this platform ({e.Message}) — per-IP rules still apply"); }
-            throw; // stays out of "applied" for this pass; the flag makes every later pass skip subnets entirely
         }
     }
 
@@ -220,16 +192,9 @@ public sealed class LocalExitRouter : IDisposable
                 _platform.RemoveDirectRoute(ip);
             }
 
-            foreach (var cidr in _appliedSubnets.ToList())
-            {
-                RemoveQuietly(() => _platform.RemoveTunnelSubnet(cidr)); // plan exit-node-lan-access: same best-effort contract — an unsupported platform's stub is a no-op anyway
-            }
-
-            _appliedTunnel = []; _appliedDirect = []; _appliedSubnets = [];
+            _appliedTunnel = []; _appliedDirect = [];
         }
         DeleteStateFile(_statePath);
-
-        static void RemoveQuietly(Action remove) { try { remove(); } catch { /* best effort by contract */ } }
     }
 
     /// <summary>Crash recovery for <c>cleanup-routing</c> (a separate process with no live session): remove whatever a killed run left behind, per the state file. Never throws.</summary>
@@ -263,14 +228,6 @@ public sealed class LocalExitRouter : IDisposable
                         }
                     }
                 }
-
-                if (loaded?.Subnets is { } subnets) // plan exit-node-lan-access: advertised-LAN rules a killed run left behind; pre-feature files have no key → nothing to clean
-                {
-                    foreach (var cidr in subnets)
-                    {
-                        RemoveQuietly(() => platform.RemoveTunnelSubnet(cidr));
-                    }
-                }
             }
         }
         catch { /* crash recovery must never throw — a stale route dies at reboot; a broken cleanup would be worse */ }
@@ -281,7 +238,7 @@ public sealed class LocalExitRouter : IDisposable
         DeleteStateFile(path);
     }
 
-    private sealed record State(IReadOnlyList<string> Direct, IReadOnlyList<string> Tunnel, IReadOnlyList<string>? Subnets = null); // strings: IPAddress has no stable default JSON shape across runtimes we must interoperate with on disk; Subnets (plan exit-node-lan-access) is nullable so pre-feature files still parse
+    private sealed record State(IReadOnlyList<string> Direct, IReadOnlyList<string> Tunnel); // strings: IPAddress has no stable default JSON shape across runtimes we must interoperate with on disk
 
     /// <summary>The applied sets as JSON on disk (atomic temp+rename like the other stores) — crash recovery's only memory of what we installed.</summary>
     private void SaveState()
@@ -297,8 +254,7 @@ public sealed class LocalExitRouter : IDisposable
             var tmp = _statePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(new State(
                 [.. _appliedDirect.Select(ip => ip.ToString())],
-                [.. _appliedTunnel.Select(ip => ip.ToString())],
-                [.. _appliedSubnets]))); // plan exit-node-lan-access: advertised-LAN rules join the mirror so cleanup-routing removes them too
+                [.. _appliedTunnel.Select(ip => ip.ToString())])));
             File.Move(tmp, _statePath, overwrite: true); // atomic on POSIX and Windows alike — a crash never leaves a half-written file
         }
         catch (Exception e) { _diag($"could not persist the local-exit route state: {e.Message}"); } // losing the mirror degrades only CRASH recovery; live teardown still works from memory
@@ -307,5 +263,32 @@ public sealed class LocalExitRouter : IDisposable
     private static void DeleteStateFile(string path)
     {
         try { if (File.Exists(path)) { File.Delete(path); } } catch { /* best effort */ }
+    }
+
+    /// <summary>The gateway of the FIRST row matching any of these domains (file order), or null when no row matches —
+    /// the intent read that decides which IPs are carved out of / into the tunnel (plan local-exit-node, table form by
+    /// plan one-routing-table #283). Unlike the candidate list this never consults the default; a block row answers
+    /// nothing here (refusals are the packet path's business, not the kernel route pass's).</summary>
+    private static string? FirstRuleGateway(RoutePolicy? policy, IReadOnlyCollection<string>? domains)
+    {
+        if (policy is null || domains is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        foreach (var d in policy.Matches(new RouteQuery { Domains = domains }))
+        {
+            if (d.Kind == RouteActionKind.Gateway && d.NodeId is { } id)
+            {
+                return id;
+            }
+
+            if (d.Kind == RouteActionKind.Local)
+            {
+                return Gateway.Local;
+            }
+        }
+
+        return null;
     }
 }

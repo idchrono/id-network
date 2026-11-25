@@ -15,10 +15,10 @@ public enum InboundSourceVerdict
     DropMalformed,      // too short for an IPv4 header, bad IHL, or an IP version the overlay does not carry
 }
 
-/// <summary>Inbound source-IP anti-spoofing (plan server-socks5-proxy, step 1): a decrypted packet from peer P may
+/// <summary>Inbound source-IP anti-spoofing: a decrypted packet from peer P may
 /// only carry a source P is entitled to. AEAD proves WHICH peer sent a frame, not that the inner source address is
 /// that peer's — without this check any member could inject packets "from" another member's overlay IP, and every
-/// receiver-side service that trusts the overlay source (port forwards, the server's SOCKS5 device gate) would be
+/// receiver-side service that trusts the overlay source (port forwards) would be
 /// fooled. Pure and allocation-free, so the data-plane hot path can call it per packet and tests need no node.
 /// <list type="bullet">
 /// <item>src == P's overlay IP → Allow.</item>

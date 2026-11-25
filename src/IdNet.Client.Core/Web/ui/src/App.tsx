@@ -1,6 +1,6 @@
 // The app shell + the wiring that used to be app.js's bottom half: the token gate flow (enter/logout), the SSE
-// connection (connectSse ported onto an effect — EventSource's native reconnect is the "reconnecting…" logic), the two
-// polls (access rules every 10 s; captured domains every ~2 s while the Routing page is visible), and the shared thunks
+// connection (connectSse ported onto an effect — EventSource's native reconnect, plus a probed backoff once the browser
+// gives up, is the "reconnecting…" logic), the access-rules poll (every 10 s), and the shared thunks
 // every page calls through the ClientContext. All pages stay mounted and switch via the .hidden class, exactly like the
 // old DOM — so page-local drafts and the log buffer survive navigation. The store lives OUTSIDE React state (createStore):
 // the context carries only stable members, and each page subscribes to its own slices via useStore — so a 1 Hz stats
@@ -10,95 +10,86 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
+import ProfilesPage from "./pages/ProfilesPage";
 import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
-import StatisticsPage from "./pages/StatisticsPage";
-import UpdatesPage from "./pages/UpdatesPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
-import LogsPage from "./pages/LogsPage";
 import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
-import UpdateBadge from "./components/UpdateBadge";
-import { AppHeader, Banner, Button, ConfirmProvider, NavBar, Overlay, Toasts, TokenGate, copyText as copyToClipboard, useToasts, type NavBarItem } from "@idnet/ui";
+import StaleBuildFlag from "./components/StaleBuildFlag";
+import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
-import { isNativeMode, openEventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
+import { isNativeMode, openEventStream, type EventStream } from "./transport";
+import { StoreContext, TOKEN_KEY, TRACE_STATUSES, TRACE_STEPS, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
   AccessRule,
-  AppGroupDraft,
-  CapturedDomain,
-  ExitRule,
   PageName,
   PeerInfo,
   PortForward,
   ProfileListResponse,
+  Rule,
   RoutingResponse,
   StateFrame,
   StatsFrame,
-  WireAppGroup,
-  WireExitRule,
+  SystemDnsServer,
 } from "./types";
 import {
   ALL_NODES,
   LOCAL_EXIT,
-  appendRulesToGroups,
-  canonicalizeExitRules,
-  capturedFamilies,
-  activeAppGroups,
-  appGroupsEdited,
-  groupRefResolves,
   isAnyRoutingDraftDirty,
-  isAppGroupsDirty,
   nextUid,
-  parseRouteMode,
+  normalizeRules,
   peerDefaultAction,
   trafficSavedMessage,
-  wireAppGroups,
-  wireExitNodes,
+  wireRules,
   RECONNECT_REASON_LABEL,
   reconnectReasons,
-  type WireExitGroup,
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. The unsaved-changes dot rides on Routing (traffic rules + the Local subnets / Advertised LANs
-// drafts) and on DNS for the DNS drafts (plan #74), the update-available chip on Updates — in both forms. Each badge is its own store
-// subscriber (UnsavedDot / DnsUnsavedDot / UpdateBadge), so the shell and its selectors never touch those slices.
+// label + badge and never the attrs. Plan #144 rebuilt the shell into six first-level views — Connection, Profiles, DNS,
+// Traffic, Devices, Diagnostics — keeping the routing/firewall ids for deep links. The unsaved-changes dots ride their
+// cards' page: DNS carries the DNS draft dot, Traffic the routing drafts' dot — in both forms. Each badge is its own store
+// subscriber (UnsavedDot / DnsUnsavedDot), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
-  { id: "connection", label: "Connection" },
-  { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
-  { id: "routing", label: "Routing", badge: <UnsavedDot /> },
-  { id: "firewall", label: "Firewall" },
-  { id: "statistics", label: "Statistics" },
-  { id: "updates", label: "Updates", badge: <UpdateBadge /> }, // plan 71-silent-state-traps task 05: an available update warns from every tab
-  { id: "diagnostics", label: "Diagnostics" }, // plan diagnostics-doctor-page: the doctor checklist next to DNS/Updates
-  { id: "logs", label: "Logs" },
+  { id: "connection", label: "Connection" }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page
+  { id: "profiles", label: "Profiles" }, // plan #144: management only; the active profile is picked on Connection
+  { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
+  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets drafts (plan #74/#144)
+  { id: "firewall", label: "Devices" },
+  { id: "diagnostics", label: "Diagnostics" }, // checks · route trace · stats · logs · storage as its sub-tabs (plan #124, spec #300, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
 
-// GET /api/routing → the working-set shape "routing-settings" carries: groups and rules get their client uids, the rules
-// are canonicalized into per-group blocks. Shared by refreshRoutingSettings and the capture add-only merge — both must
-// read a freshly fetched doc exactly the same way for the snapshot and the dirty comparison to agree.
+// GET /api/routing → the working-set shape "routing-settings" carries: rules and app assignments get their client uids, the rules
+// are canonicalized into per-gateway static-section blocks (plan static-exit-node-groups). refreshRoutingSettings reads every
+// freshly fetched doc through it, so the snapshot and the dirty comparison always agree.
+// `gateways` is the live state frame's advertisement — it fixes the section order; the off-lists count as naming their gateway too,
+// so a switched-off section never loses its header (and its way back on) while its rules or assignments are still stored.
+// Plan one-routing-table #283: the GET rows are whitelisted on read — a row of an unknown kind or action (a file
+// written by a future build) is dropped rather than rendered with a blank editor control, exactly like the tolerant
+// reads of every other routing key.
+// SSE recovery once the browser gave up on the stream (spec #321 item 16 — see the SSE effect): one backoff step, then one
+// authenticated probe; failures double the step up to the cap.
+const EVENT_SOURCE_CLOSED = 2; // EventSource.CLOSED, spelled out — the constant is not on every EventSource implementation (tests stub it)
+const SSE_RETRY_MIN_MS = 1000;
+const SSE_RETRY_MAX_MS = 30_000;
+
+const RULE_KINDS = ["app", "domain", "ip"] as const;
+const RULE_ACTIONS = ["gateway", "local", "block"] as const;
+
 function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
-  // plan traffic-rules-switches: each group carries its own switch (GET always sends a boolean)
-  const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway, enabled: g.enabled !== false }));
-  const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ ...r, uid: nextUid() })); // a client-only row key — stripped again on save
-  const canon = canonicalizeExitRules(rules, groups); // display order == match priority; a rule naming no group (a hand edit) is dropped
-  // plan traffic-rules-app-groups: the app groups are the app part's truth; [] when none; gateway "" = not chosen (the group follows the Connection page target)
-  const appGroups: AppGroupDraft[] = ((data.exitNodes && data.exitNodes.appGroups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway || "", apps: [...(g.apps || [])], enabled: g.enabled !== false }));
+  const rules: Rule[] = (data.rules || [])
+    .filter((r) => r && (RULE_KINDS as readonly string[]).includes(r.kind) && (RULE_ACTIONS as readonly string[]).includes(r.action))
+    .map((r) => ({ uid: nextUid(), id: r.id || "", kind: r.kind, match: r.match || "", action: r.action, nodeId: r.nodeId ?? null, enabled: r.enabled !== false })); // uid is client-only — stripped again on save
   return {
-    localSubnets: data.localSubnets || [],
-    advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access
     observeDns: data.observeDns === true,
     dnsMode: data.dnsMode || "system",
-    dohProvider: data.dohProvider || "cloudflare",
-    routeMode: parseRouteMode(data), // plan route-mode-selector: the stored mode for the next connect
+    dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
+    systemDns: Array.isArray(data.systemDns) ? data.systemDns.filter((x): x is SystemDnsServer => !!x && typeof x.address === "string" && typeof x.source === "string") : [], // plan system-dns #167: read-only display — a missing/garbage key reads as "not detected"
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
-    exitDefault: (data.exitNodes && data.exitNodes.default) || "",
-    exitGroups: canon.groups,
-    exitRules: canon.rules,
-    appGroups,
-    appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches
-    domainRulesEnabled: data.domainRulesEnabled !== false,
+    appBlockReason: typeof data.appBlockReason === "string" && data.appBlockReason ? data.appBlockReason : null, // plan refuse-app-block-on-linux #285: the block gate's reason, read-only — absent / empty reads as "accepted", like the server's null
+    exitDefault: data.default || "", // plan one-routing-table #283: the table's Default — absent / null reads as auto
+    rules: normalizeRules(rules), // a foreign-shaped file still renders with local rows leading, the law the editor keeps
   };
 }
 
@@ -109,7 +100,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -149,7 +140,7 @@ export default function App() {
     } catch {
       /* idle / unreachable: keep what we have */
     }
-  }, [api, d]);
+  }, [api, d, getState]);
 
   const refreshAccessRules = useCallback(async () => {
     try {
@@ -166,15 +157,6 @@ export default function App() {
       d({ type: "port-forwards", forwards: data.forwards || [] });
     } catch {
       /* silent — like refreshAccessRules, the poll must never toast */
-    }
-  }, [api, d]);
-
-  const refreshCapturedDomains = useCallback(async () => {
-    try {
-      const data = await api<{ domains?: CapturedDomain[] }>("/api/domains");
-      d({ type: "captured-domains", domains: data.domains || [] }); // newest first — the server orders by last-seen desc
-    } catch {
-      /* idle / unreachable: keep what we have (empty when no session) */
     }
   }, [api, d]);
 
@@ -228,122 +210,29 @@ export default function App() {
     [api, toast],
   );
 
-  // The Traffic rules sub-tab's WHOLE-DRAFT save (plan traffic-rules-app-groups: its single Save bar — domain groups, rules and app
-  // groups in ONE PUT /api/routing, validated atomically server-side: a 400 caused by any part writes nothing). Since plan
-  // 71-silent-state-traps the Capture section's "add selected to rules" has its own add-only path (see addSelectedToRules) — only this
-  // bar persists the draft. exitNodes.appGroups rides along ONLY when the app groups themselves changed, so a rules-only (or switch-only) save
-  // never re-validates app groups the user did not touch. Plan traffic-rules-switches: each section switch (appRulesEnabled /
-  // domainRulesEnabled, top level) rides along only when it differs from the snapshot (absent = keep), a group's switch through the wire
-  // builders (enabled:false on an off group) — all in the SAME PUT, validated and written together. The toast reads the effective views
-  // (activeAppGroups) before and after.
+  // The Traffic table's WHOLE-DRAFT save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing,
+  // validated atomically server-side (a 400 caused by any row writes nothing). The Default rides this same PUT — present
+  // only when the toolbar's select moved (AC4); the Connection page's picker still writes its pick immediately, and that
+  // write merges into the draft via `routing-default-persisted` so it never reads as unsaved drift here. Re-fetch so new
+  // rows carry their minted ids and the snapshot becomes the server truth.
   const saveTrafficRules = useCallback(
     async (): Promise<boolean> => {
       const st = getState();
-      const { groups, rules } = wireExitNodes(st.exitRules, st.exitGroups); // an explicit wire shape in table order — the client-only uid is never sent
-      const appsEdited = appGroupsEdited(st);
-      // A host that picks a node per app refuses an app group without a gateway (the server's 400) — say so before sending anything.
-      const unchosen = appsEdited && st.st.platform?.appExitNodes === true ? st.appGroups.find((g) => !g.gateway) : undefined;
-      if (unchosen) {
-        toast(`app group “${unchosen.name.trim()}” needs an exit node or this device — pick one in its row, then save`, true);
-        return false;
-      }
-      const exitNodes: { groups: WireExitGroup[]; rules: WireExitRule[]; appGroups?: WireAppGroup[] } = { groups, rules };
-      if (appsEdited) exitNodes.appGroups = wireAppGroups(st.appGroups);
-      const body: { exitNodes: typeof exitNodes; appRulesEnabled?: boolean; domainRulesEnabled?: boolean } = { exitNodes };
-      if (st.appRulesEnabled !== (st.exitSaved.appRulesEnabled !== false)) body.appRulesEnabled = st.appRulesEnabled;
-      if (st.domainRulesEnabled !== (st.exitSaved.domainRulesEnabled !== false)) body.domainRulesEnabled = st.domainRulesEnabled;
+      // AC4 (plan one-routing-table #283): Save is ONE PUT /api/routing — `default` is present only when the select moved,
+      // so an untouched Default keeps the wire shape of the old rows-only save.
+      const body: { rules: unknown; default?: string | null } = { rules: wireRules(st.rules) };
+      if ((st.exitDefault ?? "") !== (st.exitSaved.default ?? "")) body.default = st.exitDefault === "" ? null : st.exitDefault;
       try {
-        // Plan route-mode-selector: no `default` (absent = kept) and no master switch — the unmatched-traffic target is written by
-        // the Connection page's picker only, so nothing on this tab can leak into it through this save.
-        await api("/api/routing", {
-          method: "PUT",
-          body: JSON.stringify(body),
-        });
-        const sentAppGroups = isAppGroupsDirty(st) ? activeAppGroups(st) : null; // the app part (groups or switch) changed — the toast speaks of it
-        toast(trafficSavedMessage({ platform: st.st.platform, exitDefault: st.exitDefault, savedAppGroups: activeAppGroups(st.exitSaved), sentAppGroups }));
+        await api("/api/routing", { method: "PUT", body: JSON.stringify(body) });
+        toast(trafficSavedMessage(st.st.platform));
         await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids (and the snapshot becomes the server truth)
         return true;
       } catch (e) {
-        toast((e as Error).message, true); // the drafts stay as they are — nothing was written
+        toast((e as Error).message, true); // the draft stays as it is — nothing was written
         return false;
       }
     },
     [api, toast, refreshRoutingSettings, getState],
-  );
-
-  const addSelectedToRules = useCallback(
-    async (target: { groupName: string }) => {
-      // Group membership is mandatory — the capture picker offers existing groups only, so a name that resolves to no group means there are none yet.
-      const st0 = getState();
-      if (!st0.exitGroups.some((g) => g.name === target.groupName)) { toast("create a group first", true); return; }
-      // the picked group implies its own gateway
-      const gateway = st0.exitGroups.find((g) => g.name === target.groupName)!.gateway;
-      if (!gateway) { toast("the group has no exit-node yet — pick one in its row first", true); return; }
-      // The add-only save writes the SAVED groups — a group that exists only in the draft has no saved block to append to,
-      // so its new rules would silently fall off the PUT: point at the Save bar instead.
-      if (!groupRefResolves(target.groupName, st0.exitSaved.groups)) { toast(`“${target.groupName}” is not saved yet — press Save on Traffic rules first`, true); return; }
-      const families = capturedFamilies(st0.capturedDomains).filter((fam) => st0.captureGroupSelected[fam.key]); // everything selected, not just what the current filter shows
-      const chosen = st0.capturedDomains.filter((dd) => st0.captureSelected[dd.domain]);
-      if (families.length + chosen.length === 0) {
-        toast("select at least one captured domain or family first", true);
-        return;
-      }
-
-      const existing = new Set(st0.exitRules.map((r) => r.pattern));
-      const familyKeys = new Set(families.map((fam) => fam.key));
-      let added = 0;
-      let skipped = 0;
-      const toAdd: ExitRule[] = [];
-      const add = (pattern: string) => {
-        // every pattern comes from the ONE shared generator — exactly what lands in routing.json
-        if (existing.has(pattern)) {
-          skipped++; // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
-          return;
-        }
-        toAdd.push({ uid: nextUid(), id: "", pattern, gateway, group: target.groupName }); // end of its block — table order stays == match priority
-        existing.add(pattern);
-        added++;
-      };
-      for (const fam of families) add(fam.pattern); // ONE parent-domain rule covers the family's whole subdomain tree
-      for (const dd of chosen) if (familyKeys.has(dd.domainGroup)) skipped++; else add(dd.suggestedPattern); // a member of a checked family is covered by its family rule
-      if (added === 0) {
-        toast(`all ${skipped} selected item(s) already have a rule — nothing to add`);
-        return;
-      }
-
-      d({ type: "add-rules", rules: toAdd }); // the rows are now in the EXISTING editor…
-      // …and persisted ADD-ONLY (plan 71-silent-state-traps): the PUT is built from the SAVED snapshot plus the new
-      // patterns — never from the pending draft, so an edited app group or switch can no longer ride along. appGroups and
-      // the section switches stay absent, which RoutingApi keeps server-side (the same wire half as the draft save, minus
-      // the draft).
-      const wire = wireExitNodes(appendRulesToGroups(st0.exitSaved.rules, st0.exitSaved.groups, toAdd), st0.exitSaved.groups);
-      try {
-        await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitNodes: { groups: wire.groups, rules: wire.rules } }) }); // hot-applied without reconnect
-      } catch (e) {
-        toast((e as Error).message, true); // nothing was written: the selection stays for a retry, the rows stay an unsaved draft edit
-        return;
-      }
-      // The added rows are rules now: re-read the server truth so they carry their minted ids (the same re-fetch the draft
-      // save does), merged into the snapshot WITHOUT wiping the still-dirty draft — the plain refreshRoutingSettings would.
-      try {
-        const saved = routingSettingsFrom(await api<RoutingResponse>("/api/routing"));
-        d({ type: "add-rules-saved", exitSaved: { groups: saved.exitGroups, rules: saved.exitRules, appGroups: saved.appGroups, appRulesEnabled: saved.appRulesEnabled, domainRulesEnabled: saved.domainRulesEnabled } });
-      } catch {
-        /* keep what we have: the rows stay an unsaved draft edit — the next save or refresh re-keys them */
-      }
-
-      // they are rules now: uncheck on the next render — the family AND every member it covers
-      const famKeys: string[] = [];
-      const doms: string[] = [];
-      for (const fam of families) {
-        famKeys.push(fam.key);
-        for (const m of fam.members) doms.push(m.domain);
-      }
-      for (const dd of chosen) doms.push(dd.domain);
-      d({ type: "capture-uncheck", domains: doms, familyKeys: famKeys });
-      toast(`added ${added} rule(s)${skipped ? `, skipped ${skipped} already covered` : ""}`);
-    },
-    [api, d, getState, toast],
   );
 
   // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
@@ -402,16 +291,19 @@ export default function App() {
     // the access-rules poll + SSE start in their effects keyed on authed
   }, [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules, refreshPortForwards]);
 
+  // The candidate token signs the session's requests at once, but reaches localStorage only once the host accepted it (spec
+  // #321 item 20): a mistyped token or a stale ?token= link must not overwrite the token stored by an earlier sign-in. A
+  // failure forgets the stored token only when it IS the candidate — the stored-token boot path that just failed.
   const enter = useCallback(
     async (token: string) => {
-      localStorage.setItem(TOKEN_KEY, token);
       tokenRef.current = token;
       d({ type: "set-token", token });
       history.replaceState(null, "", location.pathname + location.hash); // the ?token= query param is single-use — don't leave it in the URL bar (the #/tab stays)
       try {
         await bootstrapSession();
+        localStorage.setItem(TOKEN_KEY, token);
       } catch (e) {
-        localStorage.removeItem(TOKEN_KEY);
+        if (localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
         tokenRef.current = null;
         d({ type: "auth-fail", message: (e as Error)?.message || "cannot reach the client" });
       }
@@ -464,68 +356,128 @@ export default function App() {
     return () => window.removeEventListener("idnet-shell-message", onShellMessage);
   }, [toast, refreshProfiles]);
 
-  // ---- tab (+ Routing sub-tab) <-> location.hash ---------------------------------------------------
-  // A tab switch writes "#/<page>" (or "#/routing/<sub>") as a new history entry, so Back returns to the previous view;
-  // the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The default sub keeps
-  // the bare "#/routing" form — rules never rewrites it into "#/routing/rules".
+  // ---- tab (+ Routing/Diagnostics sub-tab) <-> location.hash ---------------------------------------------------
+  // A tab switch writes "#/<page>" (or "#/routing/<sub>", "#/diagnostics/<sub>") as a new history entry, so Back returns to
+  // the previous view; the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The
+  // default subs keep the bare forms — rules never rewrites "#/routing" and checks never rewrites "#/diagnostics".
   useEffect(() => {
-    const h = pageHash(s.page, s.routingSub);
+    const h = pageHash(s.page, s.routingSub, s.diagSub);
     // A "?…" tail is the console's committed query on this exact view — leave such a hash alone (never strip a live
     // search); every other mismatch writes the canonical form.
     if (location.hash === h || location.hash.split("?")[0] === h) return;
-    // Another spelling of THIS view (a retired "#/routing/apps" or "#/logs/search" bookmark — plans traffic-rules-app-groups, #42 —,
-    // an explicit "#/routing/rules") is rewritten in place: a push would leave a dead Back step landing on the same view. Its "?…"
-    // tail (a legacy "#/logs/search?q=…" link's query) is kept, so the console's committed search survives the rewrite.
+    // Another spelling of THIS view (a retired "#/routing/apps" or "#/logs/search" bookmark — plans traffic-rules-app-groups,
+    // #42 —, an explicit "#/routing/rules", or since plan #124 the collapsed tabs' old "#/dns", "#/updates", "#/statistics"
+    // and "#/logs" bookmarks) is rewritten in place: a push would leave a dead Back step landing on the same view. Its "?…"
+    // tail (a legacy "#/logs?q=…" link's query) is kept, so the console's committed search survives the rewrite.
     const parsed = pageFromHash(location.hash);
-    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash)) === h;
+    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash), diagSubFromHash(location.hash)) === h;
     const cut = location.hash.indexOf("?");
     if (parsed && !sameView) location.hash = h;
     else history.replaceState(null, "", location.pathname + location.search + h + (sameView && cut >= 0 ? location.hash.slice(cut) : ""));
-  }, [s.page, s.routingSub]);
+  }, [s.page, s.routingSub, s.diagSub]);
 
-  // Back/Forward (or a hand-edited hash) switches the tab and Routing's sub-tab; an unknown hash — including an
-  // unknown sub — falls back to connection like any other unknown page.
+  // Back/Forward (or a hand-edited hash) switches the tab and the Routing/Diagnostics sub-tabs; an unknown hash — including
+  // an unknown sub — falls back to connection like any other unknown page.
   useEffect(() => {
-    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash) });
+    const onHash = () =>
+      d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash), diagSub: diagSubFromHash(location.hash) });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [d]);
 
-  // ---- SSE (app.js's connectSse; EventSource's native auto-reconnect IS the retry logic) --------
-  // openEventStream picks the transport by environment: real EventSource on desktop (untouched behavior), the JS bridge
-  // in the native shell where intercepted streams cannot deliver frames incrementally (transport.ts + task-04 findings).
+  // ---- SSE (app.js's connectSse) -----------------------------------------------------------------
+  // openEventStream picks the transport by environment: real EventSource on desktop, the JS bridge in the native shell where
+  // intercepted streams cannot deliver frames incrementally (transport.ts + task-04 findings). EventSource's native
+  // auto-reconnect covers a dropped connection; a non-200 answer (a proxy 502 while the service restarts) makes the browser
+  // give up instead — readyState CLOSED, no retry. Then (spec #321 item 16, the server SPA's approach) the effect waits one
+  // backoff step, probes the token once with an authenticated GET /api/state and reopens the stream only when the probe
+  // passes; a 401 probe bounces to the gate through api() (authed flips, this effect is torn down), any other failure
+  // waits the next, doubled and capped, step. A stream that opens resets the ladder.
   useEffect(() => {
     if (!s.authed) return;
-    const es = openEventStream(isNativeMode() ? "/api/events" : "/api/events?token=" + encodeURIComponent(tokenRef.current || ""));
-    es.addEventListener("state", (e) => {
-      d({ type: "state-frame", st: JSON.parse((e as MessageEvent).data) });
-      api<StatsFrame>("/api/stats")
-        .then((dd) => d({ type: "stats", stats: dd }))
-        .catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
-    });
-    es.addEventListener("stats", (e) => d({ type: "stats", stats: JSON.parse((e as MessageEvent).data) })); // 1 Hz while a session is live
-    es.addEventListener("peers", (e) => {
-      // peers list changed — the frame carries the fresh list directly
-      const peers: PeerInfo[] = JSON.parse((e as MessageEvent).data).peers || [];
-      d({ type: "peers", peers });
-    });
-    es.addEventListener("presence", () => {
-      // kept for log/summary consumers; also re-baselines connection + gateway panels
-      api<StateFrame>("/api/state")
-        .then((dd) => d({ type: "state-frame", st: dd }))
-        .catch(() => {});
-    });
-    es.addEventListener("update", () => d({ type: "update-changed" })); // plan update-push-on-publish: offer/error/reset landed — UpdatesCard refetches /api/update now instead of waiting for its 10 s poll
-    es.addEventListener("diag-progress", (e) => {
-      // one doctor check reached a terminal status (plan diagnostics-doctor-page task 08): the frame is the tiny {checkId,status};
-      // it marks a run active wherever it started and flips the Diagnostics page's rows live. Unknown statuses are ignored.
-      const f = JSON.parse((e as MessageEvent).data);
-      if (typeof f?.checkId === "string" && (f.status === "pass" || f.status === "warn" || f.status === "fail" || f.status === "skip"))
-        d({ type: "diag-progress", checkId: f.checkId, status: f.status });
-    });
-    es.onopen = () => d({ type: "conn-live", live: true });
-    es.onerror = () => d({ type: "conn-live", live: false });
-    return () => es.close();
+    let es: EventStream | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryMs = SSE_RETRY_MIN_MS;
+    let disposed = false;
+
+    const scheduleRetry = () => {
+      if (retryTimer !== null) return; // a step is already pending
+      const wait = retryMs;
+      retryMs = Math.min(wait * 2, SSE_RETRY_MAX_MS);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (disposed) return;
+        api<StateFrame>("/api/state").then(
+          (st) => {
+            if (disposed) return;
+            d({ type: "state-frame", st }); // frames were missed while the stream was down — re-baseline from the probe
+            open();
+          },
+          () => {
+            if (!disposed) scheduleRetry(); // still unreachable — a 401 already bounced to the gate (disposed)
+          },
+        );
+      }, wait);
+    };
+
+    const subscribe = (stream: EventStream) => {
+      stream.addEventListener("state", (e) => {
+        d({ type: "state-frame", st: JSON.parse((e as MessageEvent).data) });
+        api<StatsFrame>("/api/stats")
+          .then((dd) => d({ type: "stats", stats: dd }))
+          .catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
+      });
+      stream.addEventListener("stats", (e) => d({ type: "stats", stats: JSON.parse((e as MessageEvent).data) })); // 1 Hz while a session is live
+      stream.addEventListener("peers", (e) => {
+        // peers list changed — the frame carries the fresh list directly
+        const peers: PeerInfo[] = JSON.parse((e as MessageEvent).data).peers || [];
+        d({ type: "peers", peers });
+      });
+      stream.addEventListener("presence", () => {
+        // kept for log/summary consumers; also re-baselines connection + gateway panels
+        api<StateFrame>("/api/state")
+          .then((dd) => d({ type: "state-frame", st: dd }))
+          .catch(() => {});
+      });
+      stream.addEventListener("update", () => d({ type: "update-changed" })); // plan update-push-on-publish: offer/error/reset landed — UpdatePanel refetches /api/update now instead of waiting for its 10 s poll
+      stream.addEventListener("diag-progress", (e) => {
+        // one doctor check reached a terminal status (plan diagnostics-doctor-page task 08): the frame is the tiny {checkId,status};
+        // it marks a run active wherever it started and flips the Diagnostics page's rows live. Unknown statuses are ignored.
+        const f = JSON.parse((e as MessageEvent).data);
+        if (typeof f?.checkId === "string" && (f.status === "pass" || f.status === "warn" || f.status === "fail" || f.status === "skip"))
+          d({ type: "diag-progress", checkId: f.checkId, status: f.status });
+      });
+      stream.addEventListener("trace-progress", (e) => {
+        // one route-trace step changed status (spec #300): the tiny {step,status} frame flips the trace panel's step list live
+        // while its POST /api/diag/trace is in flight. Unknown steps or statuses are ignored.
+        const f = JSON.parse((e as MessageEvent).data);
+        if (TRACE_STEPS.includes(f?.step) && TRACE_STATUSES.includes(f?.status)) d({ type: "trace-progress", step: f.step, status: f.status });
+      });
+    };
+
+    const open = () => {
+      const stream = openEventStream(isNativeMode() ? "/api/events" : "/api/events?token=" + encodeURIComponent(tokenRef.current || ""));
+      es = stream;
+      subscribe(stream);
+      stream.onopen = () => {
+        retryMs = SSE_RETRY_MIN_MS; // a working stream restarts the backoff ladder
+        d({ type: "conn-live", live: true });
+      };
+      stream.onerror = () => {
+        d({ type: "conn-live", live: false });
+        if (stream.readyState !== EVENT_SOURCE_CLOSED || es !== stream || disposed) return; // the browser is still retrying on its own
+        stream.close();
+        es = null;
+        scheduleRetry();
+      };
+    };
+
+    open();
+    return () => {
+      disposed = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      es?.close();
+    };
   }, [s.authed, api, d]);
 
   // Access rules can change out-of-band (the CLI edits the same file) — keep the view fresh (app.js's 10 s poll).
@@ -534,15 +486,6 @@ export default function App() {
     const t = setInterval(() => void refreshAccessRules(), 10000);
     return () => clearInterval(t);
   }, [s.authed, refreshAccessRules]);
-
-  // The capture table polls only while its sub-tab is visible (plan exit-node-domain-capture) — ~every 2 s. Routing's
-  // Rules/DNS tabs don't render the table, so they no longer pay for it; drafts survive in the mounted component either way.
-  useEffect(() => {
-    if (!s.authed || s.page !== "routing" || s.routingSub !== "capture") return;
-    void refreshCapturedDomains();
-    const t = setInterval(() => void refreshCapturedDomains(), 2000);
-    return () => clearInterval(t);
-  }, [s.authed, s.page, s.routingSub, refreshCapturedDomains]);
 
   // Built only from stable members (the store's methods, the api/toast singletons, thunks whose deps are all stable) — the
   // value never changes after mount, so no context consumer re-renders through it.
@@ -556,13 +499,11 @@ export default function App() {
       refreshRoutingSettings,
       refreshAccessRules,
       refreshPortForwards,
-      refreshCapturedDomains,
       pushSelection,
       doConnect,
       reconnect,
       selectGateway,
       saveTrafficRules,
-      addSelectedToRules,
       togglePeerAccess,
       copyText,
     }),
@@ -575,13 +516,11 @@ export default function App() {
       refreshRoutingSettings,
       refreshAccessRules,
       refreshPortForwards,
-      refreshCapturedDomains,
       pushSelection,
       doConnect,
       reconnect,
       selectGateway,
       saveTrafficRules,
-      addSelectedToRules,
       togglePeerAccess,
       copyText,
     ],
@@ -607,7 +546,7 @@ export default function App() {
                 ref={setHeaderEl}
                 product="client"
                 conn={{ kind: s.connLive === "live" ? "connected" : s.connLive === "down" ? "connecting" : "idle", label: s.connLive === "live" ? "live" : s.connLive === "down" ? "reconnecting…" : null }}
-                version={version}
+                version={<>{version}<StaleBuildFlag /></>}
                 onLogout={native ? undefined : logout}
               />
 
@@ -620,7 +559,7 @@ export default function App() {
                   dirty: s.anyDraftDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere (plan #74: any draft, not just the traffic rules)
                   footer: (
                     <>
-                      <span>{version}</span>
+                      <span>{version}<StaleBuildFlag /></span>
                       {!native && (
                         <Button variant="ghost" title="forget the token and sign in again" onClick={logout}>
                           change token
@@ -635,13 +574,11 @@ export default function App() {
               <ReconnectBanner />
 
               <ConnectionPage hidden={s.page !== "connection"} />
+              <ProfilesPage hidden={s.page !== "profiles"} />
               <DnsPage hidden={s.page !== "dns"} />
               <RoutingPage hidden={s.page !== "routing"} />
               <FirewallPage hidden={s.page !== "firewall"} />
-              <StatisticsPage hidden={s.page !== "statistics"} />
-              <UpdatesPage hidden={s.page !== "updates"} />
               <DiagnosticsPage hidden={s.page !== "diagnostics"} />
-              <LogsPage hidden={s.page !== "logs"} />
 
               <Toasts toasts={toasts} onDismiss={dismissToast} />
               <RestartOverlay />
@@ -654,9 +591,9 @@ export default function App() {
 }
 
 // The shell's "reconnect to apply" banner, under the nav on every page: shown while connected and a next-connect setting
-// changed during the session (DNS, local subnets — stored as pendingReconnect) or the "Full tunnel" box disagrees with the
-// live session's mode. Subscribes to just its reason list, so stats frames and log lines never re-render it. The strip's
-// shape is the kit Banner (plan #66 P5) — only the reasons and the Reconnect action live here.
+// (DNS, local subnets, transport — stored as pendingReconnect) changed during the session. Subscribes to just its reason
+// list, so stats frames and log lines never re-render it. The strip's shape is the kit Banner (plan #66 P5) — only the
+// reasons and the Reconnect action live here.
 function ReconnectBanner() {
   const { reconnect } = useClient();
   const reasons = useStore(reconnectReasons, shallowEqual);
@@ -712,11 +649,11 @@ function RestartOverlayBody({ version }: { version: string }) {
       {stale ? (
         <>
           <p>still restarting — reload the page if this persists</p>
-          <div className="btns">
+          <ModalFooter>
             <Button id="restart-dismiss" variant="ghost" onClick={() => d({ type: "restart-dismiss" })}>
               dismiss
             </Button>
-          </div>
+          </ModalFooter>
         </>
       ) : (
         <p>restarting into v{version}…</p>

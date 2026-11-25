@@ -9,6 +9,27 @@
     "durationMs": -1,
     "layers": [
       {
+        "layer": "leakGuard",
+        "checks": [
+          {
+            "id": "leak-guard",
+            "layer": "leakGuard",
+            "title": "Leak guard matches the connect intent",
+            "status": "skip",
+            "detail": "no leak-guard intent on this host — no desktop guard seam",
+            "durationMs": -1
+          },
+          {
+            "id": "internet-filter",
+            "layer": "leakGuard",
+            "title": "Routing block rows enforce as configured",
+            "status": "skip",
+            "detail": "no block rows configured — traffic reaches the internet freely",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
         "layer": "server",
         "checks": [
           {
@@ -32,6 +53,14 @@
             "detail": "not connected (state: idle)",
             "hint": "start a connection first — every higher layer rides on this session",
             "durationMs": -1
+          },
+          {
+            "id": "gateway-approval",
+            "layer": "controlPlane",
+            "title": "Gateway role approved by the server",
+            "status": "skip",
+            "detail": "no live session to judge",
+            "durationMs": -1
           }
         ]
       },
@@ -49,7 +78,15 @@
           {
             "id": "doh-reachability",
             "layer": "dns",
-            "title": "DoH provider reachable",
+            "title": "DNS forwarder reachable",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
+          },
+          {
+            "id": "system-dns-path",
+            "layer": "dns",
+            "title": "System DNS reaches the internet through the session resolver",
             "status": "skip",
             "detail": "skipped — blocked by failed gate 'control-session'",
             "durationMs": -1
@@ -63,6 +100,14 @@
             "id": "tun-routing",
             "layer": "tunRouting",
             "title": "TUN device and policy routing intact",
+            "status": "skip",
+            "detail": "not connected (idle) — no TUN/routing expected",
+            "durationMs": -1
+          },
+          {
+            "id": "exit-nat",
+            "layer": "tunRouting",
+            "title": "Exit-node NAT: ip_forward + IDNET/IDFWD chains stand",
             "status": "skip",
             "detail": "skipped — blocked by failed gate 'control-session'",
             "durationMs": -1

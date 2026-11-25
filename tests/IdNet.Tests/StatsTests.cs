@@ -33,8 +33,8 @@ public class StatsTests : IDisposable
         long queueOverflow = 0, long authFailed = 0, long stale = 0, long accessBlocked = 0, long spoofed = 0) =>
         new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, accessBlocked, spoofed);
 
-    private static Engine.SessionInfo Session(DateTime at = default, bool meshOnly = false) =>
-        new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true, MeshOnly: meshOnly);
+    private static Engine.SessionInfo Session(DateTime at = default) =>
+        new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true);
 
     // ---- speed window ----------------------------------------------------------------------
 
@@ -128,29 +128,6 @@ public class StatsTests : IDisposable
         Assert.Equal(3, rec.RxPackets);
         Assert.Equal("error: boom", rec.EndReason);
         Assert.True(rec.UptimeSec >= 0);
-    }
-
-    // ---- live session mode (plan mesh-only-mode) --------------------------------------------------
-
-    [Fact]
-    public void Live_Session_Carries_The_Mesh_Only_Mode_From_The_Engine_Session()
-    {
-        var now = 0L;
-        using var store = new StatsStore(PathIn(_dir, "meshonly.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
-        store.SetCounterSource(() => Ts(txBytes: 100));
-        store.BeginSession(Session(meshOnly: true));
-        now = 1000; store.Tick();
-
-        var live = store.Snapshot().Session;
-        Assert.NotNull(live);
-        Assert.True(live!.MeshOnly);  // flows straight from Engine.SessionInfo into the live stats frame…
-        Assert.True(live.FullTunnel); // …while FullTunnel keeps its historical "not an exit node" meaning — mesh-only never rewrites stats semantics
-
-        using var plain = new StatsStore(PathIn(_dir, "fulltunnel.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
-        plain.SetCounterSource(() => Ts(txBytes: 100));
-        plain.BeginSession(Session());
-        now = 2000; plain.Tick();
-        Assert.False(plain.Snapshot().Session!.MeshOnly); // today's sessions keep the appended default
     }
 
     // ---- drops -------------------------------------------------------------------------------
@@ -389,15 +366,19 @@ public class StatsTests : IDisposable
         store.SetDnsSource(() => status);
         Assert.Null(store.Snapshot().Dns); // a session whose resolver is not running reports nothing either
 
-        status = new(15353, "doh", true, 42, 0, 7, 3, [], 9, "direct-doh", "cloudflare", ["9.9.9.9", "149.112.112.112"]); // the capture badge rides along too (plan exit-node-domain-capture)
+        status = new(15353, "doh", true, 42, 0, 7, 3, [], 9, "dns-forwarding", ["cloudflare"], [["9.9.9.9", "149.112.112.112"]], // the capture badge rides along too (plan exit-node-domain-capture)
+            CacheHits: 7, StaleHits: 2, ProviderForwards: [5, 1]); // plan dns-doh-failover-cache: cache + per-provider counters ride the same source
         var snap = store.Snapshot(); // the verification indicators ride every snapshot (the SSE frame pushes them at 1 Hz)
         Assert.NotNull(snap.Dns);
         Assert.Equal("doh", snap.Dns!.Mode);
         Assert.True(snap.Dns.RedirectInstalled);
         Assert.Equal(42, snap.Dns.ForwardedQueries);
         Assert.Equal(9, snap.Dns.CapturedDomainCount); // the UI's "captured domains N" needs no list fetch for it
-        Assert.Equal("direct-doh", snap.Dns.DnsMode);  // the session's effective mode rides along (plan dns-two-mode-unification)
-        Assert.Equal(["9.9.9.9", "149.112.112.112"], snap.Dns.DohPinned);
+        Assert.Equal("dns-forwarding", snap.Dns.DnsMode);  // the session's effective mode rides along (plan dns-two-mode-unification)
+        Assert.Equal(["9.9.9.9", "149.112.112.112"], Assert.Single(snap.Dns.DnsPinned!)); // per-provider pins, equal-length with the provider list
+        Assert.Equal(7, snap.Dns.CacheHits); // the 1 Hz frame carries the forwarder's cache counters (plan dns-doh-failover-cache)
+        Assert.Equal(2, snap.Dns.StaleHits);
+        Assert.Equal([5, 1], snap.Dns.ProviderForwards);
     }
 
     [Fact]
@@ -423,5 +404,48 @@ public class StatsTests : IDisposable
     public void Engine_ControlRtt_Is_Null_While_Idle()
     {
         Assert.Null(new Engine(NoClientPlatform.Instance).ControlRtt); // no session: nothing to measure, nothing to show
+    }
+
+    [Fact]
+    public void Snapshot_Carries_The_Exit_Ping_From_Its_Source()
+    {
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero);
+        Assert.Null(store.Snapshot().ExitPing); // no source wired — nothing to show
+
+        Engine.ExitRttStatus? status = null;
+        store.SetExitPingSource(() => status);
+        Assert.Null(store.Snapshot().ExitPing); // an idle engine reports nothing: no session, no gateway, no probe answer
+
+        status = new(18, 16, 2, new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc), "aabbccddeeff00112233445566778899");
+        var snap = store.Snapshot(); // the exit ping rides every snapshot (the SSE frame pushes them at 1 Hz)
+        Assert.NotNull(snap.ExitPing);
+        Assert.Equal(18, snap.ExitPing!.LastMs);
+        Assert.Equal(16, snap.ExitPing.AvgMs);
+        Assert.Equal(2, snap.ExitPing.JitterMs);
+        Assert.Equal(new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc), snap.ExitPing.AtUtc);
+        Assert.Equal("aabbccddeeff00112233445566778899", snap.ExitPing.NodeId); // the UI names the measured node from it
+    }
+
+    [Fact]
+    public void Engine_ExitRtt_Is_Null_While_Idle()
+    {
+        Assert.Null(new Engine(NoClientPlatform.Instance).ExitRtt); // no session: nothing to measure, nothing to show
+    }
+
+    [Fact]
+    public void Stats_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var path = PathIn(_dir, "secret-mode.json");
+        using (var store = new StatsStore(path, tickInterval: TimeSpan.Zero, nowMs: () => 0))
+        {
+            store.FinalFlush(); // force the journal write
+        }
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600
     }
 }

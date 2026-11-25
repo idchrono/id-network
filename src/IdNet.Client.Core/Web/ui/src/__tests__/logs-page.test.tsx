@@ -1,7 +1,8 @@
-// The client Logs page in its unified shape (plan #42 task 04): one shared LogConsole under "#/logs" below the shared LogManagement strip —
+// The client Logs view in its unified shape (plan #42 task 04): one shared LogConsole under "#/diagnostics/logs" (plan #124 made
+// Logs a Diagnostics sub-panel) below the shared LogManagement strip —
 // the server admin UI's page shape. Driven through the real App over the fakeServer's /api/logs mirror: no sub-tab controls, a lazy boot
-// with exactly ONE minimal request, a committed search mirrored into "#/logs?q=…" (replaceState) that a remount restores, no `sort` in hash
-// or localStorage, the follow poll over own GET /api/logs, the .log download of the committed filters, row-click ±context, and markup parity
+// with exactly ONE minimal request, a committed search mirrored into "#/diagnostics/logs?q=…" (replaceState) that a remount restores, no `sort` in hash
+// or localStorage, the follow poll over own GET /api/logs, the .log download of the committed filters, and markup parity
 // of the management strip with the server host's props (LogManagement's own behaviour is proven by the server's log-management.test.tsx), and
 // the spec #99 saveBlob seam: a host hook gets the download's name/mime/bytes and the anchor path is skipped; without it, the anchor path is
 // the untouched default (the download tests above).
@@ -31,12 +32,13 @@ const callsTo = (m: FetchMock, path: string): unknown[][] => m.mock.calls.filter
 const paramsOf = (url: string): URLSearchParams => new URLSearchParams(url.split("?")[1] ?? "");
 const page = (root: HTMLElement) => root.querySelector<HTMLElement>("#page-logs")!;
 const rowMsgs = (root: HTMLElement): string[] => [...root.querySelectorAll(".log-console-row .lr-msg")].map((n) => n.textContent ?? "");
-const levelBarIn = (root: ParentNode): Promise<void> => waitFor(() => expect(root.querySelector("#logs-level-bar")).not.toBeNull());
 
+// plan #124: Logs is a sub-panel of Diagnostics — open the page, then its logs sub-tab.
 async function openLogs(overrides: Record<string, unknown> = {}) {
   const fetchMock = stubServer({ "/api/logs": { lines: "" }, ...overrides });
   const r = await renderAuthed();
-  act(() => (r.view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
+  act(() => (r.view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click());
+  act(() => (r.view.container.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
   await settle(); // the console's one boot load + the strip's level GET land
   return { fetchMock, ...r };
 }
@@ -56,17 +58,22 @@ describe("client logs page — one view", () => {
     const before = logCalls(fetchMock).length;
     expect(before).toBe(0); // not even the retired legacy {lines} seed of the old Live tail
 
-    act(() => (view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
+    // plan #124: the console mounts LAZILY off the logs sub-tab — the Diagnostics page alone (checks sub) keeps it cold
+    act(() => (view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click());
     await settle();
-    expect(location.hash).toBe("#/logs");
+    expect(page(view.container).querySelector(".log-console")).toBeNull();
+    expect(logCalls(fetchMock).length).toBe(0);
+    act(() => (view.container.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
+    await settle();
+    expect(location.hash).toBe("#/diagnostics/logs");
     const root = page(view.container);
-    expect(root.classList.contains("page")).toBe(true);   // the root IS the card (plan #49): server-tab geometry, no .single column…
-    expect(root.classList.contains("card")).toBe(true);   // …the .page.card pair the server's div.card.page carries
+    expect(root.classList.contains("page")).toBe(false);  // the page root is #page-diagnostics now — the card keeps just its geometry (plan #124)…
+    expect(root.classList.contains("ui-panel")).toBe(true);   // plan #146: the Logs card is the kit Panel primitive
     expect(root.querySelector(".card-block")).toBeNull(); // no card-block wrapper — strip and console sit directly in the card
     expect(root.querySelectorAll(".log-console")).toHaveLength(1); // ONE console…
     expect(root.querySelector("#logs-management")).not.toBeNull(); // …under the shared strip
-    expect(root.querySelector("#logs-management")!.parentElement).toBe(root); // both are direct children of the card, like on the server
-    expect(root.querySelector(".log-console")!.parentElement).toBe(root);
+    expect(root.querySelector("#logs-management")!.closest(".log-console-controls")).not.toBeNull(); // plan #146: actions live in the console toolbar
+    expect(root.querySelector(".log-console")!.closest(".ui-panel-body")).not.toBeNull();
     for (const sel of ["[role=tablist]", "#subtab-live", "#subtab-search", "[data-logs-sub]", "[data-logs-panel]"]) expect(root.querySelector(sel), sel).toBeNull();
 
     const calls = logCalls(fetchMock);
@@ -76,12 +83,14 @@ describe("client logs page — one view", () => {
     expect(consoleParas).toEqual([]); // the settled empty answer renders no hint paragraph — just the empty list (plan #49)
 
     act(() => (view.container.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
-    act(() => (view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
+    act(() => (view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click()); // back on Diagnostics…
+    expect(root.querySelector(".log-console")).not.toBeNull(); // …the console stayed mounted through the page switch…
+    act(() => (view.container.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
     await settle();
-    expect(logCalls(fetchMock).length).toBe(before + 1); // stays mounted across tab switches — no reboot load
+    expect(logCalls(fetchMock).length).toBe(before + 1); // …and re-showing the sub-tab causes no reboot load
   });
 
-  it("committing a search writes #/logs?q=… via replaceState, a remount from that hash restores the fields, and sort never persists", async () => {
+  it("committing a search writes #/diagnostics/logs?q=… via replaceState, a remount from that hash restores the fields, and sort never persists", async () => {
     const seed = [row(5, "info", "needle alpha"), row(9, "warn", "noisy needle"), row(30, "error", "other failure")];
     const { view, fetchMock } = await openLogs({ [LOG_SEED_KEY]: seed });
     const pushes = vi.spyOn(history, "pushState");
@@ -93,7 +102,7 @@ describe("client logs page — one view", () => {
     const p = paramsOf(calls[calls.length - 1]);
     expect([...p.keys()].sort()).toEqual(["q", "sort"]); // …with q + the constant page order, nothing else
     expect(p.get("q")).toBe("needle");
-    expect(location.hash).toBe("#/logs?q=needle"); // committed query serializes under the single route segment…
+    expect(location.hash).toBe("#/diagnostics/logs?q=needle"); // committed query serializes under the route segment…
     expect(pushes).not.toHaveBeenCalled(); // …in place (replaceState) — no Back step per search
     expect(location.hash).not.toContain("sort");
     for (let i = 0; i < localStorage.length; i++) expect(localStorage.getItem(localStorage.key(i)!) ?? "", localStorage.key(i)!).not.toContain("sort");
@@ -110,22 +119,23 @@ describe("client logs page — one view", () => {
     const r = await renderAuthed();
     await settle();
     expect((r.view.container.querySelector(".log-console-q") as HTMLInputElement).value).toBe("needle"); // fields restored
-    expect(location.hash).toBe("#/logs?q=needle"); // App's write-back effect leaves the params alone
+    expect(location.hash).toBe("#/diagnostics/logs?q=needle"); // App's write-back effect leaves the params alone
     const boot = logCalls(fetch2);
     expect(boot.filter((u) => u.startsWith("/api/logs?"))).toHaveLength(1); // one boot load…
     expect(paramsOf(boot[boot.length - 1]).get("q")).toBe("needle"); // …straight from the restored query
     expect(rowMsgs(r.view.container)).toEqual(["noisy needle", "needle alpha"]); // newest-first, as the wire answers
   });
 
-  it("a legacy #/logs/search?q=… link (the retired Search sub-tab) still lands on Logs, restores its query and settles on #/logs?q=…", async () => {
+  it("a legacy #/logs/search?q=… link (the retired Logs tab) still lands on the logs sub-panel, restores its query and settles on #/diagnostics/logs?q=…", async () => {
     const seed = [row(5, "info", "needle alpha"), row(30, "error", "other failure")];
     const fetchMock = stubServer({ "/api/logs": { lines: "" }, [LOG_SEED_KEY]: seed });
     history.replaceState(null, "", "/#/logs/search?q=needle"); // an old bookmark / pasted link, reloaded
     const { view } = await renderAuthed();
     await settle();
-    expect([...view.container.querySelectorAll(".page")].filter((p) => !p.classList.contains("hidden")).map((p) => p.id)).toEqual(["page-logs"]);
-    expect((view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).getAttribute("aria-current")).toBe("page");
-    expect(location.hash).toBe("#/logs?q=needle"); // rewritten in place to the single route, the query kept
+    expect([...view.container.querySelectorAll(".page")].filter((p) => !p.classList.contains("hidden")).map((p) => p.id)).toEqual(["page-diagnostics"]); // plan #124: Logs rides the Diagnostics page…
+    expect((view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).getAttribute("aria-current")).toBe("page"); // …its nav item lights up…
+    expect((view.container.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).getAttribute("aria-selected")).toBe("true"); // …and the logs sub-tab is the active one
+    expect(location.hash).toBe("#/diagnostics/logs?q=needle"); // rewritten in place to the new route, the query kept
     expect((view.container.querySelector(".log-console-q") as HTMLInputElement).value).toBe("needle");
     const calls = logCalls(fetchMock);
     expect(calls).toHaveLength(1); // one boot load, straight from the restored query
@@ -143,7 +153,7 @@ describe("client logs page — follow", () => {
     expect(rowMsgs(view.container)).toEqual(["boot done"]);
 
     vi.useFakeTimers(); // deterministic cadence — LogConsole owns the interval, this test just advances it
-    fireEvent.click(document.querySelector('input[aria-label="follow"]')!);
+    fireEvent.click(document.querySelector('[aria-label="follow"]')!);
     for (let tick = 0; tick < 3; tick++) await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
 
     const polls = logCalls(fetchMock).filter((u) => u.includes("limit=")); // follow polls are the only limited page requests here
@@ -158,13 +168,42 @@ describe("client logs page — follow", () => {
     expect(paramsOf(polls[2]).get("from")).toBe(e2.tsUtc); // the anchor advances once the fresh row landed
     expect(rowMsgs(view.container)).toEqual(["peer slow", "boot done"]); // prepended exactly once across three ticks — echoes deduped
 
-    fireEvent.click(document.querySelector('input[aria-label="follow"]')!); // toggle off
+    fireEvent.click(document.querySelector('[aria-label="follow"]')!); // toggle off
     await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
     expect(logCalls(fetchMock).filter((u) => u.includes("limit="))).toHaveLength(3);
   });
+
+  // Spec #321 item 18: the tail honours the committed search, like the server admin page (plan #81) — a follow poll that
+  // dropped q/levels would stream every new line into a filtered view.
+  it("follow carries the committed q and levels alongside from=<newest ts>; rows outside the search never stream in", async () => {
+    const seed: SeedRow[] = [row(10, "error", "dns upstream timeout")];
+    const { view, fetchMock } = await openLogs({ [LOG_SEED_KEY]: seed });
+    fireEvent.change(view.container.querySelector(".log-console-q")!, { target: { value: "dns" } });
+    for (const lv of ["debug", "info", "warn"]) fireEvent.click(document.querySelector(`input[aria-label="level ${lv}"]`)!);
+    fireEvent.click(view.container.querySelector(".log-console-search") as HTMLButtonElement);
+    await settle();
+    expect(rowMsgs(view.container)).toEqual(["dns upstream timeout"]);
+
+    // new lines land after the commit (the same seed array the fake answers from): one inside the search, two outside it
+    seed.push(row(40, "error", "dns forwarder failed"), row(50, "info", "dns cache flushed"), row(55, "error", "tun write failed"));
+
+    vi.useFakeTimers(); // after the real-timer settles above; the follow interval lands on the fake clock
+    fireEvent.click(document.querySelector('[aria-label="follow"]')!);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
+
+    const polls = logCalls(fetchMock).filter((u) => u.includes("limit=")); // follow polls are the only limited page requests here
+    expect(polls).toHaveLength(1);
+    const p = paramsOf(polls[0]);
+    expect(p.get("q")).toBe("dns");
+    expect(p.get("levels")).toBe("error");
+    expect(p.get("from")).toBe(T(10)); // newest-since the newest loaded stamp
+    expect(p.get("sort")).toBe("newest");
+    expect(p.get("limit")).toBe("200");
+    expect(rowMsgs(view.container)).toEqual(["dns forwarder failed", "dns upstream timeout"]);
+  });
 });
 
-describe("client logs page — download and row detail", () => {
+describe("client logs page — download", () => {
   it("download .log fetches /api/logs/download with auth and the committed filters, saving idnet-client-<stamp>.log", async () => {
     const seed = [row(3, "info", "one"), row(4, "warn", "two")];
     const { view, fetchMock } = await openLogs({ [LOG_SEED_KEY]: seed });
@@ -210,7 +249,7 @@ describe("client logs page — download and row detail", () => {
     await waitFor(() => expect(view.container.textContent).toContain("token rejected — enter a valid token"));
   });
 
-  it("clicking a console row opens the pinned detail pane with ±context from the same endpoint", async () => {
+  it("clicking a console row opens nothing and fires no extra request — the row-detail pane was removed by request", async () => {
     const seed = [row(4, "info", "before one"), row(9, "warn", "boom here"), row(12, "error", "after one")];
     const { view, fetchMock } = await openLogs({ [LOG_SEED_KEY]: seed });
     await commitSearch(view.container, "boom");
@@ -219,15 +258,8 @@ describe("client logs page — download and row detail", () => {
     fireEvent.click(view.container.querySelector(".log-console-row") as HTMLElement);
     await settle();
 
-    const ctx = logCalls(fetchMock).slice(before);
-    expect(ctx).toHaveLength(1); // one context GET with an inclusive window around the anchor's stamp
-    const p = paramsOf(ctx[0]);
-    expect(Date.parse(p.get("from")!)).toBeLessThan(Date.parse(T(9)));
-    expect(Date.parse(p.get("to")!)).toBeGreaterThan(Date.parse(T(9)));
-    const detail = document.querySelector(".log-console-detail")!;
-    expect(detail.textContent).toContain("before one");
-    expect(detail.textContent).toContain("after one");
-    expect(document.querySelector(".lc-ctx-current")!.textContent).toContain("boom here");
+    expect(logCalls(fetchMock).slice(before)).toHaveLength(0); // no context fetch hangs off a row click
+    expect(document.querySelector(".log-console-detail")).toBeNull(); // no detail pane anywhere
   });
 });
 
@@ -296,20 +328,5 @@ describe("client logs page — native save seam (#99)", () => {
     fireEvent.click(document.querySelector("#logs-download")!);
     await waitFor(() => expect(toasts.some((m) => m.startsWith("download failed:") && m.includes("bridge down"))).toBe(true));
     expect(click).not.toHaveBeenCalled();
-  });
-});
-
-describe("client logs page — parity with the server host", () => {
-  it("the client page's management strip is the server's markup, the host label word aside", async () => {
-    const { view } = await openLogs({ "/api/logs/level": { level: "warn", source: "flag" } });
-    await levelBarIn(view.container);
-    const client = view.container.querySelector("#logs-management")!.outerHTML;
-    expect(client).toContain("client log level");
-
-    // The server LogsPage's exact props (src/IdNet.Server/Web/ui/src/components/LogsPage.tsx) over the same endpoint answers.
-    const serverApi = async <T,>(path: string, init?: { method?: string; body?: string }): Promise<T> => (await (await fetch(path, init)).json()) as T;
-    const server = render(<LogManagement apiJson={serverApi} fetchBlob={(u) => fetch(u)} toast={() => {}} hostLabel="server" logFilePrefix="server-logs" archiveFilePrefix="logs" />);
-    await levelBarIn(server.container);
-    expect(server.container.querySelector("#logs-management")!.outerHTML.replace("server log level", "client log level")).toBe(client);
   });
 });

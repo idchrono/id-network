@@ -5,6 +5,7 @@
 // its st/profiles slice, so a 1 Hz frame re-renders nothing here unless that fact changed. Since plan 72-state-to-action task 01
 // the hero ends in an action slot: a "Run diagnostics" button while the session is down, and the decoded action for a known
 // refused connect (onImport is the card head's #import-cfg callback, owned by ConnectionPage and passed down here).
+import type { ReactNode } from "react";
 import { Badge, Button, ConnState, CopyButton, fmtRate, Section, Sparkline } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -62,7 +63,7 @@ function ServerChip() {
 }
 
 // The data-plane chip: the old #hero-transport badge merged with its summary-string sibling. While connected it shows the LIVE
-// plane, not what was asked for — a session may have silently fallen back to UDP when its server advertised no TCP data-link
+// plane, not what was asked for — a session may have silently fallen back to UDP when its server offered no TCP data-link
 // (plan tcp-data-transport), and that fallback keeps its warn colouring and title. Without a live transport it falls back to the
 // configured `udp <port>` wording of the old summary line. Selects only st/profiles slices — never stats.
 function TransportChip() {
@@ -94,14 +95,12 @@ function TransportChip() {
   );
 }
 
-// Exit-node role + tunnel mode — the last two facts of the old summary string, one chip. The tunnel wording keys off the LIVE
-// session's mode (st.meshOnly), NOT the checkbox: a mid-session flip must not change what a connected session displays until
-// reconnect (plan mesh-only-mode). Selects only st slices — never stats.
+// Exit-node role — the only hero fact that can change mid-session; a plain session carries no mode chip (routing mode was
+// retired, #159). The chip keys on the process role, like the hero's #181 honesty. Selects only st slices — never stats.
 function ModeChip() {
-  const m = useStore((x) => ({ exit: !!x.st.exitNode, up: x.st.state === "connected", meshOnly: !!x.st.meshOnly }), shallowEqual);
-  if (!m.up && !m.exit) return null; // idle non-exit — no mode to show (as the old summary string left it out too)
-  const text = [(m.exit ? "EXIT NODE" : null), m.up ? (m.meshOnly ? "mesh only" : "full tunnel") : null].filter(Boolean).join(" · ");
-  return <Badge id="chip-mode" chip>{text}</Badge>;
+  const m = useStore((x) => ({ exit: !!x.st.exitNode }), shallowEqual);
+  if (!m.exit) return null; // no role — no chip
+  return <Badge id="chip-mode" chip>EXIT NODE</Badge>;
 }
 
 // The last minute of ↓/↑ rates as one kit Sparkline with two series (plan #66 P3 — the store wrapper it
@@ -114,25 +113,31 @@ function HeroSpark() {
 }
 
 // The hero's exit-line visibility rule, shared with the Exit-node status mirror (plan #101 C-5): the words the hero prints below
-// the chips — the live session's gatewayStatusLine — or "" when it prints no exit line at all (idle, or a mesh-only session, whose
-// "none — mesh only" words are a different fact, not a render of the target). ExitNodeSetting part="status" stays silent exactly
-// while this returns non-empty, so the same node never shows in the hero AND the card's #gateway-status mirror.
+// the chips — the live session's gatewayStatusLine — or "" when it prints no exit line at all (idle). ExitNodeSetting
+// part="status" stays silent exactly while this returns non-empty, so the same node never shows in the hero AND the card's #gateway-status mirror.
 export function heroExitLine(st: StateFrame): string {
-  return st.state === "connected" && !st.meshOnly ? gatewayStatusLine(st) : "";
+  return st.state === "connected" ? gatewayStatusLine(st) : "";
 }
 
-export default function StatusHero({ onImport }: { onImport: () => void }) {
+export default function StatusHero({ onImport, children }: { onImport: () => void; children?: ReactNode }) {
   const { d } = useClient();
   const st = useStore((x) => x.st); // the hero body renders only state-derived text; every fact line is its own subscriber below
   const connectError = useStore((x) => x.connectError); // the last refused connect (App.doConnect records it) — tiny slice, never stats
 
   const up = st.state === "connected";
   const kind = connStateKind(st);
-  const statusText = st.status || (up ? "connected" : "idle");
+  // plan leak-guard-desktop: while the OS block stands and no session holds, the raw engine line ("idle", a reconnect
+  // text, even C#'s own overlay) understates what the user can FEEL — plain internet is not coming back on its own.
+  // The hero says the truth instead; while the guard works (Connected) it stays silent, and the flag never touches
+  // guard-less hosts (Android never sets it).
+  const guardBlocked = !!st.leakGuard && !up;
+  const statusText = guardBlocked
+    ? "connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore"
+    : st.status || (up ? "connected" : "idle");
   const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
-  // the live session's exit: a mesh-only session has none (its own words, kept here — see heroExitLine); otherwise the Exit node
-  // line's own #gateway-status words (ExitNodeSetting), rendered through the shared rule so the mirror knows when to step back
-  const exitLine = up && st.meshOnly ? "none — mesh only" : heroExitLine(st);
+  // the live session's exit: the Exit node line's own #gateway-status words (ExitNodeSetting), rendered through the shared
+  // rule so the mirror knows when to step back
+  const exitLine = heroExitLine(st);
   // Known refusal → decoded one-liner + its action; unknown texts stay null, leaving today's raw rendering untouched (plan §Risks).
   const fix = connectError ? decodeConnectError(connectError) : null;
 
@@ -159,22 +164,23 @@ export default function StatusHero({ onImport }: { onImport: () => void }) {
         <TransportChip />
         <ModeChip />
       </div>
-      {(!up || kind === "error") && (
-        <div className="hero-line" id="hero-actions">
-          <Button id="hero-run-diagnostics" variant="ghost" onClick={runDiagnostics}>Run diagnostics</Button>
-        </div>
+      {(!up || kind === "error") && !exitLine && (
+        <p className="hero-line hero-utility">
+          <button id="hero-run-diagnostics" className="btn-link" type="button" onClick={runDiagnostics}>Run diagnostics</button>
+        </p>
       )}
+      {/* plan #125 C2: text + action are separate grid cells (.hero-action-line) — the button keeps its right-edge slot whatever the decoded error is */}
       {fix && (
-        <p className="hero-line" id="hero-connect-error">
-          <span>{fix.decoded}</span>{" "}
+        <p className="hero-line hero-action-line" id="hero-connect-error">
+          <span>{fix.decoded}</span>
           <Button id="hero-import-cfg" variant="ghost" onClick={onImport}>
             Import config
           </Button>
         </p>
       )}
       {up && st.overlayIp && (
-        <p className="hero-line">
-          <span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b>{" "}
+        <p className="hero-line hero-action-line">
+          <span><span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b></span>
           <CopyButton id="hero-ip-copy" className="small" text={st.overlayIp!} title="copy overlay IP">
             copy
           </CopyButton>
@@ -183,9 +189,13 @@ export default function StatusHero({ onImport }: { onImport: () => void }) {
       {exitLine && (
         <p id="hero-exit" className="hero-line dim mono">
           exit: {exitLine}
+          {(!up || kind === "error") && (
+            <button id="hero-run-diagnostics" className="btn-link hero-utility-link" type="button" onClick={runDiagnostics}>Run diagnostics</button>
+          )}
         </p>
       )}
       <HeroSpark />
+      {children}
     </Section>
   );
 }

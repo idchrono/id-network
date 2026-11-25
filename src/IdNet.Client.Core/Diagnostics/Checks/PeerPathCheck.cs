@@ -4,7 +4,8 @@ namespace IdNet.Client.Diagnostics.Checks;
 
 /// <summary>DataPlane probe over the mesh peer list (plan diagnostics-doctor-page check #6): every listed peer gets one
 /// summary line — its online flag, with lastSeen freshness when offline. Every data-plane frame rides the server, so there
-/// is no per-peer path to report; peer rows come from <see cref="DiagContext.PeerPathsProvider"/> (the state projection).
+/// path — a same-subnet peer on the direct line says <c>lan</c> (or <c>lan, direct</c> while an authenticated frame pinned
+/// it), everything else <c>relay</c> (plan lan-direct #178); peer rows come from <see cref="DiagContext.PeerPathsProvider"/> (the state projection).
 /// Because local drop counters only speak through movement, drops are sampled twice through the same seams as
 /// data-plane-health (<see cref="DiagContext.StatsSnapshotProvider"/> / <see cref="DiagContext.SampleDelay"/>) and any
 /// growth is named in Detail with counts. Status: pass = no offline peers and nothing grew; warn = offline peers listed or
@@ -55,7 +56,7 @@ public sealed class PeerPathCheck : IDiagCheck
             }
             else
             {
-                lines.Add($"{p.Name}: online");
+                lines.Add($"{p.Name}: online — {(p.DirectActive ? "lan, direct" : p.SameSubnet ? "lan" : "relay")}"); // plan lan-direct #178: which way frames to this peer actually go
             }
         }
 

@@ -282,7 +282,7 @@ public sealed class MacSocketOwnerTests
 
     // ---- fixtures -------------------------------------------------------------------------------------------
 
-    private static uint Ip(string dotted) => LanCidr.ToUInt32(IPAddress.Parse(dotted));
+    private static uint Ip(string dotted) => Ipv4Cidr.ToUInt32(IPAddress.Parse(dotted));
 
     /// <summary>A recorded <c>pcblist_n</c> dump under <c>tests/IdNet.Tests/Fixtures</c>, resolved by walking up from
     /// the build output to the <c>IdNet.slnx</c> anchor (the <c>ApiContractGoldenTests</c> goldens pattern) so it loads

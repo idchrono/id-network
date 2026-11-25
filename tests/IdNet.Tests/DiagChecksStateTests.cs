@@ -250,8 +250,8 @@ public class DiagChecksStateTests
     {
         var checks = DiagSuite.Create(DiagContext.Empty);
 
-        Assert.Equal(["server-tcp", "control-session", "mesh-dns", "doh-reachability", "tun-routing", "peer-path", "gateway-egress", "data-plane-health"], checks.Select(c => c.Id));
-        Assert.Equal([DiagLayer.Server, DiagLayer.ControlPlane, DiagLayer.Dns, DiagLayer.Dns, DiagLayer.TunRouting, DiagLayer.DataPlane, DiagLayer.GatewayEgress, DiagLayer.Health], checks.Select(c => c.Layer));
-        Assert.Equal([true, true, true, false, true, false, false, false], checks.Select(c => c.Gate)); // mesh DNS gates everything above it; DoH egress does not; tun-routing gates what rides the iface; peer-path/gateway-egress report without gating
+        Assert.Equal(["leak-guard", "internet-filter", "server-tcp", "control-session", "mesh-dns", "doh-reachability", "system-dns-path", "tun-routing", "exit-nat", "peer-path", "gateway-egress", "data-plane-health", "gateway-approval"], checks.Select(c => c.Id)); // plan leak-guard-desktop: the guard leads the walk — it must never hide behind a lower gate; plan internet-filter #161: the session filter reports right beside it; plan #171: system-dns-path closes the Dns layer; plan #181: exit-nat closes the TunRouting layer beside the host-routing facts; plan #213: gateway-approval appends after the twelve existing checks, whose positions stay byte-identical
+        Assert.Equal([DiagLayer.LeakGuard, DiagLayer.LeakGuard, DiagLayer.Server, DiagLayer.ControlPlane, DiagLayer.Dns, DiagLayer.Dns, DiagLayer.Dns, DiagLayer.TunRouting, DiagLayer.TunRouting, DiagLayer.DataPlane, DiagLayer.GatewayEgress, DiagLayer.Health, DiagLayer.ControlPlane], checks.Select(c => c.Layer));
+        Assert.Equal([false, false, true, true, true, false, false, true, false, false, false, false, false], checks.Select(c => c.Gate)); // the leak guard and the internet filter report without gating; mesh DNS gates everything above it; DoH egress does not; system-dns-path is the Dns layer's own verdict, not a gate; tun-routing gates what rides the iface; exit-nat (#181) names NAT drift without gating; peer-path/gateway-egress report without gating; gateway-approval (#213) is visibility, never a gate
     }
 }

@@ -45,7 +45,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         // The desire from the previous process's life + ClientHost's start-up decision. After this line returns, NOTHING in this test touches the app — no human action
         fx.App.ConnectionState.MarkConnected(p.Id);
-        Assert.Null(fx.App.TryRestoreConnection(serviceMode: false)); // request accepted (validation passed) — registration dies asynchronously against the dead port
+        Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false)); // request accepted (validation passed) — registration dies asynchronously against the dead port
 
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the initial restore attempt died on the refused dial (a failure event implies its TUN was created — no separate count assertion: at a constant 2 ms schedule a first retry may already be in flight by now)
 
@@ -236,6 +236,47 @@ public sealed class DesiredConnectionSupervisorTests
         finally { await server.DisposeAsync(); }
     }
 
+    /// <summary>Plan exit-node-role honesty (#181, AC 8), role direction ONE: a standing desire + the launch line carrying the exit role
+    /// (the process flag ClientHost stamps before start-up restore) auto-establishes the session IN THE EXIT ROLE — engine session params
+    /// carry ExitNode=true and the platform NAT path fires for it. The role flip needs no code: the desire survives, the new launch line decides.</summary>
+    [Fact]
+    public async Task Start_Up_Restore_With_The_Exit_Role_Reconnects_As_Exit_Node()
+    {
+        await using var server = MeshServerFixture.Create();
+        using var fx = new Fixture(n => TimeSpan.FromMilliseconds(5));
+        var (cfg, _) = server.Mint();
+        var p = fx.App.AddProfile(new Profile { Name = "exit-role", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, ServerPubHex = cfg.ServerPubHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
+
+        fx.App.ExitNode = true; // the process role of THIS (re)start — set before the restore, as ClientHost does from --exit-node
+        fx.App.ConnectionState.MarkConnected(p.Id);
+        Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false));
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.NatSetups >= 1, CancellationToken.None, 30_000); // the NAT seam rides the same session-start pump that lands Connected — wait for both, then assert exactness
+        Assert.True(fx.App.Engine.ExitNode, "the restored session must carry the exit role baked from the process flag");
+        Assert.Equal(1, fx.Platform.NatSetups); // the exit session ran the NAT path…
+        Assert.Equal(0, fx.Platform.FullTunnels); // …and not the full-tunnel one
+    }
+
+    /// <summary>Plan exit-node-role honesty (#181, AC 8), role direction TWO: the same standing desire WITHOUT the role flag
+    /// auto-establishes an ordinary FULL-TUNNEL session — exit role off, no NAT path, the platform full tunnel wired instead.
+    /// The pages return to active because /api/state's process-role field reads false (ExitRoleStateTests).</summary>
+    [Fact]
+    public async Task Start_Up_Restore_Without_The_Role_Reconnects_Full_Tunnel()
+    {
+        await using var server = MeshServerFixture.Create();
+        using var fx = new Fixture(n => TimeSpan.FromMilliseconds(5));
+        var (cfg, _) = server.Mint();
+        var p = fx.App.AddProfile(new Profile { Name = "consumer", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, ServerPubHex = cfg.ServerPubHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
+
+        fx.App.ConnectionState.MarkConnected(p.Id); // no role flag this time — the desire is all the process carries
+        Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false));
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.FullTunnels >= 1, CancellationToken.None, 30_000); // same pump-order discipline as the exit-role sibling
+        Assert.False(fx.App.Engine.ExitNode); // every desktop connection is full tunnel unless the launch line says otherwise
+        Assert.Equal(0, fx.Platform.NatSetups);
+        Assert.Equal(1, fx.Platform.FullTunnels);
+    }
+
     /// <summary>One DesktopApp per test (recording platform counting TUN creations — the probe for "an attempt really happened"), isolated files, and an injected backoff schedule. Dispose mirrors ClientHost's teardown order: engine first, app second.</summary>
     private sealed class Fixture : IDisposable
     {
@@ -292,14 +333,16 @@ public sealed class DesiredConnectionSupervisorTests
     private sealed class RecordingPlatform : IClientPlatform
     {
         public int TunCreations; // every CreateTun() call = one real connect attempt (engine or supervisor)
+        public int NatSetups; // #181: the exit-role NAT path fired (role session started)
+        public int FullTunnels; // #181: the full-tunnel path fired instead — role off
 
         public string Name => "recording";
         public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
-        public void SetupFullTunnel(TunnelRouting r) { }
+        public void SetupFullTunnel(TunnelRouting r) { FullTunnels++; }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => null;
-        public void SetupExitNodeNat() { }
+        public void SetupExitNodeNat() { NatSetups++; }
         public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
         public void TeardownDnsRedirect() { }
         public string? LocalExitUnsupported => null;
@@ -308,10 +351,8 @@ public sealed class DesiredConnectionSupervisorTests
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress d) { }
         public void AddTunnelRoute(IPAddress d) { }
-        public void AddTunnelSubnet(string cidr) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null); // present for the interface — this test never installs anything
     }

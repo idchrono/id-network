@@ -40,7 +40,9 @@ public static class Crypto
 
     public static byte[] Sha256(ReadOnlySpan<byte> data) => SHA256.HashData(data);
 
-    /// <summary>HKDF-SHA256 expand (Noise Split uses Extract then Expand with empty info).</summary>
+    /// <summary>Full RFC 5869 HKDF-SHA256 (Extract then Expand): HKDF(salt = <paramref name="salt"/>, ikm = <paramref name="ikm"/>,
+    /// info = <paramref name="info"/>); an empty salt or info is passed as absent. Mind the positional order — the XK handshake
+    /// (<c>Noise.cs</c>) passes its label as the third argument, i.e. HKDF(salt = label, ikm = …, info = ∅).</summary>
     public static byte[] Hkdf(byte[] ikm, int outputLen, ReadOnlySpan<byte> salt = default, ReadOnlySpan<byte> info = default)
         => HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, outputLen, ToNullIfEmpty(salt), ToNullIfEmpty(info));
 

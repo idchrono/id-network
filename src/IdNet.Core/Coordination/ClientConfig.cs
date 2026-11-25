@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IdNet.Core.Net;
 
 namespace IdNet.Core.Coordination;
 
@@ -24,6 +25,12 @@ public sealed record ClientConfig
     /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. The client's identity —
     /// the server's per-client record matches it (node id = fingerprint of the public half).</summary>
     [JsonPropertyName("nodeKeyHex")] public required string NodeKeyHex { get; init; }
+
+    /// <summary>Spec #210: hex Ed25519 public half of the server's update-signing key — stamped at REDEMPTION (join-config) and
+    /// carried by <c>Registered</c> on every join; the client pins it to verify signed manifests. Optional both ways: a v1 config
+    /// without the field parses fine, and nothing here validates the value (a wrong or unusable key fails verification at update
+    /// time — fail-closed — rather than at import).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("updateSignPublicHex")] public string? UpdateSignPublicHex { get; init; }
 
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
 
@@ -85,16 +92,28 @@ public sealed record ClientConfig
     /// link gets its <c>/config</c> suffix appended automatically. The response body must be the ClientConfig JSON
     /// (which the redemption endpoint also serves as an attachment). A 404 means the link is unknown, expired or
     /// already used and maps to a fixed message; other failures get a readable one. Reused by Desktop, Mac and
-    /// Android (Core is referenced by all).</summary>
-    public static async Task<ClientConfig> FetchAsync(string url, TimeSpan? timeout = null, CancellationToken ct = default)
+    /// Android (Core is referenced by all).
+    /// <para>#220 transport guard: this hand-over carries the device's PRIVATE key, so a plain-<c>http</c> url to a
+    /// non-private host (see <see cref="IpPrivacy"/>; no DNS is consulted — a hostname is never trusted over cleartext)
+    /// is refused with <see cref="InsecureHttpPrefix"/> BEFORE a request is built. <c>https://</c> and the private
+    /// ranges — loopback, LAN, link-local and the CGNAT mesh overlay — fetch as today. <paramref name="allowInsecureHttp"/>
+    /// is the explicit operator override, reachable only through the CLI flag <c>--allow-insecure-config-url</c>;
+    /// the desktop web UI import and Android never pass it.</para></summary>
+    public static async Task<ClientConfig> FetchAsync(string url, TimeSpan? timeout = null, bool allowInsecureHttp = false, CancellationToken ct = default)
     {
         var uri = NormalizeJoinUrl(url);
+        if (!allowInsecureHttp && uri.Scheme == Uri.UriSchemeHttp && !IpPrivacy.IsPrivateHost(uri.Host))
+        {
+            // Uri lowercases the scheme at construction, so this comparison is case-insensitive for HTTP:// too.
+            throw new ArgumentException(InsecureHttpMessage(uri.Host));
+        }
+
         var budget = timeout ?? TimeSpan.FromSeconds(20);
         using var client = new HttpClient { Timeout = budget };
         HttpResponseMessage res;
         try { res = await client.GetAsync(uri, ct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        { throw new Exception($"fetching the config timed out after {budget.TotalSeconds:0}s from {uri}"); }
+        { throw new Exception($"fetching the config timed out after {budget.TotalSeconds:0}s from {RedactJoinToken(uri)}"); }
         using (res)
         {
             var text = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -105,11 +124,54 @@ public sealed record ClientConfig
 
             if (!res.IsSuccessStatusCode)
             {
-                throw new Exception($"fetching the config failed: HTTP {(int)res.StatusCode} from {uri}");
+                throw new Exception($"fetching the config failed: HTTP {(int)res.StatusCode} from {RedactJoinToken(uri)}");
             }
 
             return Parse(text);
         }
+    }
+
+    /// <summary>#211: the join token IS the URL's only secret, and fetch-failure messages surface in logs, the desktop
+    /// web UI and Android dialogs — the token segment of a <c>/join/&lt;token&gt;[/config]</c> path is replaced with
+    /// <c>&lt;redacted&gt;</c> there; any other URL passes through. Pure text on the already-normalized Uri.</summary>
+    internal static string RedactJoinToken(Uri uri)
+    {
+        var s = uri.ToString();
+        var i = s.IndexOf("/join/", StringComparison.Ordinal);
+        if (i < 0)
+        {
+            return s;
+        }
+
+        var start = i + "/join/".Length;
+        var end = s.IndexOf('/', start);
+        return end < 0 ? s[..start] + "<redacted>" : s[..start] + "<redacted>" + s[end..];
+    }
+
+    /// <summary>#220: stable head of the transport-guard rejection — the Android toast mapping (#106 idiom) and the
+    /// tests pin it; the sentence after it may be reworded, this prefix may not change silently.</summary>
+    public const string InsecureHttpPrefix = "insecure config url:";
+
+    /// <summary>The #220 rejection sentence: names the fix (<c>https://</c>), the private-address alternative and the
+    /// CLI escape hatch. Carries the host only — never the join token — so it is safe for logs, the desktop web UI
+    /// and Android toasts (#211 rule).</summary>
+    public static string InsecureHttpMessage(string host) =>
+        $"{InsecureHttpPrefix} plain http to '{host}' is refused — the config hand-over carries the device's private " +
+        "key and must not cross a public network unencrypted; use an https:// url (or a localhost/LAN/mesh-overlay " +
+        "http:// address), or pass --allow-insecure-config-url to fetch it anyway";
+
+    /// <summary>True when the url is an absolute plain-<c>http</c> url to a non-private host — exactly the shape the
+    /// transport guard refuses; file paths, https, unparseable and private-host urls are false. Never throws: it only
+    /// gates the caller's one Warn, the fetch itself still validates through <see cref="FetchAsync"/>.</summary>
+    public static bool IsInsecureConfigUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return false;
+        }
+
+        return Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttp && !IpPrivacy.IsPrivateHost(uri.Host);
     }
 
     /// <summary>Validates the url is absolute http(s) and rewrites a bare join-page link (<c>/join/&lt;token&gt;</c>)

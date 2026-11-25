@@ -22,7 +22,11 @@ public static class ApkInstaller
         {
             UpdateFlow.ReportInstall("allow \"Install unknown apps\" for idnet in the settings page that just opened, then tap Retry");
             var settings = new Intent(Android.Provider.Settings.ActionManageUnknownAppSources, Android.Net.Uri.Parse($"package:{context.PackageName}"));
-            if (context is not Activity) settings.AddFlags(ActivityFlags.NewTask); // no activity to host it — launch as its own task
+            if (context is not Activity)
+            {
+                settings.AddFlags(ActivityFlags.NewTask); // no activity to host it — launch as its own task
+            }
+
             context.StartActivity(settings);
             return;
         }

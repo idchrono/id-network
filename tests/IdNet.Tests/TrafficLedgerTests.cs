@@ -223,6 +223,11 @@ public class TrafficRelayWiringTests
     {
         var name = "tw" + Guid.NewGuid().ToString("n")[..8];
         var cfg = fx.Clients.CreateClient(name, serverHost: "127.0.0.1");
+        if (gateway)
+        {
+            fx.Clients.SetApprovedGateway(cfg.ClientId!, true); // plan #213: exit accounting keys off the EFFECTIVE role — an advertised gateway in these tests carries the approval
+        }
+
         var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
         var hex = Identity.Display(kp.Id);
         using var cts = new CancellationTokenSource(Timeout);

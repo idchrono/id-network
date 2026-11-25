@@ -23,7 +23,8 @@
         "rxAuthFailed": 0,
         "staleSessions": 0,
         "accessBlocked": 0,
-        "spoofedSource": 0
+        "spoofedSource": 0,
+        "refusedFilter": 0
       }
     },
     "drops": [],

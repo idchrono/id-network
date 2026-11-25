@@ -21,7 +21,8 @@ const PROFILES = {
 async function openEdit() {
   const fetchMock = stubServer({ "/api/profiles": PROFILES });
   const { view } = await renderAuthed();
-  act(() => view.container.querySelector<HTMLButtonElement>('#profiles button[aria-label="edit"]')!.click());
+  act(() => (view.container.querySelector('[data-page="profiles"]') as HTMLButtonElement).click());
+  act(() => view.container.querySelector<HTMLButtonElement>('#page-profiles button[aria-label="edit this profile"]')!.click());
   const dlg = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dlg).not.toBeNull();
   return { fetchMock, view, dlg };
@@ -32,7 +33,7 @@ describe("import-only profiles in the web UI", () => {
     stubServer();
     const { view } = await renderAuthed();
     const page = view.container.querySelector("#page-connection")!;
-    expect(page.querySelector("#import-cfg")?.textContent?.trim()).toBe("import config");
+    expect(page.querySelector("#import-cfg")).toBeNull(); // plan #146: the settings-head import CTA is gone
     expect(page.querySelector("#new-profile")).toBeNull();
     expect([...page.querySelectorAll("button")].filter((b) => /new profile/i.test(b.textContent || ""))).toEqual([]);
   });
@@ -59,13 +60,14 @@ describe("import-only profiles in the web UI", () => {
   it("a profile without a server key (an outdated config) says to re-import — in the table row, its single render", async () => {
     stubServer({ "/api/profiles": { profiles: [{ ...PROFILES.profiles[0], serverPubHex: "" }], activeId: "p1" } });
     const { view } = await renderAuthed();
-    expect(view.container.querySelector('#profiles .prof-row [data-label="identity"]')?.textContent).toBe("no server key — re-import");
+    expect(view.container.querySelector("#profile-p1")?.textContent).toContain("no server key — re-import");
   });
 
   it("the profiles table marks a keyed profile; the page names the server key, never a network secret", async () => {
     stubServer({ "/api/profiles": PROFILES });
     const { view } = await renderAuthed();
-    expect(view.container.querySelector('#profiles .prof-row [data-label="identity"]')?.textContent).toBe("server key");
+    act(() => (view.container.querySelector('[data-page="profiles"]') as HTMLButtonElement).click());
+    expect(view.container.querySelector("#profile-p1")?.textContent).toContain("server key");
     // plan #74: the table's bottom import Hint (which spelled out the server's public key wording) is gone with the duplication —
     // what stays true is that the page never describes the identity as a network secret
     expect(view.container.querySelector("#page-connection")?.textContent).not.toMatch(/network secret/i);
@@ -81,7 +83,7 @@ describe("import-only profiles in the web UI", () => {
     expect(writes.map(([path, init]) => [path, init?.method])).toEqual([["/api/profiles/p1", "PUT"]]);
     expect(JSON.parse(String(writes[0][1]?.body))).toStrictEqual({ name: "office" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(view.container.querySelector("#profiles .prof-row .name")?.textContent).toBe("office");
+    expect(view.container.querySelector("#page-profiles .profile-manage-card .pm-name")?.textContent).toBe("office");
   });
 
   it("a blank name keeps the dialog open with the endpoint's error", async () => {

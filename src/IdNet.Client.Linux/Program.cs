@@ -30,6 +30,9 @@ if (args.Length > 0 && args[0] == "run")
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
 
+var updateSweep = SelfInstall.SweepUpdateArtifacts(); // spec #237 S2: abandoned idnet-update-* downloads in the OS temp are reclaimed at start — the 1 h floor never touches a live instance's in-flight file
+if (updateSweep.Removed > 0) { AppLog.Info($"update: swept {updateSweep.Removed} artifacts ({updateSweep.FreedBytes} bytes)"); }
+
 // plan sqlite-storage-and-server-dashboard task 12: logs persist into `<config dir>/idnet.db`; opening it must never be fatal —
 // on failure the client keeps running ring-only (one warning line says so) because broken logging storage may not kill the tunnel.
 ILogStore? logStore = null;

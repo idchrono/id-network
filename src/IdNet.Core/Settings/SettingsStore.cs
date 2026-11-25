@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using IdNet.Core.Install;
 using IdNet.Core.Logging;
 
 namespace IdNet.Core.Settings;
@@ -21,6 +22,29 @@ public sealed class SettingsStore
     /// <summary>The well-known key of the realtime log level (plan task 03): stored as the existing lowercase token string
     /// (`debug|info|warn|error`, see <see cref="IdNetLogging.LevelTokens"/>) so a hand-edit matches what `--log-level` takes.</summary>
     public const string LogLevelKey = "logLevel";
+
+    /// <summary>The admin UI bind address moved into the Web UI by spec #236 (the <c>--web-host</c>/<c>IDNET_WEB_HOST</c>
+    /// channel is gone): an IP literal string ("0.0.0.0", "192.168.1.5", "::"), read at STARTUP only — a Kestrel listener
+    /// cannot rebind, so the API reports <c>restartRequired</c>. Absent/garbage/default means loopback.</summary>
+    public const string WebHostKey = "webHost";
+
+    /// <summary>The runtime-settable public-IP pin (spec #236): the WAN address stamped into new client configs + join
+    /// links (the old <c>--public-ip</c> value lives here now). An IPv4 string; absent/null = auto-detection.
+    /// Env <c>IDNET_PUBLIC_IP</c> seeds it at boot (env beats settings, settings beat the auto-detector).</summary>
+    public const string PublicIpPinKey = "publicIpPin";
+
+    /// <summary>The trust-proxy IP/CIDR list moved into the Web UI by spec #236: a JSON array of entry strings
+    /// ("10.0.0.0/8", "127.0.0.1"). Live — forwarded-headers trust follows the next request without a restart;
+    /// env <c>IDNET_WEB_TRUST_PROXY</c> hard-overrides for the process while set.</summary>
+    public const string TrustProxyKey = "trustProxy";
+
+    /// <summary>The downloads on/off switch (spec #236, formerly env-only <c>IDNET_DL</c>): a bool, toggled live through
+    /// <c>PUT /api/downloads/config</c>; env <c>IDNET_DL</c> hard-overrides at boot when set.</summary>
+    public const string DownloadsEnabledKey = "downloadsEnabled";
+
+    /// <summary>The downloads artifacts dir (spec #236, formerly <c>--dl-dir</c>/<c>IDNET_DL_DIR</c>): a path string;
+    /// changing it reloads the catalog live. Env <c>IDNET_DL_DIR</c> wins at boot; absent = the sibling of the data dir.</summary>
+    public const string DownloadsDirKey = "downloadsDir";
 
     // Indented + trailing newline on disk — the same human-readable style as networks.json and the backup manifest. Keys inside
     // "settings" are written exactly as stored (no naming policy): they are data, not DTO properties.
@@ -76,7 +100,10 @@ public sealed class SettingsStore
                 }
             }
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or IOException or InvalidDataException) // note: File.ReadAllText decodes leniently, so even undecodable bytes arrive as junk chars that fail the parse above
+        // note: File.ReadAllText decodes leniently, so even undecodable bytes arrive as junk chars that fail the parse above.
+        // A permission-denied read (wrong owner, restrictive ACL/mode) is UnauthorizedAccessException, not an IOException, and is
+        // just as "unreadable" — it takes the same path instead of escaping and bricking startup
+        catch (Exception e) when (e is JsonException or InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
             recovered = true;
             TryPreserveCorrupt(path);
@@ -144,23 +171,16 @@ public sealed class SettingsStore
         _ => throw new ArgumentOutOfRangeException(nameof(level), level, null),
     };
 
-    private void PersistLocked() // atomic tmp+move repo convention: a reader never sees a partial file, a crash never truncates settings
+    private void PersistLocked() // the secret writer (#211): atomic tmp+move, file born 0600 — a reader never sees a partial file, a crash never truncates settings
     {
         try
         {
-            var dir = Path.GetDirectoryName(_path);
-            if (dir is not null)
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             var root = new JsonObject
             {
                 ["version"] = CurrentVersion,
                 ["settings"] = (JsonObject)_settings.DeepClone(), // snapshot: concurrent Sets after this point must not leak into these bytes
             };
-            File.WriteAllText(_path + ".tmp", root.ToJsonString(DiskJson) + "\n");
-            File.Move(_path + ".tmp", _path, overwrite: true); // rename is atomic on POSIX — same convention as NetworkStore/ClientStore
+            ServiceFiles.WriteSecretFile(_path, root.ToJsonString(DiskJson) + "\n");
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries the whole document */ }
     }

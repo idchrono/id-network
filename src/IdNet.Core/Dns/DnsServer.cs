@@ -84,41 +84,82 @@ public static class DnsWire
         return name.Length > 0;
     }
 
-    /// <summary>Skips the additional section (EDNS OPT records etc.) when parsing responses — we only care about answers.</summary>
-    private static bool TrySkipAdditionalRecords(ReadOnlySpan<byte> data, int offset, int count)
+    /// <summary>Skips <paramref name="count"/> whole resource records starting at <paramref name="at"/> — the
+    /// authority and additional sections (SOA, glue, EDNS OPT…) when parsing responses; we only surface answers.
+    /// Owner names go through <see cref="TrySkipName"/>, so labels followed by a compression pointer, the root name
+    /// and pointer chains are all walked correctly (spec #321 item 7). False on a truncated record or a bad name.</summary>
+    private static bool TrySkipRecords(ReadOnlySpan<byte> data, ref int at, int count)
     {
-        var at = offset;
         for (var i = 0; i < count; i++)
         {
-            if (at >= data.Length)
+            if (!TrySkipName(data, at, out var afterName) || afterName + 10 > data.Length)
             {
                 return false;
             }
 
-            if ((data[at] & 0xC0) == 0xC0) { at += 2; }
-            else
-            {
-                while (at < data.Length && data[at] != 0) { at += 1 + data[at]; }
-                if (at >= data.Length)
-                {
-                    return false;
-                }
-
-                at++; // skip root label
-            }
-            if (at + 10 > data.Length)
-            {
-                return false;
-            }
-
-            var rdlen = ReadU16(data.Slice(at + 8, 2));
-            at += 10 + rdlen;
+            var rdlen = ReadU16(data.Slice(afterName + 8, 2));
+            at = afterName + 10 + rdlen;
             if (at > data.Length)
             {
                 return false;
             }
         }
         return true;
+    }
+
+    /// <summary>Validates a (possibly pointer-compressed) name without decoding it — the root name and any label
+    /// bytes are accepted, unlike <see cref="TryReadName"/>, because skipped records are never surfaced. Pointers are
+    /// followed under the same <see cref="MaxPointerHops"/> guard, so a cyclic or dangling name is still rejected;
+    /// <paramref name="newOffset"/> is just past the name as written (after its FIRST pointer pair).</summary>
+    private static bool TrySkipName(ReadOnlySpan<byte> data, int offset, out int newOffset)
+    {
+        newOffset = offset;
+        var at = offset;
+        var end = -1;
+        var hops = 0;
+        while (true)
+        {
+            if (at >= data.Length)
+            {
+                return false;
+            }
+
+            var len = data[at];
+            if (len == 0)
+            {
+                newOffset = end < 0 ? at + 1 : end;
+                return true;
+            }
+
+            if ((len & 0xC0) == 0xC0)
+            {
+                if (at + 1 >= data.Length)
+                {
+                    return false; // truncated pointer pair
+                }
+
+                var ptr = ((len & 0x3F) << 8) | data[at + 1];
+                if (end < 0)
+                {
+                    end = at + 2;
+                }
+
+                if (ptr >= data.Length || ++hops > MaxPointerHops)
+                {
+                    return false; // dangling, cyclic or absurdly deep
+                }
+
+                at = ptr;
+                continue;
+            }
+
+            if (len > 63 || at + 1 + len > data.Length)
+            {
+                return false; // reserved label type (0x40/0x80) or a label running off the end
+            }
+
+            at += 1 + len;
+        }
     }
 
     /// <summary>Builds the response for a query: echoes the question, optionally one A answer (name as a 0xC00C
@@ -149,6 +190,83 @@ public static class DnsWire
         return pkt;
     }
 
+    /// <summary>Full answer builder for forwarded/cached responses (plan dns-doh-failover-cache): echoes the
+    /// querier's exact question bytes (taken verbatim from <paramref name="query"/> — case included), then renders
+    /// the answer records — any number of A records and a CNAME chain — each with its own TTL. The tuple list is
+    /// exactly what <see cref="TryParseResponse"/> surfaces. Record owners are re-rendered, never patched in place:
+    /// the first record points at the question (0xC00C), each further CNAME is owned by the previous CNAME target
+    /// (fully encoded) and the A records follow the chain. Empty <paramref name="answers"/> renders a bare
+    /// NOERROR/NXDOMAIN/SERVFAIL. RD is echoed from the query, RA set, as <see cref="BuildResponse"/> does.</summary>
+    public static byte[] BuildAnswerResponse(ReadOnlySpan<byte> query, int rcode, IReadOnlyList<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> answers)
+    {
+        if (!TryParseQuery(query, out var id, out _, out _, out var recursionDesired) ||
+            !TryReadName(query, QuestionOffset, out _, out var afterName) || afterName + 4 > query.Length)
+        {
+            throw new ArgumentException("not a parseable DNS query", nameof(query));
+        }
+
+        var question = query.Slice(QuestionOffset, afterName + 4 - QuestionOffset);
+        var total = HeaderLen + question.Length;
+        string? chainOwner = null; // last CNAME target; null = records are owned by the question pointer
+        foreach (var a in answers)
+        {
+            var rdataLen = a.Type switch
+            {
+                TypeA when a.A is not null => 4,
+                TypeCNAME when a.CnameTarget is { } t => EncodeName(t).Length,
+                _ => throw new ArgumentException($"unsupported answer entry (type {a.Type} or missing data)", nameof(answers)),
+            };
+            total += (chainOwner is null ? 2 : EncodeName(chainOwner).Length) + 10 + rdataLen;
+            if (a.Type == TypeCNAME)
+            {
+                chainOwner = a.CnameTarget;
+            }
+        }
+
+        var pkt = new byte[total];
+        WriteU16(pkt, 0, id);
+        WriteU16(pkt, 2, (ushort)(FlagQR | (recursionDesired ? FlagRD : 0) | FlagRA | (rcode & 0x000F)));
+        WriteU16(pkt, 4, 1); // qdcount
+        WriteU16(pkt, 6, (ushort)answers.Count); // ancount
+        question.CopyTo(pkt.AsSpan(HeaderLen));
+
+        var at = HeaderLen + question.Length;
+        chainOwner = null;
+        foreach (var a in answers)
+        {
+            if (chainOwner is null)
+            {
+                pkt[at] = 0xC0; pkt[at + 1] = 0x0C; // pointer to the question name
+                at += 2;
+            }
+            else
+            {
+                var owner = EncodeName(chainOwner);
+                owner.CopyTo(pkt.AsSpan(at));
+                at += owner.Length;
+            }
+
+            WriteU16(pkt, at, a.Type);
+            WriteU16(pkt, at + 2, 1); // IN class
+            WriteU32(pkt, at + 4, (uint)a.Ttl);
+            if (a.Type == TypeA)
+            {
+                WriteU16(pkt, at + 8, 4);
+                a.A!.GetAddressBytes().CopyTo(pkt.AsSpan(at + 10, 4));
+                at += 14;
+            }
+            else
+            {
+                var target = EncodeName(a.CnameTarget!);
+                WriteU16(pkt, at + 8, (ushort)target.Length);
+                target.CopyTo(pkt.AsSpan(at + 10));
+                at += 10 + target.Length;
+                chainOwner = a.CnameTarget;
+            }
+        }
+        return pkt;
+    }
+
     public const ushort TypeCNAME = 5;
 
     /// <summary>Parses a response header + answer section. A and CNAME records are surfaced; other types are skipped.
@@ -172,6 +290,7 @@ public static class DnsWire
 
         rcode = ReadU16(data[2..4]) & 0x000F;
         var ancount = ReadU16(data[6..8]);
+        var nscount = ReadU16(data[8..10]);
         var arcount = ReadU16(data[10..12]);
         if (!TryReadName(data, QuestionOffset, out questionName, out var afterName))
         {
@@ -184,6 +303,11 @@ public static class DnsWire
             if (!TryReadName(data, at, out _, out var r))
             {
                 return false;
+            }
+
+            if (r + 10 > data.Length)
+            {
+                return false; // RR header truncated (e.g. a trailing 0xC00C pointer with no fixed part) — the slice reads below would throw (spec #278; cf. the additional-section guard)
             }
 
             var type = ReadU16(data.Slice(r, 2));
@@ -209,12 +333,9 @@ public static class DnsWire
             }
             at = r + 10 + rdlen;
         }
-        if (arcount > 0 && !TrySkipAdditionalRecords(data, at, arcount))
-        {
-            return false;
-        }
-
-        return true;
+        // The authority section sits between answers and additionals (RFC 1035 §4.1) — skip it first, then the
+        // additionals: both are walked only to prove the message is whole.
+        return TrySkipRecords(data, ref at, nscount) && TrySkipRecords(data, ref at, arcount);
     }
 
     // ---- name (de)serialization -----------------------------------------------------------
@@ -349,7 +470,8 @@ public sealed class DnsServer : IAsyncDisposable
     /// right after it leaves; long because re-resolving on every lookup is pointless.</summary>
     public const int TtlSeconds = 5;
 
-    /// <summary>What foreign-name queries get: <see cref="Doh"/> forwards them over the attached <see cref="DohClient"/>,
+    /// <summary>What foreign-name queries get: <see cref="Doh"/> forwards them through the attached
+    /// <see cref="DnsForwarder"/> (ordered providers + breaker + cache — plan dns-doh-failover-cache),
     /// <see cref="Direct"/> (the default) answers the zone only and REFUSES everything else.</summary>
     public enum ForwardMode { Direct, Doh }
 
@@ -361,7 +483,7 @@ public sealed class DnsServer : IAsyncDisposable
     private int _started;
 
     private readonly ForwardMode _forwardMode;
-    private readonly DohClient? _doh;
+    private readonly DnsForwarder? _forwarder;
     private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer;
 
     // Query accounting for the admin status block (plan server-controlled-dns): the hot path increments, the
@@ -369,22 +491,35 @@ public sealed class DnsServer : IAsyncDisposable
     // policy answer, not a failure — only SERVFAIL counts toward Failed.
     private long _queries, _answeredLocal, _forwarded, _failed;
 
+    // Faults of the receive loop that are NOT cancellation/disposal (plan #171): canonically Windows raising
+    // SocketException 10054 on the socket after an ICMP port-unreachable answered a vanished client port. The loop
+    // survives them now — this counter makes surviving them visible (stats frame + diagnostic report).
+    private long _receiveErrors;
+
+    /// <summary>Test seam (plan #171): when set, each receive-loop iteration awaits this instead of the real
+    /// <see cref="UdpClient.ReceiveAsync"/> — a test throws once, nulls it out, and proves the loop kept listening.</summary>
+    internal Func<CancellationToken, Task<UdpReceiveResult>>? ReceiveSeam { get; set; }
+
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
 
     /// <summary>Query counters since start: <see cref="Queries"/> = parsed queries received,
     /// <see cref="AnsweredLocal"/> = answered from the <c>*.idnet</c> zone (hits and NXDOMAIN alike),
     /// <see cref="Forwarded"/> = successfully forwarded to an upstream, <see cref="Failed"/> = answered SERVFAIL
-    /// (every forward attempt failed). Read any time; written from the resolver thread.</summary>
-    public (long Queries, long AnsweredLocal, long Forwarded, long Failed) Counters =>
-        (Interlocked.Read(ref _queries), Interlocked.Read(ref _answeredLocal), Interlocked.Read(ref _forwarded), Interlocked.Read(ref _failed));
+    /// (every forward attempt failed), <see cref="ReceiveErrors"/> = receive-loop faults the loop swallowed
+    /// (plan #171 — non-zero + a live session means the loop kept listening through them).
+    /// Read any time; written from the resolver thread.</summary>
+    public (long Queries, long AnsweredLocal, long Forwarded, long Failed, long CacheHits, long StaleHits, long ReceiveErrors) Counters =>
+        (Interlocked.Read(ref _queries), Interlocked.Read(ref _answeredLocal), Interlocked.Read(ref _forwarded), Interlocked.Read(ref _failed),
+         _forwarder?.CacheHits ?? 0, _forwarder?.StaleHits ?? 0, Interlocked.Read(ref _receiveErrors)); // plan dns-doh-failover-cache: cache hits never reach Forwarded — they ride these
 
     /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
     /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
     /// high port and the client points its resolver at host:port.</param>
     /// <param name="forwardMode">Doh forwards foreign names over the attached client; Direct (default) is zone-only.</param>
-    /// <param name="doh">The DNS-over-HTTPS client (plan dns-over-https) — required for <see cref="ForwardMode.Doh"/>;
-    /// this server disposes it on <see cref="DisposeAsync"/>.</param>
+    /// <param name="forwarder">The shared DoH forwarder (plan dns-doh-failover-cache) — required for
+    /// <see cref="ForwardMode.Doh"/>; this server disposes it on <see cref="DisposeAsync"/>. Cache hits
+    /// short-circuit inside the forwarder, and they feed <paramref name="onForwardedAnswer"/> too.</param>
     /// <param name="bind">Interface to listen on (null = any). Clients pass loopback so the local resolver is not
     /// reachable from the LAN; the server keeps the default.</param>
     /// <param name="onForwardedAnswer">Optional observer for successful DoH forwards that carry A records: question name,
@@ -395,18 +530,21 @@ public sealed class DnsServer : IAsyncDisposable
     /// Windows delivers each datagram to the most specific match, so our loopback bind wins. Must only be set when
     /// <see cref="WinResolverBind.Select"/> picked the reuse step: the option changes bind-conflict semantics, and
     /// every other caller keeps the default exclusive-of-conflicts shape.</param>
+    /// <param name="socketTuner">Test seam (plan #171): invoked with the bound listening socket in both construction
+    /// shapes, before the platform tuning — pins that every bind goes through it.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
-        ForwardMode forwardMode = ForwardMode.Direct, DohClient? doh = null, IPAddress? bind = null,
-        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, bool reuseAddress = false)
+        ForwardMode forwardMode = ForwardMode.Direct, DnsForwarder? forwarder = null, IPAddress? bind = null,
+        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, bool reuseAddress = false,
+        Action<Socket>? socketTuner = null)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
         _forwardMode = forwardMode;
-        _doh = doh;
+        _forwarder = forwarder;
         _onForwardedAnswer = onForwardedAnswer;
-        if (forwardMode == ForwardMode.Doh && doh is null)
+        if (forwardMode == ForwardMode.Doh && forwarder is null)
         {
-            throw new ArgumentNullException(nameof(doh), "ForwardMode.Doh needs a DohClient");
+            throw new ArgumentNullException(nameof(forwarder), "ForwardMode.Doh needs a DnsForwarder");
         }
 
         if (reuseAddress)
@@ -425,7 +563,25 @@ public sealed class DnsServer : IAsyncDisposable
         }
 
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
+
+        // Both branches converge here: hand the bound socket to the seam, then apply the platform tuning.
+        socketTuner?.Invoke(_udp.Client);
+        if (OperatingSystem.IsWindows())
+        {
+            // Plan #171 root cause: by default Windows delivers an ICMP port-unreachable (raised when our reply
+            // lands on an already-closed client port — routine once a forward is slower than the client's retry) as
+            // WSAECONNRESET on the socket's NEXT operation. SIO_UDP_CONNRESET off makes the socket ignore them
+            // instead — the loop's catch-all stays the safety net, not the mechanism. .NET exposes no enum member for
+            // the control code (the runtime never disables it itself), so it goes raw. Best effort: a tuning failure
+            // must never fail the bind.
+            try { _udp.Client.IOControl(SioUdpConnReset, new byte[] { 0 }, null); }
+            catch { /* the loop survives these faults since #171 anyway */ }
+        }
     }
+
+    /// <summary><c>SIO_UDP_CONNRESET</c> (0x98000018) — <see cref="IOControlCode"/> has no member for it; input
+    /// <c>0</c> disables the ConnectionReset surfacing of ICMP port-unreachables on Windows datagram sockets.</summary>
+    private const IOControlCode SioUdpConnReset = unchecked((IOControlCode)0x98000018);
 
     public void Start()
     {
@@ -468,36 +624,51 @@ public sealed class DnsServer : IAsyncDisposable
         return s;
     }
 
-    /// <summary>Bounded concurrency for query handling (plan exit-node-domain-rules): the loop must NOT serialize every
-    /// packet behind one slow forward — with a 5 s upstream timeout, serial handling starves even instant local zone
-    /// answers once app traffic keeps arriving. A bound of 32 in-flight handlers is plenty for any real DNS rate and caps
-    /// socket/timeout churn; beyond it the kernel's UDP buffer applies backpressure.</summary>
-    private const int MaxInFlightQueries = 32;
+    /// <summary>True when <paramref name="name"/> (as parsed: no trailing dot) is the zone apex or a name under it —
+    /// on a label boundary, so <c>foo.rapidnet</c> and <c>corpidnet</c> are foreign names (spec #321 item 6).
+    /// Case-insensitive per DNS. Shared with <see cref="TunDnsResponder"/>.</summary>
+    internal static bool IsInZone(string name) =>
+        name.Equals(Zone, StringComparison.OrdinalIgnoreCase)
+        || (name.Length > Zone.Length && name[^(Zone.Length + 1)] == '.' && name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase));
 
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
-        var gate = new SemaphoreSlim(MaxInFlightQueries);
+        // Bounded concurrency (plan exit-node-domain-rules): over the bound a datagram is dropped rather than queued.
+        var limiter = new DnsInFlightLimiter();
+        var consecutiveFaults = 0;
         while (!ct.IsCancellationRequested)
         {
             UdpReceiveResult r;
-            try { r = await _udp.ReceiveAsync(ct).ConfigureAwait(false); }
+            try
+            {
+                // The seam is re-read every iteration: a test arms it, throws once, clears it — the loop falls back
+                // to the real socket as if nothing had happened (plan #171).
+                var seam = ReceiveSeam;
+                r = seam is not null ? await seam(ct).ConfigureAwait(false) : await _udp.ReceiveAsync(ct).ConfigureAwait(false);
+                consecutiveFaults = 0;
+            }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
-
-            bool admitted;
-            try { admitted = await gate.WaitAsync(0, ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) { break; } // shutting down mid-admission — the loop is done anyway
-            if (!admitted)
+            catch (Exception) when (ct.IsCancellationRequested) { break; } // shutdown surfacing as a socket error — not a fault
+            catch (Exception e)
             {
-                continue; // at the bound: drop rather than queue unboundedly — DNS clients retry
+                // Plan #171: an unexpected receive fault (Windows 10054 on ICMP-rejected sockets is the canonical one)
+                // used to escape into the unobserved Task.Run and silently END the loop — the socket kept its bind,
+                // nothing ever answered again. Swallow loudly, keep listening; back off 50 ms while faults repeat so a
+                // fatally ill socket cannot hot-spin the core.
+                Interlocked.Increment(ref _receiveErrors);
+                consecutiveFaults++;
+                _diagThrottle.Log(_diag, "dns-receive", $"dns: resolver receive error: {e.Message} (loop continues, #{consecutiveFaults} in a row)");
+                if (consecutiveFaults > 1)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false);
+                }
+
+                continue;
             }
 
-            _ = Task.Run(async () =>
-            {
-                try { await HandleAsync(r).ConfigureAwait(false); }
-                catch { _diagThrottle.Log(_diag, "dns-handle", "dns: failed to handle a query"); }
-                finally { gate.Release(); }
-            });
+            // At the bound the datagram is dropped rather than queued unboundedly — DNS clients retry.
+            limiter.TryRun(() => HandleAsync(r), _ => _diagThrottle.Log(_diag, "dns-handle", "dns: failed to handle a query"));
         }
     }
 
@@ -508,38 +679,110 @@ public sealed class DnsServer : IAsyncDisposable
             _diagThrottle.Log(_diag, "dns-malformed", $"dns: dropped malformed query from {r.RemoteEndPoint}");
             return;
         }
+
+        var answered = await AnswerAsync(r.Buffer, id, name, qtype, rd).ConfigureAwait(false);
+        try { await _udp.SendAsync(answered.Reply, r.RemoteEndPoint).ConfigureAwait(false); }
+        catch (SocketException) { /* responder vanished between receive and send — nothing to do */ }
+    }
+
+    /// <summary>The in-process twin of a UDP query (spec #300 route trace): builds an A query for
+    /// <paramref name="name"/> and runs it through the very path <see cref="HandleAsync"/> runs — zone first, then
+    /// the forwarder, then the observation sink (<c>onForwardedAnswer</c>), counters included — so the name→IP
+    /// mapping is recorded exactly as for a browser's lookup, and reports who answered. A zone-only resolver (no
+    /// forwarder) answers a foreign name with <see cref="DnsResolution.None"/> and an explanatory error: the caller
+    /// resolves through the OS instead. SERVFAIL (exhausted chain), NXDOMAIN and an unqueryable name come back with
+    /// <see cref="DnsResolution.Error"/> set and no addresses. Cancelling <paramref name="ct"/> abandons the wait
+    /// (<see cref="OperationCanceledException"/>); the forward itself runs to completion and still fills the cache.</summary>
+    public async Task<DnsResolution> ResolveAsync(string name, CancellationToken ct)
+    {
+        byte[] query;
+        try
+        {
+            query = DnsWire.BuildQuery((ushort)Random.Shared.Next(ushort.MaxValue + 1), name, DnsWire.TypeA);
+        }
+        catch (ArgumentException e)
+        {
+            return new DnsResolution(DnsResolution.None, null, false, [], $"'{name}' is not a resolvable name: {e.Message}");
+        }
+
+        if (!DnsWire.TryParseQuery(query, out var id, out var parsed, out var qtype, out var rd))
+        {
+            return new DnsResolution(DnsResolution.None, null, false, [], $"'{name}' is not a resolvable name");
+        }
+
+        var answered = await AnswerAsync(query, id, parsed, qtype, rd).WaitAsync(ct).ConfigureAwait(false);
+        if (answered.Failure is { } failure)
+        {
+            return new DnsResolution(answered.Resolver, null, false, [], failure);
+        }
+
+        if (!DnsWire.TryParseResponse(answered.Reply, out _, out var rcode, out _, out var answers))
+        {
+            return new DnsResolution(answered.Resolver, answered.AnsweredBy, answered.FromCache, [], "the answer could not be parsed");
+        }
+
+        if (rcode != DnsWire.RcodeNoError)
+        {
+            var why = rcode switch
+            {
+                DnsWire.RcodeNxDomain => "no such name (NXDOMAIN)",
+                DnsWire.RcodeServFail => "the resolver failed (SERVFAIL)",
+                DnsWire.RcodeRefused => "the resolver refused the query (REFUSED)",
+                _ => $"the resolver answered rcode {rcode}",
+            };
+            return new DnsResolution(answered.Resolver, answered.AnsweredBy, answered.FromCache, [], why);
+        }
+
+        var addresses = new List<IPAddress>();
+        foreach (var a in answers)
+        {
+            if (a.Type == DnsWire.TypeA && a.A is { } ip)
+            {
+                addresses.Add(ip);
+            }
+        }
+
+        return new DnsResolution(answered.Resolver, answered.AnsweredBy, answered.FromCache, addresses, null);
+    }
+
+    /// <summary>One answered query and where it came from: the reply bytes to send, the source
+    /// (<see cref="DnsResolution.Resolver"/> vocabulary), the forwarder entry and cache flag, and — when no upstream
+    /// answer exists — why (the reply is then the SERVFAIL/REFUSED the querier gets).</summary>
+    private readonly record struct Answered(byte[] Reply, string Resolver, string? AnsweredBy, bool FromCache, string? Failure);
+
+    /// <summary>The query path shared by the UDP handler and <see cref="ResolveAsync"/>: count the query, answer
+    /// <c>*.idnet</c> from the directory, forward everything else (feeding the observation sink on success) or
+    /// REFUSE it when zone-only. One path, so a trace's lookup is indistinguishable from a client's.</summary>
+    private async Task<Answered> AnswerAsync(byte[] query, ushort id, string name, ushort qtype, bool rd)
+    {
         Interlocked.Increment(ref _queries);
 
         byte[] reply;
-        // Parsed names carry no trailing dot, so the zone match is on the bare zone label.
-        if (!name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase))
+        if (!IsInZone(name))
         {
             if (_forwardMode == ForwardMode.Doh)
             {
-                var forwarded = await ForwardQueryAsync(r.Buffer).ConfigureAwait(false);
+                var (forwarded, answeredBy, fromCache) = await ForwardQueryAsync(query).ConfigureAwait(false);
                 if (forwarded is not null)
                 {
                     Interlocked.Increment(ref _forwarded);
                     NoteForwardedAnswer(name, forwarded); // plan exit-node-domain-rules: feed the host's IP→domain map
-                    try { await _udp.SendAsync(forwarded, r.RemoteEndPoint).ConfigureAwait(false); }
-                    catch (SocketException) { /* responder vanished */ }
-                    return;
+                    return new Answered(forwarded, DnsResolution.Forwarder, answeredBy, fromCache, null);
                 }
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
                 if (_cts.IsCancellationRequested) // a resolver restart is not an upstream failure — don't poison the counters (or log noise) mid-teardown
                 {
-                    reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+                    return new Answered(reply, DnsResolution.Forwarder, null, false, "the resolver is stopping (SERVFAIL)");
                 }
-                else
-                {
-                    Interlocked.Increment(ref _failed);
-                    _diagThrottle.Log(_diag, "dns-upstream-failed", $"dns: {name} -> upstream failed, SERVFAIL");
-                    reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
-                }
+
+                Interlocked.Increment(ref _failed);
+                _diagThrottle.Log(_diag, "dns-upstream-failed", $"dns: {name} -> upstream failed, SERVFAIL");
+                return new Answered(reply, DnsResolution.Forwarder, null, false, "every forwarder entry failed (SERVFAIL)");
             }
-            else
-            {
-                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeRefused, rd, 0, null);
-            }
+
+            reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeRefused, rd, 0, null);
+            return new Answered(reply, DnsResolution.None, null, false,
+                "this resolver answers *.idnet only (no forwarder) — the name resolves through the OS resolver");
         }
         else
         {
@@ -570,10 +813,8 @@ public sealed class DnsServer : IAsyncDisposable
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // AAAA/anything else: NODATA — the overlay is IPv4
             }
 
+            return new Answered(reply, DnsResolution.MeshDirectory, null, false, null);
         }
-
-        try { await _udp.SendAsync(reply, r.RemoteEndPoint).ConfigureAwait(false); }
-        catch (SocketException) { /* responder vanished between receive and send — nothing to do */ }
     }
 
     /// <summary>Fires the host's IP→domain observer with one successful forward that carries A records — zone answers and
@@ -617,17 +858,18 @@ public sealed class DnsServer : IAsyncDisposable
         catch { /* observer fault — reply delivery goes on */ }
     }
 
-    /// <summary>Forward a raw DNS query to the DoH provider (the only forwarding path left — plan
-    /// dns-two-mode-unification). Returns null when the provider fails — caller maps that to SERVFAIL,
-    /// never a plaintext :53 fallback.</summary>
-    private async Task<byte[]?> ForwardQueryAsync(byte[] query)
+    /// <summary>Forward a raw DNS query to the shared forwarder (the only forwarding path — plan
+    /// dns-two-mode-unification + dns-doh-failover-cache). Returns null when the whole provider list fails —
+    /// caller maps that to SERVFAIL, never a plaintext :53 fallback. Carries the forwarder's provenance (answering
+    /// entry, cache hit) for <see cref="ResolveAsync"/>; the UDP handler ignores it.</summary>
+    private async Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> ForwardQueryAsync(byte[] query)
     {
-        if (_forwardMode == ForwardMode.Doh && _doh is not null)
+        if (_forwardMode == ForwardMode.Doh && _forwarder is not null)
         {
             try
             {
-                var viaDoh = await _doh.ResolveAsync(query, CancellationToken.None).ConfigureAwait(false);
-                if (viaDoh is not null)
+                var viaDoh = await _forwarder.ForwardTracedAsync(query).ConfigureAwait(false);
+                if (viaDoh.Answer is not null)
                 {
                     return viaDoh;
                 }
@@ -638,7 +880,7 @@ public sealed class DnsServer : IAsyncDisposable
             _diagThrottle.Log(_diag, "dns-doh-servfail", "dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
         }
 
-        return null;
+        return (null, null, false);
     }
 
     private bool TryResolveIt(string normalizedDeviceName, out IPAddress? ip)
@@ -661,6 +903,6 @@ public sealed class DnsServer : IAsyncDisposable
     {
         await _cts.CancelAsync().ConfigureAwait(false);
         try { _udp.Dispose(); } catch { /* already gone */ }
-        try { _doh?.Dispose(); } catch { /* already gone — DohClient.Dispose is idempotent */ }
+        try { _forwarder?.Dispose(); } catch { /* already gone — DnsForwarder.Dispose is idempotent */ }
     }
 }

@@ -1,6 +1,6 @@
 using IdNet.Client.App;
 using IdNet.Client.Linux;
-using IdNet.Client.Tunnel;
+using IdNet.Client.Storage;
 using IdNet.Core.Net;
 using Xunit;
 
@@ -17,8 +17,9 @@ public sealed class AppGatewaySlotsTests
 
     private AppGatewaySlots NewSlots() => new(_warnings.Add);
 
-    /// <summary>One app per node ("app-&lt;node&gt;"), one group per node, in the given order.</summary>
-    private static AppRoutes Nodes(params string[] nodes) => AppRoutes.From([.. nodes.Select(n => new AppGroup(n, n, [$"app-{n}"]))]);
+    /// <summary>One app per node ("app-&lt;node&gt;"), one gateway row per node, in the given order.</summary>
+    private static AppRoutes Nodes(params string[] nodes) =>
+        AppRoutes.FromRules([.. nodes.Select(n => new RoutingSettings.RuleRecord(n, "app", $"app-{n}", "gateway", n))]);
 
     private static int Port(int slot) => Rt.AppPortRange(slot).First + 7; // somewhere inside the slot's range
 
@@ -37,13 +38,14 @@ public sealed class AppGatewaySlotsTests
     public void Slots_Go_To_The_Distinct_Nodes_In_Group_Order()
     {
         var slots = NewSlots();
-        var routes = AppRoutes.From(
+        var routes = AppRoutes.FromRules(
         [
-            new AppGroup("Video", "gw-b", ["org.example.video"]),
-            new AppGroup("Browsers", "gw-a", ["firefox", "chromium"]),
-            new AppGroup("More video", "gw-b", ["org.example.tv"]),  // the same node again: no second slot
-            new AppGroup("Apps", "", ["org.example.notes"]),          // no node chosen: never a slot
-            new AppGroup("Direct", Gateway.Local, ["org.example.maps"]),
+            new RoutingSettings.RuleRecord("video", "app", "org.example.video", "gateway", "gw-b"),
+            new RoutingSettings.RuleRecord("browsers", "app", "firefox", "gateway", "gw-a"),
+            new RoutingSettings.RuleRecord("browsers-2", "app", "chromium", "gateway", "gw-a"),
+            new RoutingSettings.RuleRecord("more-video", "app", "org.example.tv", "gateway", "gw-b"), // the same node again: no second slot
+            new RoutingSettings.RuleRecord("apps", "app", "org.example.notes", "gateway"),              // a gateway row with no node (hand-edited): never a slot
+            new RoutingSettings.RuleRecord("direct", "app", "org.example.maps", "local"),
         ]);
 
         slots.Update(routes);
@@ -157,20 +159,20 @@ public sealed class AppGatewaySlotsTests
     public void Marks_Per_App_Kind_With_The_Desktop_Suffix_Tolerated_On_Either_Side()
     {
         var slots = NewSlots();
-        var routes = AppRoutes.From(
+        var routes = AppRoutes.FromRules(
         [
-            new AppGroup("EU", "gw-eu", ["firefox.desktop"]),
-            new AppGroup("US", "gw-us", ["org.telegram.desktop"]),
-            new AppGroup("Apps", "", ["org.example.notes"]),
-            new AppGroup("Direct", Gateway.Local, ["code"]),
+            new RoutingSettings.RuleRecord("eu", "app", "firefox.desktop", "gateway", "gw-eu"),
+            new RoutingSettings.RuleRecord("us", "app", "org.telegram.desktop", "gateway", "gw-us"),
+            new RoutingSettings.RuleRecord("apps", "app", "org.example.notes", "gateway"), // named, but no node: no mark of its own
+            new RoutingSettings.RuleRecord("direct", "app", "code", "local"),
         ]);
         slots.Update(routes);
 
         Assert.Equal(Rt.AppTunnelMark(1), slots.MarkFor("firefox", routes));               // tunnel app with a node → its slot's mark
         Assert.Equal(Rt.AppTunnelMark(2), slots.MarkFor("org.telegram.desktop", routes));  // an id that legitimately ends in .desktop
-        Assert.Equal(Rt.AppTunnelMark(0), slots.MarkFor("org.example.notes", routes));     // no node chosen → slot 0's mark
+        Assert.Null(slots.MarkFor("org.example.notes", routes));                           // a gateway row with no node (hand-edited): no mark — the rules decide
         Assert.Equal(Rt.AppLocalMark, slots.MarkFor("code.desktop", routes));              // "this device" → the local mark
-        Assert.Null(slots.MarkFor("org.example.other", routes));                           // in no group: not marked at all
+        Assert.Null(slots.MarkFor("org.example.other", routes));                           // in no row: not marked at all
         Assert.Equal(0x14945, slots.MarkFor("firefox", routes));
     }
 

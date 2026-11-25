@@ -22,7 +22,11 @@ namespace IdNet.Client.Droid;
 ///
 /// The activity stays <c>exported</c> (browsers are other apps) and <c>NoHistory</c> (it must never be re-entered by
 /// back — re-entering would try to burn the already-consumed link again); the translucent activity theme stays so the
-/// browser page shows behind the dialog's scrim instead of a blank shell.</summary>
+/// browser page shows behind the dialog's scrim instead of a blank shell.
+///
+/// #211 adds a confirmation dialog BEFORE the first request: the fetch consumes the one-time token, and any web page
+/// can fire the deep link, so the user confirms the named target host first — Cancel/Back finishes with zero requests
+/// sent. The wording and host extraction are the Android-free <see cref="JoinConfirm"/> (unit-tested in IdNet.Tests).</summary>
 [Activity(NoHistory = true, Exported = true, Theme = "@android:style/Theme.Translucent.NoTitleBar")]
 [IntentFilter(new[] { Intent.ActionView }, Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable },
     DataScheme = "idnet", DataHost = "join")]
@@ -32,9 +36,8 @@ public sealed class JoinActivity : Activity
     /// promise here is tighter so the user gets the readable "did not answer" line before they start doubting the app.</summary>
     private static readonly TimeSpan ImportBudget = TimeSpan.FromSeconds(15);
 
-    private const string TimeoutLine = "server did not answer in time — check the connection and tap the link again";
-
     private readonly CancellationTokenSource _cts = new();
+    private AlertDialog? _confirm; // #211: the pre-fetch confirmation, dismissed by Join/Cancel — never leaked
     private AlertDialog? _overlay;
     private volatile bool _cancelled; // Back/cancel: the catch below must not double-report a walk-away the user chose
     private volatile bool _done; // the fetch outcome has been produced (success OR failure) — Back from here on is plain navigation, not a cancel
@@ -47,6 +50,31 @@ public sealed class JoinActivity : Activity
         // url used as the intent data (e.g. an "open with app" from a link preview).
         var url = ConfigUrlFrom(Intent?.Data);
         if (url is null) { FinishWithError("no join link in the incoming intent — open it from the server web ui"); return; } // the line below logs it
+
+        ShowConfirm(url); // #211: name the target and get a yes BEFORE any request — the fetch below burns the one-time token
+    }
+
+    /// <summary>#211: the confirmation before the network. Any web page can fire this deep link and the fetch consumes the
+    /// one-time token, so the dialog names the exact target host (<see cref="JoinConfirm"/>) first; Cancel or Back finishes
+    /// without sending anything and the link stays redeemable — exactly like cancelling mid-import, only earlier.</summary>
+    private void ShowConfirm(string url)
+    {
+        var dlg = new AlertDialog.Builder(this, Android.Resource.Style.ThemeDeviceDefaultDialogAlert)
+            .SetTitle("join a network?")!
+            .SetMessage(JoinConfirm.Body(url))!
+            .SetPositiveButton("Join", (_, _) => StartImport(url))! // the button dismisses the dialog, then the import begins
+            .SetNegativeButton("Cancel", (_, _) => Finish())! // quiet finish — nothing was requested, nothing to apologize about
+            .SetCancelable(true)!
+            .SetOnCancelListener(new CancelToImport(Finish))! // Back over the confirmation is the same cancel path
+            .Create()!;
+        dlg.SetCanceledOnTouchOutside(false); // touches through the scrim must not read as an answer either way
+        dlg.Show();
+        _confirm = dlg;
+    }
+
+    private void StartImport(string url)
+    {
+        _confirm = null; // Join dismissed the confirmation (default button behavior)
 
         ShowOverlay();
         _cts.CancelAfter(ImportBudget); // the bounded wait starts with the fetch (#106); Cancel() on any earlier outcome wins
@@ -62,7 +90,11 @@ public sealed class JoinActivity : Activity
                 _done = true;
                 RunOnUiThread(() =>
                 {
-                    if (_cancelled || IsFinishing || IsDestroyed) return; // the user already left with their own toast
+                    if (_cancelled || IsFinishing || IsDestroyed)
+                    {
+                        return; // the user already left with their own toast
+                    }
+
                     CloseOverlay();
                     AppLog.Info($"deep link: imported '{profile.Name}'");
                     // The shell IS the main screen now — land there on Connection with the success shown by the SPA itself
@@ -76,8 +108,12 @@ public sealed class JoinActivity : Activity
                 AppLog.Error($"deep link import failed: {ex.GetType().Name}: {ex.Message}"); // full detail stays in the log…
                 RunOnUiThread(() =>
                 {
-                    if (_cancelled) return; // CancelImport already said "cancelled — the link was not used"
-                    FinishWithError(ExplainImportError(ex)); // the toast + log get the mapped, human line (#106)
+                    if (_cancelled)
+                    {
+                        return; // CancelImport already said "cancelled — the link was not used"
+                    }
+
+                    FinishWithError(JoinErrors.Explain(ex)); // the toast + log get the mapped, human line (#106)
                 });
             }
         });
@@ -111,6 +147,7 @@ public sealed class JoinActivity : Activity
 
     protected override void OnDestroy()
     {
+        _confirm?.Dismiss(); // #211: a confirmation that never got its answer dies with the activity, silently
         _overlay?.Dismiss(); // never leak the window if the activity dies mid-import
         _cts.Cancel(); // an orphaned fetch would only burn the link on a screen nobody sees
         _cts.Dispose();
@@ -131,7 +168,11 @@ public sealed class JoinActivity : Activity
 
     private void CancelImport()
     {
-        if (_cancelled || _done) return; // after the outcome exists, Back is plain navigation — and never claims the link survived
+        if (_cancelled || _done)
+        {
+            return; // after the outcome exists, Back is plain navigation — and never claims the link survived
+        }
+
         _cancelled = true;
         _cts.Cancel();
         Toast.MakeText(this, "import cancelled — the join link was not used, tap it again to retry", ToastLength.Long)?.Show();
@@ -153,32 +194,34 @@ public sealed class JoinActivity : Activity
         public void OnCancel(Android.Content.IDialogInterface? dialog) => _onCancel();
     }
 
-    /// <summary>Stable-prefix mapping, the web connectErrors.ts idiom: the sentences FetchAsync writes for the known
-    /// failures become friendlier lines, unknown-but-readable text (the server's own 4xx explanations) is kept
-    /// verbatim, and an empty message falls back to a generic line — never a raw stack trace.</summary>
-    private static string ExplainImportError(Exception ex)
-    {
-        if (ex is System.OperationCanceledException) return TimeoutLine; // reached only via CancelAfter — Back funnels through CancelImport, guarded by _cancelled upstream
-        var m = ex.Message ?? "";
-        if (m.StartsWith("fetching the config timed out", StringComparison.Ordinal)) return TimeoutLine;
-        if (m.StartsWith("join link is expired", StringComparison.Ordinal)) return m; // already the human-readable sentence FetchAsync wrote for a 404
-        if (ex is System.Net.Http.HttpRequestException) return "could not reach the server — check the connection and tap the link again";
-        return string.IsNullOrWhiteSpace(m) ? "import failed — check the server address and try again" : m;
-    }
-
     private static string? ConfigUrlFrom(Android.Net.Uri? data)
     {
-        if (data is null) return null;
-        if (data.Scheme is "http" or "https") return data.ToString();
+        if (data is null)
+        {
+            return null;
+        }
+
+        if (data.Scheme is "http" or "https")
+        {
+            return data.ToString();
+        }
+
         if (data.Scheme == "idnet")
+        {
             return string.IsNullOrWhiteSpace(data.GetQueryParameter("url")) ? null : data.GetQueryParameter("url");
+        }
+
         return null;
     }
 
     private void FinishWithMain(string? toast = null)
     {
         var intent = new Intent(this, typeof(MainActivity)); // fresh shell instance → loads the SPA at #/connection (the store default)
-        if (toast is not null) intent.PutExtra(MainActivity.ExtraStartupToast, toast); // injected into the page's document-start script
+        if (toast is not null)
+        {
+            intent.PutExtra(MainActivity.ExtraStartupToast, toast); // injected into the page's document-start script
+        }
+
         StartActivity(intent);
         Finish();
     }

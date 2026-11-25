@@ -4,6 +4,7 @@ using System.Text.Json;
 using IdNet.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace IdNet.Server.Web;
 
@@ -24,6 +25,9 @@ internal static class AuthEndpoints
 {
     /// <summary>The only two /api/ paths the gate lets through unauthenticated; compared case-insensitively like routing is.</summary>
     private static readonly string[] ExemptPaths = ["/api/auth/status", "/api/auth/login"];
+
+    /// <summary>Login body cap (#314): a body is two short strings, and the read happens before any credential check.</summary>
+    private const long MaxLoginBodyBytes = 4096;
 
     /// <summary>True for the two auth routes the gate exempts (route-enumeration guard test reads this list).</summary>
     public static bool IsExempt(string path) => ExemptPaths.Any(p => string.Equals(path, p, StringComparison.OrdinalIgnoreCase));
@@ -66,7 +70,7 @@ internal static class AuthEndpoints
 
     /// <summary>Maps GET /api/auth/status + POST /api/auth/login (both gate-exempt) and the four /api/security/* management
     /// routes (behind the gate like every other API path). Login answers 503 when no security service is wired (test-only
-    /// shape — Program.cs always wires it), mirroring the ProxyEndpoints convention; the security routes follow suit.</summary>
+    /// shape — Program.cs always wires it); the security routes follow suit.</summary>
     public static void Map(WebApplication app, WebOptions o)
     {
         app.MapGet("/api/auth/status", (HttpContext ctx) =>
@@ -84,30 +88,52 @@ internal static class AuthEndpoints
                 return ApiResults.Err(ctx, "the security service is not wired on this server", StatusCodes.Status503ServiceUnavailable);
             }
 
-            var remoteIp = RemoteAddress(ctx);
-            if (security.IsLockedOut(remoteIp))
+            // Atomic admission (#314): a locked source, or one whose window failures plus attempts in flight already reach
+            // the threshold, is refused before the body is read — concurrent requests cannot all get past the count.
+            var source = RemoteAddress(ctx);
+            if (!security.TryBeginLogin(source))
             {
                 return ApiResults.Err(ctx, "too many failed logins from this address — wait before trying again", StatusCodes.Status429TooManyRequests);
             }
 
-            LoginBody? body;
-            try { body = await ctx.Request.ReadFromJsonAsync<LoginBody>(ApiResults.Json); }
-            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // malformed JSON OR a missing/uninferable Content-Type counts as a failed login, never a 500 that bypasses failure accounting
-
-            // Both halves always run (non-short-circuit &): wrong-token and wrong-code responses cost the same time and
-            // carry the same body, so neither timing nor payload reveals which half missed. While 2FA is off there is no
-            // second factor to check and the token alone logs in (sessions stay inert until the gate goes up).
-            bool tokenOk = ConstantTimeMatches(o.Token, body?.Token);
-            bool codeOk = !security.Enabled || security.VerifyCode(body?.Code);
-            if (tokenOk & codeOk)
+            var ended = false;
+            try
             {
-                security.RecordSuccess(remoteIp); // reset-on-success: valid credentials clear this source's failure history
-                var (session, expiresAt) = security.CreateSession(remoteIp);
-                return ApiResults.Ok(ctx, new { session, expiresAt });
-            }
+                // A login body is two short strings: cap it before the read so an unauthenticated caller cannot make the
+                // server buffer megabytes. Too large (advertised or streamed) throws BadHttpRequestException → a failed login.
+                if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
+                {
+                    bodyLimit.MaxRequestBodySize = MaxLoginBodyBytes;
+                }
 
-            await security.RecordFailureAsync(remoteIp); // uniform FailedLoginDelay before any rejection leaves
-            return ApiResults.Err(ctx, "invalid credentials", StatusCodes.Status401Unauthorized);
+                LoginBody? body;
+                try { body = await ctx.Request.ReadFromJsonAsync<LoginBody>(ApiResults.Json); }
+                catch (Exception e) when (e is JsonException or InvalidOperationException or BadHttpRequestException) { body = null; } // malformed JSON, a missing/uninferable Content-Type OR an oversized body counts as a failed login, never a 500 that bypasses failure accounting
+
+                // Both halves always run: the token compare is constant-time and the code check always scans, so wrong-token
+                // and wrong-code responses cost the same time and carry the same body. While 2FA is off the token alone
+                // logs in (the gate ignores sessions until it goes up, and Confirm clears them when it does). A login
+                // accepted before a Confirm or Disable mints no session after it: the epoch check fails it like any other.
+                bool tokenOk = ConstantTimeMatches(o.Token, body?.Token);
+                if (security.TryAcceptLoginCode(body?.Code, tokenOk, out var epoch)
+                    && security.TryCreateSession(source, epoch) is { } created)
+                {
+                    ended = true;
+                    security.EndLogin(source, success: true); // reset-on-success: valid credentials clear this source's failure history
+                    return ApiResults.Ok(ctx, new { session = created.Token, expiresAt = created.ExpiresAt });
+                }
+
+                ended = true;
+                await security.EndLoginFailedAsync(source); // uniform FailedLoginDelay before any rejection leaves
+                return ApiResults.Err(ctx, "invalid credentials", StatusCodes.Status401Unauthorized);
+            }
+            finally
+            {
+                if (!ended)
+                {
+                    security.EndLogin(source, success: false); // an aborted or faulted request still counts as a failure
+                }
+            }
         });
         // ---- TOTP management (plan server-web-2fa-totp task 04) -----------------------------------------
         // Behind the central gate like every other API path: while 2FA is on these need a live session (the raw admin token
@@ -229,7 +255,7 @@ internal static class AuthEndpoints
 
     /// <summary>The session credential: Authorization: Bearer first, ?session= query fallback for EventSource (SSE cannot set
     /// headers — the same reason Authorized() has its ?token= fallback). The admin token is never consulted here.</summary>
-    private static string? SessionCredential(HttpContext ctx)
+    internal static string? SessionCredential(HttpContext ctx)
     {
         if (System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(ctx.Request.Headers.Authorization, out var auth)
             && string.Equals(auth.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
@@ -245,18 +271,33 @@ internal static class AuthEndpoints
         !string.IsNullOrEmpty(provided) && CryptographicOperations.FixedTimeEquals(
             Encoding.UTF8.GetBytes(provided), Encoding.UTF8.GetBytes(expected));
 
-    /// <summary>The real peer address for lockout keying: both listeners bind explicit endpoints, so RemoteIpAddress IS the
-    /// source unless --web-trust-proxy installed forwarded-headers processing (then it was already rewritten to the client
+    /// <summary>The lockout source key of the real peer: both listeners bind explicit endpoints, so RemoteIpAddress IS the
+    /// source unless the trusted-proxy list (env IDNET_WEB_TRUST_PROXY / the settings card, #236) installed forwarded-headers
+    /// processing (then it was already rewritten to the client
     /// behind a trusted proxy before this runs — see WebServer.MapRoutes). IPv4-mapped IPv6 forms collapse to their IPv4
-    /// text so one client can't get two buckets.</summary>
+    /// text so one client can't get two buckets; an IPv4 address is its own key. An IPv6 address keys on its /64 prefix
+    /// (#314, "2001:db8:0:1::/64"): one subscriber usually holds a whole /64, so per-address buckets would hand an attacker
+    /// 2^64 fresh lockout budgets.</summary>
     private static string RemoteAddress(HttpContext ctx)
     {
         var ip = ctx.Connection.RemoteIpAddress;
-        if (ip is not null && ip.IsIPv4MappedToIPv6)
+        if (ip is null)
+        {
+            return "unknown";
+        }
+
+        if (ip.IsIPv4MappedToIPv6)
         {
             ip = ip.MapToIPv4();
         }
 
-        return ip?.ToString() ?? "unknown";
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            return ip.ToString();
+        }
+
+        var bytes = ip.GetAddressBytes();
+        Array.Clear(bytes, 8, 8); // keep the network half; the interface identifier (and any scope id) is dropped
+        return new System.Net.IPAddress(bytes) + "/64";
     }
 }

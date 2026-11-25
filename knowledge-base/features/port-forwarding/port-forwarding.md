@@ -1,11 +1,17 @@
 ---
 type: Feature
-title: Port forwards (Firewall page — mesh → LAN relay)
-description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, so mesh peers reach LAN devices through a connected member without OS NAT.
+title: Port forwards (Firewall page — mesh → LAN / loopback relay)
+description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, or to a local-only loopback service such as the client web UI; mesh peers reach LAN devices and local-only services through a connected member without OS NAT.
 tags: [client, firewall, relay, storage]
 status: draft
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — items 1–2: the TCP relay survives a half-close (both directions run to completion), idle UDP flows are swept on a per-rule timer'
+  - id: issue-191
+    resource: https://github.com/idchrono/id-network/issues/191
+    title: 'Port forwards: allow loopback targets (expose the client web UI on 127.0.0.1:8788 to mesh peers)'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -41,10 +47,11 @@ sources:
 # Purpose
 
 Lets a connected desktop client open a service port that **only mesh peers** can reach, with the traffic relayed to a
-target in the host's **own local network**: one rule maps exactly one listen port on this host to one
-`targetIp:targetPort`. While connected, the client process binds a TCP listener plus a UDP socket **on the node's
-overlay IP** and relays every flow to the target — a laptop on the mesh can reach an office printer, NAS or
-SSH host that sits behind another member, without any firewall hole or NAT rule on the OS. The enforcement
+target in the host's **own local network** — or to a service that listens only on the host itself (`127.0.0.1`): one
+rule maps exactly one listen port on this host to one `targetIp:targetPort`. While connected, the client process binds
+a TCP listener plus a UDP socket **on the node's overlay IP** and relays every flow to the target — a laptop on the
+mesh can reach an office printer, NAS or SSH host that sits behind another member, or the member's own web UI on
+`127.0.0.1:8788`, without any firewall hole or NAT rule on the OS. The enforcement
 component (`PortForwarder`) lives in **Core**, shared by desktop clients and Android alike (both drive it through
 `Engine`); the rules themselves are per-machine client state, exactly like access rules
 ([mesh-access](../../guides/mesh-access.md)).
@@ -59,13 +66,15 @@ live without a reconnect.
   surfaces on LAN/WAN interfaces in scans, and the relay drops any traffic whose source sits outside
   `ExitNode.OverlaySpace` (`100.64.0.0/10`) on both TCP (connection closed on accept) and UDP (datagram dropped).
   A LAN neighbour hitting the overlay IP is a non-mesh source and gets nothing.
-- **Targets on the host's local network.** The target sees the **host's LAN IP as the source** (NAT-like — the
-  peer's overlay identity does not survive the relay hop), so the target's own firewall must accept the host, not
-  the mesh. Targets are meant to be reachable from the host; **no hairpin forwarding to other mesh peers' overlay
-  IPs** by design (peers already reach each other directly — the relay adds LAN reach, not overlay indirection).
-  Validation rejects loopback, unspecified, multicast and broadcast targets, but does not exclude the overlay
-  range itself — pointing a target at `100.64.x.y` is possible and simply means the relay dials another member
-  from the host; treating hairpin as a design intent (not a validation rule) is deliberate for v1.
+- **Targets on the host's local network — or on the host itself.** The target sees the **host's** address as the
+  source (NAT-like — a LAN target sees the host's LAN IP, a loopback target sees `127.0.0.1`; the peer's overlay
+  identity does not survive the relay hop), so the target's own firewall must accept the host, not the mesh.
+  Targets are meant to be reachable from the host; **no hairpin forwarding to other mesh peers' overlay IPs** by
+  design (peers already reach each other directly — the relay adds LAN/local reach, not overlay indirection).
+  Unspecified (`0.0.0.0`), multicast and broadcast targets are rejected; loopback is valid and exposes a local-only
+  service (the client web UI recipe below). The overlay range itself is not excluded — pointing a target at
+  `100.64.x.y` is possible and simply means the relay dials another member from the host; treating hairpin as a design
+  intent (not a validation rule) is deliberate for v1.
 - **IPv4 targets only in v1** (`ValidateTargetIp` requires `AddressFamily.InterNetwork`); IPv6 is rejected.
 - **One port per rule, one target per port.** A rule is exactly one listen port → one `targetIp:port` — no port
   specs or ranges per rule (the "22, 80-90" semantics stay an access-rules thing). Listen ports are unique across
@@ -89,12 +98,39 @@ and Android's persistence both delegate to `PortForward`, so the exact error mes
 (`utils.ts` `validatePortForward`):
 
 - `ListenPort`/`TargetPort` — 1..65535 (`IsPortValid`; `ValidatePort` throws the bare message the CLI/API surface verbatim).
-- `TargetIp` — parses as IPv4, not loopback, unspecified (`0.0.0.0`), multicast (`224/4`) or `255.255.255.255`
-  (`ValidateTargetIp`); the accepted value is **canonicalized** to the dotted string, so `192.168.001.005` and
-  `192.168.1.5` collapse onto one address before storing/dedup. `TryCanonicalTargetIp` is the non-throwing form
-  for filtering loaders.
+- `TargetIp` — parses as IPv4, not unspecified (`0.0.0.0`), multicast (`224/4`) or `255.255.255.255`
+  (`ValidateTargetIp`); loopback (`127.0.0.0/8`) **is** a valid target — it exposes a service that listens only on
+  this host (see the client web UI recipe below). The accepted value is **canonicalized** to the dotted string, so
+  `192.168.001.005` and `192.168.1.5` collapse onto one address before storing/dedup. `TryCanonicalTargetIp` is the
+  non-throwing form for filtering loaders.
 - **Unique listen port across all rules** — the store enforces it on `Add` (returns null → HTTP 409 / CLI error)
   and on `Update` (a merged rule whose listen port collides is discarded — the original stays).
+
+# Local-only targets: the client web UI recipe
+
+A target may be loopback (`127.0.0.0/8`) since [#191](https://github.com/idchrono/id-network/issues/191) — the rule
+then exposes a service that listens only on this host. The motivating case is the client's own web UI (embedded Kestrel
+on `127.0.0.1:8788` by default, token-gated):
+
+1. On the machine whose UI you want to reach, add the forward `8788 → 127.0.0.1:8788` — Firewall → Port forwards in
+   the web UI, or `idnet-client-linux port-forwards add 8788 127.0.0.1 8788` (`idnet-client-mac` / `idnet-client-win`
+   on the other desktop clients; Android stores the rule too but hosts no relay).
+2. From any connected member open `http://<name>.default.idnet:8788/?token=<web-token>` (or the peer's overlay IP
+   directly). `<web-token>` is the UI's token — the `0600` file `~/.config/idnet/web-token` (the Windows service keeps
+   its token file beside the exe) or the operator-supplied `--web-token`; the startup banner never prints it.
+
+Warnings:
+
+- **The token is the whole guard.** The UI is a full control plane (connect/disconnect, profiles, DNS, rules): anyone
+  who holds the token controls the client. There is no per-peer restriction — access rules are outbound-only
+  ([mesh-access](../../guides/mesh-access.md)), and the relay only checks that the source is in the overlay space.
+- **No per-peer attribution.** The relay dials `127.0.0.1` from this host, so the web UI sees every mesh peer as
+  loopback; it cannot distinguish or block them.
+- **Session-only.** The relay is session-owned: the URL answers only while this member is connected. It is not a way to
+  reach a client that is offline — for a UI that must answer then, expose it on the LAN with `--web-host` instead.
+- **Bind edge cases.** With `--web-host 0.0.0.0` the primary listener already covers the overlay IP, so a same-port
+  forward stays inactive (the UI is already reachable on the overlay IP); with `--web-host 192.168.x.y` the UI listens
+  only there, so target that address (`192.168.x.y:8788`), not `127.0.0.1`.
 
 # The store: `~/.config/idnet/port-forwards.json`
 
@@ -141,11 +177,17 @@ does, like the routing settings' apply-at-connect discipline.
 
 ## Flow handling
 
-- **TCP**: accept → connect to the target → two `CopyToAsync` directions (`Task.WhenAny` — one side closing ends
-  the pair). A per-rule connection cap (64) rejects overflow with an immediate close.
+- **TCP**: accept → connect to the target → two copy directions that **both run to completion** (spec
+  [#321](https://github.com/idchrono/id-network/issues/321) item 1): EOF on one side only half-closes the other side's
+  send (FIN), so a client that shuts down its send after the request (`nc -N`) still receives the whole reply, and the
+  sockets are disposed only after both directions ended. A reset or any other failure in one direction cancels the
+  pair. A per-rule connection cap (64) rejects overflow with an immediate close.
 - **UDP**: a flow table keyed by (peer addr, peer port) → one outgoing socket per flow toward the target; replies
-  map back to the originating peer by flow. Idle flows are evicted (~60 s, swept ≥1/s), and a per-rule cap (~512
-  flows) drops overflow datagrams so the table stays bounded. A died outgoing socket is re-opened on the next
+  map back to the originating peer by flow. Idle flows are evicted after 60 s by a **per-rule sweep timer** ticking
+  every `FlowIdleTimeout / 2` (spec #321 item 2 — the sweep used to run only on the next inbound datagram, so a burst
+  followed by silence kept its sockets and reply loops until the rule was removed); eviction therefore lands within the
+  idle timeout plus one tick, with no further traffic. The receive path and the sweep serialize on one lock, and a rule
+  being torn down accepts no new flow. A per-rule cap (~512 flows) drops overflow datagrams so the table stays bounded. A died outgoing socket is re-opened on the next
   datagram.
 - **Source scoping** (`IsOverlaySource`): only `100.64.0.0/10` sources are served; the check is skipped only by the
   test flag so loopback-based tests can exercise the relay.
@@ -160,12 +202,14 @@ without a reconnect.
 
 # Interactions
 
-- **Full tunnel / mesh-only**: unaffected. Forwarding is *ingress from the mesh*, not egress steering — it binds on
-  the overlay IP and needs no routes, so it works identically under full-tunnel (default) and mesh-only
-  ([mesh-only mode](../exit-routing/mesh-only-mode.md)) sessions, where the host footprint is otherwise zero.
+- **Traffic rules**: unaffected. Forwarding is *ingress from the mesh*, not egress steering — it binds on
+  the overlay IP and needs no routes, so it works identically in every session shape
+  ([full tunnel](../exit-routing/full-tunnel.md)).
 - **Access rules**: unaffected and uninvolved. Access rules are sender-side policy on traffic addressed to a
   *specific member* ([mesh-access](../../guides/mesh-access.md#per-peer-access-rules--semantics)); forwarded
   traffic terminates on the host itself, and the relay's source check (overlay space only) is the scoping decision.
+  Inbound access to a loopback target is therefore owned by the target's own authentication (the web UI token),
+  never by an access rule — there is no per-peer filter on the receiving host.
 - **The target's own network**: since the relay dials out from the host's LAN IP, LAN-target ACLs must accept the
   host — and the target machine's responses return through the same relay, never out another path.
 - **Exit routing / DNS**: no overlap — this feature touches no routing tables, DNS mode or DoH paths.
@@ -195,8 +239,10 @@ without a reconnect.
 # Tests
 
 `PortForwardTests` (Core relay with echo servers on loopback + the `allowLoopbackTests` flag: TCP bidirectional,
-UDP per-flow state with injected idle eviction, source filter with the `100.64.5.5`/`100.63.255.255` boundary
+TCP half-close (the reply still arrives after `Shutdown(Send)`), UDP per-flow state with injected idle eviction, a UDP
+burst followed by silence swept within the timeout plus one tick, source filter with the `100.64.5.5`/`100.63.255.255` boundary
 pinned, per-rule caps, apply reconcile semantics), `PortForwardStoreTests` (store roundtrip, watcher, duplicate
-listen port, hand-edit sanitizing), `DesktopWebApiTests` additions (CRUD roundtrip, duplicate 409, validation 400,
-delete-404) and `port-forwards.test.ts` (Vitest, UI wiring). Desktop tests are loopback-bound so no privileges are
-needed.
+listen port, hand-edit sanitizing, loopback-target acceptance and loader handling), `ApiContractGoldenTests`
+(`port-forward-add-loopback` — the 201 shape for a `127.0.0.1` target), `DesktopWebApiTests` additions (CRUD
+roundtrip, duplicate 409, validation 400, delete-404) and `port-forwards.test.ts` (Vitest, UI wiring incl. the
+loopback draft). Desktop tests are loopback-bound so no privileges are needed.

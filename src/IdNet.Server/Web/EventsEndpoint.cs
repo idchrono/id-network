@@ -6,9 +6,9 @@ using Microsoft.AspNetCore.Http;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The /api/events SSE stream: bridges INetworkRegistry.PresenceChanged (plus the server-address, backup and
-/// catalog-holder reload events when those are wired) onto one text/event-stream. The contract pins a 15 s ping so
-/// proxies don't drop idle streams.</summary>
+/// <summary>The /api/events SSE stream: bridges INetworkRegistry.PresenceChanged (plus the server-address, backup
+/// and catalog-holder reload events when those are wired) onto one text/event-stream. The contract pins
+/// a 15 s ping so proxies don't drop idle streams.</summary>
 internal static class EventsEndpoint
 {
     public static void Map(WebApplication app, WebOptions o)
@@ -16,6 +16,11 @@ internal static class EventsEndpoint
         app.MapGet("/api/events", async (HttpContext ctx) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token)) { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
+            // Spec #278: the check above gates only the stream OPEN. When the request rode a TOTP session, capture the
+            // session credential once and revalidate it on every keepalive tick — SecurityService.Disable() clears all
+            // sessions, and TTL expiry must close an open stream too; without this, presence/backup events keep flowing
+            // to a revoked operator indefinitely. A bare-token stream (2FA off) has no session and revalidates nothing.
+            var session = ctx.Items.ContainsKey(ApiResults.SessionAuthorizedKey) ? AuthEndpoints.SessionCredential(ctx) : null;
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.Headers.CacheControl = "no-cache";
             ctx.Response.Headers["X-Accel-Buffering"] = "no"; // reverse proxies must not buffer the stream
@@ -51,7 +56,12 @@ internal static class EventsEndpoint
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so clients see the stream as open (not after the first 15 s ping)
                 while (!ctx.RequestAborted.IsCancellationRequested)
                 {
-                    await Task.Delay(15_000, ctx.RequestAborted); // the contract pins a 15 s ping so proxies don't drop idle streams
+                    await Task.Delay(o.EventsKeepaliveMs, ctx.RequestAborted); // the contract pins a 15 s ping so proxies don't drop idle streams (EventsKeepaliveMs shrinks it for tests, spec #278)
+                    if (session is not null && o.Security is { } security && !security.TryValidateSession(session))
+                    {
+                        break; // the session was revoked or expired mid-stream — complete the response; the finally unsubscribes every handler
+                    }
+
                     await Raw(ctx, gate, ": ping\n\n");
                 }
             }

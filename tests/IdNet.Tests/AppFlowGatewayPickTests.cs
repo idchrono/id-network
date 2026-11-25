@@ -1,7 +1,5 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
-using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
@@ -9,66 +7,38 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan traffic-rules-app-groups, the engine half: <see cref="MeshNode.Options.FlowGatewayFor"/> is asked FIRST in the exit
-/// pick for a full tunnel's non-DNS IPv4 TCP/UDP packets. End to end at the mesh level (the IntegrationTests / LanSubnetAccessTests
-/// style): three advertised gateways — the Connection-page selection, a domain rule's gateway that also advertises a LAN, and the
-/// node an app is pinned to — and a full-tunnel client whose hook answers by source port (what Linux reads back from its SNAT
-/// slots). The very same packets run once without the hook and must follow today's order.</summary>
+/// <summary>Plan traffic-rules-app-groups under plan one-routing-table #283, the pick half: the host names the flow's APP and
+/// the table's app rows decide — a live row gateway carries the app's traffic, a dead one falls through to the tail like every
+/// other row gateway, and with no identity hook on the host the app rows are simply silent (the pick is byte-identical to the
+/// app-less order). Table order versus domain rows is pinned by the ExitPickOrderTests; this suite pins the identity seam.</summary>
 public sealed class AppFlowGatewayPickTests
 {
+    private const string DeadId = "0000000000000000deadbeef00000000";
+    private const int AppPort = 44001;   // named "messenger" by the identity hook while the hook is wired
+    private const int OtherPort = 44003;
 
-    private const string DeadId = "0000000000000000deadbeef00000000"; // an app gateway that never registers — must fall through
-    private const int AppPort = 41001;   // the hook pins this source port's app to gwApp
-    private const int DeadPort = 41002;  // …this one's to an offline node
-    private const int OtherPort = 41003; // …and has no opinion about this one
+    private static readonly IPAddress Dst = IPAddress.Parse("203.0.113.9");
+    private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");
 
-    private static readonly IPAddress RuDst = IPAddress.Parse("93.184.216.34");     // observed as example.ru → the rule's gateway
-    private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9");    // no rule → the selection
-    private static readonly IPAddress LanHost = IPAddress.Parse("192.168.50.7");    // inside the rule gateway's advertised LAN
-    private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");        // in Options.DnsServers → a DNS packet
-    private static readonly IPAddress PingTarget = IPAddress.Parse("203.0.113.10"); // ICMP — no ports, no flow
-
-    /// <summary>Which gateway a packet must leave through.</summary>
-    private enum Gw { Selection, RuleAndLan, App }
-
-    private sealed record Scenario(string Marker, byte Protocol, int SrcPort, IPAddress Dst, int DstPort, Gw WithHook, Gw WithoutHook);
-
-    private static readonly Scenario[] Scenarios =
-    [
-        new("app-over-rule", 6, AppPort, RuDst, 443, Gw.App, Gw.RuleAndLan),                  // the app's node beats a matching domain rule…
-        new("app-over-selection", 17, AppPort, Unmapped, 443, Gw.App, Gw.Selection),          // …and the Connection-page selection
-        new("dead-app-rule", 6, DeadPort, RuDst, 443, Gw.RuleAndLan, Gw.RuleAndLan),          // an offline app node: the rule decides…
-        new("dead-app-unmapped", 17, DeadPort, Unmapped, 443, Gw.Selection, Gw.Selection),    // …or the selection, exactly as today
-        new("no-opinion-rule", 6, OtherPort, RuDst, 443, Gw.RuleAndLan, Gw.RuleAndLan),       // no answer from the host: today's order
-        new("no-opinion-unmapped", 6, OtherPort, Unmapped, 443, Gw.Selection, Gw.Selection),
-        new("app-to-lan", 6, AppPort, LanHost, 445, Gw.RuleAndLan, Gw.RuleAndLan),            // an advertised LAN stays with its advertiser
-        new("app-dns", 17, AppPort, Resolver, 53, Gw.Selection, Gw.Selection),                // DNS never asks the host…
-        new("app-icmp", 1, 0, PingTarget, 0, Gw.Selection, Gw.Selection),                     // …nor does a packet without ports
-    ];
+    public enum Gw { Preferred, App }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task App_Gateway_Comes_First_And_Without_A_Hook_The_Pick_Order_Is_Unchanged(bool withHook)
+    [InlineData(true, Gw.App)]       // the hook names the app — its row's live gateway takes it
+    [InlineData(false, Gw.Preferred)] // no identity on this host — the app row is silent, the tail decides
+    public async Task An_App_Row_Routes_Its_Flows_And_Nothing_Else(bool withHook, Gw appTrafficTo)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
-        var collectors = new Dictionary<Gw, EgressCollector> { [Gw.Selection] = new(), [Gw.RuleAndLan] = new(), [Gw.App] = new() };
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Gw.Selection], cts.Token);
-        await using var gwRule = await StartGatewayAsync(fx, ["192.168.50.0/24"], collectors[Gw.RuleAndLan], cts.Token);
-        await using var gwApp = await StartGatewayAsync(fx, [], collectors[Gw.App], cts.Token);
+        var collectors = new Dictionary<Gw, EgressCollector> { [Gw.Preferred] = new(), [Gw.App] = new() };
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Gw.Preferred], cts.Token);
+        await using var gwApp = await StartGatewayAsync(fx, collectors[Gw.App], cts.Token);
 
-        using var domains = new IpDomainMap();
-        domains.Record("example.ru", [RuDst], 60);
-        var policy = new ExitRoutingPolicy(gwSel.NodeIdHex, [new ExitNodeRule("r-ru", "example\\.ru$", gwRule.NodeIdHex)]);
-
-        var asked = new ConcurrentQueue<FlowKey>();
-        string? Hook(FlowKey flow)
-        {
-            asked.Enqueue(flow);
-            return flow.SrcPort switch { AppPort => gwApp.NodeIdHex, DeadPort => DeadId, _ => null };
-        }
+        var policy = new RoutePolicy(
+        [
+            new RouteRule("a-app", true, RouteMatchKind.App, "messenger", RouteActionKind.Gateway, gwApp.NodeIdHex),
+            new RouteRule("a-dead", true, RouteMatchKind.App, "ghostly", RouteActionKind.Gateway, DeadId),
+        ], @default: null);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
@@ -76,102 +46,116 @@ public sealed class AppFlowGatewayPickTests
             FullTunnel = true,
             PreferredGatewayNodeId = gwSel.NodeIdHex,
             DnsServers = [Resolver],
-            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shapes
-            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)),
-            FlowGatewayFor = withHook ? Hook : null,
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            PacketAppFor = withHook ? flow => flow.SrcPort == AppPort ? "messenger" : flow.SrcPort == 44002 ? "ghostly" : null : null,
         });
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3
-            && (client.GetPeers().First(p => p.NodeIdHex == gwRule.NodeIdHex).LanSubnets ?? []).Contains("192.168.50.0/24"), 10_000);
-        Assert.Equal(gwSel.NodeIdHex, client.ActiveGatewayNodeId); // the state read carries no flow: still the selection
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
 
-        foreach (var s in Scenarios)
-        {
-            obsC.Write(Packet(s, client.OverlayIp!));
-            var via = withHook ? s.WithHook : s.WithoutHook;
-            Assert.True(await collectors[via].WaitForAsync(s.Marker), $"{s.Marker} did not leave through {via}");
-        }
+        obsC.Write(Packet("p-app", 6, AppPort, Dst, client.OverlayIp!));
+        Assert.True(await collectors[appTrafficTo].WaitForAsync("p-app"), $"the app's packet did not leave through {appTrafficTo}");
+        collectors[appTrafficTo == Gw.App ? Gw.Preferred : Gw.App].AssertNo("p-app");
 
-        foreach (var s in Scenarios) // one packet, one exit: nothing reached a second gateway
-        {
-            var via = withHook ? s.WithHook : s.WithoutHook;
-            foreach (var (gw, col) in collectors)
-            {
-                if (gw != via)
-                {
-                    Assert.False(col.Has(s.Marker), $"{s.Marker} also left through {gw}");
-                }
-            }
-        }
+        // A row whose gateway never registered falls through — to the very tail an unmatched packet takes.
+        obsC.Write(Packet("p-ghost", 6, 44002, Dst, client.OverlayIp!));
+        Assert.True(await collectors[Gw.Preferred].WaitForAsync("p-ghost"), "the dead app row's packet did not fall through to the tail");
 
-        if (!withHook)
-        {
-            Assert.Empty(asked);
-            return;
-        }
-
-        // The host saw the real 5-tuple of the flows it was asked about, and never a DNS or an ICMP packet.
-        var self = LanCidr.ToUInt32(client.OverlayIp!);
-        Assert.Contains(new FlowKey(6, self, AppPort, LanCidr.ToUInt32(RuDst), 443), asked);
-        Assert.Contains(new FlowKey(17, self, DeadPort, LanCidr.ToUInt32(Unmapped), 443), asked);
-        Assert.Contains(new FlowKey(6, self, OtherPort, LanCidr.ToUInt32(Unmapped), 443), asked);
-        Assert.DoesNotContain(asked, f => f.DstIp == LanCidr.ToUInt32(Resolver));
-        Assert.DoesNotContain(asked, f => f.DstIp == LanCidr.ToUInt32(PingTarget));
+        // An un-named flow never reaches an app row either way.
+        obsC.Write(Packet("p-other", 17, OtherPort, Dst, client.OverlayIp!));
+        Assert.True(await collectors[Gw.Preferred].WaitForAsync("p-other"), "the plain flow did not take the tail");
     }
 
-    // ---- helpers ------------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task When_The_App_Row_Gateway_Goes_Away_The_Next_Packet_Follows_The_Tail()
+    {
+        // Liveness is checked per packet: the app's row gateway departing must blackhole nothing.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
 
-    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, IReadOnlyList<string> lans, EgressCollector col, CancellationToken ct)
+        var collectors = new Dictionary<Gw, EgressCollector> { [Gw.Preferred] = new(), [Gw.App] = new() };
+        await using var gwApp = await StartGatewayAsync(fx, collectors[Gw.App], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Gw.Preferred], cts.Token);
+
+        var policy = new RoutePolicy(
+            [new RouteRule("a-app", true, RouteMatchKind.App, "messenger", RouteActionKind.Gateway, gwApp.NodeIdHex)],
+            @default: null);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gwSel.NodeIdHex,
+            DnsServers = [Resolver],
+            RouteFor = policy.Matches,
+            RouteDefault = policy.DefaultAsDecision,
+            PacketAppFor = flow => flow.SrcPort == AppPort ? "messenger" : null,
+        });
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+
+        obsC.Write(Packet("first", 6, AppPort, Dst, client.OverlayIp!));
+        Assert.True(await collectors[Gw.App].WaitForAsync("first"));
+
+        await gwApp.DisposeAsync(); // the node's own exit — the server drops it and its gateway advertisement follows
+        Assert.True(await WaitFor(() => !client.GetPeers().Any(pp => pp.Gateway && pp.NodeIdHex == gwApp.NodeIdHex)), "the departed gateway is still listed");
+
+        obsC.Write(Packet("second", 6, AppPort, Dst, client.OverlayIp!));
+        Assert.True(await collectors[Gw.Preferred].WaitForAsync("second"), "the app's traffic blackholed with its gateway gone");
+    }
+
+    // ---- helpers (the ExitPickOrderTests harness) -----------------------------------------------------------------------------
+
+    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, EgressCollector col, CancellationToken ct)
     {
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         _ = obsGw.RunAsync((pkt, len, _) => { col.Record(pkt.AsSpan(0, len)); return ValueTask.CompletedTask; }, ct);
-        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, LanSubnets = lans });
+        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
         await node.StartAsync(ct);
         return node;
     }
 
-    /// <summary>An IPv4 packet from <paramref name="src"/> shaped by the scenario: a TCP (20-byte) / UDP (8-byte) header carrying
-    /// both ports, or an ICMP echo header, then the ASCII marker the gateway's collector looks for.</summary>
-    private static byte[] Packet(Scenario s, IPAddress src)
+    private static byte[] Packet(string marker, byte protocol, int srcPort, IPAddress dst, IPAddress src)
     {
-        var transport = s.Protocol == 6 ? 20 : 8;
-        var marker = Encoding.ASCII.GetBytes(s.Marker);
-        var pkt = new byte[20 + transport + marker.Length];
-        pkt[0] = 0x45;                                                    // version 4, IHL 5
-        pkt[2] = (byte)(pkt.Length >> 8); pkt[3] = (byte)pkt.Length;      // total length
-        pkt[8] = 64;                                                      // TTL
-        pkt[9] = s.Protocol;
-        src.GetAddressBytes().CopyTo(pkt, 12);                            // the client's own overlay IP (InboundSourcePolicy)
-        s.Dst.GetAddressBytes().CopyTo(pkt, 16);
-        if (s.Protocol is 6 or 17)
+        var transport = protocol == 6 ? 20 : 8;
+        var bytes = Encoding.ASCII.GetBytes(marker);
+        var pkt = new byte[20 + transport + bytes.Length];
+        pkt[0] = 0x45;
+        pkt[2] = (byte)(pkt.Length >> 8); pkt[3] = (byte)pkt.Length;
+        pkt[8] = 64;
+        pkt[9] = protocol;
+        src.GetAddressBytes().CopyTo(pkt, 12);
+        dst.GetAddressBytes().CopyTo(pkt, 16);
+        pkt[20] = (byte)(srcPort >> 8); pkt[21] = (byte)srcPort;
+        pkt[22] = 0x1b; pkt[23] = 0xbb; // 7115 — a fixed destination port, this test never branches on it
+        bytes.CopyTo(pkt, 20 + transport);
+        return pkt;
+    }
+
+    private static async Task<bool> WaitFor(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
         {
-            pkt[20] = (byte)(s.SrcPort >> 8); pkt[21] = (byte)s.SrcPort;
-            pkt[22] = (byte)(s.DstPort >> 8); pkt[23] = (byte)s.DstPort;
-        }
-        else
-        {
-            pkt[20] = 8;                                                  // ICMP echo request
+            if (condition())
+            {
+                return true;
+            }
+
+            await Task.Delay(50);
         }
 
-        marker.CopyTo(pkt, 20 + transport);
-        return pkt;
+        return false;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
+        if (!await WaitFor(condition))
         {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
+            throw new TimeoutException("condition not met in time");
         }
     }
 
-    /// <summary>Every packet one gateway's TUN saw, kept as Latin-1 text so an ASCII marker is found wherever the headers put it.</summary>
     private sealed class EgressCollector
     {
         private readonly object _gate = new();
@@ -194,20 +178,8 @@ public sealed class AppFlowGatewayPickTests
             }
         }
 
-        public async Task<bool> WaitForAsync(string marker)
-        {
-            var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (DateTime.UtcNow < deadline)
-            {
-                if (Has(marker))
-                {
-                    return true;
-                }
+        public void AssertNo(string marker) => Assert.False(Has(marker), $"{marker} also left through this gateway");
 
-                await Task.Delay(50);
-            }
-
-            return false;
-        }
+        public async Task<bool> WaitForAsync(string marker) => await WaitFor(() => Has(marker));
     }
 }

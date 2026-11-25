@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Button } from "./Button";
+import { ConfirmProvider, useConfirm } from "./Confirm";
 import { Field } from "./Field";
 import { Input } from "./Input";
 import { Modal } from "./Modal";
@@ -11,7 +12,8 @@ import { Sample } from "../story-support";
 // The one modal of both apps (plan #66 P5, AC1): the canonical client implementation — labelled
 // role="dialog"/aria-modal, [data-autofocus] wins on open else the first control, Tab/Shift+Tab
 // wrap inside the card, Escape and a click ON the backdrop call onClose, and unmount returns focus
-// to the opener. Check the dialog look under both toolbar themes.
+// to the opener. Check the dialog look under both toolbar themes. Stacked dialogs (spec #321 item 19): only the topmost open
+// dialog handles Tab and Escape — see "Confirm over modal".
 const meta = {
   title: "ui/Modal",
   component: Modal,
@@ -106,4 +108,51 @@ export const EmittedBehaviour: Story = {
       </Sample>
     );
   },
+};
+
+// The "discard changes?" shape (spec #321 item 19): the outer dialog's close handler asks through useConfirm before it really
+// closes, so the confirm opens OVER an open Modal. The confirm owns the keyboard while it is up — Tab and Shift+Tab cycle its two
+// buttons only, Escape closes just the confirm (the edit dialog stays, focus back on its field) and never re-asks.
+function GuardedEdit() {
+  const ask = useConfirm();
+  const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState(0);
+  const requestClose = () => {
+    setAsked((n) => n + 1);
+    void ask({ title: "Discard changes?", message: "the edited profile name is lost.", confirmLabel: "discard", danger: true }).then(
+      (ok) => ok && setOpen(false),
+    );
+  };
+  return (
+    <Sample>
+      <p className="dim">
+        Open, then press Escape: the confirm opens over the dialog. Tab stays in the confirm; Escape closes only the confirm.
+        close requests so far: <code>{asked}</code>
+      </p>
+      <Button id="opener" variant="primary" onClick={() => setOpen(true)}>
+        open dialog
+      </Button>
+      {open && (
+        <Modal title="edit profile" onClose={requestClose}>
+          <Field label="profile name">
+            <Input id="m-name" defaultValue="office-vpn (edited)" />
+          </Field>
+          <div className="btns">
+            <Button variant="ghost" onClick={requestClose}>
+              close
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </Sample>
+  );
+}
+
+export const ConfirmOverModal: Story = {
+  name: "Confirm over modal",
+  render: () => (
+    <ConfirmProvider>
+      <GuardedEdit />
+    </ConfirmProvider>
+  ),
 };

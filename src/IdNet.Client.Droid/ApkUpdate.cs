@@ -35,8 +35,9 @@ public static class ApkUpdate
     public const int StatusFailureAborted = 3;
 
     /// <summary>An offer for THIS app: version stamp, the SHA-256 the selected source's manifest publishes for it (the only hash a download
-    /// may be verified against) and where to fetch the APK. Mirrors UpdateService.Available on desktop.</summary>
-    public sealed record Offer(string Version, string Sha256, string Url);
+    /// may be verified against), where to fetch the APK, and — since spec #278 — the artifact's manifest-declared size in bytes
+    /// (0 = unknown → no download cap). Mirrors UpdateService.Available on desktop.</summary>
+    public sealed record Offer(string Version, string Sha256, string Url, long Size = 0);
 
     /// <summary>Maps a session result to the user-facing failure text, or null when it is not a failure (pending user action, success, the user's own
     /// cancel). The system's STATUS_MESSAGE is appended verbatim — it names the exact reason (e.g. the signing-key conflict of a differently-signed build).</summary>
@@ -66,7 +67,7 @@ public static class ApkUpdate
     public static Offer? SelectOfferFromManifest(string? manifestJson, string? manifestBaseUrl, string currentVersion)
     {
         var offer = UpdateOffers.SelectOffer(manifestJson, manifestBaseUrl, PlatformKey, currentVersion); // malformed JSON included: selection degrades to null across that whole surface
-        return offer is null ? null : new Offer(offer.Version, offer.Sha256, offer.Url);
+        return offer is null ? null : new Offer(offer.Version, offer.Sha256, offer.Url, offer.Size);
     }
 
     /// <summary>The announcement hash cross-check for an offer taken from <paramref name="sourceUrl"/> (plan #38, shared with desktop through
@@ -75,6 +76,27 @@ public static class ApkUpdate
     /// rejected; null = no conflict (agreeing hash, another root, another version, or no announcement / no android entry).</summary>
     public static string? AnnouncedHashConflict(UpdateAnnouncement? announcement, string? sourceUrl, Offer offer) =>
         UpdateOffers.AnnouncedHashConflict(announcement, sourceUrl, PlatformKey, new UpdateOffer(offer.Version, offer.Sha256, offer.Url));
+
+    /// <summary>Spec #210: the full trust gate for an offer already selected from <paramref name="manifestJson"/> — the SAME shared decision
+    /// desktop runs (<see cref="UpdateOffers.VerifyOffer(DownloadsManifest, UpdateOffer, string, string, UpdateAnnouncement?, string?)"/>),
+    /// mirrored for the android artifact: when the connected server's announcement vouches for exactly this root it must not contradict the
+    /// offer (version or hash → reject); when it vouches for nothing here, the manifest's own signature must verify against the profile's
+    /// <paramref name="pinnedKeyHex"/>; with neither vouch the offer is rejected — connect to your server once. Null = vouched, may land.
+    /// A corrupt document (selection can never have produced an offer from one) rejects defensively — an unparseable manifest is never trusted.</summary>
+    public static string? VerifyOffer(string? manifestJson, string? manifestBaseUrl, Offer offer, UpdateAnnouncement? announcement, string? pinnedKeyHex)
+    {
+        DownloadsManifest manifest;
+        try
+        {
+            manifest = DownloadsManifest.Parse(manifestJson ?? "");
+        }
+        catch (Exception)
+        {
+            return $"update v{offer.Version} rejected: the manifest at {manifestBaseUrl}/manifest.json is corrupt — the source may have been tampered with; nothing was downloaded";
+        }
+
+        return UpdateOffers.VerifyOffer(manifest, new UpdateOffer(offer.Version, offer.Sha256, offer.Url), manifestBaseUrl ?? "", PlatformKey, announcement, pinnedKeyHex);
+    }
 
     /// <summary>Streams <paramref name="data"/> through SHA-256 and compares (case-insensitive) against the expected hex digest. True = verified,
     /// false = mismatch or malformed expectation — a caller that got false must discard the artifact. The ONLY accepted hash is the one carried by

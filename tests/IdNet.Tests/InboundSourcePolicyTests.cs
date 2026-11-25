@@ -4,7 +4,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The inbound source-IP anti-spoofing table (plan server-socks5-proxy, step 1), cell by cell: which inner
+/// <summary>The inbound source-IP anti-spoofing table, cell by cell: which inner
 /// sources a decrypted packet from peer P may carry, for a regular peer and for a gateway, plus the IPv6 pass-through
 /// and the malformed-header cases.</summary>
 public class InboundSourcePolicyTests

@@ -1,8 +1,13 @@
 using System.Net;
+using System.Text;
+using System.Text.Json;
 using IdNet.Client.App;
 using IdNet.Client.Diagnostics;
+using IdNet.Client.Diagnostics.Trace;
+using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Core;
 using IdNet.Core.Dns;
 
 namespace IdNet.Client.Web.Api;
@@ -27,7 +32,110 @@ internal static class DiagApi
         // GET /api/diag/last — the cached report of the most recent completed run, or {"never": true} before the first one finishes.
         new("GET", "/api/diag/last", (_, app) => Task.FromResult(
             app.Diagnostics.LastReport is { } report ? ApiResponse.Ok(report) : ApiResponse.Ok(new { never = true }))),
+
+        // GET /api/diag/report — the one-file AI-ready diagnostic report (plan #171): a single Markdown attachment
+        // (idnet-diag-<utcstamp>.md) a user can hand to any agent without the app. Rendered fresh per call from live
+        // state/stats/doctor/platform-probes/log-ring — no run required, the doctor section just says "no run yet" then.
+        new("GET", "/api/diag/report", (_, app) => Task.FromResult(BuildReport(app))),
+
+        // POST /api/diag/trace — spec #300 route trace: {url} → 200 the RouteTrace JSON; 400 an unusable URL (not http(s),
+        // user:pass@, IPv6 literal, unparsable body); 409 refused (not connected, exit-node session, a trace already running,
+        // a host without the desktop diagnostics seam). Progress rides SSE "trace-progress" frames ({ step, status }).
+        new("POST", "/api/diag/trace", (req, app) => TraceAsync(req, app.RouteTracer, app.ReportTraceProgress)) { ConsumesJson = true },
+
+        // GET /api/diag/trace/report — the last trace as one Markdown attachment (idnet-trace-<stamp>.md); 404 before any trace.
+        new("GET", "/api/diag/trace/report", (_, app) => Task.FromResult(
+            app.RouteTracer.Last is { } t
+                ? ApiResponse.Attachment(RouteTraceReportBuilder.FileName(t.StartedUtc), "text/markdown; charset=utf-8",
+                    RouteTraceReportBuilder.Build(RouteTraceReportInput.From(app, t)))
+                : ApiResponse.Err("no trace yet", ApiStatus.NotFound))),
     ];
+
+    private sealed record TraceRequestDto(string? Url);
+
+    /// <summary>The trace pipeline split out for tests: parse → run on the single-flight tracer → 200 / 400 / 409.</summary>
+    internal static async Task<ApiResponse> TraceAsync(ApiRequest req, RouteTracer tracer, Action<string, string>? progress)
+    {
+        string? url;
+        try
+        {
+            url = req.Bind<TraceRequestDto>()?.Url;
+        }
+        catch (JsonException)
+        {
+            url = null; // garbage or empty body: the same "enter an http(s) URL" answer as a missing url
+        }
+
+        if (!RouteTraceTarget.TryParse(url, out var target, out var error))
+        {
+            return ApiResponse.Err(error, ApiStatus.BadRequest);
+        }
+
+        var outcome = await tracer.RunAsync(target, progress);
+        return outcome.Trace is { } trace
+            ? ApiResponse.Ok(trace)
+            : ApiResponse.Err(outcome.Refused ?? "the trace did not run", ApiStatus.Conflict);
+    }
+
+    /// <summary>Projects the whole live app into the report builder's typed input and streams the rendered document. The
+    /// platform probes run per call (same read-only captures the doctor itself makes); a throwing probe stays null and the
+    /// section honestly says "not probeable" — a diagnostic report must never be un-downloadable because one capture
+    /// failed. Secret invariant lives in <see cref="DiagReportInput"/>: only whitelisted typed fields exist to render.</summary>
+    internal static ApiResponse BuildReport(DesktopApp app)
+    {
+        var now = DateTime.UtcNow;
+        var engine = app.Engine;
+        var stats = app.Stats.Snapshot();
+        var guard = app.LeakGuardIntent();
+        DnsRedirectObserved? redirect = null;
+        string? guardDetail = null;
+        if (engine.Platform is IClientDiagnostics probes)
+        {
+            try
+            {
+                redirect = probes.DnsRedirectProbe(stats.Dns?.BindAddress ?? "127.0.0.1", engine.LocalResolverPort ?? Engine.LocalDnsPort);
+            }
+            catch
+            {
+                // unknown — the platform section will say so
+            }
+
+            try
+            {
+                guardDetail = probes.LeakGuardProbe(guard?.Expected)?.Detail;
+            }
+            catch
+            {
+                // unknown, as above
+            }
+        }
+
+        var body = Encoding.UTF8.GetBytes(DiagReportBuilder.Build(new DiagReportInput(
+            AppVersion.Current,
+            System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+            engine.ProfileLabel,
+            app.ActiveProfile?.Host,
+            engine.State.ToString().ToLowerInvariant(),
+            engine.Status,
+            engine.OverlayIp?.ToString(),
+            engine.Subnet,
+            engine.NodeIdHex.Length > 0 ? engine.NodeIdHex : null,
+            guard?.Armed ?? false,
+            engine.ExitNode,
+            engine.ActiveTransport,
+            app.Routing.DnsMode.ToWire(),
+            [.. app.Routing.DnsProviders],
+            stats,
+            app.Diagnostics.LastReport,
+            redirect,
+            guardDetail,
+            AppLog.Entries(),
+            now)));
+        return ApiResponse.Stream(
+            (stream, ct) => stream.WriteAsync(body, ct).AsTask(),
+            "text/markdown; charset=utf-8", ApiStatus.Ok,
+            $"attachment; filename=\"{DiagReportBuilder.FileName(now)}\"");
+    }
 
     /// <summary>The run pipeline split out for tests: single-flight start → await to completion → report body; a rejected concurrent
     /// start maps to HTTP 409 exactly as the plan pins. Exceptions from the runner itself (engine bugs only — checks never fault it,
@@ -55,6 +163,9 @@ internal static class DiagApi
             StateSnapshotProvider = () => app.GetState(),
             StatsSnapshotProvider = () => app.Stats.Snapshot(),
             Settings = app.Routing,
+            // the platform adapter behind IClientDiagnostics probes (plan leak-guard-desktop made this slot load-bearing for
+            // the leak-guard check; NoClientPlatform implements no diagnostics seam, so non-desktop hosts keep Skipping)
+            Platform = app.Engine.Platform,
             ServerEndpoint = ResolveServerEndpoint(app),
             ControlStatusProvider = () =>
             {
@@ -69,9 +180,10 @@ internal static class DiagApi
                     ControlLinkUp: connected,
                     LastControlRxUtc: rtt?.AtUtc,
                     RegistrationAcknowledged: connected,
-                    FullTunnelActive: connected && !engine.MeshOnly,
+                    FullTunnelActive: connected,
                     ControlRttMs: rtt?.LastMs,
-                    RouteMode: engine.RouteMode?.ToWire()); // EFFECTIVE mode after capability degrade / empty-app-list fallback (plan route-mode-selector)
+                    GatewayClaimed: engine.ExitNode,           // plan #213: the doctor's gateway-approval check reads claim + verdict
+                    GatewayApproved: engine.GatewayApproved);
             },
             MeshDirectoryProvider = () =>
             {
@@ -95,20 +207,46 @@ internal static class DiagApi
             DnsEgressProvider = () =>
             {
                 // Configured reads routing.json; effective reads the LIVE session's resolver state — they differ exactly when a
-                // direct-doh install degraded to system at connect (the signature doh-reachability warns about). No live resolver →
+                // dns-forwarding install degraded to system at connect (the signature doh-reachability warns about). No live resolver →
                 // nothing could have degraded, configured stands as effective.
                 var configured = app.Routing.DnsMode.ToWire();
-                return new DiagDnsEgress(configured, engine.DnsStatus?.DnsMode ?? configured, app.Routing.DohProvider);
+                return new DiagDnsEgress(configured, engine.DnsStatus?.DnsMode ?? configured, [.. app.Routing.DnsProviders]);
             },
-            PeerPathsProvider = () => [.. engine.Peers.Select(p => new DiagPeerPath(p.NodeIdHex, p.Name, p.Online, p.LastSeenUtc))],
+            PeerPathsProvider = () => [.. engine.Peers.Select(p => new DiagPeerPath(p.NodeIdHex, p.Name, p.Online, p.LastSeenUtc, p.SameSubnet, p.DirectActive))],
             GatewayProvider = () =>
             {
                 var active = engine.ActiveGatewayNodeId; // null while idle; the "local" sentinel when this machine is its own exit
                 var name = active is { Length: > 0 }
                     ? engine.AvailableGateways.FirstOrDefault(g => g.NodeIdHex == active)?.Name
                     : null;
-                return new DiagGatewaySelection(active, name, engine.MeshOnly);
+                return new DiagGatewaySelection(active, name);
             },
+            // plan leak-guard-desktop: the lifecycle truth + the exact policy last handed to the platform (drift = stale);
+            // null on guard-less hosts (Android, the CI fake) so the check Skips instead of guessing. Probe EXEMPTNESS note:
+            // the suite's own probes deliberately ride the DEFAULT handler/TcpProbe paths — locally originated traffic of
+            // THIS process is what the guard exempts by socket mark (Linux) / program (Windows) / pinned addresses (macOS),
+            // so a standing guard cannot blind the doctor; there is nothing to override.
+            LeakGuardProvider = () => app.LeakGuardIntent(),
+            // plan internet-filter #161: the configured block (routing.json, read fresh), whether a rule-applying session runs
+            // (connected full tunnel — exit-node sessions forward and never apply it), the live domain-inert reason the engine
+            // already computed, and the cumulative refusal counter. The filter exists on every platform (Android CIDR-only),
+            // so unlike the guard seam this one is never null on a wired desktop.
+            BlockRulesProvider = () =>
+            {
+                // Plan one-routing-table #283: the doctor's refusal section reads the table's block rows (domain-kind
+                // blocks want observation like the old domain list did, every other block row is an immediate one).
+                var blocks = app.Routing.Rules.Where(r => r.IsEnabled && r.Action == "block").ToList();
+                return new DiagBlockRulesState(
+                    Applying: engine.State == TunnelState.Connected && !engine.ExitNode,
+                    blocks.Count,
+                    blocks.Count(r => r.Kind == "domain"),
+                    engine.DnsStatus?.ObservationInertReason,
+                    app.Stats.Snapshot().Session?.Drops.RefusedFilter ?? 0);
+            },
+            // plan exit-node-role honesty #181: the INTENT is the process role (the same truth /api/state.exitNode reports —
+            // idle included, an exit process that has not dialed yet still promises NAT); the REALITY is the platform probe
+            // the check pulls off the Platform slot below.
+            ExitNatProvider = () => new DiagExitNatIntent(app.ExitNode),
         };
     }
 

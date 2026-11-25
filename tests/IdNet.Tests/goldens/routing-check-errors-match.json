@@ -7,19 +7,13 @@
     "errors": [
       {
         "index": 0,
-        "message": "bad regex '[': Invalid pattern '[' at offset 1. Unterminated [] set."
-      },
-      {
-        "index": 1,
-        "message": "bad regex '*.ok.example': Invalid pattern '*.ok.example' at offset 1. Quantifier '*' following nothing."
+        "message": "action must be gateway, local or block"
       }
     ],
     "match": {
-      "ruleIndex": null,
-      "gateway": null,
-      "candidates": [
-        "gwDef"
-      ]
+      "rowIndex": 1,
+      "action": "gateway",
+      "nodeId": "gwA"
     }
   }
 }

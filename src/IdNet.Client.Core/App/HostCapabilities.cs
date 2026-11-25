@@ -8,49 +8,62 @@ namespace IdNet.Client.App;
 /// <summary>One launcher-visible app as <see cref="IAppInventory"/> reports it — a display label plus its package id.</summary>
 public sealed record LaunchableApp(string Label, string Package);
 
-/// <summary>How the app groups route the apps of a session (plan traffic-rules-app-groups) — what the hosts read instead of the old
-/// flat allowlist (<see cref="DesktopApp.SessionAppRoutes()"/>). <see cref="TunnelApps"/>: the apps whose traffic uses the tunnel,
-/// each mapped to its group's exit node id or <c>""</c> (no node chosen — the app follows the Connection page target), in group
-/// order; <see cref="LocalApps"/>: the "this device" apps, which leave outside the tunnel. An app sits in at most one of the two.
-/// Linux marks the tunnel apps' cgroup scopes (<see cref="IAppSplitTunnel.AppRoutesProvider"/>); Android turns both into its tunnel
+/// <summary>How the ONE table routes the apps of a session (plan one-routing-table #283) — what the hosts read instead of the old
+/// flat allowlist (<see cref="DesktopApp.SessionAppRoutes()"/>). Derived from the <c>app</c> rows in table order:
+/// <see cref="TunnelApps"/>: the apps whose traffic uses the tunnel, each mapped to its gateway row's node id (the table
+/// cannot produce a no-node value); <see cref="LocalApps"/>: the "this device" apps of the <c>local</c> rows, which leave
+/// outside the tunnel. An app sits in at most one of the two. Linux marks the tunnel apps' cgroup scopes
+/// (<see cref="IAppSplitTunnel.AppRoutesProvider"/>); Android turns both into its tunnel
 /// membership (<see cref="AppVpnMembership"/>).</summary>
-public sealed record AppRoutes(IReadOnlyDictionary<string, string> TunnelApps, IReadOnlySet<string> LocalApps)
+public sealed record AppRoutes(IReadOnlyDictionary<string, string> TunnelApps, IReadOnlySet<string> LocalApps, IReadOnlySet<string>? NamedApps = null)
 {
-    /// <summary>No app routed by a group: every app follows the session's base (the shape of a session without app groups).</summary>
-    public static AppRoutes Empty { get; } = new(FrozenDictionary<string, string>.Empty, FrozenSet<string>.Empty);
+    /// <summary>No app row routes an app: every app follows the session's base (the shape of a table without app rows).</summary>
+    public static AppRoutes Empty { get; } = new(FrozenDictionary<string, string>.Empty, FrozenSet<string>.Empty, FrozenSet<string>.Empty);
 
-    /// <summary>True when no app is routed by a group.</summary>
+    /// <summary>True when no app row carries an app into the tunnel or out this device (a block row alone is no membership).</summary>
     public bool IsEmpty => TunnelApps.Count == 0 && LocalApps.Count == 0;
 
-    /// <summary>The routes of <paramref name="groups"/> (the stored <c>RoutingSettings.AppGroups</c>): a group whose gateway is
-    /// <c>local</c> puts its apps into <see cref="LocalApps"/>, every other group (a node id or <c>""</c>) into <see cref="TunnelApps"/>
-    /// with that gateway — the same split as <c>RoutingSettings.TunnelApps</c> / <c>LocalApps</c>. An app listed twice keeps its
-    /// first group, like the lenient load of a hand-edited file.</summary>
-    public static AppRoutes From(IEnumerable<AppGroup> groups)
+    /// <summary>Identity view (plan one-routing-table #283): EVERY app an enabled app row names — gateway, local and
+    /// <b>block</b> alike: a refused app is still identified so its own block row can answer it. Hosts naming a flow's app
+    /// (<see cref="IAppFlowIdentities.AppFor"/>) gate on this; kernel membership (<see cref="TunnelApps"/> /
+    /// <see cref="LocalApps"/>) stays the routed-vs-bypass split.</summary>
+    public IReadOnlySet<string> Named => NamedApps ?? TunnelApps.Keys.Concat(LocalApps).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>The routes of the ONE table (plan one-routing-table #283): an ENABLED <c>app</c> row with action
+    /// <c>local</c> puts its app into <see cref="LocalApps"/>, one with action <c>gateway</c> into
+    /// <see cref="TunnelApps"/> mapped to its node id. A <c>block</c> row is not a membership — the app follows the
+    /// session's base and its packets meet the refusal. First row per app id wins (the store guarantees one anyway),
+    /// file order preserved.</summary>
+    public static AppRoutes FromRules(IEnumerable<IdNet.Client.Storage.RoutingSettings.RuleRecord> rules)
     {
         var tunnel = new OrderedDictionary<string, string>(StringComparer.Ordinal);
         var local = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in groups)
+        var named = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rule in rules)
         {
-            foreach (var app in group.Apps)
+            if (!rule.IsEnabled || rule.Kind != "app")
             {
-                if (tunnel.ContainsKey(app) || local.Contains(app))
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                if (group.Gateway == Gateway.Local)
-                {
-                    local.Add(app);
-                }
-                else
-                {
-                    tunnel.Add(app, group.Gateway);
-                }
+            var app = rule.Match;
+            named.Add(app); // even a block row's app keeps an identity — its row answers the refusal
+            if (tunnel.ContainsKey(app) || local.Contains(app))
+            {
+                continue;
+            }
+
+            if (rule.Action == "local")
+            {
+                local.Add(app);
+            }
+            else if (rule.Action == "gateway" && rule.NodeId is { Length: > 0 } node)
+            {
+                tunnel.Add(app, node);
             }
         }
 
-        return tunnel.Count == 0 && local.Count == 0 ? Empty : new AppRoutes(tunnel, local);
+        return named.Count == 0 ? Empty : new AppRoutes(tunnel, local, named);
     }
 }
 
@@ -87,21 +100,33 @@ public interface IAppSplitTunnel
     Func<AppRoutes>? AppRoutesProvider { set; }
 }
 
-/// <summary>Optional host capability for per-app exit nodes (plan traffic-rules-app-groups): a platform that can tell which app a
-/// tunnelled flow belongs to implements this NEXT TO <see cref="Platform.IClientPlatform"/> — Linux reads the app group's gateway
-/// slot back from the SNAT source-port range, Android 10+ asks <c>ConnectivityManager.getConnectionOwnerUid</c> once per new flow.
-/// <see cref="Tunnel.Engine"/> hands <see cref="GatewayFor"/> to the session's MeshNode (<c>MeshNode.Options.FlowGatewayFor</c>) for
-/// rule-applying sessions only; the node asks it first in its exit pick, for non-DNS IPv4 TCP/UDP packets. macOS (plan macos-app-groups)
-/// asks its socket-owner lookup the same way and, in app mode, may answer "this device" too (see <see cref="GatewayFor"/>).</summary>
+/// <summary>Optional host capability for kernel-decided per-app routing (plan linux-per-app-split-tunnel, re-cast by plan
+/// one-routing-table #283): Linux marks each app's cgroup from the ONE table's gateway rows and SNATs its tunnelled flows into
+/// that node's port slot, so by pick time the flow's DESTINATION needs no re-derivation — the node comes back from the source
+/// port. <see cref="Tunnel.Engine"/> hands <see cref="GatewayFor"/> to the session's MeshNode
+/// (<c>MeshNode.Options.KernelRouteFor</c>) for rule-applying sessions only; it leads the walk as the already-made decision.</summary>
 public interface IAppFlowGateways
 {
-    /// <summary>The node id the flow's app is pinned to, or null for no opinion (not an app flow, an app group that follows the
-    /// Connection page target, an unknown owner). May answer <see cref="Tunnel.Gateway.Local"/> (<c>"local"</c>, plan macos-app-groups):
-    /// a "this device" app whose flows DO enter the TUN (macOS app mode) — the node reflects such a flow only when the session wires
-    /// <c>MeshNode.Options.LocalEgress</c>; otherwise <c>local</c> falls through like an offline node. Linux and Android never answer it
-    /// (their "this device" apps never enter the TUN). Runs on the packet path — it must be cheap and must not throw; an offline or
-    /// unknown id simply falls through to the rules and the selection.</summary>
+    /// <summary>The node id the KERNEL already routed this flow to (Linux: read back from the app session's SNAT port slot —
+    /// plan one-routing-table #283: the kernel applied the one table upstream, this is the echo), or null for no opinion. A
+    /// consulted flow skips the table walk: its decision was made where the app's cgroup was marked. Only hosts whose per-app
+    /// routing lives in the kernel implement this; hosts with a per-flow owner lookup answer <see cref="IAppFlowIdentities.AppFor"/>
+    /// instead and let the table decide. Runs on the packet path — it must be cheap and must not throw.</summary>
     string? GatewayFor(FlowKey flow);
+}
+
+/// <summary>Optional host capability for per-flow app identity (plan one-routing-table #283): a platform that can name the APP a
+/// tunnelled flow belongs to implements this NEXT TO <see cref="Platform.IClientPlatform"/> — Android 10+ asks
+/// <c>ConnectivityManager.getConnectionOwnerUid</c>, macOS the kernel's PCB list. <see cref="Tunnel.Engine"/> hands
+/// <see cref="AppFor"/> to the session's MeshNode (<c>MeshNode.Options.PacketAppFor</c>) for rule-applying sessions only; the
+/// ONE ordered table's app rows then decide what that app's traffic does (whose node, out this device, refused) — the platform
+/// has no opinion on the answer.</summary>
+public interface IAppFlowIdentities
+{
+    /// <summary>The app id the flow's owner runs (a package / bundle id / normalized path), or null for no opinion (not a TCP/UDP
+    /// flow, an owner the system cannot name, an app no table row names). Runs on the packet path — it must be cheap and must not
+    /// throw; null simply means the packet takes the destination-only walk.</summary>
+    string? AppFor(FlowKey flow);
 }
 
 /// <summary>Optional host capability for the macOS app mode (plan macos-app-groups, termination re-design of issue #19): a platform

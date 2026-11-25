@@ -55,7 +55,7 @@ if [[ -z "$BIN" ]]; then
 fi
 [[ -n "$BIN" && -x "$BIN" ]] || {
   echo "error: '$BIN_NAME' not found in PATH or ./artifacts — build it with scripts/build.sh," >&2
-  echo "       install it via sudo scripts/install-service-linux.sh desktop, or put the binary in PATH; then re-run." >&2
+  echo "       install it via sudo idnet-client-linux install-service, or put the binary in PATH; then re-run." >&2
   exit 1
 }
 

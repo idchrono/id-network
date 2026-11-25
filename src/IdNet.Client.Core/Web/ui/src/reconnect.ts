@@ -46,7 +46,9 @@ export async function runReconnect({ store, api, doConnect, toast, timeoutMs = R
   });
 
   try {
-    await api("/api/disconnect", { method: "POST" });
+    // keepLeakGuard: this disconnect is not the user's "stop" — the leak guard must STAND through the whole gap
+    // (desktop firewall block / Android stub), and the connect press below re-arms it over the standing block.
+    await api("/api/disconnect", { method: "POST", body: JSON.stringify({ keepLeakGuard: true }) });
     if ((await Promise.race([dropped, timedOut])) === "timeout") {
       toast("reconnect timed out — the session did not disconnect; try Disconnect / Connect by hand", true);
       return false;

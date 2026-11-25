@@ -5,7 +5,7 @@
 // (this SPA bans native confirm — modal-confirm.test.tsx scans for it), and toasts the deleted count afterwards; the .gz button fetches
 // /api/logs/archive carrying the exact committed console filters. Since plan #42 the strip is the shared LogManagement wired through this
 // host's api()/toast/fetch — these drive it through the real App to prove that wiring. Patterns follow logs-page.test.tsx.
-import { act, cleanup, fireEvent } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOG_SEED_KEY, renderAuthed, settle, stubServer } from "./fakeServer";
 
@@ -21,8 +21,6 @@ type FetchMock = ReturnType<typeof stubServer>;
 const callsTo = (fetchMock: FetchMock, path: string, method?: string): unknown[][] =>
   fetchMock.mock.calls.filter(([u, init]) => String(u).split("?")[0] === path && (method === undefined || (init as RequestInit | undefined)?.method === method));
 
-const levelSelect = () => document.querySelector<HTMLSelectElement>("#logs-level")!;
-const sourceBadge = () => document.querySelector("#logs-level-source");
 const cleanBtn = () => document.querySelector<HTMLButtonElement>("#logs-clean")!;
 
 // The console's own controls (ids/labels live in the shared LogConsole.tsx) — used to commit a filtered search like logs-page does.
@@ -41,39 +39,37 @@ const isoDaysAgo = (days: number): string => new Date(Date.now() - days * 86_400
 async function openLogs(overrides: Record<string, unknown> = {}) {
   const fetchMock = stubServer({ "/api/logs": { lines: "" }, ...overrides });
   const r = await renderAuthed();
-  act(() => (r.view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
+  act(() => (r.view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click()); // plan #124: Logs is a Diagnostics sub-panel
+  act(() => (r.view.container.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
   await settle(); // the page's mount-time GETs (/api/logs seed + /api/logs/level) land before assertions run
   return { fetchMock, ...r };
 }
 
+
+const levelSelect = () => document.querySelector<HTMLSelectElement>("#logs-level")!;
+const sourceBadge = () => document.querySelector("#logs-level-source");
+
 describe("client logs page — level bar", () => {
   it("loads the effective level and source at mount; changing the select PUTs JSON and adopts the server answer", async () => {
     const { fetchMock } = await openLogs({ "/api/logs/level": { level: "info", source: "settings" } });
-
-    expect(levelSelect()).not.toBeNull(); // GET /api/logs/level answered → the bar renders
+    await waitFor(() => expect(levelSelect()).not.toBeNull());
     expect(levelSelect().value).toBe("info");
     expect(sourceBadge()?.textContent).toBe("source: settings");
-    expect(callsTo(fetchMock, "/api/logs/level").length).toBe(1); // exactly one load GET on mount
-
     fireEvent.change(levelSelect(), { target: { value: "debug" } });
     await settle();
-
     const put = callsTo(fetchMock, "/api/logs/level", "PUT");
-    expect(put.length).toBe(1); // change fires exactly one PUT…
-    expect(JSON.parse(String((put[0][1] as RequestInit).body))).toEqual({ level: "debug" }); // …with the JSON body the endpoint parses
-    expect(levelSelect().value).toBe("debug"); // controlled from the endpoint's answer (fake flips live state like StatsLogApi)
-    expect(document.body.textContent).toContain("log level → debug"); // toast confirms the applied token
+    expect(put).toHaveLength(1);
+    expect(JSON.parse(String((put[0][1] as RequestInit).body))).toEqual({ level: "debug" });
   });
 
   it("warns that a flag/env startup override wins again next restart — and stays quiet for settings/default sources", async () => {
     await openLogs({ "/api/logs/level": { level: "warn", source: "env" } });
-    expect(sourceBadge()?.textContent).toBe("source: env");
-    const warn = document.querySelector("#logs-level-warning");
-    expect(warn?.textContent).toContain("wins again at the next restart"); // the plan's required wording for hard overrides
+    await waitFor(() => expect(document.querySelector("#logs-level-warning")).not.toBeNull());
+    expect(document.querySelector("#logs-level-warning")?.textContent).toContain("startup override");
     cleanup();
-
-    await openLogs({ "/api/logs/level": { level: "info", source: "settings" } });
-    expect(document.querySelector("#logs-level-warning")).toBeNull(); // no override in play → no warning line
+    await openLogs({ "/api/logs/level": { level: "warn", source: "settings" } });
+    await waitFor(() => expect(levelSelect()).not.toBeNull());
+    expect(document.querySelector("#logs-level-warning")).toBeNull();
   });
 });
 

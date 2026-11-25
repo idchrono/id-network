@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using IdNet.Client;
 using IdNet.Client.App;
+using IdNet.Client.Maintenance;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -99,6 +100,12 @@ public sealed class ApiContractGoldenTests
     public async Task Disconnect_Accepted_Golden()
         => await CaptureAsync("disconnect-accepted", HttpMethod.Post, "/api/disconnect", fx => fx.SendAsync(HttpMethod.Post, "/api/disconnect"));
 
+    // The reconnect banner's drop half: the SAME 202 bytes with the optional {"keepLeakGuard":true} payload (the guard
+    // stands through the gap) — pinning that the body is accepted and answered identically on both hosts.
+    [Fact]
+    public async Task Disconnect_Keep_Guard_Accepted_Golden()
+        => await CaptureAsync("disconnect-keep-guard-accepted", HttpMethod.Post, "/api/disconnect", fx => fx.SendAsync(HttpMethod.Post, "/api/disconnect", new { keepLeakGuard = true }));
+
     [Fact]
     public async Task Disconnect_Unauthorized_Golden()
         => await CaptureAsync("disconnect-unauthorized", HttpMethod.Post, "/api/disconnect", fx => fx.Http.PostAsync("/api/disconnect", null));
@@ -112,6 +119,43 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task GatewaySelect_Unknown_Node_Golden()
         => await CaptureAsync("gateway-select-unknown", HttpMethod.Post, "/api/gateway/select", fx => fx.SendAsync(HttpMethod.Post, "/api/gateway/select", new { nodeIdHex = "deadbeef" }));
+
+    // #317: "this device" over an enabled block row is refused live with the save's wording — under the local default the
+    // block row would go silently inert (the refusal rides the tunnel). The refusal only exists on a CONNECTED full-tunnel
+    // session, so this scenario dials a real CoordinationServer with a minted profile; the block row is stored before connect.
+    [Fact]
+    public async Task GatewaySelect_Local_Over_A_Block_Row_Golden()
+        => await CaptureAsync("gateway-select-local-blocked", HttpMethod.Post, "/api/gateway/select", async fx =>
+        {
+            await using var server = MeshServerFixture.Create();
+            var put = await fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"rules":[{"id":"b1","kind":"domain","match":"^ads\\.","action":"block"}]}""");
+            Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+
+            var (cfg, _) = server.Mint();
+            var profile = fx.App.AddProfile(new Profile
+            {
+                Name = "golden-blocked",
+                Host = "127.0.0.1",
+                TcpPort = server.Server.TcpPort,
+                UdpPort = server.Server.UdpPort,
+                ServerPubHex = cfg.ServerPubHex,
+                NodeKeyHex = cfg.NodeKeyHex,
+                Network = cfg.Network,
+            });
+            fx.App.Engine.DnsBindPort = FreeUdpPort(); // the session's resolver binds a free loopback port, never 53
+            Assert.Equal(HttpStatusCode.Accepted, (await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = profile.Id })).StatusCode);
+
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (fx.App.Engine.State != TunnelState.Connected)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the full-tunnel session never connected");
+                await Task.Delay(20);
+            }
+
+            var res = await fx.SendAsync(HttpMethod.Post, "/api/gateway/select", new { nodeIdHex = "local" });
+            await fx.App.Engine.DisconnectAsync(); // before the server goes away — the body is already buffered
+            return res;
+        });
 
     // ---- profiles + selection -----------------------------------------------------------------------
 
@@ -189,37 +233,42 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("routing-empty-body", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", ""));
 
     [Fact]
-    public async Task Routing_Put_Full_Golden()
+    public async Task Routing_Put_Full_Golden() // plan one-routing-table #283: the ONE table, kinds/actions/rows in order + the default
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"routeMode":"full","transport":"tcp","dnsMode":"direct-doh","dohProvider":"cloudflare","exitNodes":{"default":"","groups":[{"name":"g1","gateway":"","enabled":false}],"rules":[{"pattern":"*.ok.example","gateway":""}]}}"""));
+            """{"rules":[{"kind":"ip","match":"192.168.0.0/24","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gw-a"},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block","enabled":false}],"default":"gw-def","observeDns":true,"transport":"tcp","dnsMode":"dns-forwarding","dnsProviders":["cloudflare"]}"""));
 
     [Fact]
-    public async Task Routing_Switches_Golden() // plan traffic-rules-switches: both section booleans + a boolean `enabled` on every group of both kinds
-        => await CaptureAsync("routing-switches", HttpMethod.Get, "/api/routing", async fx =>
+    public async Task Routing_Disabled_Row_Golden() // plan one-routing-table #283: a disabled row rides the table (enabled:false), never applied
+        => await CaptureAsync("routing-disabled-row", HttpMethod.Get, "/api/routing", async fx =>
         {
             var put = await fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-                """{"appRulesEnabled":false,"exitNodes":{"groups":[{"name":"On","gateway":"gw-1"},{"name":"Off","gateway":"gw-2","enabled":false}],"rules":[{"pattern":"a[.]","gateway":"gw-2","group":"Off"}],"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"],"enabled":false},{"name":"Play","gateway":"node-b","apps":["steam"]}]}}""");
+                """{"rules":[{"id":"d1","kind":"domain","match":"a[.]","action":"gateway","nodeId":"gw-2","enabled":false},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"}]}""");
             Assert.Equal(HttpStatusCode.OK, put.StatusCode);
             return await fx.SendAsync(HttpMethod.Get, "/api/routing");
         });
 
     [Fact]
-    public async Task Routing_Bad_Switch_Golden()
-        => await CaptureAsync("routing-bad-switch", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"domainRulesEnabled":"off"}"""));
+    public async Task Routing_Retired_Switch_Golden() // plan one-routing-table #283: the section switches answer 400 BY NAME — rows carry their own flag now
+        => await CaptureAsync("routing-retired-switch", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"domainRulesEnabled":"off"}"""));
 
     [Fact]
-    public async Task RoutingCheck_Rules_Off_Golden() // plan traffic-rules-switches: a switched-off group never matches; the draft section switch → rulesOff
-        => await CaptureAsync("routing-check-rules-off", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
-            """{"rules":[{"pattern":"ok[.]example$","gateway":"gwOff","group":"Off"},{"pattern":"example$","gateway":"gwOn","group":"On"}],"groups":[{"name":"Off","enabled":false},{"name":"On"}],"domainRulesEnabled":false,"default":"gwDef","domain":"a.ok.example"}"""));
+    public async Task Routing_App_Block_Golden() // plan refuse-app-block-on-linux #285: on a host without per-flow app identity the dedicated block gate 400s an app→block row, naming its reason
+        => await CaptureAsync("routing-app-block", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
+            """{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"}]}"""));
+
+    [Fact]
+    public async Task RoutingCheck_Disabled_Row_Golden() // plan one-routing-table #283: a disabled draft row never answers — the next match wins
+        => await CaptureAsync("routing-check-disabled-row", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
+            """{"rules":[{"id":"b1","kind":"domain","match":"ok[.]example$","action":"gateway","nodeId":"gwOff","enabled":false},{"id":"g1","kind":"domain","match":"example$","action":"gateway","nodeId":"gwOn"}],"default":"gwDef","domain":"a.ok.example"}"""));
 
     [Fact]
     public async Task RoutingCheck_Errors_And_Match_Golden()
         => await CaptureAsync("routing-check-errors-match", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
-            """{"rules":[{"pattern":"["},{"pattern":"*.ok.example","gateway":"gwA"}],"default":"gwDef","domain":"a.ok.example"}"""));
+            """{"rules":[{"kind":"domain","match":"["},{"kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gwA"}],"default":"gwDef","domain":"a.ok.example"}"""));
 
     [Fact]
     public async Task RoutingCheck_No_Domain_Golden()
-        => await CaptureAsync("routing-check-no-domain", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check", """{"rules":[{"pattern":"*"}]}"""));
+        => await CaptureAsync("routing-check-no-domain", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check", """{"rules":[{"kind":"domain","match":"*","action":"block"}]}"""));
 
     // ---- captured domains ------------------------------------------------------------------------------
 
@@ -351,6 +400,13 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("port-forward-add", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
             new { listenPort = 9001, targetIp = "10.0.0.5", targetPort = 8080 }));
 
+    // Issue #191: loopback is a valid target — a rule may expose a local-only service (the client web UI on
+    // 127.0.0.1:8788) to mesh peers. The shape is the same as port-forward-add; the pinned value is the accepted 127.0.0.1.
+    [Fact]
+    public async Task PortForward_Add_Loopback_Golden()
+        => await CaptureAsync("port-forward-add-loopback", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
+            new { listenPort = 8788, targetIp = "127.0.0.1", targetPort = 8788 }));
+
     [Fact]
     public async Task PortForward_Duplicate_Listen_Golden()
         => await CaptureAsync("port-forward-duplicate-listen", HttpMethod.Post, "/api/port-forwards", async fx =>
@@ -388,7 +444,13 @@ public sealed class ApiContractGoldenTests
 
     [Fact]
     public async Task Update_Idle_Golden()
-        => await CaptureAsync("update-idle", HttpMethod.Get, "/api/update", fx => fx.SendAsync(HttpMethod.Get, "/api/update"));
+        => await CaptureAsync("update-idle", HttpMethod.Get, "/api/update", async fx =>
+        {
+            // Spec #301: the snapshot carries the start-of-life check's recorded outcome, so the GET must not race that check —
+            // a read landing first would omit lastCheck and pin a different body. Wait until the app's own check completed.
+            await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck is not null, CancellationToken.None, 10_000);
+            return await fx.SendAsync(HttpMethod.Get, "/api/update");
+        });
 
     // The off-mesh check press on an idle app with no downloads source configured (plan #28): silent no-op fetch-wise, answers the GET snapshot body verbatim.
     [Fact]
@@ -443,6 +505,71 @@ public sealed class ApiContractGoldenTests
     public async Task DiagRun_Unauthorized_Golden()
         => await CaptureAsync("diag-run-unauthorized", HttpMethod.Post, "/api/diag/run", fx => fx.Http.PostAsync("/api/diag/run", null));
 
+    // ---- route trace (spec #300) ----------------------------------------------------------------------------------
+    // The tracer runs over the RouteTracerTests fakes (scripted engine, probe and clock — no network): the trace JSON shape is
+    // what these pin, the verdict semantics live in RouteTracerTests. Trace ids and node ids are 32-hex (@id@), startedUtc and
+    // every durationMs are folded by Normalize.
+
+    [Fact]
+    public async Task DiagTrace_Ok_Golden()
+        => await CaptureAsync("diag-trace-ok", HttpMethod.Post, "/api/diag/trace", fx =>
+        {
+            var host = TraceFakeHost.DomainRowToX();
+            fx.App.RouteTracer = new IdNet.Client.Diagnostics.Trace.RouteTracer(host, new TraceFakeProbe(), host.Clock, () => []);
+            return fx.SendAsync(HttpMethod.Post, "/api/diag/trace", new { url = "https://example.com/" });
+        });
+
+    [Fact]
+    public async Task DiagTrace_Problem_Golden()
+        => await CaptureAsync("diag-trace-problem", HttpMethod.Post, "/api/diag/trace", fx =>
+        {
+            var host = TraceFakeHost.DomainRowToX();
+            host.Tap = new TraceFakeTap(new IdNet.Core.Mesh.FlowTapResult("peer", TraceFakeHost.Y, 4, 3)); // the engine sent it elsewhere
+            fx.App.RouteTracer = new IdNet.Client.Diagnostics.Trace.RouteTracer(host, new TraceFakeProbe(), host.Clock, () => []);
+            return fx.SendAsync(HttpMethod.Post, "/api/diag/trace", new { url = "https://example.com/search?q=private" });
+        });
+
+    // ---- temporary files (spec #237 S3) --------------------------------------------------------------
+    // One seeded scenario pins both answers: the fake OS temp holds one aged idnet-update-* artifact (4096 B) and a fresh
+    // one that is never old enough to be proven abandoned, the fake state dir one aged settings .tmp (512 B), and the exe
+    // class resolves to no executable — so exactly two rows with fixed sizes ride on roots that are per-run directories.
+    // Normalize collapses "root" (a key only these fixtures carry) to @root@; bytes/counts/labels stay pinned byte-for-byte.
+
+    [Fact]
+    public async Task Temp_Report_Golden()
+        => await CaptureAsync("temp-report", HttpMethod.Get, "/api/temp", fx =>
+        {
+            SeedTempDebris(fx);
+            return fx.SendAsync(HttpMethod.Get, "/api/temp");
+        });
+
+    [Fact]
+    public async Task Temp_Clean_Golden()
+        => await CaptureAsync("temp-clean", HttpMethod.Post, "/api/temp/clean", fx =>
+        {
+            SeedTempDebris(fx);
+            return fx.SendAsync(HttpMethod.Post, "/api/temp/clean");
+        });
+
+    /// <summary>Aims the app's temp inventory at fixture-owned dirs with the pinned debris above (the internal-seam
+    /// discipline of TempWebApiTests, sized down for one deterministic byte-pin).</summary>
+    private static void SeedTempDebris(Fixture fx)
+    {
+        var temp = Path.Combine(fx.Dir, "tmp");
+        var state = Path.Combine(fx.Dir, "state");
+        Directory.CreateDirectory(temp);
+        Directory.CreateDirectory(state);
+        var stale = Path.Combine(temp, "idnet-update-golden-artifact"); // fixed name — deterministically listed, never swept live
+        File.WriteAllBytes(stale, new byte[4096]);
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow - TimeSpan.FromHours(2));
+        File.WriteAllBytes(Path.Combine(temp, "idnet-update-golden-streaming"), new byte[64]); // fresh: invisible to both routes
+        var staleTmp = Path.Combine(state, "profiles.json.tmp"); // the atomic save's sibling, left by a crash
+        File.WriteAllBytes(staleTmp, new byte[512]);
+        File.SetLastWriteTimeUtc(staleTmp, DateTime.UtcNow - TimeSpan.FromHours(2));
+        fx.App.Updates.TempDirectory = temp;
+        fx.App.TempFiles = new TempFilesService(fx.App.Updates, state, executablePath: null);
+    }
+
 
     // ---- capture / pin ------------------------------------------------------------------------------
 
@@ -486,6 +613,10 @@ public sealed class ApiContractGoldenTests
         body = System.Text.RegularExpressions.Regex.Replace(body, @"\b[0-9a-f]{32}\b", "@id@");
         body = System.Text.RegularExpressions.Regex.Replace(body, @"\d{8}T\d{6}Z", "@stamp@");
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"startedUtc\":\"[^\"]*\"", "\"startedUtc\":\"@iso@\"");
+        // spec #301: a check records its instant, so the update snapshot carries lastCheck.atUtc (an ISO DateTimeOffset, which the
+        // \d{8}T\d{6}Z stamp rule above does not match) — fold the instant, the key and the outcome/detail shape stay pinned. Only the
+        // two update fixtures carry the key today, so no older fixture is touched.
+        body = System.Text.RegularExpressions.Regex.Replace(body, "\"atUtc\":\"[^\"]*\"", "\"atUtc\":\"@iso@\"");
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"durationMs\":-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?", "\"durationMs\":-1");
         // plan android-notification-tap-shows-disconnected task 03: /api/state carries a monotonic per-process capture stamp (stateSeq)
         // that counts up with every request/frame in ANY run; collapse it to -1 so the "number here" shape stays pinned. The key appears
@@ -495,6 +626,9 @@ public sealed class ApiContractGoldenTests
         // one of its hanging loopback listener — fold the two port numbers, the host and the words around them stay pinned. No other
         // golden carries a "control :" text, so older fixtures are untouched.
         body = System.Text.RegularExpressions.Regex.Replace(body, @"control :\d+, data udp :\d+", "control :@port@, data udp :@port@");
+        // spec #237 S3: temp-source roots are per-run machine directories — the row's SHAPE (a string here) is what gets
+        // pinned, the concrete folder is not. The "root" key exists only in the temp fixtures, so older fixtures are untouched.
+        body = System.Text.RegularExpressions.Regex.Replace(body, "\"root\":\"[^\"]*\"", "\"root\":\"@root@\"");
         return body;
     }
 
@@ -534,6 +668,12 @@ public sealed class ApiContractGoldenTests
     }
 
     private static StringContent Content(object body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+
+    private static int FreeUdpPort()
+    {
+        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+    }
 
     private static string GoldenDir()
     {
@@ -645,10 +785,8 @@ public sealed class ApiContractGoldenTests
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress d) { }
         public void AddTunnelRoute(IPAddress d) { }
-        public void AddTunnelSubnet(string cidr) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null); // present for the interface — this harness never installs anything
     }

@@ -4,8 +4,23 @@ title: Cryptography & handshake
 description: Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T23:40:00+05:00 }
 sources:
+  - id: spec-329
+    resource: https://github.com/idchrono/id-network/issues/329
+    title: "Whole-project review 2026-11-25: minor findings sweep"
+  - id: spec-313
+    resource: https://github.com/idchrono/id-network/issues/313
+    title: "Coordination admission: refuse replayed in-window m1s, keep out-of-order control frames non-fatal, cap the data-link trial-open"
+  - id: tai64n-replay-floor
+    resource: ../../src/IdNet.Core/Crypto/Tai64NReplayFloor.cs
+    title: Tai64NReplayFloor — per-node handshake replay table (floor + accepted in-window stamps)
+  - id: cipher-state
+    resource: ../../src/IdNet.Core/Crypto/CipherState.cs
+    title: CipherState — counter-in-frame ChaCha20-Poly1305 transport with a 64-frame sliding-window replay guard
+  - id: issue-212-handshake-hardening
+    resource: https://github.com/idchrono/id-network/issues/212
+    title: "Coordination and handshake hardening: observe only authenticated sources, bound TAI64N skew, mesh handshake input discipline"
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -54,14 +69,16 @@ Each node has a long-term X25519 static keypair (`KeyPair`, persisted as hex JSO
 Precondition: **the initiator already knows the responder's static public key** (it is in the peer directory). The responder learns the initiator's static only by decrypting message 1.
 
 ```
-m1 = eA ‖ AEAD_{k1}( sA )          k1 = HKDF(es, "idnet-k1")        es = DH(eA_priv, sR)
+m1 = eA ‖ AEAD_{k1}( sA )          k1 = HKDF(salt = "idnet-k1", ikm = es, info = ∅)        es = DH(eA_priv, sR)
 m2 = eB ‖ tag                       tag = Seal(k2, aad=transcript, "")
 
     ss         = DH(sA_priv, sR)   == responder's DH(sR_priv, sA)     (mutual static binding)
     ee         = DH(eA_priv, eB)                                        (forward secrecy)
-    k2         = HKDF( es ‖ ss ‖ ee , "idnet-k2" )
+    k2         = HKDF(salt = "idnet-k2", ikm = es ‖ ss ‖ ee, info = ∅)
     transcript = SHA-256( "IdNet-XK-1" ‖ eA ‖ eB ‖ sA )
 ```
+
+`HKDF` here is full RFC 5869 HKDF-SHA256 with a 32-byte output. The label is the **salt**, not the info: `Noise.cs` passes it as the third positional argument of `Crypto.Hkdf(ikm, outputLen, salt, info)`, and the info is empty. Every shipped build derives `k1`/`k2` this way, so the layout is part of the wire and does not change — moving the label to info would break the handshake with every old peer. The session layer below puts its label in the info slot instead (`SessionKeys`).
 
 Byte layout on the wire (inside a UDP envelope body, see [wire-protocol.md](wire-protocol.md)):
 
@@ -92,7 +109,8 @@ One `CipherState` per direction. A frame is:
 ```
 
 - The AEAD nonce comes from the same counter; the 8-byte header is passed as **associated data**, so a frame cannot be reordered or replayed without breaking its tag.
-- A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 64 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
+- A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 63 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
+- **Thread-safety (#329).** `Seal` is safe to call concurrently — it reserves its counter atomically — but `Open`'s check-and-mark is **not**: two concurrent opens can both pass `IsFresh` before either `MarkAccepted` lands and admit a replay. One instance carries one peer's receive direction, so the **caller** serializes access per peer — `MeshNode` does it with the `lock (peer)` around `OnData`; nothing inside `CipherState` makes sharing safe. Contrast `SessionCipher`, whose replay check-and-mark IS atomic ([Session layer](#session-layer-built-on-noise-ik)).
 - `Reset(newKey)` zeroes counters + keys for reuse after a re-handshake on the same connection.
 
 ## Noise IK (client ↔ server)
@@ -148,6 +166,10 @@ Messages are capped at 65535 bytes as in the spec; an oversized outgoing payload
 
 **Failure and poisoning.** Each step runs exactly once and in order (initiator `WriteMessage1` → `ReadMessage2` → `Split`; responder `ReadMessage1` → `WriteMessage2` → `Split`); anything else throws `InvalidOperationException`. Any failure inside a step — wrong length, AEAD authentication failure (tampered byte, wrong responder static, mismatched prologue), an all-zero DH result from a low-order peer key — **poisons** the object: static and ephemeral private keys, `ck`, `h` and `k` are zeroed with `CryptographicOperations.ZeroMemory`, `CryptographicFailure` is thrown, and every later step or `Split` throws `CryptographicFailure` too. A failed handshake is never retried; start a new one. On success the private keys are zeroed as soon as the handshake completes, `ck` by `Split`. Low-order keys: BouncyCastle's `X25519Agreement` (inside `Crypto.Dh`) already throws on an all-zero result; `NoiseIK` maps that to `CryptographicFailure` and also checks the output with a branch-free OR.
 
+**Forged-input contract (#212).** Against attacker-supplied bytes the `Handshake` (XK) API throws **only** `CryptographicFailure`: `Unframe(m, expectedLen)` demands exactly `M1Len` (80) / `M2Len` (48) bytes before touching the buffer — any other length, oversized as well as undersized, is a cryptographic refusal, not an `IndexOutOfRangeException` — and every DH inside the steps runs through a local wrapper mapping `Crypto.Dh`'s all-zero-result `InvalidOperationException` onto the same poisoned `CryptographicFailure` (the `InvalidOperationException` above therefore marks only programmer misuse of the step sequence — never wire input). This is what lets a responder's catch-all UDP receive loop `catch (CryptographicFailure)` and drop a forged handshake silently without a fault-handler path. Pinned by `HandshakeTests.ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure` (truncated/garbage m1+m2 sweeps, all-zero remote static).
+
+**Claimed-static binding on the responder (#212).** XK m1 hands over `sA` encrypted — it authenticates nothing about *who* is claiming it. A mesh node answers an `HsInit` (relayed *or* LAN-direct during a control outage) only when `Identity.Fingerprint(static decrypted from m1)` equals the envelope's source id, which the session layer already authenticated (`Handshake.Initiate` with the sender's own key): mismatch throws `CryptographicFailure`, dropped silently before any peer entry is created or its keys touched, so a member cannot poison another node's peer book under a foreign identity. Honest handshakes are unaffected — the claim is the sender's real key.
+
 **Constant time.** Secrets only flow through X25519 (BouncyCastle, constant time), HMAC-SHA256 and ChaCha20-Poly1305; branches depend only on lengths, state and step success. Not thread-safe (one handshake per thread).
 
 **Test vectors** (`tests/IdNet.Tests/Vectors/NoiseIKVectors.cs`, `NoiseIKTests.cs`): every `Noise_IK_25519_ChaChaPoly_SHA256` entry of the official vector files as shipped by snow — <https://github.com/mcginty/snow> at commit `8ac60f51cfe3e010c84f0a454cc575ad9204fa12`, `tests/vectors/cacophony.txt` (1 entry; cacophony is released under the Unlicense) and `tests/vectors/snow.txt` (1 entry; snow is Apache-2.0 OR MIT). Both run with `IdentityCodec`: m1/m2 byte-exact, payloads, the cacophony handshake hash, crosswise split keys and all 6 transport messages. Property and negative tests cover the Elligator2-codec round trip, every-byte tampering of m1/m2, wrong responder static, truncation, reuse, low-order points and zeroing after a failure.
@@ -185,7 +207,7 @@ One deliberate difference from Monocypher's C code: `TryEncode` **rejects u = �
 
 What the client ↔ server session adds on top of `NoiseIK` (normative layouts: [PROTOCOL.md](PROTOCOL.md#session-layer-client--server)):
 
-- **Handshake payloads** (`ControlSession`): m1 = `TAI64N ‖ padLen ‖ Register JSON ‖ pad 0..64`, m2 = `padLen ‖ Registered JSON ‖ pad 0..64`. The TAI64N stamp (`Tai64N`, WireGuard's encoding: `2^62 + 10 + unix seconds` BE, then nanoseconds BE; `Now()` is strictly increasing in-process) lets the server reject a replayed m1: it must be strictly newer than the last stamp accepted for that node.
+- **Handshake payloads** (`ControlSession`): m1 = `TAI64N ‖ padLen ‖ Register JSON ‖ pad 0..64`, m2 = `padLen ‖ Registered JSON ‖ pad 0..64`. The TAI64N stamp (`Tai64N`, WireGuard's encoding: `2^62 + 10 + unix seconds` BE, then nanoseconds BE; `Now()` is strictly increasing in-process) lets the server reject a replayed m1: it must be strictly newer than the last stamp accepted for that node (the floor), or be an **unseen** stamp strictly inside its 5-minute past window (#269) — any stamp already accepted for that node is a replay and is refused (#313: `Tai64NReplayFloor` keeps the floor plus the stamps accepted inside its window, at most `MaxSeen` = 64, pruned at `floor − window`; while it is full only a strictly newer stamp is admitted, and #329 made that cap strict — the room is made (the oldest stamp evicted) *before* the new one is stored, so the table never holds more than `MaxSeen` entries at any point, not even transiently between the window prune and the add), a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor. Registration and rekey share the one in-memory table, so the remaining residuals are the one after a server restart, when it starts empty, and an m1 the server never received (lost in transit), which an observer who recorded it can replay once inside the window ([security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)). The same stamp is admitted only through a future-skew bound (#212): `Tai64N.IsSane(stamp, nowUtc)` refuses anything more than `Tai64N.MaxFutureSkew` = 5 min ahead of the server clock (a client clock may lag freely, run ahead only within the window) — checked at BOTH registration and rekey admission, before the replay-floor comparison, because one far-future stamp accepted — or even stored on a refusal — would raise the floor past every honest handshake and permanently lock the node out (self-DoS); a refused far-future rekey installs and stores nothing, leaving the floor unpoisoned.
 - **Key schedule** (`SessionKeys.Derive` / `FromHandshake`): `HKDF-SHA256(ikm = k1‖k2, salt = handshake hash, info = label)` for `idnet-{tcp,udp,link}-{c2s,s2c}`; `FromHandshake` swaps the responder's `Split()` pair back to the canonical order so both sides derive identical keys. `ForInitiator()` / `ForResponder()` give each side its send/receive view.
 - **`SessionCipher`** (one direction of one plane): `[random nonce 12][ChaCha20-Poly1305(seq u64 BE ‖ padLen ‖ payload ‖ pad)]`, AAD empty, overhead 37 + pad. `ForControl` = pad 0..64 + **strict** sequence (first 0, then exactly +1); `ForDatagrams` = pad 0..32 + a **64-entry replay window** (`ReplayWindow`, the same algorithm as `CipherState`'s guard). Thread-safe: the send seq is reserved atomically, the one `ChaCha20Poly1305` runs behind a lock (the OpenSSL-backed instance is not safe for concurrent use — racing it once corrupted the cipher state, a SIGSEGV in `EVP_EncryptUpdate`), and the replay check-and-mark is atomic, so a datagram opened concurrently is accepted at most once. A failed open never burns a sequence number.
 - **`DatagramPlane`** (UDP or data-link, rekeyable in place): the send cipher is swapped atomically; the receive side keeps (current, previous, deadline) and opens under the previous key until its grace ends (10 s) — one previous generation only.

@@ -32,6 +32,12 @@ public sealed class DiagContext
     /// connection so probe traffic takes exactly the path under diagnosis; null means "use a default client".</summary>
     public HttpMessageHandler? ProbeHandler { get; init; }
 
+    /// <summary>Probe hook for a plain DNS forwarder entry (plan dns-forwarding #135): hands the entry's endpoint to a sender
+    /// and asks whether a well-formed DNS answer came back. The wiring leaves it null → the check dials the endpoint itself
+    /// on a throwaway UDP socket (the plain entry's address is the path under diagnosis, there is no proxy to ride);
+    /// tests substitute a scripted probe.</summary>
+    public Func<System.Net.IPEndPoint, CancellationToken, Task<bool>>? PlainProbeHandler { get; init; }
+
     /// <summary>The OS platform adapter (<c>Platform/IClientPlatform</c>, later narrowed via <c>is IClientDiagnostics</c>);
     /// null on hosts without one (tests use NoClientPlatform or leave it out → platform probes Skip).</summary>
     public object? Platform { get; init; }
@@ -69,7 +75,24 @@ public sealed class DiagContext
     /// reports Skip.</summary>
     public Func<IReadOnlyList<DiagPeerPath>?>? PeerPathsProvider { get; init; }
 
-    /// <summary>The gateway selection behind <c>/api/gateways</c> for <c>gateway-egress</c> (active node id + display name,
-    /// plus whether the session runs mesh-only so egress never leaves the mesh). Null → the check reports Skip.</summary>
+    /// <summary>The gateway selection behind <c>/api/gateways</c> for <c>gateway-egress</c> (active node id + display name).
+    /// Null → the check reports Skip.</summary>
     public Func<DiagGatewaySelection?>? GatewayProvider { get; init; }
+
+    /// <summary>The leak guard's INTENT for <c>leak-guard</c> (plan leak-guard-desktop): the DesktopApp lifecycle truth (armed
+    /// or not) plus the exact policy last handed to the platform — reality is judged against THIS, drifted = stale. Null
+    /// provider or null result = host without a guard seam (Android, tests) → the check reports Skip.</summary>
+    public Func<DiagLeakGuardWanted?>? LeakGuardProvider { get; init; }
+
+    /// <summary>The block-row projection for <c>internet-filter</c> (plan internet-filter #161, re-homed onto the ONE table
+    /// by plan one-routing-table #283): enabled block rows, whether a rule-applying session runs, the live inert-observation
+    /// reason and the refusal counter. The wiring reads routing.json + the live engine + the stats store each call; null
+    /// provider or null result = host without the seam → the check reports Skip rather than guessing.</summary>
+    public Func<DiagBlockRulesState?>? BlockRulesProvider { get; init; }
+
+    /// <summary>The exit-role intent for <c>exit-nat</c> (plan exit-node-role honesty #181): the PROCESS role flag
+    /// (<c>DesktopApp.ExitNode</c>, stamped by ClientHost from <c>--exit-node</c>/<c>IDNET_EXIT_NODE</c> — the same truth
+    /// <c>/api/state.exitNode</c> reports). The role OFF is a positive answer (Skip: NAT is not this machine's job);
+    /// null = wiring without the role seam → Skip.</summary>
+    public Func<DiagExitNatIntent?>? ExitNatProvider { get; init; }
 }

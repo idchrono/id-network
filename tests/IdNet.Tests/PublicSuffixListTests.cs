@@ -118,7 +118,7 @@ public class CapturedDomainsProjectionTests
         }
         Assert.Equal("(?:^|\\.)google\\.com$", items[1].GroupSuggestedPattern);
 
-        var family = new Regex(items[1].GroupSuggestedPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); // compiled like ExitRoutingPolicy does
+        var family = new Regex(items[1].GroupSuggestedPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); // compiled like RoutePolicy's domain rows do
         foreach (var n in new[] { "mail.google.com", "www.google.com", "google.com", "new.cdn.google.com" })
         {
             Assert.Matches(family, n); // the whole tree, even names not captured yet

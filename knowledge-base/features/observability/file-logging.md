@@ -4,8 +4,23 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T10:32:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — the `[server-node] nat on` Info line (and the non-fatal Error/Warn on a failed or non-Linux setup) joins the server log vocabulary'
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 4: an unreadable settings.json starts from defaults; item 17: LogConsole request generations (a late poll/older page from a superseded search is dropped); item 18: the client Logs follow poll keeps the committed search'
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — server ships quiet: IdNetLogging.DefaultLevel raised debug→warn, clients keep debug via the new AppLog.ClientDefaultLevel"
+  - id: spec-230-wrap
+    resource: https://github.com/idchrono/id-network/issues/230
+    title: 'Web log console: wrap long lines to console width instead of horizontal scroll — .lr-msg pre-wrap + overflow-wrap, row min-height 24 px, windowing on measured per-row heights (prefix-sum offsets; follow anchor and match centering in measured px); demo fixtures and the Storybook story carry a >1 000-char sentence and a 4 000-char hex run'
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: plan-106-compact-ts
     resource: https://github.com/idchrono/id-network/issues/106
     title: 'Phone-class polish: LogConsole rows lead with a compact MM-DD HH:MM:SS stamp under the kit compact zone; full ISO stays in the tooltip + detail pane (vitest case in the client kit suite)'
@@ -47,7 +62,7 @@ sources:
     title: LogPageQuery options record (window, level floor/exact, levels set, Contains/Exclude, ci, Limit clamped to [1, 5000])
   - id: engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
-    title: Serilog engine factory CreateStoreLog(store, LoggingLevelSwitch?) → StoreLog (Async 8192, blockWhenFull:false, drop markers) + IDNET_LOG_LEVEL / DefaultLevel=Debug / ConsoleMinimumFor=max(info, level) / ResolveLevel(flag over env) / TryParseLevel / LevelTokens
+    title: Serilog engine factory CreateStoreLog(store, LoggingLevelSwitch?) → StoreLog (Async 8192, blockWhenFull:false, drop markers) + IDNET_LOG_LEVEL / DefaultLevel=Warn (spec #236; the server ships quiet) / ConsoleMinimumFor=max(info, level) / ResolveLevel(flag over env) / TryParseLevel / LevelTokens
   - id: storelog
     resource: src/IdNet.Core/Logging/StoreLog.cs
     title: 'StoreLog facade — Write(LogEntry) never blocks, TotalDroppedLines, `log writer: dropped N line(s)…` warn marker per queue drain, Dispose drains then closes'
@@ -83,7 +98,7 @@ sources:
     title: Desktop --log-level flag (raw presence kept as StartOptions.LogLevelFlag), IDNET_LOG_LEVEL fallback, default debug; invalid value = usage error
   - id: applog
     resource: src/IdNet.Client.Core/AppLog.cs
-    title: Client AppLog — Debug/Info/Warn/Error + MinimumLevel switch shared with the store writer, dual-format ring buffer, stderr mirror info+ (max(info, level)), AttachStore(ILogStore)/DetachStore() desktop-only attach, internal Store handle read by StatsLogApi
+    title: Client AppLog — ClientDefaultLevel=debug (spec #236: the client-side fallback constant, single source for StartupLogLevel's last resort, StartOptions.LogLevel default and the Droid ring gate) + MinimumLevel switch shared with the store writer, dual-format ring buffer, stderr mirror info+ (max(info, level)), AttachStore(ILogStore)/DetachStore() desktop-only attach, internal Store handle read by StatsLogApi
   - id: clienthost-attach
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: THE attach/detach point for the client store (desktop entry paths only) + settings open + startup level seeding
@@ -110,13 +125,13 @@ sources:
     title: SSE log frame now {line, level, tsUtc}
   - id: logs-page-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/LogsPage.tsx
-    title: Client Logs page (#/logs) — the page root IS the card (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
+    title: Client Logs page — Diagnostics SUB-PANEL, `#/diagnostics/logs` since plan #124 (the page root IS the card — `#page-logs` keeps the card geometry while `.page` is the Diagnostics root; lazy-mounts on the sub-tab's first visibility) (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s over the committed filters (spec #321 item 18); lazy-mounts on first visit, stays mounted
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
     title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box; since plan #81 the follow poll carries the committed filter set (levels/q/qnot/ci/re/from/to rebuilt by buildParams, from advanced to the poll anchor)
   - id: kit-logconsole
     resource: packages/ui/src/logconsole/
-    title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads — the fetched blob through an optional saveBlob host hook since #99, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
+    title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / follow toggle — display-only rows), LogManagement.tsx management strip (level bar, .log/.gz downloads — the fetched blob through an optional saveBlob host hook since #99, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
   - id: paging-tests
     resource: tests/IdNet.Tests/SqliteLogStorePagingTests.cs
     title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query
@@ -139,8 +154,8 @@ of it both hosts gained realtime level management (`GET/PUT /api/logs/level` per
 (`GET /api/logs/archive`).
 
 Since plan #42 both web UIs show the **same Logs page** — the shared management strip above one shared console — so
-the operator flow is a time-window search on both hosts: find the warn/error line in the client's Logs console, click
-it for the pinned detail pane (±20 context lines) and note its UTC time window → search the same window on the server
+the operator flow is a time-window search on both hosts: find the warn/error line in the client's Logs console and note
+its UTC time window → search the same window on the server
 admin UI's Logs page → refine with facets/filters/preset windows over paged newest-first queries → download any
 filtered slice (plain `.log` or gzipped). There is no incident modal, copy block or paste box any more.
 
@@ -151,16 +166,25 @@ lowercase name. What lands where:
 
 | level | used for | store + ring + web UI | stdout/stderr mirror (journald) | Android logcat |
 |---|---|---|---|---|
-| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded exit-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
+| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded server-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
 | `info` | lifecycle: connect/disconnect, mesh up, presence, listeners, banners | yes | yes | `i` |
 | `warn` | degradation that self-heals or falls back: retries, refusals, fallbacks, reconnects | yes | yes | `w` |
 | `error` | did not happen and will not heal this session: failed connect, failed NAT, unhandled exception | yes | yes | `e` |
 
-* **No `[diag]` prefix, no `ERROR:` text** — severity is the level. Component prefixes stay (`[dns]`, `[exit-node]`,
+* **No `[diag]` prefix, no `ERROR:` text** — severity is the level. Component prefixes stay (`[dns]`, `[server-node]`,
   `port-forward:`, `udp:`).
+* **The built-in exit's NAT lines** ([#334](https://github.com/idchrono/id-network/issues/334), `[server-node]`):
+  success is one Info line — `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`; a failed
+  setup is an Error — `[server-node] nat off: <reason> — egress is broken, the node stays up`; a host without Linux
+  iptables logs the Warn `[server-node] nat off: exit-role NAT needs a Linux host — running as a plain mesh member`.
+  The node stays up and registered in every case, and the same outcome rides
+  `GET /api/server/mesh.exitNat` ([web-api-contract](../../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)).
 * **Effective level precedence** (identical resolver on both sides, `StartupLogLevel.Resolve`): an explicit
   **`--log-level LEVEL` flag** beats env **`IDNET_LOG_LEVEL`**, both beat **settings.json** (`"logLevel"` key), which
-  beats the code default **`debug`**. A present flag/env is a **hard override for the whole process**: it wins over any
+  beats the built-in default — **`warn` on the server** (`IdNetLogging.DefaultLevel`, raised from debug by
+  [#236](https://github.com/idchrono/id-network/issues/236)) and **`debug` on the desktop and Android clients**
+  (`AppLog.ClientDefaultLevel`, untouched by the flip). A present flag/env is a **hard override for the whole process**:
+  it wins over any
   later UI change (which still persists, seeding only the next start without them) — the Web UIs show the deciding
   source (`flag | env | settings | default`) and warn when a startup override re-asserts at boot. Tokens are
   case-insensitive; a missing/invalid value in the deciding source falls through like an absent one during resolution,
@@ -180,24 +204,27 @@ lowercase name. What lands where:
   `stats: udp tx=… rx=…[, link tx=… rx=… up|down], peers=…, control=up|down, transport=udp|tcp, drops no-peer=N
   no-exit=N auth-failed=N spoofed=N data-link=N`; the server's minute diag keeps its `dropped=` counters.
 
-## Current stage — trial operation
+## Current stage — the server ships quiet (since [#236](https://github.com/idchrono/id-network/issues/236))
 
-The project is in **stabilization / trial operation**, so the code default is **`debug`** and debug lines are
-written always, on every side, with no flag needed: post-incident analysis gets the full diagnostic trail from the
-Logs UIs and the database. The 7-day retention window bounds what this costs on disk (and a one-click clean action plus
-the archive download cover the operational ends).
+The server's code default (`IdNetLogging.DefaultLevel`) is **`warn`**: a shipped server writes warn/error only, and
+debug or info lines appear solely after an explicit raise — `--log-level debug|info`, `IDNET_LOG_LEVEL`, or the Logs
+UI (`PUT /api/logs/level`, persisted to settings.json). The desktop and Android clients deliberately keep the
+**`debug`** default (`AppLog.ClientDefaultLevel`): post-incident analysis still gets the full diagnostic trail from
+the client Logs UIs and databases by default. The 7-day retention window bounds what this costs on disk (and a
+one-click clean action plus the archive download cover the operational ends).
 
-## Switching to `info` (end of trial operation)
+## Raising / lowering a level
 
 An operator decision, no code change involved:
 
-1. At the end of trial operation raise each node to **`info`** — either live from its Web UI Logs view
-   (`PUT /api/logs/level`, persists to settings.json, survives restart, no restart needed at all), or by setting
-   **`IDNET_LOG_LEVEL=info`** on the deployed unit and restarting it (exact commands in
-   [deploy-run](../../guides/deploy-run.md#log-level)). Debug lines stop being written; the console mirror is unchanged
-   (it never carried debug). Remember that an env/flag override set anywhere wins over the stored setting at next boot.
-2. A later release flips the code default (`IdNetLogging.DefaultLevel`) to `info` — a separate future task; nodes
-   that already configured a level keep working unchanged.
+1. Move any node live from its Web UI Logs view (`PUT /api/logs/level`, persists to settings.json, survives restart,
+   no restart needed at all), or by setting **`IDNET_LOG_LEVEL=debug|info|warn|error`** on the deployed unit and
+   restarting it (exact commands in [deploy-run](../../guides/deploy-run.md#log-level)). Debug lines stop being
+   written below debug; the console mirror is unchanged (it never carried debug). Remember that an env/flag override
+   set anywhere wins over the stored setting at next boot.
+2. The **server default was `debug` during trial operation — [#236](https://github.com/idchrono/id-network/issues/236)
+   raised the shared constant to `warn`** (the server ships quiet); the client binaries were left at debug on purpose
+   (`AppLog.ClientDefaultLevel`). Nodes that already configured a level keep working unchanged.
 3. **Android has no flag, env or persisted setting**: its level only changes with a release that ships a different
    default (its in-app UI can move the switch for the current run like every client — nothing persists).
 
@@ -265,7 +292,10 @@ connection checkout, creates schema idempotently, and coexists safely with the o
 
 Versioned JSON `{ "version": 1, "settings": { … } }` — one file per process: server `<data>/settings.json`, desktop
 client `<config dir>/settings.json`. Atomic tmp+move save (repo convention), load-tolerant (missing/corrupt starts
-from defaults and moves bad bytes aside as `<path>.corrupt` with a startup Warn), thread-safe for UI writes,
+from defaults and moves bad bytes aside as `<path>.corrupt` with a startup Warn; an UNREADABLE file — a permission-denied
+read, `UnauthorizedAccessException`, which is not an `IOException` — takes the same path with
+`RecoveredFromCorruptFile = true` instead of escaping and failing startup, spec
+[#321](https://github.com/idchrono/id-network/issues/321) item 4), thread-safe for UI writes,
 `event Changed(key)`, typed `Get<T>/Set<T>`; unknown keys from other versions round-trip untouched. First well-known
 key: **`logLevel`** — stored as the same lowercase token string the flag/env take, hand-editable. Readers do NOT gate
 on `version` (evolution is additive).
@@ -289,7 +319,7 @@ on `version` (evolution is additive).
 
 Its own class, still **buffer-only** (no database): `Debug/Info/Warn/Error` feed a 500-line ring and a Serilog logger
 whose only sink is logcat — tag `idnet`, priorities `d`/`i`/`w`/`e` (`adb logcat -s idnet`). The level switch defaults
-to `IdNetLogging.DefaultLevel` (debug); there is no flag or env on Android. Since plan android-web-ui-parity the phone
+to `AppLog.ClientDefaultLevel` (debug — #236 moved only the server default); there is no flag or env on Android. Since plan android-web-ui-parity the phone
 shows the SPA's Logs page like every platform: those lines come from the **shared Client.Core AppLog**, streamed over
 the JS bridge as `log` frames — and all `/api/logs*` routes answer on Android too: query/download/archive from the ring
 alone (archive = valid gzip of the ring slice), clean reports zero without creating any file, PUT level moves the
@@ -304,8 +334,8 @@ reads back via logcat; the old native `LogActivity` panel is deleted.
 
 * Public `Debug/Info/Warn/Error(string)`; every Program.cs log site goes through it while mirroring to **stdout
   byte-identically** for `max(info, effective level)` and up. All diag sinks (CoordinationServer `diag`,
-  `PublicAddress` diag, the embedded exit node's `nodeDiag`) are wired to `ServerLog.Debug` **unconditionally**.
-  `BackupService`, `EmbeddedExitNode` and `NetworkStore` log through leveled `Action<LogLevel, string>` channels.
+  `PublicAddress` diag, the embedded server node's `nodeDiag`) are wired to `ServerLog.Debug` **unconditionally**.
+  `BackupService`, `EmbeddedServerNode` and `NetworkStore` log through leveled `Action<LogLevel, string>` channels.
   Before `Initialize(dataDir)` calls mirror + buffer only; `Shutdown()` drains the async writer and checkpoints the
   WAL last in teardown.
 * `Initialize(dataDir)` opens the shared `SqliteLogStore` at `<data>/idnet.db` — the SAME file the traffic and host
@@ -318,8 +348,10 @@ reads back via logcat; the old native `LogActivity` panel is deleted.
 * Per-control-connection lifecycle lines — accept, close with WHY-suffix, no-first-frame timeout close — plus
   handler-fault warnings land at Info/Warn through an always-on leveled channel; per-connection `_diag` telemetry at
   Debug. Live ring ≤500 entries (`Recent()`, internal) backs the default Logs-tab view.
-* **Deploy note**: during trial operation the debug telemetry is in `<data>/idnet.db` and the admin Logs tab by
-  default — not in the journal. A node raised to `info` keeps none of it; raise it back (UI or env) to diagnose.
+* **Deploy note**: the clients' debug telemetry is in their store (`<data>/idnet.db` on the server side of the web
+  hosts) and the admin Logs tab by default — not in the journal. The server, default **warn** since #236, writes no
+  debug at rest at all until raised — flip it to `debug` (UI or env) before reproducing an issue; a node kept at
+  `warn`/`info` stores none of it.
 
 ## Query endpoints (both sides)
 
@@ -393,12 +425,17 @@ package barrel — the separate shared folder, its Vite/tsconfig alias and its w
 `types.ts` (wire shapes mirroring GET /api/logs), `queryState.ts` (control state ↔ URL-hash
 round-trip, preset-window math, param building — the control field `exclude` maps to wire name `qnot`),
 `highlight.ts` (match ranges for `<mark>`s, mirroring the endpoints' text predicate; invalid regex yields no ranges
-instead of throwing), `LogConsole.tsx` (virtualized fixed-height row strip) and `LogManagement.tsx` (the management
+instead of throwing), `LogConsole.tsx` (virtualized variable-height row strip — rows wrap since #230, see **Row
+wrapping** below) and `LogManagement.tsx` (the management
 strip, below). Its `LogConsole.css` is component-local — imported by the components themselves, never through the
 barrel — and carries only the console's own dense facet look; its chips, dialog, buttons, level badge and select are
 the kit `ChipGroup` / `Modal`+`Confirm` / `Button` / `Badge` / `Select`. Each host injects its own auth'd fetcher plus
 optional context/follow sources. Behavior contract: searches commit ONLY on submit (button/Enter), mount
-fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Plan #72 added the one empty-result
+fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Requests carry a
+**generation** (spec [#321](https://github.com/idchrono/id-network/issues/321) item 17): every search bumps it, and a
+load-older page or follow poll that answers under an older generation is dropped — a late answer from the previous
+query never replaces or extends the new search's rows, cursor or count — while merges go through a functional
+`setEntries`, so a poll and an older page landing in the same generation never overwrite each other. Plan #72 added the one empty-result
 state: when a **committed** filter set (q / exclude / preset chip, or a non-empty strict level subset) loaded an empty page with no error
 and no truncation, a dim `no entries match — relax the filters.` line (`.log-console-no-match`, `LogConsole.css`) renders after the match
 counter — the three states (error / truncated / no-match) are mutually exclusive, and an uncommitted first load (a follow-mode empty tail,
@@ -406,25 +443,39 @@ nothing searched yet) never claims it; the note reversed #49's blanket hint only
 hosts — the DOM is byte-identical whenever rows render (the server admin Logs tab included); Storybook carries the `NoMatches` story. Sort is not console state: every page request carries
 `sort=newest` (also the only order a cursor is valid with) and rows display in wire order — a stale `sort=` in an old
 hash or stored search is ignored; committed queries persist to localStorage per
-host and are written into the URL hash via replaceState (`#/logs?…`, Back/Forward friendly, shareable links).
+host and are written into the URL hash via replaceState (the hash base the host gives it — `#/logs?…` on the admin tab, `#/diagnostics/logs?…` on the client since plan #124 — Back/Forward friendly, shareable links).
 Row stamps (#106): `.lr-ts` carries the full UTC string (`<span class="lr-ts-full">`, canonical — re-pasteable as
 `from=`/`to=`) **and** a `MM-DD HH:MM:SS` slice (`<span class="lr-ts-compact">`) built from the wire string without
 Date parsing (unparseable stamps render verbatim — a row never loses its time); the kit compact zone (`max-width
 599.98px`, `LogConsole.css`) swaps which span shows, so phone rows lead with 19 characters instead of the 24-char ISO
-prefix that ate ~60% of a 360 px screen. The row's `title` and the pinned detail pane keep the full ISO at every
-width, long lines still x-scroll as before, and the swap is CSS-only — no `matchMedia` in the virtualized path, the
-fixed-row-height windowing math is untouched.
+prefix that ate ~60% of a 360 px screen. The row's `title` keeps the full ISO at every
+width and the swap is CSS-only — no `matchMedia` in the virtualized path.
+
+**Row wrapping** (#230): a long message no longer x-scrolls — the message cell (`.log-console-row .lr-msg`) carries
+`white-space: pre-wrap` + `overflow-wrap: anywhere` inside a `flex: 1 1 auto; min-width: 0` track, so text wraps to the
+console width (author newlines and runs of spaces survive, a whitespace-free run hard-breaks at the edge) and every
+continuation line aligns under the message column, never under the stamp; `.log-console-row` is `min-height: 24px`
+with no horizontal scrollbar. Rows are therefore variable-height and the windowing no longer multiplies rows by 24 px:
+each rendered row's `offsetHeight` is measured once per entry (a ref callback keyed by `entryKey`) into a height cache,
+a prefix sum over it drives both spacers, the visible slice (binary search over the sums), the follow-prepend scroll
+anchor and the prev/next match centering; an unmeasured row stands at `LOG_ROW_HEIGHT` (24 px, also the min). While
+heights keep landing the geometry self-corrects: a freshly prepended row anchors at its estimate and the viewport is
+shifted by measured − used once it has rendered, and a just-cycled match is re-centered while the rows around the jump
+grow past their estimates (bounded passes; a user scroll or a fresh search drops the chase). A strip-width change
+(window resize or `ResizeObserver`) drops all measurements since the wraps differ, and every new search clears the
+cache — it is a viewport cache, not a store. Purely a rendering concern — one entry is still one
+line in the ring, SQLite and GET /api/logs.
 
 Controls: level facet checkboxes `debug | info | warn | error` (all checked by default — debug is shown unless
 unchecked; all-checked sends no `levels`; empty normalizes back to all; debug rows render dimmed), contains
 input, the exclude input + ci + re toggles behind a collapsed **"advanced"** `<details>` disclosure
-(`.log-console-advanced`, plan #74 — purely visual grouping: draft state, commit-on-submit, the `#/logs?q=…`
-hash serialization and the downloads' committed filters are untouched), time-preset chips `15m | 1h | 6h | today | custom` (relative chips resolve against fetch-time
+(`.log-console-advanced`, plan #74 — purely visual grouping: draft state, commit-on-submit, the host's
+`…?q=…` hash serialization and the downloads' committed filters are untouched), time-preset chips `15m | 1h | 6h | today | custom` (relative chips resolve against fetch-time
 now in UTC; custom reveals a naive-UTC datetime-local pair), a search button, and — only where the host supplies a
 poll source — a **follow** toggle (~2 s interval prepending deduped newer rows, scroll-position anchored). With a
 committed `q`: every match highlights and a `n/m` counter with prev/next buttons cycles matches across loaded pages.
-Clicking a row opens a pinned detail pane below the list: full message plus ±20 context lines fetched through the
-host's contextFetcher. When the last paged answer carried `nextCursor`, a **load older** button appends the next older
+Rows are display-only — a row click opens nothing (the pinned detail pane and its host `contextFetcher` prop were
+removed by request; the full message stays readable because rows wrap — see **Row wrapping** above). When the last paged answer carried `nextCursor`, a **load older** button appends the next older
 page (deduped) without disturbing scroll position.
 
 **Management strip** (`LogManagement.tsx`, rendered above the console by both hosts; host-specific bits — JSON
@@ -445,19 +496,22 @@ wrapper, raw attachment fetch, toast, label word, file-name prefixes — arrive 
 
 Both hosts render **one page shape** — the strip above one LogConsole inside the kit `Card variant="page"` strip (the
 identical `.card.page` geometry of #49, a kit container since #66 P4) — with a follow source polling every ~2 s while
-the toggle is on (the console dedupes and prepends). The poll shape differs per host: the **client** page keeps the
-pre-#81 `from=<lastTs>&sort=newest&limit=200` newest-since query; the **server admin** tab follows the **committed**
-filter set (plan #81) — its host rebuilds the exact committed page request's params (`levels/q/qnot/ci/re/from/to`,
-constant `sort=newest&limit=200`) and advances only `from` to the poll anchor (the newest loaded timestamp; inclusive
-server-side, so the anchor row returns and the console dedupes it), and answers are reversed to chronological — so a
-followed tail streams ONLY rows matching the search that is committed. A failing follow poll keeps retrying on the
+the toggle is on (the console dedupes and prepends). Both hosts poll the same shape: the follow source follows the
+**committed** filter set (plan #81 on the server admin tab; the client page since spec
+[#321](https://github.com/idchrono/id-network/issues/321) item 18 — it had kept the bare `from=<lastTs>` newest-since query,
+so a follow streamed every new line into a filtered view) — each host rebuilds the exact committed page request's params
+(`levels/q/qnot/ci/re/from/to` via `buildParams`, constant `sort=newest&limit=200`, one `logsQuery` builder shared with the
+paged path) and advances only `from` to the poll anchor (the newest loaded timestamp; inclusive server-side, so the anchor
+row returns and the console dedupes it), and answers are reversed to chronological — so a followed tail streams ONLY rows
+matching the search that is committed. A failing follow poll keeps retrying on the
 interval, and after **two consecutive** failures the console renders a dim `tail paused — retrying…` line
 (`.log-console-tailpaused`) — the tail never reads live while frozen; any successful poll drops the line (the kit
 console owns this, so the client page gets it too).
 
-* **Client Logs page** (`pages/LogsPage.tsx`, `#/logs`) — against the client's own `/api/logs`; the page body
-  lazy-mounts on first visit and stays mounted, so drafts and loaded pages survive tab switches. A legacy
-  `#/logs/search` link still opens it (its `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
+* **Client Logs page** (`pages/LogsPage.tsx`, `#/diagnostics/logs` — Diagnostics sub-tab since plan #124) — against the client's
+  own `/api/logs`; the console lazy-mounts on the logs sub-tab's first visibility and stays mounted across sub-tab and page
+  switches, so drafts and loaded pages survive them. The retired `#/logs` / `#/logs/search` bookmarks land here through an
+  in-place `replaceState` rewrite (their `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
   hosts still emit them).
 * **Server admin SPA Logs tab** (`components/LogsPage.tsx`) — against the admin `/api/logs`; renders the management strip
   + console with no heading or intro copy — the tab is text-identical to the client Logs page (#47). A shared

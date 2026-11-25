@@ -275,6 +275,61 @@ public class MeshAccessControlTests
         await Task.Delay(700);
         Assert.Equal(2, a.GetTrafficStats().DropAccessBlocked);
     }
+
+    [Fact]
+    public async Task A_Non_First_Fragment_Claiming_An_Allowed_Port_Is_Judged_Portless()
+    {
+        // Plan #268: IpV4.DstPort returns null for a non-first fragment — its transport header rode in the first
+        // fragment, so the bytes at the port offset are payload. A crafted fragment must therefore never ride a
+        // port-specific allow; only wildcard-port rules can judge it, exactly like portless traffic.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create();
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+
+        var policy = new PeerAccessPolicy();
+        await using var a = fx.Node(tunA, with: o => o with { Access = policy });
+        await using var b = fx.Node(tunB);
+
+        var receivedByB = new ConcurrentQueue<string>();
+        _ = obsB.RunAsync((pkt, len, _) =>
+        {
+            if (len >= 24)
+            {
+                receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(24, len - 24)));
+            }
+
+            return ValueTask.CompletedTask;
+        }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
+
+        // The "allow one service" shape: block everything to B except TCP/443.
+        policy.SetRules([
+            new PeerAccessRule("r1", b.NodeIdHex, PeerAccessAction.Block),
+            new PeerAccessRule("r2", b.NodeIdHex, PeerAccessAction.Allow, [new PortRange(443, 443)]),
+        ]);
+
+        // A real first fragment (MF set, offset 0) still carries the transport header — the allow admits it.
+        var first = FakeTransport(b.OverlayIp!, proto: 6, srcPort: 50000, dstPort: 443, payload: "first-frag-443", src: a.OverlayIp);
+        first[6] = 0x20; // MF set, fragment offset 0
+        obsA.Write(first);
+        await WaitUntilAsync(() => receivedByB.TryDequeue(out var got) && got == "first-frag-443");
+
+        // A crafted non-first fragment encoding 443 in its first two payload bytes: the port reads as null, the range
+        // rule cannot match it, the wildcard block decides — silently dropped and counted, exactly like portless traffic.
+        var crafted = FakeTransport(b.OverlayIp!, proto: 6, srcPort: 50001, dstPort: 443, payload: "crafted-frag-443", src: a.OverlayIp);
+        crafted[6] = 0x20; crafted[7] = 1; // MF set, fragment offset 1 (8 bytes) -> a non-first fragment
+        var before = a.GetTrafficStats().DropAccessBlocked;
+        obsA.Write(crafted);
+
+        await Task.Delay(700); // generous: an allowed packet lands in well under this on loopback
+        Assert.False(receivedByB.TryDequeue(out var leaked) && leaked == "crafted-frag-443", "a crafted non-first fragment rode a port-specific allow");
+        await WaitUntilAsync(() => a.GetTrafficStats().DropAccessBlocked >= before + 1);
+    }
 }
 
 /// <summary>The desktop client's AccessRuleStore (plan mesh-inter-device-access): dedupe, the atomic action flip with

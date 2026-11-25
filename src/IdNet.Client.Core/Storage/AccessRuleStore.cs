@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IdNet.Core.Mesh;
+using IdNet.Core.Install;
 
 namespace IdNet.Client.Storage;
 
@@ -163,19 +164,10 @@ public sealed class AccessRuleStore : IDisposable
     {
         try
         {
-            var dir = Path.GetDirectoryName(_path);
-            if (dir is not null)
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_rules));
-            File.Move(tmp, _path, overwrite: true); // rename is atomic on POSIX
-            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-            {
-                try { File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { /* best effort */ }
-            }
+            // #211: state dir 0700, file BORN 0600 through the shared secret writer (atomic tmp+move) — the old
+            // after-move chmod exposed the published file at umask mode until it ran, and skipped Android.
+            ServiceFiles.EnsureDirectory(Path.GetDirectoryName(_path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ServiceFiles.WriteSecretFile(_path, JsonSerializer.Serialize(_rules));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }

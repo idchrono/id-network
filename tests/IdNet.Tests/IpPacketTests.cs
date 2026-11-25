@@ -72,6 +72,25 @@ public class IpPacketTests
     [Fact]
     public void DstPort_Is_Null_When_There_Is_No_Room_For_A_Transport_Header() => Assert.Null(IpV4.DstPort(new byte[20]));
 
+    [Theory]
+    [InlineData(0x00, 0x01)] // offset 1 (8 bytes), no flags
+    [InlineData(0x20, 0xB9)] // MF set, offset 185 — a middle fragment
+    [InlineData(0x1F, 0xFF)] // the largest offset — the last bits of the field
+    public void DstPort_Is_Null_For_A_Non_First_Fragment(int flagsAndOffsetHigh, int offsetLow) // the "port" of such a packet would be payload bytes (plan #268)
+    {
+        var pkt = TcpPacket(443);
+        pkt[6] = (byte)flagsAndOffsetHigh; pkt[7] = (byte)offsetLow;
+        Assert.Null(IpV4.DstPort(pkt));
+    }
+
+    [Fact]
+    public void DstPort_Reads_The_First_Fragment_Which_Still_Carries_The_Transport_Header() // offset 0 — only MF set (plan #268)
+    {
+        var pkt = TcpPacket(443);
+        pkt[6] = 0x20;
+        Assert.Equal(443, IpV4.DstPort(pkt));
+    }
+
     // ---- IpV4.TryFlow (plan traffic-rules-app-groups) ---------------------------------------
 
     /// <summary>192.0.2.10:<paramref name="srcPort"/> → 198.51.100.20:<paramref name="dstPort"/> over <paramref name="proto"/>, with
@@ -98,8 +117,8 @@ public class IpPacketTests
     {
         Assert.True(IpV4.TryFlow(FlowPacket(6, 51234, 443), out var flow));
         Assert.Equal(new FlowKey(6, 0xC000020Au, 51234, 0xC6336414u, 443), flow); // addresses big-endian: the first octet is the top byte
-        Assert.Equal(LanCidr.ToUInt32(IPAddress.Parse("192.0.2.10")), flow.SrcIp);     // the same form the subnet matcher uses…
-        Assert.Equal(IPAddress.Parse("198.51.100.20"), LanCidr.FromUInt32(flow.DstIp)); // …and its inverse gives the address back
+        Assert.Equal(Ipv4Cidr.ToUInt32(IPAddress.Parse("192.0.2.10")), flow.SrcIp);     // the same form the subnet matcher uses…
+        Assert.Equal(IPAddress.Parse("198.51.100.20"), Ipv4Cidr.FromUInt32(flow.DstIp)); // …and its inverse gives the address back
     }
 
     [Theory]
@@ -251,11 +270,26 @@ public class IpPacketTests
         Assert.Equal(before, pkt);
     }
 
-    [Fact]
-    public void RewriteDestination_Rejects_A_Fragmented_Packet() // rewriting a fragment would produce an unparseable datagram
+    [Theory]
+    [InlineData(6)] // TCP: its checksum covers the pseudo-header, so a dst rewrite would leave it wrong
+    [InlineData(1)] // ICMP — anything that is not UDP
+    public void RewriteDestination_Rejects_And_Touches_Nothing_On_A_Non_Udp_Packet(byte protocol)
+    {
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 443, new byte[20]); // 20+20 bytes: long enough for a TCP header
+        pkt[9] = protocol;
+        var before = (byte[])pkt.Clone();
+
+        Assert.False(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("100.64.7.2")));
+        Assert.Equal(before, pkt);
+    }
+
+    [Theory]
+    [InlineData(0x00, 1)]    // fragment offset != 0 (flags/offset field at bytes 6-7)
+    [InlineData(0x20, 0)]    // first fragment: offset 0 but More Fragments set — the later pieces keep the old dst
+    public void RewriteDestination_Rejects_A_Fragmented_Packet(byte flags, byte offsetLow) // rewriting a fragment would produce an unparseable datagram
     {
         var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
-        pkt[7] = 1; // fragment offset != 0 (flags/offset field at bytes 6-7)
+        pkt[6] = flags; pkt[7] = offsetLow;
         var before = (byte[])pkt.Clone();
 
         Assert.False(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("10.0.0.9")));

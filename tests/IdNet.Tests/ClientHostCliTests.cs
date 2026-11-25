@@ -270,10 +270,8 @@ public class ClientHostCliTests : IDisposable
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(System.Net.IPAddress destination) { }
         public void RemoveTunnelRoute(System.Net.IPAddress destination) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 }

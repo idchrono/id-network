@@ -388,16 +388,26 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         }
     }
 
-    /// <summary>The routes the app groups make of the test's app lists: one group per node (in first-use order), then "this device".</summary>
+    /// <summary>The routes the test's app lists make: tunnel apps per node (in first-use order), then "this device". Built as the
+    /// view itself (plan one-routing-table #283): these fake inventory routes include tunnelled apps with NO node yet ("") —
+    /// a shape the ONE table's rows never produce, which the kernel-side halves still have to answer.</summary>
     private AppRoutes Routes()
     {
         lock (_lock)
         {
-            return AppRoutes.From(
-            [
-                .. _tunnel.GroupBy(kv => kv.Value).Select(g => new AppGroup(g.Key.Length == 0 ? "Apps" : g.Key, g.Key, [.. g.Select(kv => kv.Key)])),
-                new AppGroup("Direct", Gateway.Local, [.. _local]),
-            ]);
+            var tunnel = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var g in _tunnel.GroupBy(kv => kv.Value))
+            {
+                foreach (var kv in g)
+                {
+                    tunnel[kv.Key] = kv.Value;
+                }
+            }
+
+            var local = _local.ToHashSet(StringComparer.Ordinal);
+            return tunnel.Count == 0 && local.Count == 0
+                ? AppRoutes.Empty
+                : new AppRoutes(tunnel, local, tunnel.Keys.Concat(local).ToHashSet(StringComparer.Ordinal));
         }
     }
 

@@ -3,9 +3,8 @@
 // and when the endpoint is off there are zero such anchors anywhere while the off-state explainer still renders.
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DownloadsResponse, DownloadsSource } from "../types";
-import { downloadsSourceDemo, downloadsSourcePinnedDemo } from "../../demo/fixtures";
-import { ADMIN_TOKEN, DL_DEFAULT_BASE, expireSession, renderAtGate, renderAuthed, settle, VALID_CODE } from "./fakeServer";
+import type { DownloadsResponse } from "../types";
+import { ADMIN_TOKEN, expireSession, renderAtGate, renderAuthed, settle, VALID_CODE } from "./fakeServer";
 
 afterEach(() => {
     cleanup();
@@ -46,7 +45,7 @@ async function openTab(label: string): Promise<void> {
 describe("downloads page", () => {
     it("every artifact row carries one ghost download anchor with a plain /downloads/{version}/{file} href and no query string", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         // rows render in seed order (versions outer, artifacts inner) — zip them against the expected pairs
         const expected = downloadsOn.versions.flatMap((v) => v.artifacts.map((a) => ({ version: v.version, file: a.file })));
@@ -69,12 +68,12 @@ describe("downloads page", () => {
 
     it("with the endpoint off there are zero download anchors while the off-state explainer stays", async () => {
         await renderAuthed({ "/api/downloads": downloadsOff });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         expect(document.querySelectorAll("a[download]")).toHaveLength(0); // no download anchor anywhere in the document
         expect(document.querySelectorAll(".card.page a.ghost")).toHaveLength(0); // and none inside the page card itself
         expect(document.body.textContent).toContain("The download endpoint is off"); // the existing explainer paragraph renders instead
-        expect(document.body.textContent).toContain("--dl together with --web"); // it is switched on with the web host, no port of its own
+        expect(document.body.textContent).toContain("Flip the switch above"); // spec #236: the endpoint switch is the way to start it — no CLI flags anymore
     });
 
     // plan #92 — the sha-256 cell is the kit ShaCell: the 16-char prefix stands in for the hash, one click
@@ -82,7 +81,7 @@ describe("downloads page", () => {
     // button itself never flips here — the admin pages report with the toast, the public page flips).
     it("the sha-256 cell shows the 16-char prefix, copies the full hash on click and toasts \"sha-256 copied\"", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const writeText = vi.fn(() => Promise.resolve());
         vi.stubGlobal("navigator", { userAgent: "jsdom", platform: "", clipboard: { writeText } });
@@ -99,10 +98,9 @@ describe("downloads page", () => {
 
 // Plan #38 task 09 — the "update source for clients" section: the operator sees the BaseUrl clients are announced, can fill
 // this page's own /downloads/ address, save or clear it through PUT /api/downloads/source (fakeServer mirrors the route),
-// cannot touch it while --public-downloads-url pins it, and is warned whenever clients would fetch updates over plain http.
+// cannot touch it while --public-url pins it, and is warned whenever clients would fetch updates over plain http.
 describe("downloads page — update source for clients", () => {
     const urlInput = () => document.querySelector<HTMLInputElement>("#dl-source-url")!;
-    const publicLink = () => document.querySelector("#dl-public-link")?.textContent ?? "";
     const warning = () => document.querySelector("#dl-source-http-warning");
     const meshHint = () => document.querySelector("#dl-source-default");
     const button = (label: string) => {
@@ -114,19 +112,17 @@ describe("downloads page — update source for clients", () => {
         fetchMock.mock.calls
             .filter(([path, init]) => String(path) === "/api/downloads/source" && (init as RequestInit | undefined)?.method === "PUT")
             .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as unknown);
-    // The section's GET only starts once the catalog GET rendered the enabled branch — wait for its answer, not a fixed
-    // tick. Since plan #114 the section shows no URL of its own, so the page's share row (fed by that one GET) is the signal.
-    const openSource = async (effective: string) => {
-        await openTab("Downloads");
-        await waitFor(() => expect(publicLink()).toContain(effective));
+    // The section's GET only starts once the catalog GET rendered the enabled branch — wait for its answer, not a fixed tick.
+    const openSource = async () => {
+        await openTab("Maintenance");
+        await waitFor(() => expect(document.querySelector('#dl-source[data-loaded="1"]')).not.toBeNull());
     };
 
     it("seeds the field from the stored value of an https source without the cleartext warning — and renders no effective-URL echo", async () => {
         const stored = "https://vpn.example.com/downloads/";
         await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
-        await openSource(stored);
+        await openSource();
 
-        expect(publicLink()).toContain(stored); // the page's share row is the one copyable render of what clients get (plan #114)
         expect(document.querySelector("#dl-source-effective")).toBeNull(); // the "clients get" line and its copy button are gone
         expect(urlInput().value).toBe(stored); // the field starts from the stored value
         expect(urlInput().disabled).toBe(false);
@@ -135,7 +131,7 @@ describe("downloads page — update source for clients", () => {
 
     it("'use this page's address' fills origin + /downloads/, save PUTs it and clear reverts to the mesh default", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn }); // nothing stored yet → the http mesh root
-        await openSource(DL_DEFAULT_BASE);
+        await openSource();
         expect(urlInput().value).toBe("");
         // plan #84 AC3 — unset source + cleartext mesh default: ONE combined hint carrying both halves, never dim hint + warn stacked
         expect(document.querySelectorAll("#dl-source-default, #dl-source-http-warning")).toHaveLength(1);
@@ -152,14 +148,12 @@ describe("downloads page — update source for clients", () => {
         await settle();
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }]); // exactly the filled value goes out
         expect(urlInput().value).toBe(pageRoot); // the server's normalized answer seeds the field again
-        expect(publicLink()).toContain(pageRoot); // …and reaches the page's share row — still the one copyable render
         expect(document.querySelector("#dl-source-error")?.textContent).toBe("");
         expect(meshHint()).toBeNull(); // a stored source replaces the mesh default, so its caveat goes
 
         fireEvent.click(button("clear"));
         await settle();
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }, { publicUrl: null }]); // clear sends an explicit null
-        expect(publicLink()).toContain(DL_DEFAULT_BASE); // the share row falls back to the announced mesh root
         expect(urlInput().value).toBe("");
         expect(meshHint()).toBeNull(); // the mesh caveat no longer renders beside the warn — it merged into…
         expect(warning()).not.toBeNull(); // …the single combined hint again
@@ -167,7 +161,7 @@ describe("downloads page — update source for clients", () => {
 
     it("an invalid URL is refused inline with the server's message and the announced source stays as it was", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
-        await openSource(DL_DEFAULT_BASE);
+        await openSource();
 
         fireEvent.change(urlInput(), { target: { value: "ftp://files.example.com/downloads/" } });
         fireEvent.click(button("save"));
@@ -175,7 +169,6 @@ describe("downloads page — update source for clients", () => {
 
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: "ftp://files.example.com/downloads/" }]);
         expect(document.querySelector("#dl-source-error")?.textContent).toContain("is not an absolute http(s) URL");
-        expect(publicLink()).toContain(DL_DEFAULT_BASE); // the announced source is untouched
     });
 
     it("pinned by the server option: the field echoes nothing, sits disabled under the note, and nothing can be sent", async () => {
@@ -184,7 +177,7 @@ describe("downloads page — update source for clients", () => {
             "/api/downloads": downloadsOn,
             "/api/downloads/source": { publicUrl: "https://stored.example.com/downloads/", effectiveBaseUrl: pin, pinned: true },
         });
-        await openSource(pin); // plan #114 — the pin rides the page's share row; the section itself shows no URL
+        await openSource();
 
         expect(urlInput().value).toBe(""); // no read-only echo of the pin or of the overridden stored value
         expect(urlInput().disabled).toBe(true);
@@ -198,7 +191,7 @@ describe("downloads page — update source for clients", () => {
 
     it("warns with a single hint — the mesh caveat merged into the warn for the unset cleartext default, standalone for a typed http value — naming the consequence, not for https", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn }); // effective = the http://{overlayIp}:{web}/downloads/ mesh default
-        await openSource(DL_DEFAULT_BASE);
+        await openSource();
         // AC3: exactly one of the two hints shows; AC4: the warning names the consequence, not just the mechanism
         expect(document.querySelectorAll("#dl-source-default, #dl-source-http-warning")).toHaveLength(1);
         expect(warning()?.textContent).toContain("plain http");
@@ -216,7 +209,7 @@ describe("downloads page — update source for clients", () => {
 
     it("is absent while the download endpoint is off and its route is never called", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOff });
-        await openTab("Downloads"); // the off branch has no section, so nothing to wait for
+        await openTab("Maintenance"); // the off branch has no section, so nothing to wait for
 
         expect(document.querySelector("#dl-source")).toBeNull();
         expect(fetchMock.mock.calls.some(([path]) => String(path) === "/api/downloads/source")).toBe(false);
@@ -238,14 +231,12 @@ describe("downloads page — enabled tab order: upload, versions, update source"
     it("upload release leads the catalog, update source sits last, and its section opens with the manifest explanation", async () => {
         const stored = "https://vpn.example.com/downloads/";
         await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
-        await openTab("Downloads");
-        await waitFor(() => expect(document.querySelector("#dl-public-link")?.textContent).toContain(stored));
+        await openTab("Maintenance");
+        await waitFor(() => expect(document.querySelector('#dl-source[data-loaded="1"]')).not.toBeNull());
 
-        const publicLink = document.querySelector("#dl-public-link")!;
         const upload = heading("upload release");
         const table = document.querySelector("table")!;
         const source = heading("update source for clients");
-        expect(precedes(publicLink, upload)).toBe(true); // the shareable answer stays at the top
         expect(precedes(publishBtn(), table)).toBe(true); // the frequent action itself, not just its heading, above the read-only catalog
         expect(precedes(upload, table)).toBe(true);
         expect(precedes(table, source)).toBe(true); // set once → last
@@ -326,7 +317,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     it("a successful publish re-arms the picker and the staged state — a second folder can be picked and published without a reload", async () => {
         const publishRow = { version: STAMP_A, latest: true, artifacts: downloadsOn.versions[0].artifacts };
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/publish": publishRow });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`), artifactFile(`release-${STAMP_A}/idnet-client-win.exe`)]);
         await waitFor(() => expect(publishBtn().disabled).toBe(false)); // review armed on two whitelisted artifacts
@@ -360,7 +351,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     it("delete issues one DELETE, reads deleting… while it flies, and a second click during the flight issues nothing", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
         const net = armDeleteInterceptor(fetchMock);
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         fireEvent.click(deleteBtn());
         await waitFor(() => expect(document.querySelector("#confirm-message")).not.toBeNull());
@@ -385,7 +376,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     it("a failed delete toasts the server's message and re-enables the button", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
         const net = armDeleteInterceptor(fetchMock);
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         fireEvent.click(deleteBtn());
         await waitFor(() => expect(document.querySelector("#confirm-message")).not.toBeNull());
@@ -402,7 +393,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
 
     it("every artifact row carries its release version for the compact card layout, the desktop version cell stays the rowSpan one", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const expected = downloadsOn.versions.flatMap((v) => v.artifacts.map((_, i) => ({ version: v.version, count: v.artifacts.length, first: i === 0 })));
         const rows = [...document.querySelectorAll("tbody tr")];
@@ -412,11 +403,11 @@ describe("downloads page — publish frees the section, delete is busy", () => {
             if (first) {
                 // row 1 of a release already carries the version through the spanning cell — desktop markup untouched, no duplicate line
                 expect(rows[i].querySelector("td[data-label=\"version\"]")?.getAttribute("rowspan")).toBe(String(count));
-                expect(rows[i].querySelector(".dl-row-version")).toBeNull();
+                expect(rows[i].querySelector(".compact-only")).toBeNull();
             } else {
                 // rows 2..n: style.css hides this line on desktop and shows it inside the compact media query, where the
                 // shared card tables drop the rowSpan cell — the markup contract this file's sibling sweep pins.
-                expect(rows[i].querySelector(".dl-row-version")?.textContent).toBe(`release ${version}`);
+                expect(rows[i].querySelector(".compact-only")?.textContent).toBe(`release ${version}`);
             }
         });
     });
@@ -427,7 +418,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
         fireEvent.change(view.container.querySelector("#code-input")!, { target: { value: VALID_CODE } }); // the credential held
         fireEvent.submit(view.container.querySelector("#gate-form")!); // is a login SESSION from here on
         await settle();
-        await openTab("Downloads"); // catalog GETs while the session is still live
+        await openTab("Maintenance"); // catalog GETs while the session is still live
         expireSession(); // the sliding TTL runs out while the operator works
 
         pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`)]);
@@ -442,7 +433,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
 
     it("a 401 on the raw upload still names the rejected token when 2FA is off", async () => {
         const { view } = await renderAuthed({ "/api/downloads": downloadsOn }); // bare admin token — no session can expire
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`)]);
         await waitFor(() => expect(publishBtn().disabled).toBe(false));
@@ -455,10 +446,11 @@ describe("downloads page — publish frees the section, delete is busy", () => {
 });
 
 // Plan #83 task 10 — interrupted uploads leave .staging-* dirs the catalog never shows; GET /api/downloads answers them as
-// an additive `staging` array (task 02) and the enabled downloads tab reports each leftover with a human-readable size,
-// explaining that stale ones are pruned on restart. An empty array — or an older answer without the field at all — renders
-// no line.
-describe("downloads page — staging leftovers line", () => {
+// an additive `staging` array (task 02) and the enabled downloads tab reports each of them with a human-readable size,
+// explaining that stale ones are pruned on restart. Spec #237 S4 aligned the wording: a dir the server still holds a
+// staged release for waits for its publish (not "abandoned") — abandoned ones are the temporary-files card's rows.
+// An empty array — or an older answer without the field at all — renders no line.
+describe("downloads page — staged uploads line", () => {
     const line = () => document.querySelector("#dl-staging")?.textContent ?? null;
 
     it("answers staging entries: the line names every version with its human-readable size and the restart prune", async () => {
@@ -471,129 +463,29 @@ describe("downloads page — staging leftovers line", () => {
                 ],
             },
         });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const text = line();
         expect(text).not.toBeNull();
-        expect(text).toContain("staged leftovers:");
+        expect(text).toContain("staged uploads:");
         expect(text).toContain("2026.11.06.101010 (1.5 MB)");
         expect(text).toContain("stray-suffix (200 MB)");
         expect(text?.indexOf("2026.11.06.101010")).toBeLessThan(text?.indexOf("stray-suffix") ?? -1); // reported in the server's order, joined
-        expect(text).toContain("interrupted uploads");
+        expect(text).toContain("kept for a publish in progress"); // spec #237 S4: not everything listed is abandoned debris
+        expect(text).toContain("temporary-files card below"); // …and the card that reclaims abandoned ones is named
         expect(text).toContain("pruned automatically on restart");
     });
 
     it("an empty staging array renders no line", async () => {
         await renderAuthed({ "/api/downloads": { ...downloadsOn, staging: [] } });
-        await openTab("Downloads");
+        await openTab("Maintenance");
         expect(line()).toBeNull();
     });
 
     it("an older answer without the staging field at all renders no line", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn }); // the seeded fixture predates the field
-        await openTab("Downloads");
+        await openTab("Maintenance");
         expect(line()).toBeNull();
-    });
-});
-
-// Plan #82 task 06 — the admin can share the public /downloads/ page itself: the enabled tab's top carries a copy control
-// with the effective root (pin > stored/announced, never a credential or query), and the link stays copyable when the
-// source endpoint answers 503 — falling back to this page's own /downloads/ address. Plan #114 (decision 3 of #104) made
-// that row the screen's ONE copyable render of the effective URL — the "clients get" line and its copy button are gone.
-describe("downloads page — copyable public downloads link", () => {
-    const publicLinkLine = () => document.querySelector("#dl-public-link")?.textContent ?? "";
-    // The kit CopyButton path in a plain-http context: jsdom has no clipboard API, so the execCommand fallback runs and its
-    // off-screen textarea is what the copy really carried — the add-device-flow.test.tsx probe, read at copy time.
-    async function copyCarried(selector: string): Promise<string> {
-        expect((navigator as Navigator & { clipboard?: unknown }).clipboard).toBeUndefined();
-        let copied = "";
-        document.execCommand = vi.fn(() => {
-            copied = document.querySelector("textarea")?.value ?? "";
-            return true;
-        });
-        const btn = document.querySelector<HTMLButtonElement>(selector);
-        if (!btn) throw new Error(`no copy control at ${selector}`);
-        fireEvent.click(btn);
-        await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith("copy"));
-        return copied;
-    }
-    // The source section's GET starts once the catalog rendered the enabled branch — wait for its answer to reach the row.
-    const openSource = async (effective: string) => {
-        await openTab("Downloads");
-        await waitFor(() => expect(publicLinkLine()).toContain(effective));
-    };
-
-    it("a stored https source: the public link line shows it and its copy control carries exactly that URL — no credential, no query", async () => {
-        const stored = "https://vpn.example.com/downloads/";
-        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
-        await openSource(stored);
-
-        expect(publicLinkLine()).toContain(stored);
-        const copied = await copyCarried("#dl-public-link-copy");
-        expect(copied).toBe(stored);
-        expect(copied).not.toMatch(/[?#]/); // nothing rides the public sharing surface
-        expect(copied).not.toContain("@");
-    });
-
-    it("nothing stored: the copy control carries the announced mesh default, not some other address", async () => {
-        await renderAuthed({ "/api/downloads": downloadsOn });
-        await openSource(DL_DEFAULT_BASE);
-
-        expect(publicLinkLine()).toContain(DL_DEFAULT_BASE);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(DL_DEFAULT_BASE);
-    });
-
-    it("pinned by the server option: the copy control carries the pin, not the overridden stored value", async () => {
-        const pin = "https://pinned.example.com/downloads/";
-        await renderAuthed({
-            "/api/downloads": downloadsOn,
-            "/api/downloads/source": { publicUrl: "https://stored.example.com/downloads/", effectiveBaseUrl: pin, pinned: true },
-        });
-        await openSource(pin);
-
-        expect(publicLinkLine()).toContain(pin);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(pin);
-    });
-
-    // Plan #114 — the dedupe pinned to the DEMO fixture variants (demo/fixtures.ts — what demo/plugin.ts answers for
-    // GET /api/downloads/source): whatever the answer, exactly one control copies the effective URL, and the update-source
-    // section renders no copy control of its own.
-    async function onlyShareRowCopies(variant: DownloadsSource, effective: string): Promise<void> {
-        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": variant });
-        await openSource(effective);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(effective);
-        expect(document.querySelector("#dl-source-effective, #dl-source-effective-copy")).toBeNull();
-        expect(document.querySelectorAll("#dl-source button[title]")).toHaveLength(0); // copy controls are the section's only titled buttons
-    }
-
-    // The announced variant stores nothing, so the effective root is the mesh default — which fakeServer, mirroring the
-    // server's precedence, answers with its own example mesh root (DL_DEFAULT_BASE): same fact as the fixture's
-    // 10.77.0.1:8787 root, different example address.
-    it("announced demo fixture variant: the share row alone copies the effective URL", async () => {
-        await onlyShareRowCopies(downloadsSourceDemo, DL_DEFAULT_BASE);
-    });
-
-    it("pinned demo fixture variant: the share row alone copies the pin", async () => {
-        await onlyShareRowCopies(downloadsSourcePinnedDemo, downloadsSourcePinnedDemo.effectiveBaseUrl ?? "no pin seeded");
-    });
-
-    it("a 503 on the source endpoint leaves the link copyable — it carries this page's own /downloads/ address", async () => {
-        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
-        // The source route answers like a server whose download endpoint is off (503 + {error}); everything else stays fakeServer.
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (path: string | URL, init?: RequestInit): Promise<unknown> => {
-                if (String(path) === "/api/downloads/source")
-                    return { status: 503, ok: false, statusText: "Service Unavailable", json: async () => ({ error: "the download endpoint is off" }) };
-                return fetchMock(path, init);
-            }),
-        );
-        await openTab("Downloads");
-        await waitFor(() => expect(document.querySelector("#dl-source-error")?.textContent).toContain("the download endpoint is off"));
-
-        const fallback = `${window.location.origin}/downloads/`;
-        expect(publicLinkLine()).toContain(fallback);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(fallback);
     });
 });
 
@@ -621,15 +513,84 @@ function armDeleteInterceptor(fetchMock: ReturnType<typeof vi.fn>): { deletes: s
 describe("downloads page — copy dedupe (plan #103)", () => {
     it("empty catalog: the artifacts dir is named once and the update-source paragraph adds instead of restating", async () => {
         await renderAuthed({ "/api/downloads": { enabled: true, dir: "/var/lib/idnet/downloads", versions: [] } });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const body = document.body.textContent!;
-        expect(body).toContain("Published client artifacts from /var/lib/idnet/downloads"); // the intro keeps the path
+        expect(body).toContain("client artifacts from /var/lib/idnet/downloads"); // the panel subtitle keeps the path
         expect(body.match(/\/var\/lib\/idnet\/downloads/g)!.length).toBe(1); // the empty state no longer repeats it
 
         const paragraph = document.querySelectorAll("#dl-source p")[0]; // #114 removed the "clients get:" line — the explanation is now the section's first paragraph
         expect(paragraph.textContent).toContain("manifest.json"); // the paragraph leads with new information
         expect(paragraph.textContent).not.toContain("update source"); // the h3 paraphrase is gone
         expect([...document.querySelectorAll("h3")].some((h) => h.textContent === "update source for clients")).toBe(true); // the heading owns the phrase
+    });
+});
+
+// Spec #234 — `idnet-server-linux-x64` / `idnet-server-linux-arm64` joined ReleasePublisher.ArtifactNames and the card's
+// mirror (utils.ts ARTIFACT_NAMES), so the folder review must accept them instead of silently skipping them: a folder
+// carrying ONLY server files reviews, uploads every one of them and publishes as a server-only release. Strays stay
+// skipped, and the refusal copy now names both halves of the whitelist.
+describe("downloads page — the server artifacts are whitelisted (spec #234)", () => {
+    const STAMP_S = "2026.11.07.093000"; // the staged server-release folder picked below
+
+    beforeEach(() => {
+        FakeXHR.requests = [];
+        FakeXHR.status = 200;
+        vi.stubGlobal("XMLHttpRequest", FakeXHR);
+    });
+
+    it("a folder carrying only the server names reviews, uploads both files and publishes a server-only release", async () => {
+        const published = {
+            version: STAMP_S,
+            latest: true,
+            artifacts: [
+                { platform: "server-linux-x64", file: "idnet-server-linux-x64", sha256: "e".repeat(64), size: 64_000_000 },
+                { platform: "server-linux-arm64", file: "idnet-server-linux-arm64", sha256: "f".repeat(64), size: 61_000_000 },
+            ],
+        };
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/publish": published });
+        await openTab("Maintenance");
+
+        pickFolder([artifactFile(`release-${STAMP_S}/idnet-server-linux-x64`), artifactFile(`release-${STAMP_S}/idnet-server-linux-arm64`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false)); // the server names alone arm the review — nothing gets skipped any more
+
+        expect(document.body.textContent).toContain(`release ${STAMP_S} — 2 artifact(s):`);
+        const review = [...document.querySelectorAll("p.mono.dim")].map((p) => p.textContent ?? "");
+        expect(review).toHaveLength(2);
+        expect(review[0]).toContain("idnet-server-linux-x64");
+        expect(review[1]).toContain("idnet-server-linux-arm64");
+
+        fireEvent.click(publishBtn());
+        await waitFor(() => expect(FakeXHR.requests).toHaveLength(2)); // one raw PUT per server file, same route as the client files
+        expect(FakeXHR.requests.map((r) => r.url)).toEqual([
+            `/api/downloads/artifact/${STAMP_S}/idnet-server-linux-x64`,
+            `/api/downloads/artifact/${STAMP_S}/idnet-server-linux-arm64`,
+        ]);
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain(`published ${STAMP_S} — 2 artifact(s), now latest`));
+        const publishes = fetchMock.mock.calls
+            .filter(([p, init]) => String(p) === "/api/downloads/publish" && (init as RequestInit).method === "POST")
+            .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { version: string });
+        expect(publishes).toEqual([{ version: STAMP_S }]); // the all-server folder publishes as its own release
+    });
+
+    it("a mixed folder uploads the client and the server files, still skips the strays, and the refusal copy names both families", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
+        await openTab("Maintenance");
+
+        pickFolder([
+            artifactFile(`release-${STAMP_S}/idnet-client-linux-x64`),
+            artifactFile(`release-${STAMP_S}/idnet-server-linux-arm64`),
+            artifactFile(`release-${STAMP_S}/manifest.json`),
+            artifactFile(`release-${STAMP_S}/.stamped`),
+            artifactFile(`release-${STAMP_S}/idnet-server-windows-x64`), // no Windows server binary ships — the name stays a stray
+        ]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false));
+        const review = [...document.querySelectorAll("p.mono.dim")].map((p) => (p.textContent ?? "").split(" · ")[0]);
+        expect(review).toEqual(["idnet-client-linux-x64", "idnet-server-linux-arm64"]); // the whitelist admits both families and nothing else
+
+        pickFolder([artifactFile(`release-${STAMP_S}/notes.txt`), artifactFile(`release-${STAMP_S}/idnet-server-windows-x64`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(true));
+        expect(document.body.textContent).toContain("no whitelisted client or server artifacts in that folder"); // #234: the copy covers server files too
+        expect(fetchMock.mock.calls.some(([p, init]) => String(p) === "/api/downloads/publish" && (init as RequestInit).method === "POST")).toBe(false);
     });
 });

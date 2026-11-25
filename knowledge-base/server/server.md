@@ -1,11 +1,51 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
-tags: [server, coordination, registry, backups, exit-node]
+description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics and data-dir backups.'
+tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T12:32:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+  - id: spec-329
+    resource: https://github.com/idchrono/id-network/issues/329
+  - id: spec-315
+    resource: https://github.com/idchrono/id-network/issues/315
+    title: 'Server safety — no public address from client traffic (sources pin | http | none, one startup Warn), public artifacts only when the catalog lists them, directory rules between the data/downloads/backup dirs (API 400, create 409, boot Warn), the embedded server node cannot be revoked'
+  - id: directory-overlap
+    resource: src/IdNet.Server/Maintenance/DirectoryOverlap.cs
+    title: DirectoryOverlap — IsSameOrAncestor / Overlaps / CheckBackupDir / CheckDownloadsDir / Describe (the #315 directory rules)
+  - id: public-address
+    resource: src/IdNet.Server/Net/PublicAddress.cs
+    title: PublicAddress — pin > http echo > none; StartRefreshLoop(ct, warn) logs one startup Warn when the first pass finds nothing (#315)
+  - id: spec-313
+    resource: https://github.com/idchrono/id-network/issues/313
+    title: "Coordination admission: refuse replayed in-window m1s, keep out-of-order control frames non-fatal, cap the data-link trial-open"
+  - id: spec-252
+    resource: https://github.com/idchrono/id-network/issues/252
+    title: "Remove the built-in Let's Encrypt subsystem — the ACME service and its public :443/:80 host, the Access-page tls card and its routes, the --tls-* deploy pins, the tls settings keys and the unit's bind capability are gone; backups still exclude the leftover <data>/tls/ keys"
+  - id: spec-237
+    resource: https://github.com/idchrono/id-network/issues/237
+    title: 'Temporary-files reclamation wired by the #237 S4 slice — TempFilesService + GET /api/temp + POST /api/temp/clean over the crashed .part / abandoned .staging-* / atomic *.tmp classes; the Maintenance page carries the Temporary files card; the client twin shipped with its two-step Download → Install update'
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down: fewer flags, Web UI settings, always-on flood guard, no duplicate artifacts (removed flags/env gone per #236; --web renamed --web-port, --public-downloads-url renamed --public-url / IDNET_PUBLIC_URL; log default warn; settings.json gains webHost/publicIpPin/trustProxy/downloadsEnabled/downloadsDir)"
+  - id: settings-endpoints
+    resource: src/IdNet.Server/Web/SettingsEndpoints.cs
+    title: "GET/PUT /api/settings/bind|trust-proxy|public-ip (spec #236) — the three sections of the admin SPA's overview `server access` panel, persisted in <data>/settings.json; bind restart-applied, trust-proxy + public-ip live; env stays the boot-time hard override"
+  - id: spec-229
+    resource: https://github.com/idchrono/id-network/issues/229
+    title: "Server web UI: devices table — click the overlay IP to copy it (drop the separate copy button)"
+  - id: spec-213
+    resource: https://github.com/idchrono/id-network/issues/213
+    title: "Server admission hardening: pre-auth rate limits (flood guard) and a server-approved gateway role (claim && approval, registration echo)"
+  - id: issue-212-handshake-hardening
+    resource: https://github.com/idchrono/id-network/issues/212
+    title: "Coordination and handshake hardening: observe only authenticated sources, bound TAI64N skew, mesh handshake input discipline"
+  - id: issue-120-four-tabs
+    resource: https://github.com/idchrono/id-network/issues/120
+    title: 'Server web UI: collapse 7 admin tabs into 4 (Overview · Logs · Access · Maintenance) + copy diet — TABS / NavBar / default tab / App switch / SSE guards move to four pages; container pages OverviewPage (Dashboard + Devices), AccessPage (2FA then proxies), MaintenancePage (downloads then backups) compose the existing page bodies; one page title per merged page (inner titles demoted to h3), trimmed intros, proxy status auto re-read on tab focus'
   - id: plan-114-one-copyable-downloads-row
     resource: https://github.com/idchrono/id-network/issues/114
     title: 'Server Downloads: one copyable URL row per screen (public downloads link row alone; pinned field echoes nothing) + dev:demo GET /api/downloads/source fixture with announced and pinned variants'
@@ -47,7 +87,7 @@ sources:
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on every non-revoked row (never-connected: silent re-mint; joined: a confirmed replacement — #197) + plan #82 "waiting to join" badge on never-seen (everConnected==false) rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), the overlay IP copying on click — the address IS the control (#229 kit .copy-plain), full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
     title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"; gate + 401 copy composed from ADMIN_TOKEN_TERM (glossary.ts, plan #84)
@@ -99,9 +139,12 @@ sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
-  - id: admin-ui-style
-    resource: src/IdNet.Server/Web/ui/src/style.css
-    title: admin SPA page-layout CSS (main grid, dashboard host sizing, the QR square, id-specific compact half) — tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule in packages/ui/src/ui.css; the old button.wide / .card .field / .dot / .badge.rev / .mesh-card / .dash-card overrides and the dead rules are gone, zero rules byte-identical with the client SPA or the kit
+  - id: plan-155
+    resource: https://github.com/idchrono/id-network/issues/155
+    title: 'Server web UI: Control Center visual rebuild of the admin SPA and public pages — every surface from @idnet/ui primitives, the page stylesheet deleted, demo mode for the mock states'
+  - id: admin-ui-pages
+    resource: src/IdNet.Server/Web/ui/src/components/OverviewPage.tsx
+    title: admin SPA page components (Overview/Logs/Access/Maintenance) — composed from the kit primitives since #155; there is no page stylesheet any more (tokens in packages/ui/src/themes.css, rules in ui.css/responsive.css, guard in page-style-guard.test.ts)
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
@@ -132,12 +175,15 @@ sources:
   - id: admin-ui-demo
     resource: src/IdNet.Server/Web/ui/demo/plugin.ts
     title: dev-only fixture backend for `npm run dev:demo` — #106 added /api/security/* (both 2FA states) + public /join/{token}[/status] page fixtures with seeded live/expired tokens and the real joinLink path format (201 on POST clients)
-  - id: embedded-exit-node
-    resource: src/IdNet.Server/EmbeddedExitNode.cs
-    title: EmbeddedExitNode — the server's one embedded mesh member
+  - id: embedded-server-node
+    resource: src/IdNet.Server/EmbeddedServerNode.cs
+    title: EmbeddedServerNode — the server's one embedded mesh member and the mesh's built-in exit (gateway claim always advertised, IDNET/IDFWD NAT for the process lifetime, effective role claim && approval #213, all non-fatal #334)
+  - id: issue-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: 'Strip the built-in internet exit: the server'"'"'s embedded mesh node loses the gateway role'
   - id: program
     resource: src/IdNet.Server/Program.cs
-    title: idnet-server wiring — exit-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81); startup banner carries the ssh -L tunnel hint line under the web ui line (plan #83)
+    title: idnet-server wiring — embedded server-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81); startup banner carries the ssh -L tunnel hint line under the web ui line (plan #83)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: WebServer.StartMeshListener — the mesh admin listener
@@ -155,19 +201,25 @@ sources:
     title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (5 s whole-host sample → host_samples, 7-day prune throttled to once per 60 s)
   - id: dashboard-page
     resource: src/IdNet.Server/Web/ui/src/components/DashboardPage.tsx
-    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0); at zero devices the ClientsTable empty state is a "+ add device" CTA (plan #82); mesh-summary strip #dash-devices / #dash-exit / #dash-uptime above the host grid + sparkline null holes break the line (plan #83); plan #84 moved the per-device traffic table to the Devices tab and the full MeshAccessCard onto this tab — the #dash-exit tile keeps only the state word (the card states the address once)
+    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0); at zero devices the ClientsTable empty state is a "+ add device" CTA (plan #82); mesh-summary strip #dash-devices / #dash-mesh / #dash-uptime above the host grid + sparkline null holes break the line (plan #83); plan #84 moved the per-device traffic table to the Devices tab and the full MeshAccessCard onto this tab — the #dash-mesh tile keeps only the state word (the card states the address once)
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
+  - id: plan-125-layout-grid
+    resource: https://github.com/idchrono/id-network/issues/125
+    title: 'Web UIs: layout-grid alignment of the admin SPA — mesh URL + proxy-once rows as .rows-grid, #clients-page as a centered GridToolbar, tables on the shared td.row-actions track, every modal footer via kit ModalFooter (primary last, error first), raw-px rhythm sweep with an empty allow-list + rule pins'
+  - id: issue-192-server-web-host
+    resource: https://github.com/idchrono/id-network/issues/192
+    title: 'Server web UI: opt-in bind address with deploy and firewall support (the bind later became a settings.json-backed Web UI setting in #236 — the issue itself was filed before the rename)'
 ---
 
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, learn each node's public UDP endpoint, relay every encrypted data-plane frame between members (the data plane is relay-only — clients never send to each other directly), and (via the host) run the web admin UI. It also runs ONE **embedded mesh node**: the always-on **exit node** (device `exit-node`) — the mesh's internet exit, which necessarily *decrypts the network's exit traffic* (and only that; see below), and the overlay IP the web admin UI also answers on. DNS is none of the server's business — each client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
+Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, learn each node's public UDP endpoint, relay encrypted data-plane frames between members (the data plane is relay-first — the only bypass is the [#178 LAN-direct lane](../core/PROTOCOL.md#lan-direct-data-plane-plan-178): same-subnet members exchanging bare frames on their shared LAN, which this server never sees), and (via the host) run the web admin UI. It also runs ONE **embedded mesh node** (device `server`, [#189](https://github.com/idchrono/id-network/issues/189)) — the admin UI's overlay host and, since [#334](https://github.com/idchrono/id-network/issues/334), the mesh's **built-in internet exit**: it advertises the gateway claim on every registration and forwards + MASQUERADEs full-tunnel members' traffic out this host, while the effective role stays `claim && approval` ([#213](https://github.com/idchrono/id-network/issues/213)) — the operator approves the `server` device record in Devices, and until then the node is a plain member. External `idnet-client-linux --exit-node` hosts remain supported exits alongside it. DNS is none of the server's business — each client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
 > **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16`; `<data>/networks.json` holds its id / name / subnet only). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused silently (log: `single-network server — network '…' is not hosted`). A `networks.json` in any other shape — e.g. one from before per-client keys that still carries the removed network-secret field, or extra created rows — loads and is **rewritten at boot** to the current single row, so no old secret stays on disk; a corrupt file is a startup error and is never overwritten. Everything below describes this one network's shape.
 
-> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Every connection starts with a **Noise IK handshake** that proves the client's node key to the **server static key** (`<data>/server-key.json`, `ServerKeyStore`: minted on first boot with mode 0600, loaded on later boots, a corrupt file is a startup error — never silently re-minted, which would invalidate every config; its public half is logged at startup as `server key : <hex>` and stamped into every minted config as `serverPubHex`). Registration admits a recorded node only if the record exists, is not revoked, its pubkey is the proven key, and the handshake's timestamp is newer than the last accepted one; anything else closes the connection silently. There is no shared secret — each client's control, UDP and data-link traffic is sealed under its own session keys ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)). **Every** join requires a record: an unrecorded keypair is refused. See [wire-protocol.md](../core/wire-protocol.md) and [web-api-contract.md](web-api-contract.md).
+> **Clients** are managed through the web UI (`--web-port`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Every connection starts with a **Noise IK handshake** that proves the client's node key to the **server static key** (`<data>/server-key.json`, `ServerKeyStore`: minted on first boot with mode 0600, loaded on later boots, a corrupt file is a startup error — never silently re-minted, which would invalidate every config; its public half is logged at startup as `server key : <hex>` and stamped into every minted config as `serverPubHex`). Registration admits a recorded node only if the record exists, is not revoked, its pubkey is the proven key, and the handshake's timestamp is newer than the last accepted one or an unseen stamp inside its 5-minute past window (an already-accepted stamp is a replay); anything else closes the connection silently. There is no shared secret — each client's control, UDP and data-link traffic is sealed under its own session keys ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)). **Every** join requires a record: an unrecorded keypair is refused. See [wire-protocol.md](../core/wire-protocol.md) and [web-api-contract.md](web-api-contract.md).
 
 ## Lifecycle & ports
 
@@ -178,10 +230,10 @@ var serverKey = ServerKeyStore.LoadOrMint(serverKeyPath, out var minted); // <da
 var clients   = new ClientStore(clientsPath, serverKey.Public, tcpPort, udpPort); // stamps serverPubHex into minted configs
 var server    = new CoordinationServer(network, serverKey, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId);
 server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
-exitNode = EmbeddedExitNode.Launch(...); // always-on embedded exit node — the server's ONE mesh member:
-                                         // internet exit + the overlay IP the web UI's mesh listener binds
+serverNode = EmbeddedServerNode.Launch(...); // always-on embedded mesh node — the server's ONE mesh member:
+                                             // the overlay IP the web UI's mesh listener binds, plus the built-in exit (gateway claim always on; effective on approval; NAT for the process lifetime)
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
-await exitNode.DisposeAsync();  // the exit leaves the mesh first (clean PeerLeft), then the rest
+await serverNode.DisposeAsync();  // the node leaves the mesh first (clean PeerLeft), then the rest
 await server.DisposeAsync();    // cancels loops, stops listeners
 ```
 
@@ -189,26 +241,92 @@ await server.DisposeAsync();    // cancels loops, stops listeners
 exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) so the
 preference survives reconnects and shows in the UI. No reply frame is sent and no DNS follows the selection — each
 client resolves names per its own [DNS mode](../features/system-dns/client-dns-modes.md). The server stays stateless
-beyond that single field: no per-client routing happens here (the server never sees data-plane packets). See
+beyond that single field: no per-client routing happens here (the CoordinationServer relays data-plane frames without
+inspecting them; the exit role, when approved, runs in the embedded node, not in this relay path). See
 [node-agent.md](../core/node-agent.md) for the client side of the switch.
+
+**CLI (slimmed by [#236](https://github.com/idchrono/id-network/issues/236)).** `idnet-server` takes exactly the values that must exist before the process can start:
+`--tcp PORT` · `--udp PORT` · `--data DIR` · `--web-port [PORT]` (bare = 8787) · `--log-level LEVEL` (default **warn**) · `--public-url URL` · `--web-totp-reset` · `-h/--help` · `-v/--version`,
+plus the `install-service` / `publish-release` / `restore` / `uninstall-service` subcommands. Every surviving `IDNET_*` env var stays a boot-time hard override over the
+persisted setting (installer units depend on them). Gone (unknown first arg → exit 2 + usage): the networks-path flag (the store is always `<data>/networks.json`), the web-bind
+flag/env, the public-IP flag, the trust-proxy flag, the flood-guard switch, the downloads enable/dir flags, the built-in TLS deploy pins (`--tls-domain` / `--tls-email` / `--tls-ca-staging`, env `IDNET_TLS_*` — removed with the subsystem in [#252](https://github.com/idchrono/id-network/issues/252)), and the admin-token flag (the code resolves env `IDNET_WEB_TOKEN` >
+0600 `<data>/web-token` file > generated — argv is never a token source); renamed: `--web` → `--web-port`, `--public-downloads-url` → `--public-url` (env `IDNET_PUBLIC_URL`).
+Everything else moved into Web UI settings persisted in `<data>/settings.json` — see below.
 
 - **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
-- **Public downloads** (optional, no port of its own since [#40](https://github.com/idchrono/id-network/issues/40)): `/downloads/` (index), `/downloads/manifest.json` and `/downloads/{version}/{file}` are routes of the **web host** (`PublicDownloadsEndpoints`, mapped by `WebServer.MapRoutes`), so they answer on the loopback host `127.0.0.1:<web>` (and through a reverse proxy in front of it) and on the mesh listener `http://<overlayIp>:<web>/downloads/`. They are the server's ONE unauthenticated HTTP surface: no token, and the 2FA session gate covers only `/api/*`. Switch: **`--dl`** / `IDNET_DL=1`, off unless enabled for manual runs, and it **needs the web host** — `--dl` without `--web` exits 2 with `error: --dl needs --web …`; env-only `IDNET_DL=1` with the web ui off logs one warning and starts with downloads off (an installed unit must not restart-loop). A port value from older units — `--dl PORT` or `IDNET_DL_PORT` — is accepted and ignored with one warning (`--dl PORT is ignored: /downloads is served on the web port`); nothing binds a separate port any more. They serve client artifacts published from the admin UI through the `/api/downloads` write routes. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared, or the mesh listener bound / rebound / stopped) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the public address no longer feeds the announcement. The Downloads card in the admin UI reads the catalog and IS the publish/rollback surface. Startup line: `downloads : http://127.0.0.1:<web>/downloads/   dir: …`. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+- **Loop resilience** ([#243](https://github.com/idchrono/id-network/issues/243)): the three fire-and-forget loops — the TCP `AcceptLoopAsync`, the UDP `UdpLoopAsync` and the presence reaper `PresenceReaperAsync` — end only on cancel/dispose (the `MeshNode.UdpReceiveLoopAsync` pattern). A transient fault (a socket error, a throwing host callback, a throwing event subscriber on one member's eviction) earns ONE throttled always-on Warn keyed `loop|accept` / `loop|udp-receive` / `loop|udp-body[|<node-id-8>]` / `loop|reaper[|<node-id-8>]` (the #213 per-key throttle with the suppressed-count fold-in); the accept and UDP-receive loops then back off 100 ms and go on, and the reaper guards each member's eviction individually, so one fault skips that member and the sweep continues. The same spec installs the process-global **`task:`** channel: `UnobservedTaskLogging` (`src/IdNet.Core/Logging/UnobservedTaskLogging.cs`) subscribes ONCE at startup — server `Program.cs` (→ `ServerLog`) and client `ClientHost.RunAsync` (→ `AppLog`) — turning every faulted fire-and-forget task into exactly one `task: unobserved task fault — <type>: <message>` Warn before `SetObserved()`, instead of letting it vanish on the finalizer thread.
+- **Web admin** (optional, `--web-port [PORT]`, env `IDNET_WEB=1` + `IDNET_WEB_PORT`): Kestrel serving the SPA, REST + SSE and the token/2FA gate. The **bind address is a Web UI setting** (#236): the primary listener binds `127.0.0.1` unless the `webHost` key in `<data>/settings.json` (written by the bind section of the overview **server access** panel, `GET/PUT /api/settings/bind`) names another IP literal; a Kestrel listener cannot rebind, so a saved value applies at the **next start** and the card reports `restartRequired`; a garbage value reads as unset (one Warn, loopback stands). Leaving loopback logs one startup Warn: the UI is plain HTTP, so put TLS in front (trust-proxy setting below). The server node's overlay IP is the second listener, and a wildcard primary bind covers it (no second socket — `WebServer.MainCovers`).
+- **Public downloads** (optional, no port of its own since [#40](https://github.com/idchrono/id-network/issues/40)): `/downloads/` (index), `/downloads/manifest.json` and `/downloads/{version}/{file}` are routes of the **web host** (`PublicDownloadsEndpoints`, mapped by `WebServer.MapRoutes`), so they answer on the primary host (`127.0.0.1:<web>` by default, or the Web UI bind address — and through a reverse proxy in front of it) and on the mesh listener `http://<overlayIp>:<web>/downloads/`. They are the server's ONE unauthenticated HTTP surface: no token, and the 2FA session gate covers only `/api/*`. Switch: **live** — env `IDNET_DL=1` is the boot hard-override, else the `downloadsEnabled` key in `<data>/settings.json`, edited without a restart on the Downloads card (`GET/PUT /api/downloads/config`). It **needs the web host**: enabled (env or settings) with the web ui off logs one warning (`downloads are on (IDNET_DL or settings.json) — but /downloads is served on the web port …`) and runs with downloads off (a unit must not restart-loop). While off the routes stay mapped and answer `404` — enabling is a per-request gate flip, never a re-map. A port value from older units — env `IDNET_DL_PORT` — is accepted and ignored with one warning (`IDNET_DL_PORT is ignored: /downloads is served on the web port`); nothing binds a separate port any more, and the old `--dl` / `--dl-dir` flags are gone (dir: env `IDNET_DL_DIR` > settings `downloadsDir` > sibling `idnet-downloads` of the data dir; the dir may not overlap the data dir or the backup dir — see [Directory rules](#directory-rules-315)). They serve client artifacts published from the admin UI through the `/api/downloads` write routes. `/downloads/{version}/{file}` serves **only published artifacts** ([#315](https://github.com/idchrono/id-network/issues/315)): the `(version, file)` pair must be listed in the catalog (the live `DownloadsState.Current`, else a fresh `DownloadsCatalog.LoadQuiet` of the served dir — silent, no Warn per anonymous request — so an external publish is public before the file watcher reloads). `.staging-<version>/` uploads, any other subfolder of the dir and unlisted files answer `404` even when the file exists. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsRuntime.Changed` (publish / delete-latest fallback / enable / disable / dir switch) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared, or the mesh listener bound / rebound / stopped) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the public address no longer feeds the announcement. The Downloads card in the admin UI reads the catalog and IS the publish/rollback surface. Startup line: `downloads : http://127.0.0.1:<web>/downloads/   dir: …`. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+
+### Settings persisted by the Web UI (`settings.json`, #236)
+
+`<data>/settings.json` (`SettingsStore`, shared with the desktop clients — one versioned JSON doc, atomic 0600 saves, a corrupt file moved aside to `settings.json.corrupt` rather than bricking boot) carries the settings the Web UI edits; the server's other state keeps its own files (`clients.json`, `security.json`, `backups.json`, `web-token`). Keys: `logLevel`, `publicDownloadsUrl`, plus the five #236 additions `webHost` (bind, **restart-applied**), `publicIpPin`, `trustProxy[]`, `downloadsEnabled`, `downloadsDir` (all **live**). Precedence is uniform: **env hard-override > settings > default** — an `IDNET_*` env var set at boot freezes its setting for the process (PUT may still persist; the card names the env source), while a UI write takes effect immediately where the mechanism allows and survives restarts where it doesn't. API: [web-api-contract](web-api-contract.md#get--put-apisettingsbind--admin-bind-address-236).
+
+**Public address (`publicIpPin`).** `PublicAddress` (`src/IdNet.Server/Net/PublicAddress.cs`) holds the WAN address
+stamped into new client configs. It has two sources: the pin (env `IDNET_PUBLIC_IP` > `publicIpPin`), then an IP-echo
+probe (`http`) at startup and every ~10 min. Client traffic is never a source
+([#315](https://github.com/idchrono/id-network/issues/315)): a client datagram's source address is the client's, not
+the server's, so `Program.cs` no longer wires `CoordinationServer`'s optional `endpointObserved` callback. With neither source the
+address is unknown (`source: none`) and minted configs fall back to the request's `Host` header. When the first refresh
+pass ends that way, `StartRefreshLoop` logs exactly one Warn:
+`public address: unknown — set the public IP on the Server access card (or IDNET_PUBLIC_IP); new join links fall back to the address you browse from`.
+Later passes stay silent. A server without egress internet needs the pin. API:
+[`GET /api/server/address`](web-api-contract.md#get-apiserveraddress--the-auto-detected-wan-address-admin).
+
+### Directory rules (#315)
+
+The server works with three dirs: the data dir, the downloads dir (`downloadsDir`, default
+`<parent-of-data>/idnet-downloads`) and the backup dir (`backups.json` `directory`, default `<data>/backups`).
+`DirectoryOverlap` (`src/IdNet.Server/Maintenance/DirectoryOverlap.cs`) enforces the rules between them:
+
+| Rule | Why |
+|---|---|
+| The backup dir may not be the data dir or one of its parents. | The archive walk skips the backup dir, so every archive would be empty. |
+| The backup dir may not overlap the downloads dir (be it, sit inside it, or contain it). | Archives (a full credential dump) would sit under the public `/downloads` route, or the release artifacts would be archived. |
+| The downloads dir may not overlap the data dir. | Artifacts would be archived into every backup, or data would sit under the public route. |
+
+A backup dir **inside** the data dir stays allowed (the default `<data>/backups` is one). Paths are compared as full
+paths with a trailing separator — case-insensitive on Windows, case-sensitive elsewhere; symlinks are not resolved.
+
+- **API.** `PATCH /api/backups/config` answers `400` for a `directory` that breaks a rule, and
+  `PUT /api/downloads/config` answers `400` for such a `dir`. Nothing is saved or switched
+  ([contract](web-api-contract.md#patch-apibackupsconfig--save-the-settings)).
+- **A value already persisted** (saved before these checks, or a downloads dir moved onto the backup dir since) does not
+  stop the boot. `Program.cs` logs one Warn `[config] directory overlap: <reasons>` (one reason per broken rule, joined
+  with `; `), and a path that cannot be checked at all logs `[config] directory overlap check skipped: …` instead.
+  Every backup run then fails before it writes anything (`POST /api/backups` → `409`
+  `backup dir rejected: <reason>`; a scheduled run logs the failure), and the catalog check above keeps the public
+  route closed to anything but published artifacts.
+
+### Server admission hardening (`FloodGuard`, #213)
+
+A token-bucket budget sits in front of the pre-auth surfaces of the coordination ports — every gate answers at the same point where the request would have been processed, and every refusal keeps the pre-#213 silent shape:
+
+| gate | where | default (per source / global) | over budget |
+|---|---|---|---|
+| new TCP connections | accept loop, before the session object exists | 5/s burst 20 · global 100/s burst 200 | socket closed with **zero bytes written** |
+| IK handshakes (m1) | before `ControlSession.Accept` — the m1's DH cost is never paid | 3/s burst 20 | same silent close |
+| rekeys | per live session, before the rekey DH work | 2/min burst 4 | silently ignored — the server keeps the session and sends no `rekey-ok`; the client gives up after `RekeyTimeout` (30 s, `rekey-timeout`) and reconnects with a full handshake (#318) |
+| UDP trial decryptions | datagrams from endpoints with no known session (one token per unmapped-source datagram, before any AEAD open) | 50/s burst 100 · global 1000/s burst 2000 | dropped, never answered |
+
+The five families of always-on log lines about **unauthenticated** connections (`connection from`, no-first-frame, malformed, handshake failed, closed-before-register, refused handshake/rekey) are additionally throttled per source into 1-minute windows with a `(+N suppressed)` fold-in on the next emitted line; authenticated traffic never logs through the throttle. Buckets refill continuously (classic token bucket, monotonic clock); idle source tables evict after 30 minutes and are size-capped.
+
+**Always on** since [#236](https://github.com/idchrono/id-network/issues/236) — the old `on|off` switch (and `FloodGuardOptions.Enabled`) are gone; the gate is constructed unconditionally in `CoordinationServer`. The rates live in `FloodGuardOptions` (constructor seam `CoordinationServer(…, floodGuard:)`); refusal counters (`AcceptRefused`, `HandshakeRefused`, `RekeyRefused`, `UdpTrialGuarded`) sit on the internal `Flood` test seam. Defaults are home-lab-generous — a router reboot reconnecting a whole family must fit; pin exact numbers with soak evidence before shipping tighter ones. Source: `src/IdNet.Core/Coordination/FloodGuard.cs`.
 
 ### Public update source
 
-The `BaseUrl` of that announcement — the downloads root every connected client stores as its ONE update source and reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` only when downloads are on (`--web --dl`). Effective value, re-read per registration and per push:
+The `BaseUrl` of that announcement — the downloads root every connected client stores as its ONE update source and reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` whenever the web host runs (the live enable flag is what silences it — `GET/PUT /api/downloads/source` answers 503 and announcements drop while downloads are off). Effective value, re-read per registration and per push:
 
 | precedence | where it comes from |
 |---|---|
-| 1. pin | `--public-downloads-url URL` / env `IDNET_PUBLIC_DOWNLOADS_URL` (the flag wins; a blank env value = unset). Validated before the data dir is touched: a missing value, anything but an absolute http(s) URL without user info, query or fragment, or a loopback host (`localhost`, `127.0.0.0/8`, `::1`) → exit 2 + usage. Given while downloads are off → one Warn, ignored |
+| 1. pin | `--public-url URL` / env `IDNET_PUBLIC_URL` (the flag wins; a blank env value = unset). Validated before the data dir is touched: a missing value, anything but an absolute http(s) URL without user info, query or fragment, or a loopback host (`localhost`, `127.0.0.0/8`, `::1`) → exit 2 + usage. Given while downloads are off → one Warn, ignored |
 | 2. stored | the admin Web UI value (Downloads page → **update source for clients**, `PUT /api/downloads/source`), stored normalized in `<data>/settings.json` (the shared `SettingsStore`) under the key **`publicDownloadsUrl`**; survives restarts; a loopback host is refused (400); a hand-edited invalid or loopback value reads as unset |
 | 3. mesh root | `http://{overlayIp}:{web}/downloads/` (`WebServer.MeshUrl`) while the web host's mesh listener is bound — reachable by connected clients only |
-| 4. none | the embedded exit node is not up → no announcement |
+| 4. none | the embedded server node is not up → no announcement |
 
-Pin and stored value are normalized like the client's source URLs (lower-cased scheme + authority, default port dropped, trailing `/`); the loopback refusal is server-only — "use this page's address" over an `ssh -L` tunnel would otherwise announce the admin's own machine. A write of the stored key raises `PublicDownloadsSource.Changed`, one of the `PushUpdate` triggers, and so does every mesh listener bind / rebind / stop (`WebServer.MeshListenerChanged` → `PublicDownloadsSource.MeshRootChanged`, skipped during shutdown), so live members get `update-notify` with the new `BaseUrl` without a restart (and move their server entry in place). Off-mesh updates need a pin or a stored public source; the mesh root works only while clients are connected. The startup banner names the origin: `updates    : announcing v… from <root>  (pinned by --public-downloads-url | set in the web ui | mesh address)`, or `updates    : v… ready, announced once the exit node is up …` while no root resolves. API: [web-api-contract](web-api-contract.md#get--put-apidownloadssource--public-update-source); operator how-to (save the standard proxy host's `https://<domain>/downloads/`): [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
+Pin and stored value are normalized like the client's source URLs (lower-cased scheme + authority, default port dropped, trailing `/`); the loopback refusal is server-only — "use this page's address" over an `ssh -L` tunnel would otherwise announce the admin's own machine. A write of the stored key raises `PublicDownloadsSource.Changed`, one of the `PushUpdate` triggers, and so does every mesh listener bind / rebind / stop (`WebServer.MeshListenerChanged` → `PublicDownloadsSource.MeshRootChanged`, skipped during shutdown), so live members get `update-notify` with the new `BaseUrl` without a restart (and move their server entry in place). Off-mesh updates need a pin or a stored public source; the mesh root works only while clients are connected. The startup banner names the origin: `updates    : announcing v… from <root>  (pinned by --public-url | set in the web ui | mesh address)`, or `updates    : v… ready, announced once the server node is up …` while no root resolves. API: [web-api-contract](web-api-contract.md#get--put-apidownloadssource--public-update-source); operator how-to (save the standard proxy host's `https://<domain>/downloads/`): [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
 
 ## Web UI (generated single-file pages)
 
@@ -220,7 +338,7 @@ tabs show an icon instead of a silent 404 on every open. Since
 [#66](https://github.com/idchrono/id-network/issues/66) every reusable part of them renders through
 [`@idnet/ui`](../../packages/ui/README.md) (atoms, forms, status, containers, overlays, shell, the LogConsole family and
 the `fmtBytes`/`fmtRate`/`relTime` helpers); `ui/src` keeps pages and page-level composition only, and the root
-Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 42 titles, every state under both
+Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 44 titles, every state under both
 themes. C# no longer substitutes templates:
 the join route serves its bytes verbatim for **any** token — dead links included, the page itself probes
 `GET /join/<token>/status` (non-consuming) and renders the reason instead of the old bare 404 (plan #81; the route
@@ -251,7 +369,7 @@ the stack is `aria-live`); the nav strip + compact ☰ menu CSS (#57, unified #6
 live there too. The entry imports `themes.css` → `ui.css` → `responsive.css` → `style.css` (the LogConsole family brings
 its own component-local sheet in through the components), and `style.css` is **page layout only** — since #66 there is
 no `button.wide` and no `.card .field` twin, and the surviving same-selector rules are the documented host
-margins/gaps (`.sparkline`, `.row-actions button`). The join-link QR stays a literal white square in both themes
+margins/gaps (`.sparkline`, `.row-actions button`). Plan [#125](https://github.com/idchrono/id-network/issues/125) added the width scale next to `--w-card`: `--w-field: 560px` caps a stacked form, and the inline-control clamp pair `--w-control-min: 220px` … `--w-control: 340px` bounds inline selects — together with the admin SPA riding the **layout-grid contract** (kit `RowsGrid`/`GridToolbar`/`ModalFooter`, the shared `td.row-actions` track, `--s1…--s6` as the only spacing rhythm, the raw-px rhythm sweep with an empty allow-list in `src/IdNet.Server/Web/ui/src/__tests__/layout-grid-sweep.test.tsx`; the full contract is written once in [desktop-client](../clients/desktop-client.md)). The join-link QR stays a literal white square in both themes
 so phones can scan it. The join and downloads pages import `themes.css` from their `.tsx` entries (#66 P7), so their
 inline sheets keep layout with **no palette** and both pages follow the OS into light; the public downloads index stays
 free of the kit components — no `ui.css`, no `table.rt` compact contract, its table keeping the roomy public-page shape
@@ -261,28 +379,33 @@ free of the kit components — no `ui.css`, no `table.rt` compact contract, its 
 **Honest states (plan [#81](https://github.com/idchrono/id-network/issues/81)).** The SPA is built to say when it is
 lying: SSE is still the cache-invalidation freshness source, but while the stream is down the clients table refetches
 on its 30 s tick and marks every status cell **stale** until a refetch lands (never "online" on old data); a failing
-dashboard/mesh poll keeps the last numbers under a `stale — <reason>` line (`#dash-stale` / `#mesh-stale`); the Proxy
-tab gained a manual **refresh** (no SSE event ever re-reads `/api/proxy`); the Logs follow polls the **committed**
+dashboard/mesh poll keeps the last numbers under a `stale — <reason>` line (`#dash-stale` / `#mesh-stale`); the Logs follow polls the **committed**
 filters and shows a dim "tail paused — retrying…" line after two consecutive poll failures (details in
 [file-logging](../features/observability/file-logging.md)). Auth copy tells the truth: a `401` with a stored login
 session (2FA) reads "session expired — sign in again", with a bare token "token rejected — enter a valid admin
 token", a failed `GET /api/auth/status` re-probes on token sign-in and re-renders the gate with the code field, and
-the gate hint names the real credential homes (`--web-token` / `IDNET_WEB_TOKEN` or the `web-token` file in the data
-dir). Destructive/losing actions warn first: the Security tab says disabling 2FA signs out every session including
+the gate hint names the real credential homes (env `IDNET_WEB_TOKEN` or the generated `web-token` file in the data
+dir). Destructive/losing actions warn first: the Access page's 2FA section says disabling 2FA signs out every session including
 this one, and closing the "device added" card before the device joined asks — the link is the device's only copy.
 Inputs survive refreshes: the Backups form re-seeds only while pristine (a dirty form keeps edits until save or an
 explicit **discard**), publishing unlocks the upload section again on success, deleting a release disables its
-button in flight, and a never-joined device row offers **regenerate join link** (`POST /api/clients/{id}/join-link`,
-[contract](web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-a-join-link-plan-81-iclientadminrotateclientidentity)).
+button in flight, and every non-revoked device row offers **regenerate join link** (`POST /api/clients/{id}/join-link`,
+[contract](web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-or-replace-a-join-link-81-197-iclientadminrotateclientidentity)):
+a never-connected row re-mints silently, a row whose identity was already used (plan
+[#197](https://github.com/idchrono/id-network/issues/197)) asks first — the kit `danger` confirm says the current config
+stops working immediately, the session drops and the device stays offline until it imports the new link (name and
+overlay IP unchanged) — and only the confirmed request carries `{"replace":true}`; the link card that follows repeats the
+replacement in a warn line. The server's embedded `server` row offers no such action at all.
 
 **From state to action (plan [#82](https://github.com/idchrono/id-network/issues/82)).** Where #81 made the SPA say
-what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`lastSeenUtc == null`,
-offline, not revoked) reads **waiting to join** — a Badge beside the dot instead of the misleading "offline"; the
+what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`everConnected == false`
+since plan #197 — the record never had a registration persist an overlay IP; offline, not revoked) reads **waiting to
+join** — a Badge beside the dot instead of the misleading "offline"; the
 wording stays honest and never claims the one-time join link still works. The zero-device clients empty state carries
 the **+ add device** button itself (the same `AddDeviceCard` modal as the head button — and since plan
 [#103](https://github.com/idchrono/id-network/issues/103) the tab's only one, the head button hiding while the empty state
 offers it), and #82 had made the traffic
-table's zero-device empty state a "**+ add your first device**" CTA onto the Devices tab — once plan
+table's zero-device empty state a "**+ add your first device**" CTA onto the device list (Overview) — once plan
 [#84](https://github.com/idchrono/id-network/issues/84) moved that table onto Devices itself the CTA became redundant
 (it would have pointed at the list right above it), so there the state reads the plain sentence again. The add-device
 card is a real `<form>` — **Enter** submits
@@ -292,21 +415,18 @@ action and replaces the card with the fresh link (keyed on the new token so the 
 validates interval / keep / directory **inline before the PATCH** (same bounds, operator words — the number inputs'
 min/max don't fire outside a `<form>`), a 409 "a backup is already running" from **Create now** keeps the button
 disabled (a backup *is* running) until a `running:false` payload lands, and the page intro now **names the restore
-command** (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz`). The Proxy tab warns before saving, not
-after: either protocol enabled without a complete username + password pair, or a port outside an integer
-1024..65535, gets an inline line beside the control ("saving now will not start the proxy"), and a dim hint says a
-forgotten password is simply replaced — saving a new one, the server never asks for the previous password. The
-Security tab's open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
+command** (`sudo idnet-server restore <archive>.tar.gz` on the host). The
+2FA section's (Access page) open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
 cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
-status GET offers **Retry**. The enabled Downloads tab leads with the copyable **public downloads link** (the pinned
+status GET offers **Retry**. The enabled downloads section (Maintenance page) carries no separate public-link row any more (it was removed by request after #155) — the update-source section is the only surface (the pinned
 or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`) — since #114 (decision 3 of
-#104) the tab's single copyable render of that URL: the update-source section itself shows no effective-URL line. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
-restored — the one override of the dashboard landing (see [Dashboard](#dashboard-traffic--host-metrics)).
+#104) the downloads section's single copyable render of that URL: the update-source section itself shows no effective-URL line. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
+restored — the one override of the Overview landing (see [Dashboard](#dashboard-traffic--host-metrics)).
 
 **Device tools and mesh tiles (plan [#83](https://github.com/idchrono/id-network/issues/83)).** The dashboard now
-answers the landing-page question without tab switches: a **mesh-summary strip** above the host grid — three stacked
+answers the landing-page question without page switches: a **mesh-summary strip** above the host grid — three stacked
 kit `StatTile`s — `#dash-devices` (`N online / M total`, from the SSE-fed client store,
-revoked excluded exactly like the Devices filter), `#dash-exit` (the embedded node's state word `up` / `joining` /
+revoked excluded exactly like the Devices filter), `#dash-mesh` (the embedded node's state word `up` / `joining` /
 `disabled`, the `reason` while disabled — since plan [#84](https://github.com/idchrono/id-network/issues/84) no
 overlay-IP detail line; the mesh card, now on this same tab, states the address once — read from `GET /api/server/mesh` on
 MeshAccessCard's exact cadence, mount + every 30 s while the tab is mounted; a failed fetch leaves the tile on `…`;
@@ -321,12 +441,15 @@ now says what is actually paused (pushed events) while the polling feeds keep wo
 toolbar sits above the table: a **search** box (case-insensitive name or overlay-IP fragment, client-side linear
 filter; a no-match search says "no devices match the search", distinct from the zero-device state) and an **online
 first** toggle (default on — online → waiting to join → offline, a stable sort so creation order survives inside each
-group; toggling off restores plain creation order). Row tools: the overlay IP carries a kit `CopyButton`, the relative
+group; toggling off restores plain creation order). Row tools: the overlay IP **is** a kit `CopyButton` — plan
+[#229](https://github.com/idchrono/id-network/issues/229) made the address itself the copy control (the client's
+plan #206 idiom, kit `.copy-plain`: dotted underline, 1500 ms "copied" flip; a device with no address stays a plain
+"—"), the relative
 "last seen" carries the full timestamp as its `title`, a **traffic** action scrolls onto the per-device traffic table —
 #84 moved it from the Dashboard to directly below this device list, so the jump is in-page — and outlines the device's
 row (keyed on `nodeIdHex`; the table itself when the device has no traffic row yet), and a
 **rename** action opens a kit `Modal` prefilled with the current name — `PATCH /api/clients/{id}` (task 06 of the
-plan; [contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadminrenameclient-plan-83)); a `204`
+plan; [contract](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway-plan-83-213)); a `204`
 closes the card, toasts and refreshes the table from the refetched truth, a 4xx surfaces the server's wording in the
 sticky toast and keeps the card open. Revoked devices, kept by the API for audit, no longer vanish without a trace:
 a collapsed **`revoked (N)`** `<details>` below the table lists name + revoked badge + last-seen (or added) date,
@@ -341,8 +464,8 @@ artifact row matching the visitor's platform with a "your device" chip (client-s
 it cannot pin down shows **no** chip — no mark beats a wrong mark) plus an install-note line under the
 tables (`#downloads-install-note`), and the live join page offers **`/downloads/` as the not-installed fallback** —
 "Don't have the idnet app on this device yet? Download it". Host-side, the startup banner gained the tunnel line
-`(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)` under the `web ui` line
-(`<host>` is a literal the operator replaces — the loopback-only bind makes the tunnel the only way in), and
+`(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)` under the `web ui` line while the bind is loopback
+(`<host>` is a literal the operator replaces); with a non-loopback bind (the Web UI bind setting, #236) the banner prints the exposure Warn instead, and
 `Web/static/favicon.ico` ends the per-page-load silent 404.
 
 **Texts, columns and hierarchy (plan [#84](https://github.com/idchrono/id-network/issues/84)).** The last Server-UX pass
@@ -354,24 +477,20 @@ went past tense (**revoked <name>**). **The per-device traffic table moved off t
 device list, where the rows read next to the devices they belong to): the tab renders the same store `dashboard` slice,
 fires exactly one full `GET /api/dashboard` load per mount while the slice is empty (a `#/logs?…` boot never mounts the
 dashboard; a load failure stays silent there — the Dashboard names its poll failures in its own stale line) and hands
-the 5 s polling cadence back to the Dashboard whenever that tab mounts; its zero-traffic state is the plain sentence
+the 5 s polling cadence back to the Dashboard whenever the Overview page mounts; its zero-traffic state is the plain sentence
 (the old CTA would point at the list right above). The **MeshAccessCard moved the other way, onto the Dashboard**, so
-the landing tab answers "where am I in the mesh" with the full card (its admin URL + copy button), while the
-`#dash-exit` tile keeps only the state word and the disabled reason — the overlay address is stated exactly once, and
-the card's own reminder and exit-role lines merged into one sentence that no longer repeats it. Tab order is now
-frequency-of-use: **Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups** (`TABS`, both forms). The
+the Overview landing answers "where am I in the mesh" with the full card (its admin URL + copy button), while the
+`#dash-mesh` tile keeps only the state word and the disabled reason — the overlay address is stated exactly once, and
+the card's own reminder line reads only "full admin on the mesh — sign in with the same token as loopback." (its old internet-exit half is now the dedicated exit line above it, [#334](https://github.com/idchrono/id-network/issues/334)). Tab order is now
+frequency-of-use: **Dashboard, Devices, Logs, Security, Downloads, Backups** (`TABS`, both forms). The
 **Downloads** tab reordered the same way — intro + shareable link, then **upload release** first, the versions catalog,
 and the set-once **update source for clients** last (the empty-catalog line reads "pick a staged release folder
 *above*" and — plan [#103](https://github.com/idchrono/id-network/issues/103) — repeats no artifacts dir, the intro owns
 that mention; the section's explanatory paragraph opens with the manifest.json fact, not a restatement of the heading) — and the update-source section now carries **one hint per meaning**: it opens with the effective URL, and
 while nothing is set and the mesh default itself is cleartext, the mesh-reach caveat and the plain-http warning merge
 into a single warn line naming the consequence ("clients could install binaries an attacker swapped on the way"); the
-dim mesh-default hint shows only when that default is *not* cleartext, so the two never stack. The **Proxy** tab states
-its scope first: `#proxy-status` opens with "The proxies are available only inside the mesh (overlay address)." — the
-restriction sits next to the listener lines it qualifies instead of mid-intro; plan [#103](https://github.com/idchrono/id-network/issues/103)
-finished that intro — `#proxy-intro` carries neither the mesh-IP fragment nor the Basic-auth copy, each fact staying on its
-dedicated line. **Backups** saves like Proxy does: the
-PATCH carries **only the fields that differ** from the loaded snapshot (the server's partial body keeps the rest), and
+dim mesh-default hint shows only when that default is *not* cleartext, so the two never stack. **Backups** saves a partial PATCH: the
+body carries **only the fields that differ** from the loaded snapshot (the server's partial body keeps the rest), and
 an unchanged form toasts **nothing to save** without a round trip; plan #103 says the full credential-dump warning **once**
 — the tab's intro paragraph owns it, the "create now" and "download" tooltips name only their action. On the **public `/downloads/` page** the latest
 release leads and older ones collapse behind a closed **older versions (N)** `<details>`; each sha256 cell shows the
@@ -383,15 +502,11 @@ sha-256`, the whole 64-char hash reaching the clipboard through kit `copyText` a
 and **Backups** tables pass `onCopied` so the page toasts **sha-256 copied** only after the write actually landed, the public
 page passes nothing and the button flips itself; on phones the public index now gets its own block — below 600 px the release
 `<table>` becomes `display: block; overflow-x: auto` and the `white-space: nowrap` fights on `th` / `.num` / `.sha` come off,
-so the table scrolls **inside itself** and never forces the document wider than the viewport. The **Proxy** tab now prints an
-endpoint **exactly twice** — its status line (the live truth) and its ready-to-paste connection string; the port captions are plain
-labels again (`SOCKS5 port` / `HTTP port`, the old endpoint suffix spans deleted), so an unbound HTTP placeholder appears only
-on its two env-var lines. The forgotten-password sentence renders **once**, on `#proxy-pw-hint` under the password field; the
-one-time `#proxy-once` panel keeps only "The server keeps only a hash — this string cannot be shown again." One word per
+so the table scrolls **inside itself** and never forces the document wider than the viewport. One word per
 concept: **`ui/src/glossary.ts`** pins `ADMIN_TOKEN_TERM` — the gate subtitle + placeholder, the 401 gate copy and the
 Security page all name the credential the **admin token**; the file's exception list keeps the server's own masked
 `admin code` log/banner wording deliberately out of the sweep ([web-admin-public-exposure](../guides/web-admin-public-exposure.md)),
-and the Security tab's 2FA state word renders on the kit `Badge` (the ProxyPage password-state idiom). The
+and the Access page's 2FA state word renders on the kit `Badge`. The
 "device added" card dropped its "Its private key is no longer shown in this ui" sentence — the card never shows one.
 
 **Phones and tablets.** The admin SPA imports the shared responsive layer `@idnet/ui/responsive.css` in `index.tsx` right
@@ -401,14 +516,15 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
 - **compact (<600 px)**: the `.tab-bar` strip (since #60 one kit `NavBar` renders both forms — `components/NavBar.tsx`
   is a thin wrapper that still exports `TABS`), `<h1>` and the token
   button give way to the same `NavBar`'s compact ☰ form (`menu` + `menuInto` portal into the `<header>`, items = the
-  exported `TABS`: Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups (frequency-of-use order since plan #84); footer = **change token**) in a sticky header; every table
+  exported `TABS`: **Overview, Logs, Access, Maintenance** (plan [#120](https://github.com/idchrono/id-network/issues/120) folded the seven destinations into four task-oriented pages — Overview = Dashboard + Devices, Access = two-factor, Maintenance = downloads then backups then the temporary-files card (#237 S4), Logs unchanged — so every capability stays one click away; the old frequency-of-use order within a page is kept); footer = **change token**) in a sticky header; every table
   (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, emitted by the
   kit `Table`/`Td` family (#66 P4, no app file writes those attributes), icon buttons with
   a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
   the kit `Modal` becomes a full-screen sheet with a sticky `ModalFooter` action bar (its bodies are kit components now, so
   the old "flatten the inner `.card`" rule is gone with #66 P5); toasts go full width.
 - **medium (600–1199 px)**: tables stay tables with tighter padding and scroll inside their `.table-wrap`; `main` is a
-  `minmax(0, 1fr)` grid track, so nowrap log lines or a wide table scroll in their own box instead of widening the page.
+  `minmax(0, 1fr)` grid track, so a wide table scrolls in its own box instead of widening the page (log lines no
+  longer need that box — they wrap at the console edge since [#230](https://github.com/idchrono/id-network/issues/230)).
   `#clients` is the plan #100 `.rt.wide` case (its `details / traffic / rename / revoke` column clipped at 768 px): cards up
   to <840 px, and 840–1199.98 its actions column pins to the scroller's right edge behind a `var(--shadow)` seam — pinned in
   `src/__tests__/responsive-conventions.test.tsx`, physical check the demo fixture at 601/768/900 px.
@@ -424,9 +540,9 @@ root — `npm ci`, the app is an npm workspace; open `http://localhost:5173/`, t
 `demo`; `demo/plugin.ts`, loaded only when `demo/dev.mjs` sets `IDNET_UI_DEMO=1`, so builds and tests never include it;
 artifact uploads and backup archives answer stub payloads). #114 added the missing `GET /api/downloads/source` fixture
 — the announced mesh root, or the pinned variant (`publicUrl` ≠ the pin) under `IDNET_UI_DEMO_PINNED=1` — so the
-Downloads tab's update-source section renders for layout work and its pinned state is demoable. #106 added the two fixtures that kept the Security tab and
+downloads update-source section (Maintenance page) renders for layout work and its pinned state is demoable. #106 added the two fixtures that kept the 2FA section (Access page) and
 the join page un-auditable: `/api/security/*` answers the real `SecurityStatus` + TOTP setup/confirm/disable shapes
-(the tab walks disabled → pending → enabled → disabled; codes are not checked, setup while enabled mirrors the real
+(the 2FA section walks disabled → pending → enabled → disabled; codes are not checked, setup while enabled mirrors the real
 409), and the PUBLIC `GET /join/{token}` (serves the dev join bundle in place of the token URL — the browser keeps
 the URL, `join.tsx` reads the token from it and probes `<path>/status`) + `GET /join/{token}/status`
 (`{live, reason}` from an in-memory store) work end to end: seeded **`/join/demo-link-live`** (live shell) and
@@ -441,17 +557,17 @@ in WAL mode (`SqliteLogStore`, table `logs`; 7-day retention pruned at open and 
 cap). The same file also holds `traffic_monthly` and `host_samples` (own store instances per table; see
 [Dashboard](#dashboard-traffic--host-metrics)). Info and above still mirror to stdout (journald); debug never leaves
 for the journal. Level precedence: `--log-level LEVEL` > env `IDNET_LOG_LEVEL` > `<data>/settings.json` (`"logLevel"`)
-> code default `debug`; flag/env are hard overrides for the boot, an invalid value exits 2 before the data dir is
+> built-in default **`warn`** (the server ships quiet since [#236](https://github.com/idchrono/id-network/issues/236) — debug is opt-in; the client binaries keep `debug` via `AppLog.ClientDefaultLevel`); flag/env are hard overrides for the boot, an invalid value exits 2 before the data dir is
 touched. The level is **realtime**: `GET/PUT /api/logs/level` moves the switch without a restart and persists via
 `SettingsStore` (source shown in the UI), and `POST /api/logs/clean` + `GET /api/logs/archive` cover on-demand pruning
 and gzipped exports. Every diag channel — CoordinationServer telemetry (presence evictions, data-link refusals, the
-minute `dropped=` stats), public-address detection, the embedded exit node's bootstrap — goes to `ServerLog.Debug`
+minute `dropped=` stats), public-address detection, the embedded server node's bootstrap — goes to `ServerLog.Debug`
 unconditionally, so it is in the database and the Logs tab but never in the journal. There is no separate verbose switch. Details: [logging](../features/observability/file-logging.md),
 level switch procedure: [deploy-run](../guides/deploy-run.md#log-level).
 
 ## Dashboard (traffic + host metrics)
 
-Plan sqlite-storage-and-server-dashboard added the admin SPA's **Dashboard** tab — the **first and default landing
+Plan sqlite-storage-and-server-dashboard added the admin SPA's **Dashboard** — the host-metrics + mesh-summary + device-traffic slice that plan [#120](https://github.com/idchrono/id-network/issues/120) folds, together with the device list, onto the **Overview** page — which is the **first and default landing
 tab** (`TABS[0]`, not persisted; a reload lands here — the one boot-time override is a shared `#/logs?…` link, which
 boots the SPA straight on the **Logs** tab with the shared filters restored, plan
 [#82](https://github.com/idchrono/id-network/issues/82)) — fed by one endpoint, `GET /api/dashboard`
@@ -463,8 +579,9 @@ MeshAccessCard:
 * **Traffic accounting.** A `TrafficLedger` tap sits in **both relay paths** of `CoordinationServer`
   (`UdpLoopAsync` after `RelayTo`, `DataLinkLoopAsync` same) — allocation-free atomic counters attributing **tx on the
   sender / rx on the receiver for EVERY frame the server relays**, plus an internet-exit subset (`exit_tx`/`exit_rx`)
-  attributed exactly like the pre-existing `_exitTraffic` client↔gateway pair accounting (which is untouched — the
-  Devices exit-traffic figure and `GET /api/clients` behave as before). Member/gateway classification mirrors registration and
+  attributed exactly like the pre-existing `_exitTraffic` client↔gateway pair accounting (which the ledger never
+  replaces — the Devices exit-traffic figure and `GET /api/clients` behave as before; #329 only made that pair's
+  counter update atomic, see [Per-client sessions](#per-client-sessions-no-shared-key)). Member/gateway classification mirrors registration and
   departure under the registry gate so it can never diverge.
 * **Persistence.** `TrafficPersister` drains the ledger deltas every **60 s** (same cadence as the stats loop) and
   UPSERTs them into `traffic_monthly(node_id, month, tx, rx, exit_tx, exit_rx)` in `<data>/idnet.db`; a final flush
@@ -495,8 +612,9 @@ MeshAccessCard:
   buckets (avg CPU + peak `cpuMaxPct`, avg RAM, avg swap used; `rangeHours`, `bucketSeconds` = 60), and `since=` returns only the buckets from the cursor's minute on. No sample in
   the window → the whole `host` block is omitted, never faked. Rows union node ids seen in either month, missing
   side zeroed; device names resolve at read time from the client records so renames never rewrite history. Counted
-  is what the server relays — which, with the relay-only data plane, is ALL client↔client and exit traffic (no
-  footnote needed; client-reported totals over the control channel were explicitly rejected as out of scope).
+  is what the server relays — all client↔client and exit traffic EXCEPT #178 LAN-direct transfers, which cross neither
+  the relay nor these counters (restored footnote: "direct peer-to-peer transfers are not visible here"; client-reported
+  totals over the control channel were explicitly rejected as out of scope).
 * **Dashboard refresh (SPA).** A **1 h / 4 h / 12 h** selector (default 1 h) picks the range. The minute-bucket history
   is cached in the admin store (`dashboardCache.ts`), so it survives tab switches: the first load of a range is a full
   request, later ones are `since=` deltas (re-sending the still-filling minute), a narrower range is sliced locally and
@@ -520,8 +638,9 @@ MeshAccessCard:
   `history[].swapUsedBytes` labelled `swap used over the last … — peak …`; **0** → a muted `no swap configured` line
   and no sparkline (stating why there is no number, layout stays stable); **null / omitted** (unknown) → `— / —` like
   the other null gauges, also without a sparkline.
-* **Traffic table total row (SPA).** The per-device traffic table (`#traffic`) sits on the **Devices** tab below the
-  device list (plan [#84](https://github.com/idchrono/id-network/issues/84) moved it off the Dashboard; the ClientsTable
+* **Traffic table total row (SPA).** The per-device traffic table (`#traffic`) sits on the **Overview** page below the
+  device list (plan [#84](https://github.com/idchrono/id-network/issues/84) moved it off the Dashboard, plan
+  [#120](https://github.com/idchrono/id-network/issues/120) keeps it and the list together on Overview; the ClientsTable
   **traffic** action now scrolls to it in-page). With **2+ device rows** it gets a
   `<tfoot>` row labelled **`total`** (`tr.dash-total`: bold, heavier top rule; on compact cards the footer is shown as
   one more card with the rule on its top edge). It is summed **client-side** in `DevicesPage.tsx` — exact byte sums
@@ -530,80 +649,108 @@ MeshAccessCard:
   `GET /api/dashboard` is untouched. With 0 or 1 device the total is omitted.
 
 
-## Embedded exit node (`EmbeddedExitNode`)
+## Embedded mesh node (`EmbeddedServerNode`)
 
-The server **always** joins its own mesh exactly once, in the **exit role** (plan server-embedded-exit-node — there
-is no flag or toggle; the removal of the earlier flag-coupled built-in gateway in `f1a6e45` was deliberately reversed;
-plan single-server-mesh-identity then made this node the server's ONLY mesh member by absorbing the earlier
-self-node). A full [node-agent](../core/node-agent.md) (`MeshNode`) runs inside the `idnet-server` process, registers
-as device **`exit-node`** with `Register.Gateway=true`, and makes the server host the mesh's internet exit:
-full-tunnel members' non-mesh frames ride client → server public socket → relay → loopback data-link → embedded
-node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
+The server **always** joins its own mesh exactly once, as the mesh's **built-in internet exit** (plan
+server-embedded-exit-node; there is no flag or toggle — [#334](https://github.com/idchrono/id-network/issues/334)
+deliberately reverted [#189](https://github.com/idchrono/id-network/issues/189)). Plan single-server-mesh-identity
+made this node the server's ONLY mesh member by absorbing the earlier self-node. A full
+[node-agent](../core/node-agent.md) (`MeshNode`) runs inside the `idnet-server` process with
+`MeshNode.Options(AdvertiseGateway: true, FullTunnel: false)`, registers as device **`server`**, holds the overlay
+address the admin UI's mesh listener binds, and forwards + NATs full-tunnel members' internet traffic out this host.
+The gateway *claim* is advertised on every registration; the *effective* role is **claim && approval**
+([#213](https://github.com/idchrono/id-network/issues/213)) — the operator approves the `server` device record in
+Devices, and until then the node is a plain member everywhere (directory entry, clients routing, inbound anti-spoof).
+Full-tunnel members send their non-mesh traffic to whichever approved gateway they select; with no gateway approved
+or up, they drop it per their leak guard (see
+[node-agent.md](../core/node-agent.md#multiple-exit-nodes--selection)). External `idnet-client-linux --exit-node`
+hosts remain supported exits alongside the built-in one.
 
-- **Identity.** `<data>/exit-node-key.json` (mode 0600 atomic write) holds the exit node's X25519 private key —
+- **Gateway claim & approval (#334).** `AdvertiseGateway: true` is unconditional; `FullTunnel: false` stays — the
+  node forwards members' packets, it never routes its own host's traffic through the tunnel. The claim makes the
+  directory entry readable as a gateway only after approval: `PATCH /api/clients/{id} {"approvedGateway":true}` (the
+  Devices row's **approve gateway** action) flips the live entry and every client's routing table without a
+  reconnect ([`#213` live flip](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway-plan-83-213)).
+  A freshly installed or upgraded server logs the #213 "gateway claim without approval" Warn at registration and
+  waits for that approval — the role is never auto-approved, so the next start cannot undo an operator's revoke.
+- **Exit NAT (`IDNET`/`IDFWD`, #334).** After the overlay IP is up, the node runs
+  [`ExitNode.SetupNat`](../core/node-agent.md#exit-node--full-tunnel): `ip_forward=1` at runtime and idempotent
+  `IDNET` (MASQUERADE for `100.64.0.0/10`) / `IDFWD` (FORWARD accept + conntrack return) chains, re-converging on
+  every start. Success logs one Info line `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`.
+  The setup is **process-scoped and never gated on approval** — approval gates discovery/routing, not host plumbing
+  — and its failure is **non-fatal**: an Error (`[server-node] nat off: <reason> — egress is broken, the node stays
+  up`) is recorded as `ServerNodeState.ExitNat`, the node still registers and turns Up, and `exitNat` on
+  [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin) surfaces the
+  degradation. On a non-Linux host (the server is Linux-only; the branch exists for tests) the node logs a Warn and
+  runs as a plain member with no NAT. Shutdown runs `ExitNode.TeardownNat` once, best-effort and never throwing;
+  a crash that leaves the chains re-converges on the next start, and the uninstaller drains them.
+- **Forwarding persistence (installer).** `idnet-server install-service` writes its OWN
+  `/etc/sysctl.d/90-idnet-server.conf` (`net.ipv4.ip_forward=1`, 0644, idempotent) and applies the runtime value
+  best-effort, so forwarding survives a reboot and a service restart. The file is deliberately not the client's
+  `/etc/sysctl.d/90-idnet.conf`: the client uninstall removes that one. `uninstall-service` deletes the server
+  drop-in, reverts `net.ipv4.ip_forward=0` only when that drop-in existed (its presence is the ownership proof,
+  #247), then runs the exit-NAT teardown after `systemctl disable --now`.
+- **Identity.** `<data>/server-node-key.json` (mode 0600 atomic write) holds the node's X25519 private key —
   credential material, inside the data dir so backups carry it. The record is ensured through
-  `ClientStore.EnsureClient` (first run mints a device record named `exit-node`; an active name-holder forces one
-  suffixed retry, and the winning name is persisted). The loader never overwrites a corrupt file; revocation
-  recovery re-runs `EnsureClient` with the persisted keypair (same node id and IP).
+  `ClientStore.EnsureClient` (first run mints a device record named `server`; an active name-holder forces one
+  suffixed self-name `server-<8 hex>` retry, and the winning name is persisted). The loader never overwrites a
+  corrupt file; revocation recovery re-runs `EnsureClient` with the persisted keypair (same node id and IP).
+  The admin API refuses to revoke this record ([#315](https://github.com/idchrono/id-network/issues/315)):
+  `DELETE /api/clients/{clientId}` on it answers `409` "the server's embedded node is not a device — it cannot be
+  revoked" before `RevokeClient` runs, the same `IsEmbeddedServerNode` guard as the join-link route
+  ([contract](web-api-contract.md#delete-apiclientsclientid--revoke-iclientadminrevokeclient)).
+  **#189 renamed the device (`exit-node` → `server`) and key file WITHOUT migration**: an upgraded deployment simply
+  ignores a leftover `<data>/exit-node-key.json` (byte-untouched) and registers a fresh identity; the stale
+  `exit-node` device record and key file are operator cleanup, not startup work. The optional forwarding drop-in
+  from the exit era (`sysctl.d/90-idnet.conf`) is not read by this server — `install-service` owns the server's own
+  `90-idnet-server.conf` — and the `IDNET`/`IDFWD` chains a pre-#189 exit left are simply converged by the setup
+  above (flush + refill), not treated as debris the built-in exit must step around.
 - **Transport.** **tcp data-link over loopback** (`DataTransport.Tcp`) — its frames ride the link to
   our own server, which relays them like every other member's; no UDP presence on loopback. No new ports: tunneled DNS
   is just ordinary traffic (client-side [DNS modes](../features/system-dns/client-dns-modes.md)). TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
-- **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the exit node's overlay
-  IP (`WebServer.StartMeshListener`; the loopback host keeps its own bind) — any peer can open the admin UI at
-  **`http://<exit-ip>:8787`** ([mesh-access](../guides/mesh-access.md)) — and, with downloads on, the public
-  `/downloads/*` routes whose root `http://<exit-ip>:8787/downloads/` is the default announced update source
+- **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the node's overlay
+  IP (`WebServer.StartMeshListener`; the primary host keeps its own bind, and a wildcard primary bind covers this
+  endpoint instead of opening a second socket) — any peer can open the admin UI at
+  **`http://<server-ip>:8787`** ([mesh-access](../guides/mesh-access.md)) — and, with downloads on, the public
+  `/downloads/*` routes whose root `http://<server-ip>:8787/downloads/` is the default announced update source
   ([public update source](#public-update-source)); every bind / rebind / stop raises `WebServer.MeshListenerChanged`,
   which re-announces it. An overlay-IP reassignment rebinds it (see
-  IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin).
-- **Host shape + NAT.** `GatewayIface` (`src/IdNet.Server/Net/GatewayIface.cs`) applies the exit variant's address +
-  overlay-subnet route only — never a default route or DNS — and `ExitNode.SetupNat()` (idempotent `IDNET`/`IDFWD`
-  iptables chains, MASQUERADE over `100.64.0.0/10`) runs after the overlay IP is up. An iptables failure is logged,
-  not fatal: exit egress is non-functional but the node stays registered (diagnosable). `ip_forward=1` is persisted
-  at install time in `/etc/sysctl.d/90-idnet.conf` (`scripts/install-service-linux.sh server`), so a reboot restores
-  forwarding; NAT re-applies at every startup.
+  IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin).
+- **Host shape + exit NAT.** `ServerNodeIface` (`src/IdNet.Server/Net/ServerNodeIface.cs`) applies the address +
+  overlay-subnet route only — never a default route or DNS (`FullTunnel: false`). The forwarding half lives one step
+  later: the exit NAT above installs `IDNET`/`IDFWD` and the runtime `ip_forward` value; nothing here writes
+  persistence (the installer's drop-in does). Both are skipped entirely under a TUN override, so tests never touch
+  host routing or iptables.
 - **No DNS.** The node serves no DNS — the mesh's names are resolved client-side (each client answers `*.idnet`
   from its own directory view; plan dns-two-mode-unification removed the server-side resolver, the `Dns`
-  capability bit and every `DnsPolicy` push). Exit egress carries :53 like any other tunneled traffic in the
-  default `system` mode.
+  capability bit and every `DnsPolicy` push). The exit role adds no DNS service either: foreign lookups ride the
+  tunnel as ordinary traffic.
 - **Session.** The node dials the server over loopback with the **same** Noise IK handshake as every client (its own
   record, the server public key); there is no plain mode. Its frames ride its own session's link keys, so the relay
-  opens a member's frame with the member's session and re-seals it for the exit's (pinned by a test: a UDP client
-  reaches the embedded exit on its data-link through the session relay).
+  opens a member's frame with the member's session and re-seals it for the node's (pinned by a test: a UDP client
+  reaches the embedded node on its data-link through the session relay).
 - **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
   that assigns a new address re-applies the host shape and re-registers, so the directory stays truthful, and
   raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
-  (best-effort — a failed rebind logs and the loopback UI is unaffected). Restart re-registration gets the previous
+  (best-effort — a failed rebind logs and the primary admin UI is unaffected). Restart re-registration gets the previous
   overlay IP back (lease persistence seeds the allocator).
-- **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
+- **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)
   — the merged single-node view (`state`: up/starting/disabled, `overlayIp` while up, `port` while the mesh listener
-  is bound, `reason` when disabled). No control surface exists.
-- **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout, NAT failure) logs an
-  `[exit-node]` reason and leaves coordination running.
-- **Revocation consequence.** Revoking the `exit-node` device record evicts the live session and the mesh loses BOTH
-  the exit (egress) AND mesh admin from inside the network — the UI's mesh listener has no overlay IP to
+  is bound, `reason` when disabled, `gateway` = up AND the record approved, `exitNat: {ok, reason?}` once the NAT step
+  ran). No control surface exists here; the Devices table's gateway approval is the runtime control of the role.
+- **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout) logs a
+  `[server-node]` reason and leaves coordination running.
+- **Revocation consequence.** Revoking the `server` device record evicts the live session and the mesh loses mesh
+  admin from inside the network — the UI's mesh listener has no overlay IP to
   bind — until the record is re-added (recovery re-uses the persisted keypair — same node id and IP). The server's
-  own loopback admin keeps working throughout.
-- **Trust note.** Opening full-tunnel frames is the essence of the exit role: the server now decrypts the network's
-  **exit** traffic (and sees DNS queries). Member-to-member traffic stays end-to-end — the server holds no peer session
-  keys, only its own exit-node identity. [security-and-limitations.md](../core/security-and-limitations.md).
-
-External exit nodes keep working alongside the embedded one — `idnet-client-linux --exit-node` on any host is just
-another gateway in the directory (see [node-agent.md](../core/node-agent.md#multiple-exit-nodes--selection)); a
-deployment that wants a blind server simply doesn't use the embedded exit for full tunnel (the node still exists).
-
-## Proxies on the mesh IP (SOCKS5 + HTTP, optional)
-
-The server runs two optional forward proxies bound to the embedded exit node's overlay IP — **SOCKS5** (default port
-**1080**) and an **HTTP proxy** (`Proxy-Authorization: Basic`, default port **3128**), each with its own enable toggle,
-letting mesh peers route internet traffic through the server. Only overlay-space sources are accepted; destinations
-are restricted to the public internet (no loopback, RFC1918, overlay, or the server's own addresses). Authentication
-is one shared username/password pair for both protocols (RFC 1929 / Basic); the password is stored as PBKDF2-SHA256.
-Per-device access control supports an allow-list mode. Configured via `GET/PUT /api/proxy` and the admin UI's **Proxy** tab; persisted in `<data>/proxy.json`.
-Details: [socks-proxy.md](socks-proxy.md).
-
-The proxy depends on the **inbound source-IP anti-spoofing** policy (`InboundSourcePolicy`) to ensure the overlay
-source IP of every decrypted packet actually belongs to its sender — without it, any member could impersonate another
-and pass the device gate. See [security-and-limitations.md](../core/security-and-limitations.md).
+  own admin UI keeps working throughout. Revoking only the **gateway approval** is the narrower control: the node
+  keeps its record, overlay address and mesh listener, and only the exit role goes inert.
+- **Trust — the built-in exit (#334).** With the `server` record approved the server is a decryption point again:
+  traffic a full-tunnel member sends to the exit opens at this host and leaves through its interface, exactly like an
+  external gateway. It still holds no peer session keys, so ordinary member-to-member traffic stays end-to-end; only
+  what a member sends to the exit is readable here. An operator who wants coordination-only revokes the gateway
+  approval in Devices — the role goes inert immediately while forwarding/NAT stays installed
+  ([security-and-limitations.md](../core/security-and-limitations.md#exit-traffic-trust-the-built-in-exit-and-external-exit-nodes)).
 
 ## Registry
 
@@ -612,11 +759,13 @@ In-memory, guarded by `_gate`:
 ```csharp
 Dictionary<string /*nodeIdHex*/, Member> _members;
 class Member { string NodeIdHex, PubKeyHex, OverlayIp; TcpClient? ControlConn; IPEndPoint? ObservedUdp;
-               byte[]? DataToken /*fresh per registration*/; DataLink? DataLink /*bound tcp data-link*/; }
+               byte[]? DataToken /*fresh per registration*/; DataLink? DataLink /*bound tcp data-link*/;
+               bool GatewayClaimed /*verbatim registration claim*/, ApprovedGateway /*record half, #213*/;
+               bool IsGateway => GatewayClaimed && ApprovedGateway; /*the effective role everything reads*/ }
 uint _nextIp;   // monotonic counter into 100.64.0.0/16
 ```
 
-`ObservedUdp` is each member's public UDP endpoint as seen by the server (from `WhoAmI`, or from the source of any frame it relays — only frames that open under the member's CURRENT session count). It is where relayed frames for that member are forwarded (unless a data-link is bound) and what the dashboard shows; peers never learn it — the directory carries no addresses. `RecordObserved` only updates the field: nothing is re-broadcast. Because it is *observed*, it follows a restarted member's new port on its first `WhoAmI` or relayed frame — and it only works if the server's reply to that source reaches the member: a node whose traffic is source-rewritten in a way that does not route back (e.g. an asymmetric port-forward in front of its host) gets a useless entry, and relay to it fails until it connects through a symmetric path. The field moves only on datagrams sealed under the member's own session keys, so knowing a node id is not enough to redirect it (see [security-and-limitations.md](../core/security-and-limitations.md#relay-target-is-bound-to-the-session)).
+`ObservedUdp` is each member's public UDP endpoint as seen by the server (from `WhoAmI`, or from the source of any frame it relays — only frames that open under the member's CURRENT session count). It is where relayed frames for that member are forwarded (unless a data-link is bound) and what the dashboard shows; peers never learn it — the directory carries no addresses. `RecordObserved` only updates the field: nothing is re-broadcast. Observation happens strictly **after authentication** (#212): `UdpLoopAsync` reports a remote source only once its datagram has opened under a live session and passed the src-id anti-spoof gate — garbage, probes and any traffic from an unregistered host are never observed at all, and an attacker who knows node ids can no longer shove a member's relay target around with unauthenticated packets from spoofed sources. The field never feeds the server's own public address: client traffic is not an address source ([#315](https://github.com/idchrono/id-network/issues/315), see [Public address](#settings-persisted-by-the-web-ui-settingsjson-236)). Because it is *observed*, it follows a restarted member's new port on its first `WhoAmI` or relayed frame — and it only works if the server's reply to that source reaches the member: a node whose traffic is source-rewritten in a way that does not route back (e.g. an asymmetric port-forward in front of its host) gets a useless entry, and relay to it fails until it connects through a symmetric path. The field moves only on datagrams sealed under the member's own session keys, so knowing a node id is not enough to redirect it (see [security-and-limitations.md](../core/security-and-limitations.md#relay-target-is-bound-to-the-session)).
 
 ## Overlay IP allocation
 
@@ -638,25 +787,32 @@ After allocating an IP at registration, the server calls `_persistAssignedIp(nod
 ## Registration flow
 
 1. `HandleControlAsync` reads the connection's first `[4-byte len][body]` (1..65535 bytes, bounded by the 30 s first-frame timeout — `no first frame within 30s — closing`). A body that opens as a sealed `data-link` hello under some active session's link key becomes a [data-link](#tcp-data-links); anything else must be the session handshake's **m1** (`ControlSession.Accept` with the server key). An m1 that does not authenticate (wrong server key, garbage, plain JSON) → Info `handshake failed (…) — closing silently`.
-2. `OnRegister` checks, in order: the m1 payload is a `Register` whose `NodeIdHex` / `PubKeyHex` name the proven key; `Network` = `default`; a record exists for fingerprint(key) (`clientLookup`, wired from `ClientStore.FindByNodeId`), is **not revoked** and stores that pubkey; the m1's TAI64N is newer than the last accepted for that node (`_lastHandshakeTs`, in memory, checked and advanced under `_gate`). Any failure ⇒ `incoming.Abort()`: the socket closes **without a byte written**, the server logs Info `tcp: <remote> node=<id8> refused silently — <reason>` (`unknown client key — add it via the web ui`, `client revoked (c-…)`, `key mismatch for client c-…`, `replayed or stale handshake …`, `single-network server — network '…' is not hosted`, `register names another identity than the handshake key`) and raises `RegistrationRefused`. No refusal message exists (`rejected` / `RegisterRejected` are deleted).
+2. `OnRegister` checks, in order: the m1 payload is a `Register` whose `NodeIdHex` / `PubKeyHex` name the proven key; `Network` = `default`; a record exists for fingerprint(key) (`clientLookup`, wired from `ClientStore.FindByNodeId`), is **not revoked** and stores that pubkey; the m1's TAI64N passes the future-skew bound — not more than `Tai64N.MaxFutureSkew` = 5 min ahead of the server clock (#212, checked FIRST so a far-future stamp can never reach the floor) — and is newer than the last accepted for that node — or an **unseen** stamp strictly inside its 5-minute past window (#269), an admitted in-window stamp never rewinding the floor; any stamp already accepted for that node is a replay (#313) (`_lastHandshakeTs`: one `Tai64NReplayFloor` per node — the floor plus up to 64 accepted in-window stamps — in memory, checked and advanced under `_gate`, shared with rekey). A pre-auth m1 whose payload is not a decodable `register` (including one whose `"t"` is not the first property) is refused silently as `m1 payload is not a register frame`. Any failure ⇒ `incoming.Abort()`: the socket closes **without a byte written**, the server logs Info `tcp: <remote> node=<id8> refused silently — <reason>` (`unknown client key — add it via the web ui`, `client revoked (c-…)`, `key mismatch for client c-…`, `handshake timestamp too far in the future (client clock more than 5 min ahead)`, `replayed or stale handshake …`, `single-network server — network '…' is not hosted`, `register names another identity than the handshake key`) and raises `RegistrationRefused`. No refusal message exists (`rejected` / `RegisterRejected` are deleted).
 3. Create-or-reuse the `Member`, bind its live `ControlConn`, close any older live connection of that node and retire its session (its UDP/link keys stop opening immediately).
-4. Derive the session keys and install the member's UDP/link session **before** m2 goes out (a `WhoAmI` sent the instant the client reads m2 must open), then answer **m2** carrying `Registered{AssignedIp, Peers[], …, DataToken}` — a snapshot of everyone *except* the newcomer, plus a fresh 32-byte data-link token (hex) that replaces the previous registration's (see [TCP data-links](#tcp-data-links)). The member's send gate is held from inside the lock until m2 is written, so broadcasts queue behind it.
+4. Derive the session keys and install the member's UDP/link session **before** m2 goes out (a `WhoAmI` sent the instant the client reads m2 must open), then answer **m2** carrying `Registered{AssignedIp, Peers[], …, DataToken}` — a snapshot of everyone *except* the newcomer, plus a fresh 32-byte data-link token (hex) that replaces the previous registration's (see [TCP data-links](#tcp-data-links)). The member's send gate is held from inside the lock until m2 is written, so broadcasts queue behind it. **Gate discipline (#329):** every `SendGate` hold acquires *inside* the `try`, records the hold in a local flag, and the `finally` releases **only** a gate that flag says this call actually took — so a cancelled or faulting acquisition surfaces as itself and can never leave the `finally` releasing a gate it never held (a stray `Release` on a free gate throws `SemaphoreFullException`; releasing a gate another sender holds admits a second writer into the same length-prefixed control stream). That shape covers registration (when the in-lock `Wait(0)` finds the gate busy, the `WaitAsync` moves inside the try around the m2 write), `OnRekeyAsync` (the `rekey-ok` write + tcp send-key switch) and `SendOnGateAsync` (the replies and pongs that would otherwise interleave frames). Normal-path ordering is unchanged.
+   **Gateway role = claim && approval (#213, migration (a)):** the registration's `gateway: true` claim is stored verbatim on the member (`GatewayClaimed`), but the effective role — what `PeerEntry.Gateway`, the traffic accounting, the directory and the `exit` badge show — additionally requires the device record's **`ApprovedGateway`** flag, captured in the same validation lock as the record check. An unapproved claim logs one Warn (`gateway claim without approval — role stays plain member until approved in the web ui`) and otherwise registers as a plain member; m2 echoes the verdict as `Registered.GatewayApproved` (only when the registration claimed: true = effective, false = awaiting approval; absent = no claim — an old client ignores it, an old server never sends it).
 5. Broadcast `PeerJoined` to all other members so their directories stay fresh.
 
-Afterwards the control loop reads sealed frames from the session (a bad tag / seq gap closes the connection) and answers `rekey-init` (`OnRekeyAsync`): the m1 must authenticate, prove the session's own key, belong to the member's current session and carry a stamp newer than the last accepted one (same replay table); it then installs the new UDP/link receive keys (the old ones open for `RekeyGrace` = 10 s), arms the new tcp receive key, writes `rekey-ok` and switches the tcp send key in one gate hold, and switches the UDP/link send keys when the client's first frame under the new tcp key arrives. A refused rekey is logged (`rekey refused — …; closing`) and closes the connection ([PROTOCOL.md](../core/PROTOCOL.md#rekey-rekey-init--rekey-ok)).
+Afterwards the control loop reads sealed frames from the session (a bad tag / seq gap closes the connection) and answers `rekey-init` (`OnRekeyAsync`): the m1 must authenticate, prove the session's own key, belong to the member's current session and carry a stamp that first passes the future-skew bound (#212 — a stamp more than 5 min ahead is refused `rekey refused — rekey timestamp too far in the future (client clock more than 5 min ahead); closing` **without installing or storing anything**, so the replay floor stays unpoisoned and the next honest rekey succeeds; the connection itself still closes, as every refused rekey does) and is then newer than the last accepted one — or an unseen stamp strictly inside its 5-minute past window (#269), never rewinding the floor; an already-accepted stamp is a replay and is refused (#313, same replay table); it then installs the new UDP/link receive keys (the old ones open for `RekeyGrace` = 10 s), arms the new tcp receive key, writes `rekey-ok` and switches the tcp send key in one gate hold, and switches the UDP/link send keys when the client's first frame under the new tcp key arrives. A refused rekey is logged (`rekey refused — …; closing`) and closes the connection ([PROTOCOL.md](../core/PROTOCOL.md#rekey-rekey-init--rekey-ok)).
 
 On TCP disconnect (`HandleControlAsync` finally), the member is removed, its session closed and `PeerLeft` is broadcast. **Revoke** (web UI) marks the record revoked, evicts the live session the same way (`EvictMember`), and makes the next handshake hit step 2's revoked branch — dropped silently; the client shows "the server did not accept the connection — the device may be revoked, or the config is outdated / the server key changed; import a new config".
+
+**Gateway approval flips live** (#213): `ClientStore.ClientGatewayApprovalChanged` (fired by the store after the record persists) is wired in `Program.cs` exactly like `ClientRevoked` to `CoordinationServer.UpdateGatewayApproval(nodeIdHex, approved)` — it flips the live member's approval half, mirrors the role into the traffic ledger and re-broadcasts the member's directory entry (`PeerJoined`) + `GatewayPresenceChanged`, so approve/de-approve takes effect on a running session without a reconnect (no-op `false` when the member is not live).
 
 ## Backups (data-dir snapshot, web-UI managed)
 
 `idnet-server` wires a **`BackupService`** (`src/IdNet.Server/Backup/BackupService.cs`) over the data dir. A backup is a
 single **tar.gz snapshot** of the whole credential-bearing data dir — the **server static key** (`server-key.json`:
-restoring it keeps every issued config working), `networks.json`, `clients.json`, the embedded exit node's key file
-(`exit-node-key.json`), and the `backups.json`
+restoring it keeps every issued config working), `networks.json`, `clients.json`, the embedded server node's key file
+(`server-node-key.json`; a pre-#189 `exit-node-key.json`, if still on disk, rides the snapshot too — harmless), and the `backups.json`
 manifest — **minus the backup directory itself** (so a snapshot never nests its predecessors), **minus the
 root-level `security.json`**: the base32 TOTP secret must not ride in downloadable archives (plan
 admin-public-exposure-hardening task 02), so restoring any archive brings the web admin up with **2FA OFF** —
-re-enroll via the Security tab or clear state with `--web-totp-reset` — and **minus the live SQLite store
+re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` — **minus the root-level `tls/` directory**
+(leftover keys from the removed built-in TLS feature — the ACME account key and issued certificate never ride a
+downloadable archive, so a restored archive never re-imports stale private keys) — **minus the root-level
+`bundle-extract/` directory** (the single-file host's payload extract cache under `DOTNET_BUNDLE_EXTRACT_BASE_DIR` —
+regenerable, never a credential, [#248](https://github.com/idchrono/id-network/issues/248)) — and **minus the live SQLite store
 `idnet.db`, `idnet.db-wal`, `idnet.db-shm`** (plan sqlite-storage-and-server-dashboard): a hot WAL database cannot be
 archived consistently, and logs/traffic-metrics are not credential material, so restoring comes up with **empty logs
 and empty traffic/host history** (the current month's counters restart accumulating from zero). It is a **full credential
@@ -665,12 +821,12 @@ dump**: restoring it is restoring the entire server's identity, so the download 
 records, deterministic member order, no external `tar` binary).
 
 The **web UI is the only control surface** (there is no CLI backup command): configure (enabled / interval in
-hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and download/delete archives. The form
+hours 1–8760 / retention 1–100 / optional target dir — the target dir must follow the [directory rules](#directory-rules-315)), **Create now**, and download/delete archives. The form
 validates those bounds **inline before the PATCH** (whole numbers in range, directory empty or absolute — the number
 inputs' min/max don't fire outside a `<form>`, so out-of-range values used to reach the service and come back as its
 developer-toned 400; plan [#82](https://github.com/idchrono/id-network/issues/82)). Since plan
 [#84](https://github.com/idchrono/id-network/issues/84) the PATCH carries **only the fields that differ** from the
-loaded snapshot (the server's partial body keeps the omitted ones — ProxyPage's `diff()` is the named pattern), and an
+loaded snapshot (the server's partial body keeps the omitted ones — this page's `diffSettings()` is the named pattern), and an
 unchanged form toasts **nothing to save** without a round trip. Endpoints
 (`GET/PATCH /api/backups[/config]`, `POST /api/backups`, `GET/DELETE /api/backups/{fileName}`) — see
 [web-api-contract.md](web-api-contract.md). Behavior:
@@ -684,14 +840,16 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
   success; `running` in the config response is true while a snapshot is in flight (the UI keeps its button off —
   and since plan #82 a 409 "a backup is already running" from **Create now** keeps it off too, cleared only by the
   next `running:false` payload; any other failure re-enables the button).
+- **Temporary-file reclamation (#237 S4 — wired):** that crashed-write `<name>.part` and its cousins — abandoned release-upload `.staging-*` dirs, data/downloads-dir atomic-write `*.tmp` siblings — are the debris classes [#237](https://github.com/idchrono/id-network/issues/237) reclaims through `GET /api/temp` / `POST /api/temp/clean` ([contract](web-api-contract.md)): `Maintenance/TempFilesService` composes the four sources with their owners' declarations (unregistered staging via `ReleasePublisher`'s live set, `.part` via `BackupService`, the two `*.tmp` classes) over the shared `IdNet.Core.Maintenance.TempFiles` scanner, and the Maintenance page's **Temporary files** card (kit `TempFilesPanel`, loaded on open and after a clean, never polled) shows and cleans the inventory. The scanner already shipped client-side: the Diagnostics → Storage inventory, delete-on-install and the 1 h `idnet-update-*` start sweep, alongside the manual update's two-step Download → Install ([client self-update](../features/client-updates/client-self-update.md)).
 - The `Completed` event (result + optional error) drives the web UI's SSE toast; the UI refetches
   `GET /api/backups` after.
 
-**Restore is a deploy-side operation, not a server API**: `scripts/deploy-server.sh <host> --restore FILE`
-uploads the archive over ssh stdin — stop the unit, **safety-copy** the data dir to `/var/lib/idnet.pre-restore-<stamp>`,
-extract the archive into it, fix ownership (the service user from the installed unit), start. Restoring an *older*
+**Restore is a host-side operation, not a server API**: copy the archive to the host and run
+`sudo idnet-server restore <archive>.tar.gz` — stop the unit, **safety-copy** the data dir to
+`/var/lib/idnet.pre-restore-<stamp>`, extract the archive into it, fix ownership (the service user from the installed
+unit), start. Restoring an *older*
 backup is supported (it is just a newer copy of an older state). Since plan #82 the Backups page intro names the
-command (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz` with the effect spelled out) — the UI still
+command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) — the UI still
 does not restore, it just stops leaving the operator guessing where restoring happens. See
 [deploy-run.md](../guides/deploy-run.md).
 
@@ -713,15 +871,15 @@ switch (env.Type) {
 `RelayTo` looks up `FindByNodeId(dstId)` and hands the re-encoded envelope to `Deliver(target, envelope)`, which seals it under the **target's** session (its next seq): link keys onto the target's [data-link](#tcp-data-links) when one is bound (non-blocking enqueue), else udp keys to `target.ObservedUdp`. If the destination has no live session or neither transport, the frame is dropped and counted (`dropped=`; handshake retries and keepalives re-send once the destination's first `WhoAmI` arrives). Because relay also reveals the sender's address, `RecordObserved` runs on every relayed frame too. The minute heartbeat `udp: rx=… relayed=… dropped=…, members=…` (`UdpRelayedCount` for tests) grows for every client↔client frame. On Windows the UDP socket disables `SIO_UDP_CONNRESET`, so relaying to a closed client port (a client restarted before its next `WhoAmI`) cannot end the UDP loop with a `WSAECONNRESET` on the next receive.
 
 ### Per-client sessions (no shared key)
-Every member — the embedded exit node included — is sealed under its own session keys; there is no plain mode, no first-byte sniff and no shared box (the former network-PSK "stealth" layer was removed by [#17](https://github.com/idchrono/id-network/issues/17)). Traffic accounting (`AccountExitTraffic`, the ledger `Tap`) still counts the sender's datagram length as received. Cost: one extra AEAD seal per relayed frame, plus up to N opens for a datagram from an unknown endpoint (see [security-and-limitations.md](../core/security-and-limitations.md#residual-risks-of-the-session-layer)). Startup logs `server key : <hex> (minted now|loaded — server-key.json; …)` and `sessions   : every client, the embedded exit node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys`.
+Every member — the embedded server node included — is sealed under its own session keys; there is no plain mode, no first-byte sniff and no shared box (the former network-PSK "stealth" layer was removed by [#17](https://github.com/idchrono/id-network/issues/17)). Traffic accounting (`AccountExitTraffic`, the ledger `Tap`) still counts the sender's datagram length as received. It runs on both relay paths, and since [#329](https://github.com/idchrono/id-network/issues/329) its `_exitTraffic` read-modify-write (`GetOrAdd` of one exit-counter pair, then the re-write) runs under its own `_exitTrafficGate`: the UDP loop and a member's data-link loop relaying toward the **same** exit key can no longer interleave it and silently lose counts. Readers stay lock-free, and attribution and totals are unchanged for non-racing traffic. Cost: one extra AEAD seal per relayed frame, plus up to N opens for a datagram from an unknown endpoint (see [security-and-limitations.md](../core/security-and-limitations.md#residual-risks-of-the-session-layer)). Startup logs `server key : <hex> (minted now|loaded — server-key.json; …)` and `sessions   : every client, its own embedded node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys`.
 
 ## TCP data-links
 
 Plan tcp-data-transport: a node running the **tcp** transport carries all its data-plane frames over a second TCP connection to the control port instead of UDP; the server relays them exactly like UDP datagrams. Wire format and refusal rules: [PROTOCOL.md](../core/PROTOCOL.md#tcp-data-link-optional-data-plane-transport); client side: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).
 
 - **Capability.** `OnRegister` mints `Member.DataToken` (32 random bytes) on every registration and sends it lowercase-hex in `Registered.DataToken`. The token is a required field of `Registered`; a node on the tcp transport always gets one.
-- **Accept** (`TryOpenDataLinkHello` + `AcceptDataLinkAsync`). A `DataLinkHello` is honoured only as the FIRST frame of a connection (inside a control session → close). The server trial-opens that frame under the `link-c2s` key of every active session, newest first; only a hello that opens counts. It then requires the session to still be the member's current one, the hello's node id to be that member and the token to match the current registration's (`CryptographicOperations.FixedTimeEquals`); anything else → diag `data-link: … refused — …` and close (no reply). Success → `DataLinkAccepted` sealed under the session's `link-s2c` key (`DataLinkFraming.SealOpening`), then the connection leaves the control loop.
-- **Bind** (`DataLinkLoopAsync`). The link replaces (and closes) any previous link of that member and clears `ObservedUdp` (relay to a tcp member always goes over its link; nothing is re-broadcast). The member's `DataLink` object owns a bounded `Channel` (1024 frames, `DropOldest`) and a single writer task (`DataLinkFraming.WriteAsync` on the raw socket) — enqueue never blocks, so a stalled consumer only loses its OWN oldest frames and never stalls relay to other members.
+- **Accept** (`TryOpenDataLinkHello` + `AcceptDataLinkAsync`). A `DataLinkHello` is honoured only as the FIRST frame of a connection (inside a control session → close). The server trial-opens that frame under the `link-c2s` key of every active session, newest first — only when it is at most `DataLinkFraming.MaxOpening` = 4096 bytes (`OpenOpening` refuses a longer body before any decrypt, #313); only a hello that opens counts. It then requires the session to still be the member's current one, the hello's node id to be that member and the token to match the current registration's (`CryptographicOperations.FixedTimeEquals`); anything else → diag `data-link: … refused — …` and close (no reply). Success → `DataLinkAccepted` sealed under the session's `link-s2c` key (`DataLinkFraming.SealOpening`), then the connection leaves the control loop.
+- **Bind** (`DataLinkLoopAsync`). The link replaces (and closes) any previous link of that member and clears `ObservedUdp` (relay to a tcp member always goes over its link; nothing is re-broadcast). The member's `DataLink` object owns a bounded `Channel` (1024 frames, `DropOldest`, and since [#213](https://github.com/idchrono/id-network/issues/213) additionally byte-capped at **8 MiB** per link — a queued-frame ledger drops oldest frames until the queue is back under budget, bounding the stalled-consumer memory a 64 KiB-frame flood could pin) and a single writer task (`DataLinkFraming.WriteAsync` on the raw socket) — enqueue never blocks, so a stalled consumer only loses its OWN oldest frames and never stalls relay to other members.
 - **Read loop.** Raw `DataLinkFraming.ReadAsync` frames; each refreshes `LastSeenUtc`; opened under the bound session's link key only (no trial — a UDP-keyed or foreign frame is dropped); a `srcId` other than the bound node → dropped (anti-spoof); `WhoAmI` ignored; everything else → `RelayTo` + `AccountExitTraffic` (+ the additive `TrafficLedger.Tap` byte counter — see [Dashboard](#dashboard-traffic--host-metrics)), i.e. the UDP default branch incl. the same-network check. EOF / protocol error / reset → unbind (only if still the current link).
 - **Teardown.** `RemoveMember` (leave, presence reap, revoke/eviction), the end of the session the link is bound to (re-registration) and `DisposeAsync` close the member's link.
 - **Visibility.** The per-minute stats diag gains `data-link: rx=… relayed=… dropped=…` (dropped also counts queue overflow); `MemberSnapshot.Transport` and the web API's `DeviceStatus.Transport` read `tcp` while a link is bound, else `udp` — the admin UI shows a `tcp` badge ([web-api-contract.md](web-api-contract.md#get-apiclients--configured-clients-iclientadmingetclients--live-presence)).
@@ -729,7 +887,7 @@ Plan tcp-data-transport: a node running the **tcp** transport carries all its da
 
 ## Concurrency & robustness notes
 - Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).
-- The server holds no peer session keys — relayed bytes between members are opaque ciphertext. Its embedded exit node holds its OWN identity and necessarily opens the network's exit traffic (see [security-and-limitations.md](../core/security-and-limitations.md)).
+- The server holds no peer session keys — relayed bytes between members are opaque ciphertext. Its embedded node holds its OWN identity and opens nothing beyond its own traffic — except, with the gateway approval in place, the exit traffic a full-tunnel member sends it, which it decrypts and NATs as the mesh's built-in exit (#334; external `--exit-node` hosts do the same on their own hosts, see [security-and-limitations.md](../core/security-and-limitations.md#exit-traffic-trust-the-built-in-exit-and-external-exit-nodes)).
 - **Single instance; the member directory is in-memory**: the server key (`server-key.json`) and client records
   persist across restarts (and are covered by [backups](#backups-data-dir-snapshot-web-ui-managed)),
   but the live member directory, sessions, the handshake replay table, observed endpoints and leases do not — a
@@ -742,5 +900,5 @@ The server raises `event Action<MeshPresence>` on genuine membership transitions
 
 ## Device naming & the initial roster
 
-A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.default.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster. A **rename** (`PATCH /api/clients/{id}`, plan [#83](https://github.com/idchrono/id-network/issues/83)) changes only the persisted record's `Name` — the UI label and the DNS label the *next* registration projects — never the wire identity: the live session and the name the device currently answers under stay until it rejoins (see [web-api-contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadminrenameclient-plan-83)).
+A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.default.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster. A **rename** (`PATCH /api/clients/{id}`, plan [#83](https://github.com/idchrono/id-network/issues/83)) changes only the persisted record's `Name` — the UI label and the DNS label the *next* registration projects — never the wire identity: the live session and the name the device currently answers under stay until it rejoins (see [web-api-contract](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway-plan-83-213)).
 

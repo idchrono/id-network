@@ -1,5 +1,9 @@
 
 
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Numerics;
 using IdNet.Core;
 using IdNet.Core.Coordination;
 using IdNet.Core.Mesh;
@@ -7,6 +11,8 @@ using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Settings;
 using IdNet.Client.Diagnostics;
+using IdNet.Client.Diagnostics.Trace;
+using IdNet.Client.Maintenance;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -21,6 +27,7 @@ public sealed class DesktopApp
 {
     private readonly object _gate = new();
     private readonly string _profilesPath;
+    private readonly string _meshCachePath; // plan lan-direct #178: mesh-cache.json next to routing.json — the outage directory cache
     private List<Profile> _profiles;
     private string? _activeId; // the last-selected connection target (profile id)
 
@@ -71,19 +78,31 @@ public sealed class DesktopApp
     /// (plan client-update-sources #38), checked by this app's update-check loop. The web UI layer reads its state and runs downloads through it.</summary>
     public UpdateService Updates { get; }
 
+    /// <summary>The temporary-file inventory behind the Diagnostics → Storage panel (spec #237 S3): built over the same
+    /// state directory every store resolved (the profiles.json directory — an Android override travels with it) and this
+    /// process's own executable (null on exotic hosts, where that debris class simply has no row). The internal setter is
+    /// the house test seam: fixtures replace it with a service over throwaway directories so CI never scans the real
+    /// install path or OS temp.</summary>
+    public TempFilesService TempFiles { get; internal set; }
+
     /// <summary>The persisted auto-update switch (~/.config/idnet/update-settings.json, plan client-auto-update) — written ONLY by the web-UI toggle (POST /api/update/settings); a CLI/env override still wins at runtime so a service install can pin it at deploy time without fighting the UI.</summary>
     public UpdateSettings UpdateSettings { get; }
 
     /// <summary>The persisted desired connection state (plan client-desired-state-reconnect): "the user WANTED to be connected
     /// with profile X". Written by every successful connect request, cleared by an explicit disconnect (and by deleting the
-    /// desired profile); ClientHost restores the desire on every interactive start while it stands — across crashes, updates,
-    /// reboots and redeploys alike. Not touched by service mode: its unit connects via --config.</summary>
+    /// desired profile); ClientHost restores the desire on every start while it stands — interactive and service mode alike,
+    /// across crashes, updates, reboots and redeploys. In service mode the profile store is authoritative and --config is a
+    /// first-boot bootstrap only (plan #205), so this desire is the service's reconnect mechanism.</summary>
     public ConnectionStateStore ConnectionState { get; }
 
     /// <summary>The doctor's single-flight diagnostics runner (plan diagnostics-doctor-page task 06): one instance per app so an API
     /// run started from the SPA and one from the CLI can never overlap (probes ride the connection they diagnose). The suite comes
     /// from <see cref="DiagSuite"/>; each run carries its own freshly projected <see cref="DiagContext"/> built by the diag API.</summary>
     public DiagRunner Diagnostics { get; } = new(DiagSuite.Create(DiagContext.Empty));
+
+    /// <summary>The route trace (spec #300): single flight, keeps only the last trace, reads the live engine through
+    /// <see cref="AppRouteTraceHost"/>. The internal setter is the test seam (fake engine + probe, no network).</summary>
+    public RouteTracer RouteTracer { get; internal set; }
 
     /// <summary>Host capability for the per-app allowlist surface (plan android-web-ui-parity task 09): Android sets this to a
     /// PackageManager-backed inventory at startup; Linux sets its <c>.desktop</c> inventory when it can split by app (cgroup v2,
@@ -97,24 +116,20 @@ public sealed class DesktopApp
     /// sub-tab explains itself with it, plan full-tunnel-app-domain-rules).</summary>
     public string? AppsUnsupported { get; set; }
 
-    /// <summary>The app routes the platform applies right now (plan traffic-rules-app-groups; plan route-mode-selector's allowlist
-    /// before it) — what both hosts read (Linux <see cref="IAppSplitTunnel.AppRoutesProvider"/>, Android's tunnel membership through
-    /// <see cref="AppVpnMembership"/>): the routes of the stored app groups while the LIVE session runs full tunnel (plan
-    /// full-tunnel-app-domain-rules: the apps apply inside it), otherwise <see cref="AppRoutes.Empty"/> — a mesh-only or an exit-node
-    /// session ignores apps. Connect-time semantics: a stored-mode switch mid-session never flips a live session (the Linux scope
-    /// watcher re-reads this every ≤ 5 s), while app-group edits inside full tunnel still land live. Setup runs after the session
-    /// exists, so the connect-time read already sees the mode being connected; only while idle (the pre-session connect note) does
-    /// the stored mode answer. Plan traffic-rules-switches: only the ACTIVE groups (<see cref="RoutingSettings.ActiveAppGroups"/> —
-    /// App rules on, group on) count, so the apps of a switched-off group route as if they were in no group; the existing live /
-    /// next-connect timing is unchanged.</summary>
+    /// <summary>The app routes the platform applies right now (plan traffic-rules-app-groups) — what both hosts read (Linux
+    /// <see cref="IAppSplitTunnel.AppRoutesProvider"/>, Android's tunnel membership through <see cref="AppVpnMembership"/>):
+    /// the app rows of the one table while the LIVE session is no exit node (plan full-tunnel-app-domain-rules: every
+    /// desktop connection is full tunnel and the apps apply inside it), otherwise <see cref="AppRoutes.Empty"/> — an exit-node
+    /// session ignores apps. Plan one-routing-table #283: only ENABLED rows count (the per-row switch replaced the group
+    /// switches), so a disabled app row routes its app as if it were in no group; the existing live / next-connect timing
+    /// is unchanged.</summary>
     public AppRoutes SessionAppRoutes() =>
-        SessionAppRoutes(Engine.RouteMode, Engine.ExitNode, () => Routing.RouteMode, Routing.ActiveAppGroups);
+        SessionAppRoutes(Engine.ExitNode, Routing.Rules);
 
-    /// <summary>Pure half of <see cref="SessionAppRoutes()"/>: the routes of <paramref name="appGroups"/> when the session's mode (the
-    /// stored one, read lazily, only while no session is live) is full tunnel and the live session is no exit node
-    /// (<paramref name="exitNode"/>, false while idle), otherwise <see cref="AppRoutes.Empty"/>.</summary>
-    internal static AppRoutes SessionAppRoutes(RouteMode? live, bool exitNode, Func<RouteMode> stored, IReadOnlyList<AppGroup> appGroups) =>
-        !exitNode && (live ?? stored()) == RouteMode.Full ? AppRoutes.From(appGroups) : AppRoutes.Empty;
+    /// <summary>Pure half of <see cref="SessionAppRoutes()"/>: the app rows of <paramref name="rules"/> when the live session is
+    /// no exit node (<paramref name="exitNode"/>, false while idle), otherwise <see cref="AppRoutes.Empty"/>.</summary>
+    internal static AppRoutes SessionAppRoutes(bool exitNode, IReadOnlyList<RoutingSettings.RuleRecord> rules) =>
+        !exitNode ? AppRoutes.FromRules(rules) : AppRoutes.Empty;
 
     /// <summary>Whether the LIVE session runs a per-app tunnel (plan full-tunnel-app-domain-rules): on a platform without
     /// per-destination routing (Android) a full-tunnel session whose unmatched-traffic target is this device (<c>local</c>) can
@@ -152,10 +167,12 @@ public sealed class DesktopApp
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Routing = new RoutingSettings(routingPath ?? RoutingSettings.DefaultPath);
+        _meshCachePath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(routingPath ?? RoutingSettings.DefaultPath) ?? ".", "mesh-cache.json"); // plan lan-direct #178: the outage directory cache lives next to routing.json — the Android files-dir relocation (ConfigPaths override / routingPath seam) carries it without a second switch
         AccessRules = new AccessRuleStore(accessRulesPath);
         PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
-        Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules): hot reloads reach the live session, incl. DNS-plumbing re-apply
+        Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules, the ONE table since one-routing-table #283): hot reloads reach the live session, incl. DNS-plumbing re-apply — block rows ride the same object's verdict
+        RouteTracer = new RouteTracer(new AppRouteTraceHost(this)); // spec #300: reads Engine + Routing lazily per trace
         Engine.Forwards = PortForwards; // plan port-forwarding: one shared store — the relay reads the rules live at every apply, so mid-session edits reach it without reconnect
 
         Engine.StateChanged += () => StateChanged?.Invoke();
@@ -165,17 +182,24 @@ public sealed class DesktopApp
         Stats.SetCounterSource(() => Engine.Traffic);
         Stats.SetDnsSource(() => Engine.DnsStatus); // DNS-observation verification indicators ride the 1 Hz stats frame (plan exit-node-domain-rules)
         Stats.SetPingSource(() => Engine.ControlRtt); // the heartbeat RTT to the server rides it as well (plan client-web-ui-server-ping)
+        Stats.SetExitPingSource(() => Engine.ExitRtt); // …and the ICMP RTT to the effective exit node (plan exit-node-ping #190)
         Engine.SessionStarted += Stats.BeginSession;
         Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
         Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
 
         Updates = new UpdateService(); // plan client-auto-update; plan #53: the announced update source's manifest is its only offer feed
+        // spec #237 S3: the storage panel's inventory over this machine's debris — the state directory the stores resolve
+        // (profiles.json's own directory, so the Android ConfigPaths override travels through the profilesPath seam) and
+        // this process's executable as the replace-debris owner (null answer = that class has no row, never a scan of a guessed path).
+        TempFiles = new TempFilesService(Updates, System.IO.Path.GetDirectoryName(_profilesPath) ?? ".", SelfInstall.CurrentExecutablePath());
         UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent); plan #53: + the single announcement-fed update source
         Updates.SourceProvider = () => UpdateSettings.Source;     // every check reads the CURRENT source — no host fallback leg
         _checkedSource = UpdateSettings.Source;
         UpdateSettings.SourceChanged += OnUpdateSourceChanged;    // a replaced source drops the old one's offer and checks the new one at once
         Engine.UpdateChanged += OnUpdateAnnouncement;             // an announcement = store its root as the source + an immediate check (never an offer)
+        Updates.PinnedKeyProvider = () => ActiveProfile is { UpdateSignPublicHex.Length: > 0 } pinned ? pinned.UpdateSignPublicHex : null; // #210: the profile's pinned update-signing key gates manifests no announcement vouches for
+        Engine.UpdateKeyLearned += PinLearnedUpdateKey;           // #210: a registration that carried a (new) update-signing key refreshes the active profile's pin; registrations carrying none never fire this — a keyless reply cannot un-pin
         Updates.AutoUpdateEnabled = () => IsAutoUpdateEnabled;    // the service's auto-enable decision reads the EFFECTIVE value — CLI/env override > file (task 12 consumes it for the unattended path)
         Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS step too — platform install, identical to the manual button's path (no reconnect bookkeeping: restart restoration is desired state's job, plan client-desired-state-reconnect)
 
@@ -192,6 +216,8 @@ public sealed class DesktopApp
         _desiredBackoff = desiredReconnectBackoff ?? MeshNode.ReconnectBackoff; // plan startup-connect-self-heal: production keeps the in-session curve so one policy paces every death
         Engine.ConnectFailed += OnDesiredConnectFailure;   // typed outcome of any failed async connect attempt — supervisor's own, a user's or an in-session reconnect pump's (the latter only matters at budget exhaustion)
         Engine.StateChanged += () => DesiredWakeUp();      // the other half of that wake-up pair: state settling at Idle after a failure — and every auto-reconnect loop end fires one too
+        Engine.StateChanged += ReevaluateLeakGuard;        // plan leak-guard-desktop: a settled session REFRESHES the guard (the live TUN interface + DoH pins materialize at Connected), and a live gateway/mode switch that moves the effective target off the tunnel path removes it (the engine fires this event when such a change settles)
+        Routing.Changed += ReevaluateLeakGuard;            // plan leak-guard-yields-this-device #172: the exit target can also move with NO session to fire an engine event (the idle picker persists routing.json) — every settled routing change re-checks the guard; the removal is latched-idempotent, the install half only rides the session edge
         _ = Task.Run(() => RunDesiredSupervisorAsync(_desiredCts.Token));       // long-lived with this app; cancelled silently in Dispose, race-free against Engine.Shutdown (ClientHost tears the engine down first)
     }
 
@@ -199,10 +225,19 @@ public sealed class DesktopApp
     /// unattended auto-apply: hand the verified artifact to the platform installer (service manager or re-exec —
     /// null = installed + restart triggered, non-null is actionable text surfaced verbatim). No reconnect bookkeeping
     /// here: whether the install succeeds and replaces this process or fails and keeps it running, restart restoration
-    /// is desired state's job (plan client-desired-state-reconnect) — the desire is already on disk from the connect request.</summary>
+    /// is desired state's job (plan client-desired-state-reconnect) — the desire is already on disk from the connect
+    /// request. Spec #237 S2: on success the downloaded artifact has served its purpose and is deleted right here (a
+    /// failed install keeps it — the retry must stay possible without a re-fetch); the delete races the restart, and
+    /// whatever the exit wins the race against, the start sweep reclaims.</summary>
     public async Task<string?> ApplyStagedUpdateAsync(string stagedFile)
     {
-        return await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
+        var err = await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
+        if (err is null)
+        {
+            try { System.IO.File.Delete(stagedFile); } catch (Exception) { /* best effort: the start sweep (SelfInstall.SweepUpdateArtifacts) reclaims what a restart-race or a locked file leaves */ }
+        }
+
+        return err;
     }
 
     /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —
@@ -212,6 +247,10 @@ public sealed class DesktopApp
     /// <summary>The CLI's <c>--transport udp|tcp</c> override (plan tcp-data-transport); null = routing.json's machine-wide
     /// <see cref="RoutingSettings.Transport"/> decides at each connect. Set once at start-up by ClientHost.</summary>
     public DataTransport? TransportOverride { get; set; }
+
+    /// <summary>The CLI's <c>--direct off|lan</c> override (plan lan-direct #178); null = routing.json's machine-wide
+    /// <see cref="RoutingSettings.Direct"/> decides at each connect. Set once at start-up by ClientHost.</summary>
+    public bool? DirectOverride { get; set; }
 
     /// <summary>The persisted settings document behind PUT /api/logs/level (plan sqlite-storage-and-server-dashboard task 13):
     /// ClientHost opens <see cref="ClientSettings.OpenDefault"/> once at start-up and assigns it here. Null on hosts wired without one
@@ -246,6 +285,14 @@ public sealed class DesktopApp
     /// the diag API. Best-effort by contract: the runner already swallows subscriber exceptions.</summary>
     internal void ReportDiagProgress(string checkId, DiagStatus status) => DiagProgressChanged?.Invoke(checkId, status);
 
+    /// <summary>Raised once per route-trace step change while POST /api/diag/trace runs (spec #300): (step, status) — steps
+    /// <c>dns</c> / <c>route</c> / <c>probe</c> / <c>verdict</c>, statuses <c>running</c> / <c>pass</c> / <c>warn</c> / <c>fail</c> /
+    /// <c>skip</c>. <c>Web/Api/EventStreams</c> bridges it onto SSE as "trace-progress" frames.</summary>
+    public event Action<string, string>? TraceProgressChanged;
+
+    /// <summary>Fires one <see cref="TraceProgressChanged"/> frame — the progress callback the diag API hands the tracer.</summary>
+    internal void ReportTraceProgress(string step, string status) => TraceProgressChanged?.Invoke(step, status);
+
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
     {
@@ -256,11 +303,16 @@ public sealed class DesktopApp
         {
             stateSeq = Interlocked.Increment(ref _stateSeq), // monotonic per-process capture order shared by every producer (see _stateSeq); the SPA's staleness guard compares it
             state = e.State.ToString().ToLowerInvariant(),
-            status = e.Status,
+            // plan leak-guard-desktop: the block's truth rides the state frame (lifecycle state; the doctor probes reality).
+            // While it stands and no session holds, the projected status stops promising "press Connect" — the engine's
+            // exhausted-budget string stays true for guard-less hosts, the overlay tells THIS host's truth.
+            status = _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
+                ? "leak guard active — internet blocked, retrying"
+                : e.Status,
+            leakGuard = _guardArmed,
             profile = e.ProfileLabel,
-            exitNode = e.ExitNode,
-            meshOnly = e.MeshOnly, // plan mesh-only-mode: the LIVE session's mode — a mid-session checkbox flip does not change what a connected session displays (the setting applies at next connect)
-            routeMode = e.RouteMode?.ToWire(), // plan route-mode-selector: the LIVE session's EFFECTIVE mode, full | mesh (after the Android direct-target + empty-app-list mesh fallback; null while idle) — the stored one is GET /api/routing's
+            exitNode = ExitNode, // #181: the PROCESS role (the --exit-node launch flag ClientHost stamped) — an idle exit process reports true too, and the value survives connect/disconnect. (platform.exitNode below stays the OS capability.)
+            exitNat = e.ExitNat is { } nat ? new { ok = nat.Ok, reason = nat.Reason } : null, // #181: last exit-role session's platform NAT outcome; null (omitted) while none ran or the last session was full tunnel
             transport = e.ActiveTransport,           // plan tcp-data-transport: the data plane IN USE ("udp" | "tcp", null while idle) — what the connection indicator shows
             requestedTransport = e.RequestedTransport, // …and what this session asked for; a mismatch means TCP fell back to UDP (the server offers no data-link)
             overlayIp = e.OverlayIp?.ToString(),
@@ -276,6 +328,8 @@ public sealed class DesktopApp
                 exitNodeReason = e.Platform.ExitNodeUnsupported,
                 localExit = e.Platform.LocalExitUnsupported is null, // plan local-exit-node: can this OS do per-destination routing? The UI hides/explains the "local" option accordingly.
                 localExitReason = e.Platform.LocalExitUnsupported,
+                filterDomains = e.Platform.FilterDomainsUnsupported is null, // plan internet-filter #161: can this OS match DNS names at all? The SPA locks the domain lists (CIDR side stays usable) with the reason while it cannot.
+                filterDomainsReason = e.Platform.FilterDomainsUnsupported,
                 apps = Apps is not null, // plan linux-per-app-split-tunnel: GET /api/apps answers (Android; Linux on cgroup v2) — the SPA's gate for the per-app card
                 appsReason = Apps is null ? AppsUnsupported : null, // plan route-mode-selector: why the app list is unavailable, when the host knows (Linux cgroup v1); null = no specific reason (the SPA shows a generic text) — plan full-tunnel-app-domain-rules: explains the Routing → Apps sub-tab
                 appExitNodes = Apps is not null && appExitNodesUnsupported is null, // plan traffic-rules-app-groups: can an app group name its own exit node (Linux cgroup v2, Android 10+)?
@@ -283,6 +337,8 @@ public sealed class DesktopApp
                 appLocal = Apps is not null && appLocalUnsupported is null, // plan macos-app-groups: can an app group take "this device" (not on macOS phase 1)?
                 appLocalReason = Apps is not null ? appLocalUnsupported : null, // …why not while the app list itself works; null otherwise
                 appPaths = Apps is not null && e.Platform.AppPaths, // plan macos-app-groups: may an app id be an absolute executable path (macOS CLI tools)?
+                routeTrace = e.Platform is IClientDiagnostics, // spec #300: the Diagnostics → Route trace sub-tab (desktops only — Android implements no diagnostics seam)
+                routeTraceReason = e.Platform is IClientDiagnostics ? null : AppRouteTraceHost.DesktopOnly,
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
@@ -300,7 +356,7 @@ public sealed class DesktopApp
     /// and liveness — the same projection embedded in /api/state.</summary>
     public object GetPeers() => new { peers = Engine.Peers.Select(PeerView).ToList() };
 
-    private static object PeerView(MeshPeer p) => new
+    internal static object PeerView(MeshPeer p) => new // internal for tests (plan lan-direct #178): the /api/peers and peers-SSE row shape, pinned without a live session
     {
         nodeId = p.NodeIdHex,
         name = p.Name,
@@ -310,7 +366,9 @@ public sealed class DesktopApp
         lastSeenUtc = p.LastSeenUtc,
         gateway = p.Gateway,
         version = p.Version,
-        lanSubnets = p.LanSubnets ?? [], // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching (empty for non-gateways)
+        sameSubnet = p.SameSubnet, // plan lan-direct #178: a peer on one of this host's subnets (LAN badge consumes it in the ui — flow-through here)
+        directActive = p.DirectActive, // and whether frames to it really bypass the server right now (the badge's tooltip)
+        directEligible = p.DirectEligible, // plan tcp-badge #186: a direct path is possible at all (both sides UDP) — the badge goes grey when it isn't
     };
 
     public object GetProfiles()
@@ -318,6 +376,20 @@ public sealed class DesktopApp
         lock (_gate)
         {
             return new { profiles = _profiles.Select(ProfileView.From).ToList(), activeId = _activeId }; // no secrets on the wire (plan per-client-keys)
+        }
+    }
+
+    /// <summary>Whether the profile store holds at least one profile (plan #205): ClientHost's service-mode bootstrap check —
+    /// --config is imported only into an EMPTY store; once anything is stored, profiles.json is authoritative and the bootstrap
+    /// config is never read again, so a deleted profile stays deleted across restarts and self-updates.</summary>
+    internal bool HasStoredProfiles
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _profiles.Count > 0;
+            }
         }
     }
 
@@ -503,9 +575,7 @@ public sealed class DesktopApp
     public const string NoProfileError = "no profile — import a config first";
 
     /// <summary>Connect using the active (or given) profile. Connections are full tunnel (all traffic routes
-    /// through the mesh's advertised exit node) unless the machine-wide mesh-only mode is on — plan mesh-only-mode:
-    /// then the session joins the mesh with zero host footprint and peers are reachable by overlay IP only.
-    /// Returns an error message or null when connecting.</summary>
+    /// through the mesh's advertised exit node). Returns an error message or null when connecting.</summary>
     public string? RequestConnect(string? profileId = null)
     {
         string? target;
@@ -555,26 +625,23 @@ public sealed class DesktopApp
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
         }
 
-        var (routeMode, meshOnly) = ConnectRouteMode();
+        ArmLeakGuard(p); // plan leak-guard-desktop: armed at the CONNECT PRESS, before the dial — no window ever hands the host a plain route again; a throw is logged, never fails the connect (the desire stands, the doctor reports the gap)
         var err = Engine.Connect(new ConnectParams(
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it).
-                                                                                                                     // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
-            DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
-            // Plan mesh-only-mode: read at connect time — mesh-only sessions skip every platform routing/DNS call (zero host
-            // footprint) and conflict with the exit-node role. Plan route-mode-selector: derived from the route mode (mesh, or —
-            // plan full-tunnel-app-domain-rules — Android's direct target with no app group using the tunnel), and the EFFECTIVE
-            // mode rides along so the engine gates rules per session.
-            MeshOnly: meshOnly,
-            // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
+            ExitNode: ExitNode, LocalSubnets: Routing.Policy.Plan().DirectCidrs, // plan one-routing-table #283: the LEADING local rows are the kernel carve-outs
+                                                                                 // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
+            DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
+                                                                               // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
             Transport: TransportOverride ?? Routing.Transport,
-            RouteMode: routeMode,
-            // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
-            AppsOnlyVpn: !meshOnly && ConnectAppsOnlyVpn(),
+            // Plan lan-direct #178: the LAN direct policy — CLI --direct wins, else routing.json (never set → on).
+            Direct: DirectOverride ?? Routing.Direct,
+            DirectoryCachePath: _meshCachePath, // plan lan-direct #178: persist the directory for outage handshakes
+                                                // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
+            AppsOnlyVpn: ConnectAppsOnlyVpn(),
             // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
-            AppMode: !meshOnly && routeMode == RouteMode.Full && ConnectAppMode()));
+            AppMode: ConnectAppMode()));
         if (err is null)
         {
             PersistSelection(p.Id);
@@ -585,42 +652,12 @@ public sealed class DesktopApp
         return err;
     }
 
-    /// <summary>The route mode a connect starting NOW runs with (plan route-mode-selector), from the stored mode. Plan
-    /// full-tunnel-app-domain-rules: mesh stays mesh; full stays full — except on a platform without per-destination routing
-    /// (Android) whose unmatched-traffic target is this device and where no app group uses the tunnel (plan
-    /// traffic-rules-app-groups: <see cref="RoutingSettings.ActiveTunnelApps"/> is empty — switched-off groups, plan
-    /// traffic-rules-switches, and "this device" groups don't count, their apps
-    /// go direct anyway): nothing would enter the tunnel, so the session runs mesh-only (logged) and the effective mode is
-    /// <see cref="RouteMode.Mesh"/>. An exit-node session ignores apps/domains exactly as before, so the fallback never applies to
-    /// it; a stored Mesh still conflicts with the exit role (the engine refuses).</summary>
-    internal (RouteMode Mode, bool MeshOnly) ConnectRouteMode()
-    {
-        var mode = Routing.RouteMode;
-        if (mode == RouteMode.Mesh)
-        {
-            return (mode, true);
-        }
-
-        if (ExitNode)
-        {
-            return (mode, false);
-        }
-
-        if (UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.ActiveTunnelApps.Count == 0)
-        {
-            AppLog.Warn("route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only (only the mesh is reachable, internet goes direct)");
-            return (RouteMode.Mesh, true);
-        }
-
-        return (RouteMode.Full, false);
-    }
-
-    /// <summary>Whether a connect starting NOW runs a per-app tunnel (plan full-tunnel-app-domain-rules, see <see cref="AppsOnlyVpn"/>):
-    /// a full-tunnel, non-exit-node session on a platform without per-destination routing whose unmatched-traffic target is
-    /// this device and where an app group uses the tunnel (plan traffic-rules-app-groups: <see cref="RoutingSettings.ActiveTunnelApps"/>
-    /// non-empty — plan traffic-rules-switches: switched-off groups don't count).</summary>
+    /// <summary>Whether a connect starting NOW runs a per-app tunnel (plan full-tunnel-app-domain-rules under plan
+    /// one-routing-table #283 AC11 — the Android <c>Plan()</c> apps-only-membership criterion, see <see cref="AppsOnlyVpn"/>): a full-tunnel, non-exit-node session on a platform
+    /// without per-destination routing whose unmatched-traffic target is this device and where the table's plan sends at
+    /// least one app through the tunnel (a disabled row is no app — the plan reads the APPLIED rows).</summary>
     internal bool ConnectAppsOnlyVpn() =>
-        !ExitNode && Routing.RouteMode == RouteMode.Full && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.ActiveTunnelApps.Count > 0;
+        !ExitNode && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.Policy.Plan().TunnelApps.Count > 0;
 
     /// <summary>Whether a connect starting NOW runs app mode (plan macos-app-groups, <see cref="ConnectParams.AppMode"/>): a full-tunnel,
     /// non-exit-node session on a platform that reflects direct verdicts (<see cref="IAppLocalEgress"/>) and allows "this device" for
@@ -628,14 +665,298 @@ public sealed class DesktopApp
     /// <see cref="SessionAppRoutes()"/> hands the platform once the session is live. Without app routes the session runs today's
     /// LOCAL / TUN base with carve-outs; entering or leaving app mode applies at the next connect.</summary>
     internal bool ConnectAppMode() =>
-        !ExitNode && Routing.RouteMode == RouteMode.Full && Engine.Platform is IAppLocalEgress && Engine.Platform.AppLocalUnsupported is null
-        && !AppRoutes.From(Routing.ActiveAppGroups).IsEmpty;
+        !ExitNode && Engine.Platform is IAppLocalEgress && Engine.Platform.AppLocalUnsupported is null
+        && !AppRoutes.FromRules(Routing.Rules).IsEmpty;
 
     /// <summary>The platform cannot route per destination (<see cref="IClientPlatform.LocalExitUnsupported"/>) and the effective
     /// unmatched-traffic target is this device: the stored <c>ExitNodes.Default</c> is <c>local</c> (missing = auto; the desktop
     /// connect never passes a preferred exit node, so the stored default IS the effective target).</summary>
     private bool UnmatchedGoesDirectWithoutPerDestinationRouting() =>
-        Engine.Platform.LocalExitUnsupported is not null && Routing.DefaultExitNodeId == Gateway.Local;
+        Engine.Platform.LocalExitUnsupported is not null && Routing.Default == Gateway.Local;
+
+    // ---- leak guard (plan leak-guard-desktop) ---------------------------------------------------------------------
+    // The OS-persistent block on the host's internet egress while the tunnel is the intended path: armed at the Connect
+    // press, refreshed at every session start (the TUN interface and DoH pins materialize there), removed only by an
+    // explicit Disconnect or a live switch of the effective target off the tunnel — NEVER by a session failure (a dead
+    // tunnel with a standing desire must leave the block, not a physical route) and never by process death. Platforms
+    // without the seam (the CI fakes) skip every line silently.
+
+    private ILeakGuard? Guard => Engine.Platform as ILeakGuard;
+    private Profile? _guardProfile; // what the current arm was dialed against — the session-refresh rebuilds its policy from it
+    private GuardPolicy? _guardPolicy; // the exact policy last handed to Install — the doctor's "stale?" question compares kernel reality against THIS
+    private bool _guardArmed; // the lifecycle truth /api/state mirrors (the OS-state probe the doctor refines into a verdict)
+    private string? _guardArmError; // #177: the failed Install message of a STILL-STANDING connect desire — the doctor must report the gap, silence here is what hid the pfctl bug
+    private bool _guardLive; // previous-Connected memory: the refresh rides the edge INTO a session, not every settle
+    private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false after a lift was attempted). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
+
+    /// <summary>Does a connect starting NOW need the guard: this platform implements the seam and the effective
+    /// unmatched-traffic target is the tunnel — the "this device" target never guards (its internet is not the
+    /// tunnel's job to carry).</summary>
+    internal bool LeakGuardQualifies()
+    {
+        if (Guard is null)
+        {
+            return false;
+        }
+
+        return Routing.Default != Gateway.Local;
+    }
+
+    /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
+    /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has already been
+    /// attempted since the last Install (the seam contract makes Remove converge a quiet state, but the latch keeps
+    /// per-event noise at zero). Resets the lifecycle fields either way. Never throws (runs on platform-event and
+    /// routing-event paths).</summary>
+    private void LiftLeakGuardBlock(string restoredLine)
+    {
+        _guardProfile = null;
+        _guardPolicy = null;
+        _guardArmed = false;
+        _guardArmError = null; // the connect desire left with the lift (#177)
+        var guard = Guard;
+        if (guard is null || !_guardBlockMayStand)
+        {
+            return;
+        }
+
+        _guardBlockMayStand = false;
+        try
+        {
+            guard.Remove();
+            AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+        }
+    }
+
+    /// <summary>The doctor's leak-guard intent (plan leak-guard-desktop): the lifecycle truth plus the VERY policy last
+    /// handed to the platform — a probe finding a different installed set means drift, not a different intent. Null on
+    /// guard-less hosts (the CI fake): the check Skips rather than guessing.</summary>
+    public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy, _guardArmError);
+
+    /// <summary>Plan leak-guard-yields-this-device #172 under spec #319: the client-start entry — the OS block survives
+    /// process death (Windows survives reboot), and only the <c>--config</c> service start drained anything before (plan #148).
+    /// A standing block belongs to a standing connect DESIRE, so the start lifts it when the desire says it is debris: the
+    /// effective unmatched-traffic target is "this device" (the target never guards), or no connect is wanted at all
+    /// (<see cref="ConnectionStateStore.ConnectOnStart"/> false — the desire was cleared around a crash, or the desired
+    /// profile deleted, and the block outlived it). With a wanted connection on the tunnel target NOTHING is touched —
+    /// the block is that desire's own, and only Disconnect / cleanup-routing may lift it. Never throws.</summary>
+    public void ReconcileLeakGuardForLocalTarget()
+    {
+        if (Guard is null)
+        {
+            return; // no seam on this platform
+        }
+
+        if (!LeakGuardQualifies())
+        {
+            LiftLeakGuardBlock("start with the 'this device' target found a standing block");
+            return;
+        }
+
+        if (!ConnectionState.ConnectOnStart)
+        {
+            // #319: a tunnel target with NO standing desire — nothing wants the tunnel, yet a block stands (a cleared
+            // desire that outlived its removal, a deleted desired profile): it holds the host's internet for no intent,
+            // so it is debris and goes.
+            LiftLeakGuardBlock("start with no standing connect desire found a standing block");
+        }
+    }
+
+    /// <summary>Arm the block at the Connect press, before the dial (the decision record: NOT first-Connected — between
+    /// the press and the first packet there is already no honest route to keep open). Best-effort: a throw is logged as
+    /// an error and the connect proceeds — the desire stands, the doctor's leak-guard check reports the gap.</summary>
+    private void ArmLeakGuard(Profile p)
+    {
+        _guardProfile = null;
+        _guardArmed = false;
+        _guardArmError = null; // each press starts a clean arm verdict (#177)
+        var guard = Guard;
+        if (guard is null)
+        {
+            return;
+        }
+
+        if (!LeakGuardQualifies())
+        {
+            // Plan leak-guard-yields-this-device #172: the press CONVERGES, it does not merely skip — a block armed under
+            // an earlier tunnel-target desire (or left by a dead predecessor) is debris the moment the intent says
+            // "this device", and every desired-state retry funnels here, so the orphaned-flag window is closed.
+            LiftLeakGuardBlock("the target is 'this device' while a block stood");
+            return;
+        }
+
+        try
+        {
+            _guardProfile = p;
+            _guardPolicy = BuildGuardPolicy(p, tunnelInterface: null, liveDoh: null);
+            guard.Install(_guardPolicy);
+            _guardArmed = true;
+            _guardBlockMayStand = true;
+            AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
+        }
+        catch (Exception ex)
+        {
+            _guardProfile = null;
+            _guardPolicy = null;
+            _guardArmError = ex.Message; // #177: the desire still stands — the doctor's leak-guard check FAILS on this, the quiet idle pass used to hide the pfctl-bug leak
+            AppLog.Error($"leak guard: could not arm: {ex.Message} — connect proceeds UNPROTECTED (the doctor reports this)");
+        }
+    }
+
+    /// <summary>The one intent that restores plain internet: an explicit Disconnect. Removal is attempted even when this
+    /// process never armed anything (a crashed predecessor's block, a service-mode arm) — best effort, never throws.</summary>
+    private void RemoveLeakGuard()
+    {
+        _guardProfile = null;
+        _guardPolicy = null;
+        _guardArmed = false;
+        _guardArmError = null; // an explicit Disconnect IS the intent — any failed-arm story dies with it (#177)
+        try
+        {
+            Guard?.Remove();
+            _guardBlockMayStand = false; // an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent) and the seam is converged after it
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+        }
+    }
+
+    /// <summary>The <see cref="Engine.StateChanged"/> half (plan leak-guard-desktop) AND the <see cref="RoutingSettings.Changed"/>
+    /// half (plan leak-guard-yields-this-device #172): the edge INTO a Connected session re-converges the guard with the
+    /// now-known TUN interface and live DoH pins; any settle that finds the effective target off the tunnel path lifts a
+    /// standing block — armed by this process or orphaned before it — without needing a session event, so flipping the
+    /// exit target to "this device" while idle restores the internet at once. A session LEAVING Connected never removes
+    /// it — the whole point is surviving the drop. Never throws: it runs on engine and routing event paths.</summary>
+    internal void ReevaluateLeakGuard() // internal: the state events that drive it are exercised end-to-end by the lifecycle tests' fakes, which can also drive this seam directly
+    {
+        var guard = Guard;
+        if (guard is null)
+        {
+            return;
+        }
+
+        var live = Engine.State == TunnelState.Connected;
+        var wasLive = _guardLive;
+        _guardLive = live;
+        try
+        {
+            if (!LeakGuardQualifies())
+            {
+                // the target moved (or was found) off the tunnel path — lift whatever may stand, latched so the repeated
+                // routing events one save produces cost at most one Remove (the live SelectGateway("local") switch and
+                // the idle picker persist both land here)
+                LiftLeakGuardBlock("the effective target is off the tunnel path now");
+                return;
+            }
+
+            if (live && _guardProfile is { } p && (!_guardArmed || !wasLive) && LeakGuardQualifies())
+            {
+                // the edge INTO a session refreshes the guard with the now-live TUN interface + DoH pins; a block that
+                // came off while the target moved away re-arms the moment the tunnel path is back under a live session
+                _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses);
+                guard.Install(_guardPolicy); // idempotent converge
+                _guardArmed = true;
+                _guardBlockMayStand = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: re-evaluation failed: {ex.Message} (the doctor reports the gap)");
+        }
+    }
+
+    /// <summary>The policy for one arm/refresh: server addresses resolved NUMERIC (no hostname ever reaches a rule;
+    /// resolution failure keeps the guard on its own-socket exemption alone), LAN = directly-connected ∪ configured
+    /// LocalSubnets, live session inputs join at refresh time.</summary>
+    private GuardPolicy BuildGuardPolicy(Profile p, string? tunnelInterface, IReadOnlyList<string>? liveDoh, IReadOnlyList<(string Address, int Port)>? livePlain = null)
+    {
+        var servers = new List<string>();
+        try
+        {
+            servers.AddRange(Dns.GetHostAddresses(p.Host).Select(a => a.ToString())); // sync like Engine's own resolve moments later; literals short-circuit
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: server host '{p.Host}' did not resolve: {ex.Message} — idnet's own path rides the mark/program exemption regardless");
+        }
+
+        var lan = DirectlyConnectedCidrs();
+        foreach (var subnet in Routing.Policy.Plan().DirectCidrs) // plan one-routing-table #283: the local rows join the directly-connected prefixes the guard must never block
+        {
+            if (!lan.Contains(subnet))
+            {
+                lan.Add(subnet);
+            }
+        }
+
+        // A plain forwarder's address (plan dns-forwarding #135) rides the transport-aware pair list — NOT the DoH
+        // tcp/443 exemption: a mixed list feeds both shapes, and the union surface must not double-exempt the same IP as https.
+        var plainSet = (livePlain ?? []).Select(x => x.Address).ToHashSet();
+        var dohOnly = liveDoh?.Where(a => !plainSet.Contains(a)).ToList();
+        return new GuardPolicy(tunnelInterface, servers, p.TcpPort, p.UdpPort, dohOnly is { Count: > 0 } ? dohOnly : null, lan, PlainDnsAddresses: livePlain is { Count: > 0 } ? livePlain : null);
+    }
+
+    /// <summary>The host's directly-connected v4/v6 subnets from its own interface table — the LAN half of the allow-list,
+    /// computed by the caller as the seam promises. The tunnel's own addresses are the guard's INTERFACE exemption already,
+    /// and an unreadable table reads as "only the configured LocalSubnets", never as "block the LAN".</summary>
+    private static List<string> DirectlyConnectedCidrs()
+    {
+        var cidrs = new List<string>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up
+                    || ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    var a = ua.Address;
+                    if (a.AddressFamily == AddressFamily.InterNetwork && ua.IPv4Mask is { } mask)
+                    {
+                        var bytes = a.GetAddressBytes();
+                        var maskBytes = mask.GetAddressBytes();
+                        var net = new byte[4];
+                        var prefix = 0;
+                        for (var i = 0; i < 4; i++)
+                        {
+                            net[i] = (byte)(bytes[i] & maskBytes[i]);
+                            prefix += BitOperations.PopCount(maskBytes[i]);
+                        }
+
+                        if (prefix is > 0 and <= 32)
+                        {
+                            cidrs.Add($"{new IPAddress(net)}/{prefix}");
+                        }
+                    }
+                    else if (a.AddressFamily == AddressFamily.InterNetworkV6 && !IsLinkLocalV6(a) && ua.PrefixLength > 0)
+                    {
+                        cidrs.Add($"{a}/{ua.PrefixLength}"); // link-local v6 never needs a rule — the chains pass fe80::/10 anyway
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"leak guard: interface table unreadable: {ex.Message} — LAN truth falls back to the configured LocalSubnets");
+        }
+
+        return cidrs;
+    }
+
+    /// <summary>fe80::/10 by bytes — every stack's link-local space, exempt on every guard platform without a rule.</summary>
+    private static bool IsLinkLocalV6(IPAddress a)
+    {
+        var b = a.GetAddressBytes();
+        return b.Length == 16 && b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
+    }
 
     /// <summary>Persist the last-used selection so a reopened UI restores it. A no-op when nothing changed.</summary>
     private void PersistSelection(string targetId)
@@ -652,10 +973,19 @@ public sealed class DesktopApp
         }
     }
 
-    public void RequestDisconnect()
+    /// <summary>An explicit Disconnect: the one intent that restores plain internet. The reconnect banner's drop half passes
+    /// <paramref name="keepLeakGuard"/> — the user never said "stop", the connect press follows in seconds — so the OS block
+    /// STANDS through the gap (a window handing the host a plain route is exactly what this guard exists to close) and that
+    /// press re-installs it (idempotent converge). Both halves else identical: the desire clears, pending retries die, the
+    /// engine tears down.</summary>
+    public void RequestDisconnect(bool keepLeakGuard = false)
     {
         ConnectionState.Clear(); // plan client-desired-state-reconnect: an explicit disconnect IS the user saying "no longer wanted" — the intent is recorded before/regardless of the teardown's outcome (task 02's restore must honor exactly this)
         BumpDesireGeneration();   // plan startup-connect-self-heal: …and it cancels any pending supervisor retry IMMEDIATELY, synchronously — no backoff wait may outlive user intent; a later Connect starts a fresh generation on its own
+        if (!keepLeakGuard)
+        {
+            RemoveLeakGuard();    // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; removal rides the seam even when this process never armed the guard (a restored/crashed predecessor's block is cleared by the same explicit intent), and it goes BEFORE the async engine teardown
+        }
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }
@@ -665,17 +995,20 @@ public sealed class DesktopApp
 
     /// <summary>The start-up restore (plan client-desired-state-reconnect): ClientHost calls this once per process start,
     /// BEFORE the web server — so the first UI state poll already shows connecting/connected. A standing desire reconnects
-    /// with its profile (across crashes, updates, reboots and redeploys alike); no desire is the normal idle start. Service
-    /// mode (<c>--config</c>) never restores: its unit connects via its own config — but a --config connect that passes validation marks
+    /// with its profile (across crashes, updates, reboots and redeploys alike); no desire is the normal idle start. The restore
+    /// runs in every mode — interactive and service alike: in service mode the profile store is authoritative and --config is a
+    /// first-boot bootstrap only (plan #205), so the standing desire is the service's reconnect mechanism.
+    /// <paramref name="connectAlreadyRequested"/> suppresses the restore only when THIS start already requested a connect (a
+    /// first-boot --config import) — dialing a second one would race the first. A --config connect that passes validation marks
     /// the SAME desire this method reads (RequestConnect's success branch), so when it fails later during registration the desired-state
     /// supervisor retries it within this process lifetime too, no mode flag needed. A refused request keeps any earlier-standing desire for
     /// the next start; a request that passed validation but dies in the handshake self-heals via the same supervisor (plan startup-connect-self-heal).
     /// This process stays up either way. Returns the connect error or null.</summary>
-    public string? TryRestoreConnection(bool serviceMode)
+    public string? TryRestoreConnection(bool connectAlreadyRequested)
     {
-        if (serviceMode)
+        if (connectAlreadyRequested)
         {
-            return null; // log nothing, change nothing — the --config unit connects via its own config
+            return null; // log nothing, change nothing — this start already dialed (first-boot --config); a second connect would race it
         }
 
         if (!ConnectionState.ConnectOnStart)
@@ -903,6 +1236,29 @@ public sealed class DesktopApp
         }
 
         WakeUpdateCheck();
+    }
+
+    /// <summary>Spec #210, the pin refresh (<see cref="Engine.UpdateKeyLearned"/>): a (re-)registration that carried an
+    /// update-signing key stores it on the ACTIVE profile — rotation follows the connection, and an off-manual-source check keeps
+    /// a vouch. Registrations that carried no key never fire the event (a keyless server reply must not un-pin the device), and the
+    /// write hops off the control thread — profile saves take the app gate ("one lock order everywhere").</summary>
+    private void PinLearnedUpdateKey(string learned)
+    {
+        _ = Task.Run(() =>
+        {
+            lock (_gate)
+            {
+                var i = _profiles.FindIndex(p => p.Id == _activeId);
+                if (i < 0 || string.Equals(_profiles[i].UpdateSignPublicHex, learned, StringComparison.Ordinal))
+                {
+                    return; // no active profile (deleted meanwhile), or the pin already says this
+                }
+
+                _profiles[i] = _profiles[i] with { UpdateSignPublicHex = learned };
+                ProfileStore.Save(_profiles, _activeId, _profilesPath);
+                AppLog.Info($"update key: pinned {learned} for profile '{_profiles[i].Name}' (learned from the server's registration)");
+            }
+        });
     }
 
     /// <summary>The update source changed: the standing offer (and any staged artifact) belonged to the old root — reset it and

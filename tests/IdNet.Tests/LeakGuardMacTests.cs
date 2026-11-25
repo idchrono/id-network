@@ -1,0 +1,126 @@
+using IdNet.Core.Net;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan leak-guard-desktop task 03, reshaped by issue #254: the macOS guard's pure pf block — the allow-list
+/// exactly, passes before the catch-all block (pf is first-match), coexistence with the sibling marker pairs
+/// byte-for-byte, and the anchor plan the install path loads and verifies (name, rule body, kernel signatures). No
+/// pfctl and no /etc/pf.conf — the anchor path itself is driven in <see cref="PfAnchorTests"/>.</summary>
+public class LeakGuardMacTests
+{
+    private static GuardPolicy Policy(string? tun = "utun5", bool v6 = true) => new(
+        tun,
+        ["203.0.113.9", "2001:db8::9"],
+        ControlTcpPort: 7777,
+        ControlUdpPort: 7778,
+        DoHAddresses: ["185.12.64.1"],
+        LanCidrs: ["192.168.1.0/24", "fd00:beef::/64"],
+        IncludeIpv6: v6);
+
+    [Fact]
+    public void Block_IsExactlyTheAllowList_PassesBeforeTheCatchAllBlock()
+    {
+        Assert.Equal(
+            PfLeakGuard.MarkerBegin + "\n" +
+            "table <idnetguard> const { 203.0.113.9, 2001:db8::9 }\n" +
+            "table <idnetguard_doh> const { 185.12.64.1 }\n" +
+            "pass in quick all keep state\n" + // INPUT untouched; reply traffic rides these states
+            "pass out quick on lo0 keep state\n" +
+            "pass out quick on utun5 keep state\n" + // the session's own path
+            "pass out quick inet from any to 192.168.1.0/24 keep state\n" +
+            "pass out quick inet6 from any to fd00:beef::/64 keep state\n" +
+            "pass out quick inet from any to 255.255.255.255/32 keep state\n" +
+            "pass out quick inet from any to 224.0.0.0/4 keep state\n" +
+            "pass out quick inet6 from any to fe80::/10 keep state\n" +
+            "pass out quick inet6 from any to ff00::/8 keep state\n" +
+            "pass out quick proto tcp from any to <idnetguard> port 7777 keep state\n" +
+            "pass out quick proto udp from any to <idnetguard> port 7778 keep state\n" +
+            "pass out quick proto tcp from any to <idnetguard_doh> port 443 keep state\n" +
+            "block drop out quick all\n" + // everything else: the internet is NOT reachable while the guard stands
+            PfLeakGuard.MarkerEnd + "\n",
+            PfLeakGuard.Block(Policy()));
+    }
+
+    [Fact]
+    public void Block_WithoutSessionOrV6_SkipsTunLineAndEveryV6Rule()
+    {
+        var block = PfLeakGuard.Block(Policy(tun: null, v6: false));
+        Assert.DoesNotContain("on utun", block);
+        Assert.DoesNotContain("inet6", block);
+        Assert.DoesNotContain("2001:db8::9", block); // v6 addresses never enter the v6-less tables
+        Assert.DoesNotContain("fd00:beef", block);
+        Assert.Contains("table <idnetguard> const { 203.0.113.9 }", block);
+        Assert.Contains("block drop out quick all", block); // the block is unconditional — that IS the feature
+    }
+
+    [Fact]
+    public void Strip_LeavesSiblingMarkerPairsByteIdentical()
+    {
+        var guard = PfLeakGuard.Block(Policy());
+        var dns = PfDnsRedirect.Block(15353);
+        var nat = PfNat.Block("en0");
+        var with = "set skip on lo0\n" + dns + guard + nat + "scrub in all\n";
+        Assert.Equal("set skip on lo0\n" + dns + nat + "scrub in all\n", PfLeakGuard.StripBlock(with));
+
+        // …and the siblings' own strips never eat OUR pair (each touches only its own markers).
+        Assert.Contains(guard, PfDnsRedirect.StripBlock(with));
+        Assert.Contains(guard, PfNat.StripBlock(with));
+    }
+
+    [Fact]
+    public void Plan_ReturnsTheGuardAnchor_ItsBlock_AndTheKernelSignatures()
+    {
+        var policy = Policy();
+        var (anchor, rules, signatures) = PfLeakGuard.Plan(policy);
+        Assert.Equal(PfAnchor.GuardName, anchor); // the child of Apple's filter wildcard, never /etc/pf.conf
+        Assert.Equal(PfLeakGuard.Block(policy), rules); // loaded verbatim — comments and the const tables included
+        Assert.Contains("block drop out quick", signatures); // markers/tables do not survive into the kernel ruleset — fragments do
+        Assert.Contains("on utun5", signatures);
+        Assert.Contains("to 255.255.255.255/32", signatures); // one stable allow-list fragment beside the deny
+
+        var (_, _, withoutSession) = PfLeakGuard.Plan(Policy(tun: null));
+        Assert.Contains("block drop out quick", withoutSession);
+        Assert.DoesNotContain(withoutSession, signature => signature.StartsWith("on ", StringComparison.Ordinal)); // no tunnel → nothing to require
+    }
+
+    [Fact]
+    public void RemoveWith_FlushesTheAnchor_AndStripsOnlyTheLegacyGuardBlock()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "pf-legacy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var dns = PfDnsRedirect.Block(15353);
+            File.WriteAllText(path, "set skip on lo0\n" + dns + PfLeakGuard.Block(Policy()) + "pass out all\n");
+            var calls = new List<string>();
+            void Run(string command, string args) => calls.Add($"{command} {args}");
+
+            PfLeakGuard.RemoveWith(path, Run, Run);
+
+            // Flush first (the running ruleset must drop our block), then reload only because the strip changed the file.
+            Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}", $"pfctl -f {path}"], calls);
+            Assert.Equal("set skip on lo0\n" + dns + "pass out all\n", File.ReadAllText(path)); // the sibling pair stays byte-for-byte
+
+            calls.Clear();
+            PfLeakGuard.RemoveWith(path, Run, Run); // a second crash drain has nothing of ours left
+            Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}"], calls); // flush again, but never reload an untouched file
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void IsInstalled_OffMacOs_IsHonestFalse() => Assert.False(PfLeakGuard.IsInstalled()); // this host is Linux — the probe must not lie
+
+    [Fact] // plan dns-forwarding #135: one udp+tcp pass line per plain forwarder, before the catch-all block
+    public void Block_PlainForwarders_GetBothProtocols()
+    {
+        var block = PfLeakGuard.Block(Policy() with { PlainDnsAddresses = [("192.168.1.1", 5300)] });
+        var pass = "pass out quick proto { udp, tcp } from any to 192.168.1.1 port 5300 keep state";
+        Assert.Contains(pass, block);
+        Assert.True(block.IndexOf(pass, StringComparison.Ordinal) < block.IndexOf("block drop out quick all", StringComparison.Ordinal));
+        Assert.Contains("pass out quick proto tcp from any to <idnetguard_doh> port 443 keep state", block); // the DoH shape is untouched beside it
+    }
+}

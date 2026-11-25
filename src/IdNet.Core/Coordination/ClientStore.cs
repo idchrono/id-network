@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using IdNet.Core.Crypto;
+using IdNet.Core.Install;
 using System.Text.Json.Serialization;
 
 namespace IdNet.Core.Coordination;
@@ -16,11 +17,22 @@ public sealed record ClientEntry(
     string PubKeyHex,
     DateTime CreatedAtUtc,
     bool Revoked,
-    string? AssignedIp);
+    string? AssignedIp,
+    bool ApprovedGateway = false); // plan server-admission-hardening #213: the gateway role is a server-APPROVED device property — additive row field, default false (migration (a): nothing is approved by default)
 
 /// <summary>Raised after a client was revoked and persisted: the server-side wiring uses it to evict the live session
 /// (NodeIdHex names the live member). Fired outside the store's lock.</summary>
 public sealed record ClientRevokedEvent(string ClientId, string NodeIdHex);
+
+/// <summary>Raised after a client's server-approved gateway flag transitioned and persisted (plan #213): the directory
+/// wiring recomputes the member's effective role (the live session's "gateway" flag is the AND of this approval and its
+/// own claim). Fired outside the store's lock, only on a real change.</summary>
+public sealed record ClientGatewayApprovalChanged(string ClientId, string NodeIdHex, bool Approved);
+
+/// <summary>Raised after a client's node keypair was rotated in place (join-link re-issue) and persisted:
+/// <see cref="OldNodeIdHex"/> names the live session to evict and the node-id-keyed state to move
+/// onto <see cref="NewNodeIdHex"/>. Fired outside the store's lock, exactly once per rotation.</summary>
+public sealed record ClientIdentityRotatedEvent(string ClientId, string OldNodeIdHex, string NewNodeIdHex);
 
 /// <summary>Persisted registry of configured clients (the clients.json file) and the <see cref="IClientAdmin"/>
 /// write path: "Add device" mints a node keypair (the per-client identity) and returns the one-time ClientConfig —
@@ -42,8 +54,11 @@ public sealed class ClientStore : IClientAdmin
         public bool Revoked { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? AssignedIp { get; set; }
+
+        public bool ApprovedGateway { get; set; } // #213: an old clients.json row without the field reads as false — migration (a)
+
         // In-memory convenience view; never persisted as an object — the file stores the flat row.
-        [JsonIgnore] public ClientEntry Entry => new(ClientId, Name, NodeIdHex, PubKeyHex, CreatedAtUtc, Revoked, AssignedIp);
+        [JsonIgnore] public ClientEntry Entry => new(ClientId, Name, NodeIdHex, PubKeyHex, CreatedAtUtc, Revoked, AssignedIp, ApprovedGateway);
     }
 
     private readonly object _gate = new();
@@ -55,6 +70,13 @@ public sealed class ClientStore : IClientAdmin
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     public event Action<ClientRevokedEvent>? ClientRevoked;
+
+    /// <summary>Raised once per identity rotation (see <see cref="RotateClientIdentity"/>), after the new keypair is
+    /// persisted: the server-side wiring evicts the old identity's live session and follows it with node-id-keyed state.</summary>
+    public event Action<ClientIdentityRotatedEvent>? ClientIdentityRotated;
+
+    /// <summary>Fired on every APPROVED-GATEWAY transition (plan #213) after persisting — see <see cref="ClientGatewayApprovalChanged"/>.</summary>
+    public event Action<ClientGatewayApprovalChanged>? ClientGatewayApprovalChanged;
 
     /// <param name="path">Where to persist (clients.json); null keeps everything in memory (tests).</param>
     /// <param name="serverPub">The server's static X25519 public key (32 bytes, <c>server-key.json</c>) — stamped into every
@@ -135,7 +157,8 @@ public sealed class ClientStore : IClientAdmin
     {
         lock (_gate)
         {
-            return _rows.Select(r => new ClientRecord(r.ClientId, r.Name, r.NodeIdHex, r.CreatedAtUtc, r.Revoked)).ToArray();
+            return _rows.Select(r => new ClientRecord(r.ClientId, r.Name, r.NodeIdHex, r.CreatedAtUtc, r.Revoked,
+                EverConnected: r.AssignedIp is not null, ApprovedGateway: r.ApprovedGateway)).ToArray();
         }
     }
 
@@ -172,6 +195,39 @@ public sealed class ClientStore : IClientAdmin
     /// clients.json feeds the next registration and the management projections, never the running registry. Same name
     /// validation and active-uniqueness rules as <see cref="CreateClient"/>; renaming to the name the record already
     /// holds is a no-op success (a row never collides with itself).</summary>
+    /// <summary>Approve or revoke the server-approved gateway role of a device record (plan server-admission-hardening
+    /// #213, see <see cref="IClientAdmin.SetApprovedGateway"/>): control-plane metadata only — like
+    /// <see cref="RenameClient"/> the identity, name and revocation flag are untouched. Setting the value the record
+    /// already holds is a silent no-op (no persist, no event); unknown clientId throws
+    /// <see cref="KeyNotFoundException"/>, a revoked record <see cref="InvalidOperationException"/>.</summary>
+    public void SetApprovedGateway(string clientId, bool approved)
+    {
+        string? nodeId = null;
+        var changed = false;
+        lock (_gate)
+        {
+            var row = _rows.FirstOrDefault(r => r.ClientId == clientId)
+                ?? throw new KeyNotFoundException($"unknown client '{clientId}'");
+            if (row.Revoked)
+            {
+                throw new InvalidOperationException($"client '{clientId}' was revoked — its record stays as-is for the audit trail and cannot change its gateway approval");
+            }
+
+            if (row.ApprovedGateway != approved)
+            {
+                row.ApprovedGateway = approved; // metadata-only: the effective live role is recomputed by the directory wiring on the event
+                PersistLocked();
+                nodeId = row.NodeIdHex;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            ClientGatewayApprovalChanged?.Invoke(new ClientGatewayApprovalChanged(clientId, nodeId!, approved)); // outside the lock, only on a real transition
+        }
+    }
+
     public void RenameClient(string clientId, string name)
     {
         if (!NetworkInfo.IsSafeLabel(name))
@@ -198,11 +254,12 @@ public sealed class ClientStore : IClientAdmin
         }
     }
 
-    /// <summary>Re-issue support (plan #81, see <see cref="IClientAdmin.RotateClientIdentity"/>): replaces a
-    /// NEVER-CONNECTED client's node keypair in place — same clientId, name and created date, fresh identity — and
-    /// returns the new one-time config. Refused (<see cref="InvalidOperationException"/>) when the record is revoked
-    /// or carries an assigned overlay IP: an assigned IP survives restarts, so it is the durable proof that the old
-    /// identity already joined at least once and must not be silently rotated. Throws
+    /// <summary>Re-issue support (plan #81, extended by #197 for a device that has already connected): replaces a
+    /// client's node keypair in place — same clientId, name, created date and persisted overlay IP, fresh identity — and
+    /// returns the new one-time config. Rotating a joined identity is deliberate (the old config stops working and its
+    /// live session is evicted by the host on <see cref="ClientIdentityRotated"/>), so the caller must have confirmed the
+    /// replacement; the store itself cannot tell a never-connected record from a joined one. Refused
+    /// (<see cref="InvalidOperationException"/>) when the record is revoked. Throws
     /// <see cref="KeyNotFoundException"/> for an unknown clientId.</summary>
     public ClientConfig RotateClientIdentity(string clientId, string serverHost)
     {
@@ -211,7 +268,7 @@ public sealed class ClientStore : IClientAdmin
             throw new ArgumentException("serverHost is required: the address clients dial (the web layer passes its request Host)");
         }
 
-        string nodeKeyHex;
+        string nodeKeyHex, oldNodeIdHex;
         ClientEntry entry;
         lock (_gate)
         {
@@ -222,20 +279,16 @@ public sealed class ClientStore : IClientAdmin
                 throw new InvalidOperationException($"client '{clientId}' was revoked — its identity is in use and cannot be rotated");
             }
 
-            if (row.AssignedIp is not null)
-            {
-                throw new InvalidOperationException($"client '{clientId}' has already joined the network — its identity is in use and cannot be rotated; add a new device instead");
-            }
-
+            oldNodeIdHex = row.NodeIdHex; // captured BEFORE the swap — the id the host evicts and migrates
             var kp = KeyPair.Generate();
             nodeKeyHex = kp.Private.ToHex(); // the fresh private key leaves the server exactly once, inside this config
             row.NodeIdHex = Identity.Display(kp.Id);
             row.PubKeyHex = kp.Public.ToHex();
-            entry = row.Entry;
+            entry = row.Entry; // keeps AssignedIp: the new identity re-registers on the same overlay IP
             PersistLocked(); // the rotated record must survive a restart — a stale key must never come back
         }
 
-        return new ClientConfig
+        var cfg = new ClientConfig
         {
             Server = serverHost.Trim(),
             TcpPort = _tcpPort,
@@ -246,6 +299,8 @@ public sealed class ClientStore : IClientAdmin
             ClientId = entry.ClientId,
             NodeKeyHex = nodeKeyHex,
         };
+        ClientIdentityRotated?.Invoke(new ClientIdentityRotatedEvent(clientId, oldNodeIdHex, entry.NodeIdHex)); // outside the lock: the host evicts + migrates
+        return cfg;
     }
 
     /// <summary>Registers an EXISTING keypair as a client record — one not minted through CreateClient (e.g. a device
@@ -392,8 +447,8 @@ public sealed class ClientStore : IClientAdmin
             return;
         }
 
-        var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(new StoredFile { Clients = [.. _rows] }, Json) + "\n");
-        File.Move(tmp, _path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file
+        // #211: via the secret writer — the file is born 0600 (the device inventory, fingerprints and revocation flags
+        // were world-readable under the umask write) and published atomically, no crash window.
+        ServiceFiles.WriteSecretFile(_path, JsonSerializer.Serialize(new StoredFile { Clients = [.. _rows] }, Json) + "\n");
     }
 }

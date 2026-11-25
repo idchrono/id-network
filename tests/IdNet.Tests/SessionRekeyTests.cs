@@ -243,6 +243,131 @@ public class SessionRekeyTests
         }
     }
 
+    [Fact]
+    public async Task A_Rekey_With_A_Far_Future_Stamp_Is_Refused_And_The_Floor_Is_Unpoisoned()
+    {
+        // #212: the rekey path enforces the same +5-min bound. The refusal walks the existing rekey-refused path —
+        // no RekeyOk, the connection closes, no key material was installed (the old keys were never switched, the
+        // client only switches after reading RekeyOk) — and the stamp never reaches the shared floor.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        var (conn, _, _, kp) = await ControlClient.RegisterAsync(fx, "rekey-future", cts.Token);
+        using (conn)
+        {
+            var futureM1 = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public,
+                new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(6)))).Message1;
+            await ControlFraming.WriteAsync(conn.GetStream(), new RekeyInit { M1 = Convert.ToBase64String(futureM1) }, cts.Token);
+            await ControlClient.ReadUntilClosedAsync(conn.Tcp); // refused → the connection closes exactly like the replayed / foreign rekey
+        }
+
+        // Floor unpoisoned: the refused future stamp was never stored, so the same node re-registers and an honest
+        // rekey succeeds on the spot (its floor is still the original registration stamp).
+        var (again, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kp, fx.ServerKey.Public, "default", "rekey-future", cts.Token);
+        Assert.NotNull(reg);
+        using (again)
+        {
+            await RawRekeyAsync(again, kp, fx.ServerKey.Public, cts.Token);
+        }
+    }
+
+    [Fact]
+    public async Task A_Rekey_Inside_The_Past_Window_Recovers_On_The_Same_Floor()
+    {
+        // #269: a client whose clock stepped backwards below the floor (VM snapshot revert, NTP step) recovers on its
+        // own — a rekey m1 stamped inside the 5-min past window of the registration floor is admitted (RekeyOk
+        // arrives, the keys switch, the session keeps working) — but the floor never rewinds: right after the in-window
+        // admission the byte-identical replay of the FLOOR stamp stays refused (had the floor moved back to the
+        // in-window stamp, that replay would now look strictly newer), and once the clock resyncs an honest rekey
+        // follows immediately.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        var (cfg, kp) = fx.Mint("rekey-step-back"); // the record is minted first, so the server admits this identity (what RegisterAsync does)
+
+        // The honest registration at stamp T, recorded on the wire — the floor is T.
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+        var tap = new TapStream(tcp.GetStream());
+        var (session, reply) = await ControlSession.ConnectAsync(tap, kp.Private, fx.ServerKey.Public,
+            ControlFraming.Serialize(new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "rekey-step-back", Network = cfg.Network }), cts.Token);
+        Assert.IsType<Registered>(ControlFraming.Deserialize(reply));
+        var floorM1 = tap.Written.ToArray();
+        var conn = new RawControlConn(tcp, session);
+        using (conn)
+        {
+            var stepBack = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public,
+                new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-4))));
+            await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(stepBack.Message1) }, cts.Token);
+            var ok = await ReadSkippingDirectoryAsync<RekeyOk>(session, cts.Token);
+            var keys = stepBack.Complete(Convert.FromBase64String(ok.M2)).ForInitiator();
+            session.SwitchReceiveKey(keys.Tcp.Recv);
+            await session.SwitchSendKeyAsync(keys.Tcp.Send, cts.Token);
+            await ControlFraming.WriteAsync(session, new ControlPing(), cts.Token);
+            Assert.IsType<ControlPong>(await ReadSkippingDirectoryAsync<ControlPong>(session, cts.Token)); // the session lives on the new keys
+
+            // The floor held at T: the byte-identical replay of the floor m1 is still refused, silently — had the
+            // in-window stamp rewound the floor, that replay would now look strictly newer.
+            using (var replay = await ControlClient.SendRawAsync(fx.Server, floorM1, cts.Token))
+            {
+                Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(replay));
+            }
+
+            // The clock is back: an honest rekey is admitted on the spot.
+            await RawRekeyAsync(conn, kp, fx.ServerKey.Public, cts.Token);
+        }
+    }
+
+    [Fact]
+    public async Task A_Rekey_Reusing_An_Accepted_In_Window_Stamp_Is_Refused()
+    {
+        // #313: the past window admits a fresh stamp below the floor once; a rekey m1 carrying that same, already-accepted
+        // stamp again is a replay — no RekeyOk, the connection closes — even though it still lies inside the window.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        var (conn, _, _, kp) = await ControlClient.RegisterAsync(fx, "rekey-reuse", cts.Token);
+        using (conn)
+        {
+            // A fresh stamp 2 min below the registration floor: admitted, the session moves to the new keys.
+            var inWindow = new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-2)));
+            var session = (ControlSession)conn.GetStream();
+            var stepBack = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public, inWindow);
+            await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(stepBack.Message1) }, cts.Token);
+            var ok = await ReadSkippingDirectoryAsync<RekeyOk>(session, cts.Token);
+            var keys = stepBack.Complete(Convert.FromBase64String(ok.M2)).ForInitiator();
+            session.SwitchReceiveKey(keys.Tcp.Recv);
+            await session.SwitchSendKeyAsync(keys.Tcp.Send, cts.Token);
+            await ControlFraming.WriteAsync(session, new ControlPing(), cts.Token);
+            await ReadSkippingDirectoryAsync<ControlPong>(session, cts.Token);
+
+            // The same stamp again (a fresh ephemeral — not even a byte-identical m1): refused, the connection closes.
+            var reused = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public, inWindow).Message1;
+            await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(reused) }, cts.Token);
+            await ControlClient.ReadUntilClosedAsync(conn.Tcp);
+            await ControlClient.WaitUntilAsync(() => fx.Server.SnapshotMembers().All(m => m.NodeIdHex != Identity.Display(kp.Id)), cts.Token);
+        }
+    }
+
+    [Fact]
+    public async Task A_Rekey_Older_Than_The_Past_Window_Still_Closes_The_Connection()
+    {
+        // #269: the window is bounded — an m1 older than floor − 5 min keeps the old replay class: no RekeyOk, the
+        // connection closes (the no-answers-to-probes property), and the node re-registers right after. (That the
+        // refused stamp never reaches the floor is structural — the refuse path returns before any floor write.)
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        var (conn, _, _, kp) = await ControlClient.RegisterAsync(fx, "rekey-too-old", cts.Token);
+        using (conn)
+        {
+            var tooOld = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public,
+                new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-10)))).Message1;
+            await ControlFraming.WriteAsync(conn.GetStream(), new RekeyInit { M1 = Convert.ToBase64String(tooOld) }, cts.Token);
+            await ControlClient.ReadUntilClosedAsync(conn.Tcp); // refused → the connection closes, nothing on the wire
+        }
+
+        var (again, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kp, fx.ServerKey.Public, "default", "rekey-too-old", cts.Token);
+        Assert.NotNull(reg);
+        again.Dispose();
+    }
+
     // ---- MeshNode end to end ----------------------------------------------------------------
 
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
@@ -355,7 +480,10 @@ public class SessionRekeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var serverLines = new List<string>();
-        await using var fx = MeshServerFixture.Create(serverLog: (_, line) => { lock (serverLines) { serverLines.Add(line); } });
+        // #213: the reconnect assertion below counts per-connection lifecycle lines from ONE source (127.0.0.1), which the
+        // per-source log throttle now bounds by default — this test is about the reconnect handshake, so it zeroes the log
+        // window only (line-for-line pre-#213); the admission gates themselves are unconditional (spec #236).
+        await using var fx = MeshServerFixture.Create(serverLog: (_, line) => { lock (serverLines) { serverLines.Add(line); } }, floodGuard: new IdNet.Core.Coordination.FloodGuardOptions { LogThrottleWindow = TimeSpan.Zero });
         fx.Server.IgnoreRekeys = true;
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun, with: o => o with { RekeyInterval = TimeSpan.FromMilliseconds(300), RekeyTimeout = TimeSpan.FromMilliseconds(700) });

@@ -109,28 +109,12 @@ public class CliHelpTests : IDisposable
         var (output, error, code) = await RunCliAsync(() => DiagCommand.RunAsync(["doctor", flag, "--web-port", closed.ToString()], Binary));
 
         Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json]", output);
+        Assert.Contains($"usage: {Binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json | report [file]]", output); // plan #171: the verb grew its download sibling
         Assert.Contains("checklist", output); // says what the command does
         Assert.Equal("", error);
     }
 
     // ---- AC 1: the store commands print usage on -h/--help against a store path that stays untouched -------------
-
-    [Theory]
-    [InlineData("-h")]
-    [InlineData("--help")]
-    public void RouteMode_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
-    {
-        var path = TempPath($"rm-{flag}.json");
-
-        var (output, error, code) = RunCli(() => RouteModeCommand.Run(["route-mode", flag], Binary, path));
-
-        Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} route-mode [full|mesh]", output);
-        Assert.DoesNotContain("route mode: ", output); // a bare list prints the live mode — none did
-        Assert.Equal("", error);
-        Assert.False(File.Exists(path)); // the store was never opened
-    }
 
     [Theory]
     [InlineData("-h")]
@@ -151,15 +135,16 @@ public class CliHelpTests : IDisposable
     [Theory]
     [InlineData("-h")]
     [InlineData("--help")]
-    public void ExitRules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
+    public void Rules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
     {
         var path = TempPath($"er-{flag}.json");
 
-        var (output, error, code) = RunCli(() => ExitRulesCommand.Run(["exit-rules", flag], Binary, path));
+        var (output, error, code) = RunCli(() => RulesCommand.Run(["rules", flag], Binary, null, path));
 
         Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} exit-rules list | add <nodeId>", output);
-        Assert.Contains("add-from-capture <nodeId> --group <name> [--all|--domain a,b]", output); // every subverb is named
+        Assert.Contains($"usage: {Binary} rules list", output);
+        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", output); // every subverb is named — one command for the whole table (plan one-routing-table #283)
+        Assert.DoesNotContain("--group", output);
         Assert.DoesNotContain("domain rules:", output); // a bare list prints state — none did
         Assert.Equal("", error);
         Assert.False(File.Exists(path));
@@ -184,7 +169,7 @@ public class CliHelpTests : IDisposable
     // ---- AC 2: the idempotent add-from-capture no-op counts the domains with no stray '$' -------------------------
 
     [Fact]
-    public void ExitRules_AddFromCapture_Idempotent_Rerun_Counts_Domains_Without_A_Dollar_Sign()
+    public void Rules_AddFromCapture_Idempotent_Rerun_Counts_Domains_Without_A_Dollar_Sign()
     {
         // The capture file lives at CapturedDomainsFile.DefaultPath — redirected through the Android seam
         // (ConfigPaths.OverrideDirectory), the ConfigPathsTests save/restore pattern, so the real config dir is untouched.
@@ -199,16 +184,12 @@ public class CliHelpTests : IDisposable
             ]);
 
             var routing = TempPath("routing-add-from-capture.json");
-            using (var seed = new RoutingSettings(routing))
-            {
-                Assert.Null(seed.SetExitNodes(null, [], [new ExitNodeGroup("Batch", "gw-1")])); // the group the adds join
-            }
-
-            var (firstOut, _, firstCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--group", "Batch", "--all"], Binary, routing));
+            var (firstOut, _, firstCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing)); // the positional nodeId is the gateway the rows name
             Assert.Equal(0, firstCode);
             Assert.Contains("+2 rule(s)", firstOut); // both captured domains became rules
+            Assert.Contains("for gateway gw-1", firstOut);
 
-            var (secondOut, _, secondCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--group", "Batch", "--all"], Binary, routing));
+            var (secondOut, _, secondCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing));
             Assert.Equal(0, secondCode); // an idempotent no-op re-run is still success
             var line = Assert.Single(secondOut.Split('\n'), l => l.StartsWith("nothing to add", StringComparison.Ordinal));
             Assert.Contains("all 2 selected domain(s)", line); // the count reads as a count…

@@ -1,6 +1,8 @@
 using System.Net;
 using IdNet.Client.Platform;
+using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
 using Xunit;
 
@@ -51,25 +53,10 @@ public sealed class LocalExitRouterTests : IDisposable
             throw new Exception($"simulated kernel failure for {ip}");
         }
 
-        public bool SubnetsRefused; // plan exit-node-lan-access: simulate a platform without CIDR rules (macOS/Windows v1) — Add* throws PlatformNotSupportedException while set
-
-        private void ShouldFailSubnet(string cidr, string what)
-        {
-            if (!SubnetsRefused)
-            {
-                return;
-            }
-
-            Log($"{what}-FAILED", null);
-            throw new PlatformNotSupportedException("simulated: no CIDR routing on this platform");
-        }
-
         public void AddDirectRoute(IPAddress destination) { if (ShouldFail(destination, "add-direct")) { return; } Log("add-direct", destination); }
         public void AddTunnelRoute(IPAddress destination) { if (ShouldFail(destination, "add-tunnel")) { return; } Log("add-tunnel", destination); }
-        public void AddTunnelSubnet(string cidr) { ShouldFailSubnet(cidr, "add-subnet"); Log($"add-subnet {cidr}"); } // plan exit-node-lan-access: recorded like the /32s so tests can assert on it
         public void RemoveDirectRoute(IPAddress destination) => Log("remove-direct", destination); // best effort by contract — never throws here either
         public void RemoveTunnelRoute(IPAddress destination) => Log("remove-tunnel", destination);
-        public void RemoveTunnelSubnet(string cidr) => Log($"remove-subnet {cidr}");
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
 
@@ -86,8 +73,9 @@ public sealed class LocalExitRouterTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
-    private static ExitRoutingPolicy Policy(string? def, params (string Pattern, string Gw)[] rules) =>
-        new(def, rules.Select(r => new ExitNodeRule(Guid.NewGuid().ToString("N"), r.Pattern, r.Gw)));
+    private static RoutePolicy Policy(string? def, params (string Pattern, string Gw)[] rules) =>
+        new(rules.Select(r => new RouteRule(Guid.NewGuid().ToString("N"), true, RouteMatchKind.Domain, r.Pattern,
+            r.Gw == Gateway.Local ? RouteActionKind.Local : RouteActionKind.Gateway, r.Gw == Gateway.Local ? null : r.Gw)).ToList(), def);
 
     // ---- mode selection + per-destination carving ---------------------------------------------------------
 
@@ -124,6 +112,23 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls); // mail.example.com's IP enters the tunnel via its rule
         Assert.DoesNotContain("add-direct", string.Join("\n", p.Calls));
         Assert.Equal(0, p.Count("remove-global-default"));   // no global default exists in local mode — nothing to remove twice
+    }
+
+    [Fact]
+    public void A_Hand_Edited_Local_Default_In_Any_Case_Switches_To_Local_Default_Mode()
+    {
+        // #317: the router compares the default against "local" ordinally — the store must hand it the canonical word,
+        // or a hand-typed "Local" would leave the session in full-tunnel mode while the UI reads "this device".
+        var routingPath = Path.Combine(_dir, "routing.json");
+        File.WriteAllText(routingPath, """{"Rules":[],"Default":"Local"}""");
+        using var settings = new RoutingSettings(routingPath);
+        var p = new FakePlatform();
+
+        using var r = new LocalExitRouter(p, () => settings.Policy, null, () => null, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply();
+
+        Assert.True(r.IsLocalDefault);
+        Assert.Equal(1, p.Count("remove-global-default")); // TUN → LOCAL: the catch-all came down
     }
 
     [Fact]
@@ -386,101 +391,4 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(File.Exists(_statePath));           // ...and still clears the garbage so it cannot confuse a later run
     }
 
-    // ---- advertised LAN subnets (plan exit-node-lan-access) ---------------------------------------------------
-
-    [Fact]
-    public void Advertised_Lan_Subnets_Enter_The_Tunnel_In_Local_Mode_And_Clear_On_A_Real_Pick()
-    {
-        var p = new FakePlatform();
-        using var map = new IpDomainMap(); // no observation needed — subnets come from the directory, not DNS
-
-        string? preferred = null;
-        List<string> advertised = ["192.168.50.0/24", " 10.10.0.0/16 "]; // provider shape: raw values as read live (the router trims)
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local), map, () => preferred, _ => { }, _statePath, initialLocalMode: true, advertisedSubnetsProvider: () => advertised);
-
-        r.Apply(); // LOCAL-default base — every advertised CIDR gets an into-tunnel rule of its own (no catch-all exists to cover them)
-        Assert.Contains("add-subnet 192.168.50.0/24", p.Calls);
-        Assert.Contains("add-subnet 10.10.0.0/16", p.Calls);
-
-        preferred = "gw-real"; // a real pick restores the TUN base — the catch-all covers everything, so subnet rules go away
-        r.Apply();
-        Assert.Equal(1, p.Count("install-global-default"));
-        Assert.Contains("remove-subnet 192.168.50.0/24", p.Calls);
-
-        preferred = null; // back to local — they come right back (delete-then-add on the platform side makes this idempotent)
-        r.Apply();
-        Assert.Equal(2, p.Count("add-subnet 192.168.50.0/24"));
-    }
-
-    [Fact]
-    public void The_Subnet_Set_Tracks_Provider_Changes_And_Dispose_Removes_Everything()
-    {
-        var p = new FakePlatform();
-        using var map = new IpDomainMap();
-
-        List<string> advertised = ["192.168.50.0/24"];
-        using (var r = new LocalExitRouter(p, () => Policy(Gateway.Local), map, () => null, _ => { }, _statePath, initialLocalMode: true, advertisedSubnetsProvider: () => advertised))
-        {
-            r.Apply();
-            Assert.Contains("add-subnet 192.168.50.0/24", p.Calls);
-
-            advertised = ["10.10.0.0/16"]; // a gateway's list moved (or it left and another joined) — the engine re-applies from the node event
-            r.Apply();
-            Assert.Contains("remove-subnet 192.168.50.0/24", p.Calls);
-            Assert.Contains("add-subnet 10.10.0.0/16", p.Calls);
-
-            // The state file mirrors the CURRENT set — crash recovery removes exactly what is installed now...
-            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(_statePath));
-            Assert.Equal(new[] { "10.10.0.0/16" }, doc.RootElement.GetProperty("Subnets").EnumerateArray().Select(e => e.GetString()!).ToList());
-
-            r.Dispose(); // ...and a clean teardown removes it from the kernel too
-        }
-        Assert.Contains("remove-subnet 10.10.0.0/16", p.Calls);
-    }
-
-    [Fact]
-    public void A_Platform_Without_Cidr_Routing_Refuses_Subnets_Once_And_Keeps_Working()
-    {
-        var p = new FakePlatform { SubnetsRefused = true }; // macOS/Windows v1: AddTunnelSubnet throws PlatformNotSupportedException by name
-        using var map = new IpDomainMap();
-        map.Record("mail.example.com", [MailIp], 60);
-
-        List<string> advertised = ["192.168.50.0/24"];
-        var diag = new List<string>();
-        using (var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, m => diag.Add(m), _statePath, initialLocalMode: true, advertisedSubnetsProvider: () => advertised))
-        {
-            r.Apply(); // the per-IP machinery keeps working...
-            Assert.Contains("add-tunnel 203.0.113.42", p.Calls);
-            Assert.DoesNotContain("add-subnet ", string.Join("\n", p.Calls)); // ...but nothing subnet-shaped was installed
-            Assert.Equal(1, p.Count("add-subnet-FAILED"));                    // and the refusal is recorded exactly once for this pass
-
-            map.Record("other.net", [RuIp], 60); // a later change re-applies — no second burst of refusals (the flag stops it)
-        }
-        Assert.Equal(1, p.Count("add-subnet-FAILED")); // still one: the platform-level refusal is remembered for the whole session
-        Assert.Single(diag, m => m.Contains("not supported on this platform")); // ...and so is its log line — no flood on every map change (xUnit2031: predicate overload)
-    }
-
-    [Fact]
-    public void CleanupLeftovers_Also_Removes_Advertised_Subs_From_The_State_File()
-    {
-        var live = new FakePlatform();
-        List<string> advertised = ["192.168.50.0/24"];
-        using (var map = new IpDomainMap())
-        {
-            var r = new LocalExitRouter(live, () => Policy(Gateway.Local), map, () => null, _ => { }, _statePath, initialLocalMode: true, advertisedSubnetsProvider: () => advertised);
-            r.Apply(); // installs + mirrors — then this process "dies" without Dispose (no teardown)
-        }
-
-        var recovery = new FakePlatform(); // a separate `cleanup-routing` invocation with no live session at all
-        LocalExitRouter.CleanupLeftovers(recovery, _statePath);
-        Assert.Contains("remove-subnet 192.168.50.0/24", recovery.Calls); // the advertised-LAN rules a killed run left behind go too...
-        Assert.False(File.Exists(_statePath));                            // ...and the mirror is cleared so a second run finds nothing
-
-        // A PRE-FEATURE state file (no Subnets key) still cleans up fine — old shape parses, nothing extra to remove.
-        File.WriteAllText(_statePath, """{"Direct":[],"Tunnel":["203.0.113.42"]}""");
-        var recovery2 = new FakePlatform();
-        LocalExitRouter.CleanupLeftovers(recovery2, _statePath);
-        Assert.Contains("remove-tunnel 203.0.113.42", recovery2.Calls);
-        Assert.DoesNotContain("remove-subnet", string.Join("\n", recovery2.Calls));
-    }
 }

@@ -6,7 +6,7 @@
 // config. Save sends PUT /api/profiles/{id} with exactly {name}
 // (the endpoint 400s on any other key) and selects the renamed profile, as editing always did.
 import { useState } from "react";
-import { Button, Field, Input, Modal, ReadOnlyLine } from "@idnet/ui"; // plan #52 task 05 pilot: the one editable control of the modal on the shared primitive — bare input, no class, identical markup; plan #66 P2: the rows ride kit Field/ReadOnlyLine (ReadOnlyLine renders the old ReadOnlyRow markup verbatim)
+import { Button, Field, Input, Modal, ModalFooter, ReadOnlyLine } from "@idnet/ui"; // plan #52 task 05 pilot: the one editable control of the modal on the shared primitive — bare input, no class, identical markup; plan #66 P2: the rows ride kit Field/ReadOnlyLine (ReadOnlyLine renders the old ReadOnlyRow markup verbatim)
 import { useClient } from "../../client";
 import type { Profile } from "../../types";
 
@@ -40,17 +40,15 @@ export default function ProfileModal({ profile, onClose }: { profile: Profile; o
         Only the name is yours to change — the server and the device identity come from the imported config; import a new config to
         change them. DNS egress and local subnets are machine-wide settings on the Routing page, not per profile.
       </p>
-      <div className="btns">
-        <Button id="m-save" variant="primary" onClick={() => void save()}>
-          save
-        </Button>
+      {/* plan #125 C5: shared footer contract — cancel first, primary last, the error line on its reserved left slot */}
+      <ModalFooter error={err} errorId="m-error">
         <Button id="m-cancel" variant="ghost" onClick={onClose}>
           cancel
         </Button>
-        <p id="m-error" className="error">
-          {err}
-        </p>
-      </div>
+        <Button id="m-save" variant="primary" onClick={() => void save()}>
+          save
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }

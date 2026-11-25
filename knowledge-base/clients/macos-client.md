@@ -1,11 +1,29 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), app groups by socket-owner lookup, userspace termination relay for "this device", launchd service.'
+description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T09:30:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: issue-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 12: the install-service web-UI line names <config dir>/web-token, never /var/log/idnet-client-mac.err.log'
+  - id: issue-322
+    resource: https://github.com/idchrono/id-network/issues/322
+    title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the active-service DNS override, dns-override.json, network-change re-apply, teardown/cleanup restore, and the system-resolver proof'
+  - id: issue-312
+    resource: https://github.com/idchrono/id-network/issues/312
+    title: 'macOS: domain traffic rules are silently inert while route trace and the observation panel report ok — the prove-or-degrade contract and the inert-reason layer words (the pf install and its loopback self-test are retired by #322)'
+  - id: issue-304
+    resource: https://github.com/idchrono/id-network/issues/304
+    title: 'install-service on this platform: an equal-version re-run probes launchd and ensures the job is loaded; bootout → bounded wait → replace → verified bootstrap'
+  - id: issue-254
+    resource: https://github.com/idchrono/id-network/issues/254
+    title: 'macOS 26 leak guard: the guard, DNS redirect and exit NAT load runtime pf anchors under the stock com.apple/* wildcard instead of rewriting/reloading /etc/pf.conf'
+  - id: issue-177
+    resource: https://github.com/idchrono/id-network/issues/177
+    title: '#177 control-path healing on this platform (network-change monitor → debounce → re-dial → escape refresh)'
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
     title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
@@ -17,7 +35,7 @@ sources:
     title: 'Client UX 3/4: manage the running client from the terminal (Unix token file on both binaries; status/connect/disconnect dispatch)'
   - id: mac-token-file
     resource: src/IdNet.Client.Mac/Program.cs
-    title: passes ConfigPaths.File("web-token") — a generated token persists 0600 and is read back (orchestrator decision: the token file lands on both Unix binaries); usage text still hand-written
+    title: 'passes ConfigPaths.File("web-token") — a generated token persists 0600 and is read back (orchestrator decision: the token file lands on both Unix binaries); usage text still hand-written'
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -32,7 +50,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
-    title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowGateways + IAppLocalEgress + IClientDiagnostics
+    title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowIdentities + IAppLocalEgress + IClientDiagnostics
   - id: socket-owner
     resource: src/IdNet.Client.Mac/MacSocketOwner.cs
     title: MacSocketOwner — pcblist_n parser, OwnerPid, AppsOf / AppIdForExecutable
@@ -57,9 +75,18 @@ sources:
   - id: pf-nat
     resource: src/IdNet.Core/Net/PfNat.cs
     title: PfNat — the exit-node NAT block
+  - id: pf-anchor
+    resource: src/IdNet.Core/Net/PfAnchor.cs
+    title: PfAnchor — the shared runtime anchor (guard/NAT names under Apple's wildcard, 0600 rule file, load/read-back/verify/flush; the retired DNS anchor is only flushed through it)
   - id: pf-dns
     resource: src/IdNet.Core/Net/PfDnsRedirect.cs
-    title: PfDnsRedirect — the DNS rdr block, InsertInTranslationSection, EnsurePfEnabled
+    title: PfDnsRedirect — the retired DNS rdr block/plan for com.apple/000.idnet-dns; its Remove() is the legacy flush CleanupRouting runs; EnsurePfEnabled (pfctl -s info probe) is still shared by the guard/NAT roles
+  - id: mac-dns-override
+    resource: src/IdNet.Core/Net/MacDnsOverride.cs
+    title: MacDnsOverride — the ACTIVE network service's DNS override (route/networksetup discovery, the 0600 dns-override.json snapshot, Install/Reapply/Remove, the cache flush)
+  - id: mac-resolver-bind
+    resource: src/IdNet.Core/Net/MacResolverBind.cs
+    title: MacResolverBind — the loopback :53 bind ladder (127.0.0.1, then 127.0.0.2..127.0.0.9; 127.0.0.53 is mDNSResponder's stub and excluded)
   - id: plan-app-groups
     resource: https://github.com/idchrono/id-network/issues/1
     title: 'macOS: traffic-rule app groups (own exit node + "this device") via socket-owner lookup and a pf-fed local relay'
@@ -87,7 +114,7 @@ but the operating system.
 | concern | lives in | notes |
 |---|---|---|
 | protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
-| utun device, ifconfig/route commands, pf marker blocks | `IdNet.Core` (`MacTun`, `MacNetConfig`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
+| utun device, ifconfig/route commands, runtime pf anchors | `IdNet.Core` (`MacTun`, `MacNetConfig`, `PfAnchor`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
 | profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` |
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | `MacPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Client.Mac` | the entire macOS-specific surface |
@@ -98,23 +125,25 @@ shared host.
 
 ## The platform layer (`MacPlatform`)
 
-`MacPlatform` implements `IClientPlatform` plus the optional capabilities `IAppSplitTunnel`, `IAppFlowGateways`,
+`MacPlatform` implements `IClientPlatform` plus the optional capabilities `IAppSplitTunnel`, `IAppFlowIdentities`,
 `IAppLocalEgress` (`App/HostCapabilities.cs`) and `IClientDiagnostics`. The members that shape macOS:
 
 | member | macOS |
 |---|---|
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely |
-| `SetupDnsRedirect` / `TeardownDnsRedirect` | marker block in `/etc/pf.conf` (`PfDnsRedirect`) — one rdr rule steering apps' loopback-bound DNS to the local resolver (see below) |
-| `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` installs the `PfNat` marker block (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect (every consumer session is one) |
+| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape route off the CURRENT physical gateway before every control re-dial (reads `route -n get default` — never the /1-poisoned server lookup; no-op unless a full-tunnel escape stands); `SCNetworkReachability` watch on a background run-loop → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)). Since #322 each event first calls `ReapplyDnsOverride()` — the DNS override moves to the service that now carries the default route, and the old one gets its servers back — before the host reacts |
+| `SetupDnsRedirect` / `TeardownDnsRedirect` / `DnsRedirectUsesSystemResolver` | the **active network service's DNS override** (`MacDnsOverride`, `true` for `DnsRedirectUsesSystemResolver`): while a `dns-forwarding` session runs, the resolver holds loopback `:53` (`MacResolverBind`) and the service's server list points at it, snapshotted to `dns-override.json` and restored on teardown; no `/etc/pf.conf` write, no pf rule (see below). `SetupDnsRedirectWithPlainEscape` is the same install — the plain-escape pf pair is retired with the `rdr` |
+| `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` loads the `PfNat` rules into `com.apple/000.idnet-nat` (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
 | `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
 | `IAppSplitTunnel` | `AppSplitUnsupported` null, `Inventory` = `MacAppInventory`, `AppRoutesProvider` stored for the flow resolver ([app groups](#app-groups-app-identity-and-the-local-relay)) |
-| `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app group's node; `AppExitNodesUnsupported` null |
+| `IAppFlowIdentities` | `AppFor(flow)` — the socket-owner lookup names the flow's app; the routing table's `app` rows decide its node ([#283](https://github.com/idchrono/id-network/issues/283)); `AppExitNodesUnsupported` null |
 | `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
 | `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — the userspace `MacLocalRelay` (terminated TCP flows + UDP/ICMP over one raw-BPF egress; installs **no pf rule**; implemented; not reached while `AppLocalUnsupported` is set) |
-| `CleanupRouting()` | flushes the `/1` defaults, strips the pf marker blocks (DNS redirect, exit NAT, plus a **stale** app-direct pair an older run left), the per-destination host routes and DoH provider routes a killed run left |
+| `CleanupRouting()` | flushes the `/1` defaults, flushes the pf anchors still installed (leak guard, exit NAT) and the **retired** `com.apple/000.idnet-dns` anchor, strips any **pre-#254** marker block plus a **stale** app-direct pair an older run left, restores a killed session's DNS servers from `dns-override.json` (then deletes it), and clears the per-destination host/provider routes a killed run left |
 | `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; an app-direct pf block is **expected never** — a surviving pair is a stale run ("run cleanup-routing", `MacProbe.AppDirectVerdict`) |
+| `LeakGuardProbe` (doctor) | reads the live kernel, not a file (#254): `pfctl -s info` (pf status) + `pfctl -sr` (the main ruleset's stock `anchor "com.apple/*"` attachment) + `pfctl -a com.apple/000.idnet -s rules` (the anchor's rules), judged by `MacProbe.ParseGuard`; an unattached anchor is inert, and a host `/etc/pf.conf` syntax error is appended as host state — never a guard verdict |
 
 Refusals are **by name**, not silent no-ops: the reason strings reach `/api/state.platform` (`exitNodeReason`,
 `localExitReason`, `appLocalReason`, …), so the shared SPA can explain itself instead of silently doing nothing. This is
@@ -167,18 +196,25 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   IPv4, without touching the real default route) — plus a per-server escape route `route add -host <server_ip>
   <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`; its output is indented —
   `    gateway: …` — so lines are trimmed before matching), so idnet's own control/data traffic escapes instead of
-  looping back into the tunnel. The machine-local `localSubnets` (`routing.json`) become LAN bypass routes out the
-  physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults; `cleanup-routing`
+  looping back into the tunnel. The routing table's local rows (the leading `local` run in `routing.json`,
+  plan [#283](https://github.com/idchrono/id-network/issues/283)) become LAN bypass routes out the physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults; `cleanup-routing`
   (crash recovery) flushes the /1 defaults. Without that escape route a full-tunnel client cuts itself off from its
   own server within a minute of NAT/conntrack expiry — which is why setup refuses rather than installs it anyway
   (below).
+- **The escape goes FIRST (#177)** — `route add -host <server_ip> <gw>` precedes the two `/1` adds in
+  `FullTunnelCommands`; installing the split before its escape left a window where the client's own control traffic
+  rode the tunnel (FM2), and teardown+re-install did not close it on a moved network. Healing continues at runtime:
+  `MacNetworkMonitor` (SCNetworkReachability on 0.0.0.0, dedicated run-loop thread) → debounced
+  `Engine.ForceReconnect` → before every re-dial `RefreshControlEscape` re-reads the physical gateway from
+  `route -n get default` — the `/1` split never touches the real default route, while `route -n get -inet <server>`
+  is answered by the utun under it — and converges delete-then-add. Never throws, never re-adds after teardown.
 - Because the escape route needs the **resolved server IP** and the **physical gateway**, and the /1 routes need
   the **overlay IP** as gateway, `MacPlatform.SetupFullTunnel` refuses (before touching the kernel) when any of
   them is missing — including an unresolvable physical gateway (`ResolveGateway` returned null); the engine keeps
   the tunnel up without full-tunnel routing and logs it. The other values are passed in `TunnelRouting`, captured
   at connect and at teardown.
 
-## DNS (pf rdr block)
+## DNS (resolver on loopback:53, the active service's DNS pointed at it)
 
 The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engine.LocalDnsPort`) that answers
 `*.idnet` from the live mesh peers. What happens to every other name is the machine-wide
@@ -186,42 +222,85 @@ The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engi
 
 - **`system` (default)** — the resolver stays zone-only and the host's DNS is untouched; `*.idnet` answers only if
   you query the loopback resolver directly.
-- **`direct-doh`** — the resolver forwards foreign names over DoH from this machine's own connection (pinned
-  provider, no plain-UDP fallback), and macOS has no iptables, so the client manages a marker-delimited block in
-  **`/etc/pf.conf`** (`PfDnsRedirect`) — the pf twin of the Linux `IDNETDNS` chain — to point apps' DNS at it:
+- **`dns-forwarding`** — the resolver forwards foreign names out of this machine's own connection (pinned DoH entries,
+  no plain-UDP fallback), and macOS has no iptables. Since [#322](https://github.com/idchrono/id-network/issues/322) the
+  redirect is the shape Windows uses — **the system resolver is pointed at us** — because that is the only thing
+  mDNSResponder obeys: it resolves through the active network service's DNS servers, not through loopback, so the old pf
+  `rdr` (even an attached one) never saw ordinary lookups ([pf-dns-redirect](../features/system-dns/pf-dns-redirect.md)):
 
-```
-rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port <localPort>
-```
+  - **The resolver holds loopback `:53`.** A network service's DNS list has no per-server port — apps always ask
+    `<server>:53` — so `Engine.EnsureLocalDns` binds the session resolver at `MacResolverBind`'s first free address:
+    `127.0.0.1:53`, then `127.0.0.2`..`127.0.0.9:53`. All of 127/8 reaches `lo0` on macOS, so no alias is created;
+    `127.0.0.53` is mDNSResponder's own stub and is never a candidate. All nine held → no DNS is changed and the session
+    degrades with `loopback :53 is taken on every alias — tried: …`.
+  - **The ACTIVE network service is pointed at the bound address.** `MacDnsOverride` maps the default route's interface
+    (`route -n get default`) to its enabled service (`networksetup -listnetworkserviceorder`) — no default route, no
+    service: nothing to override — snapshots that service's `networksetup -getdnsservers` answer (the "There aren't any
+    DNS Servers set…" sentence records an empty list, restored as the tool's `Empty`), writes
+    `{services:[{name, previous:[…]}]}` to a 0600 **`dns-override.json`** in the client state dir **before** the first
+    change, then one `networksetup -setdnsservers "<service>" <address>` and a best-effort cache flush
+    (`dscacheutil -flushcache`, `killall -HUP mDNSResponder`). Only the active service is touched; another VPN's scoped
+    resolver or a per-interface setting is left alone. A failed set restores the service and keeps the state file for
+    `cleanup-routing`; a recorded previous list always wins over a live re-read, and a lone `127.0.0.1..9` list with no
+    record (a crash plus a lost state file) is recorded as empty, so "restore" can never point DNS at the dead resolver.
+  - **It follows the network.** `WatchNetworkChanges` runs `ReapplyDnsOverride()` before each host event: the new active
+    service is snapshotted and pointed at the resolver, the service that lost the default route gets its own servers
+    back, and `dns-override.json` ends up listing exactly the services currently overridden (offline → all restored and
+    the file deleted).
+  - **It is proven through the system resolver, not assumed.** After the apply, `Engine.ProveSystemDnsRedirect` resolves
+    one fresh `idnet-probe-<16 hex>.invalid` through `Dns.GetHostAddressesAsync` — mDNSResponder, not this process's
+    socket — and requires the session resolver to **count** it (`DnsServer.Counters.Queries`) within 2 s; NXDOMAIN,
+    REFUSED and a forwarded answer all count. A miss restores the previous servers **at once**, records the layer word
+    `system DNS does not reach the session resolver (…)` and degrades the session to `system` (`observationActive: false`,
+    the layer in `observationInertReason`, the `domain` rows say they are inert) — no retry, because the override was
+    installed and the OS still answered elsewhere. The plain-forwarder source-port escape is gone with the `rdr`: a plain
+    entry dials its configured address directly and the OS resolver override never sees it.
+  - **Restore.** Disconnect (`TeardownDnsRedirect` → `MacDnsOverride.Remove`) sets every recorded service back to its
+    saved list by name, flushes and deletes `dns-override.json`; `cleanup-routing` does the same for a killed session and
+    also flushes the retired `com.apple/000.idnet-dns` anchor (see [the pf blocks](#the-pf-blocks)).
 
-  One rule captures every loopback-bound DNS query (apps asking the OS stub resolver — macOS always fronts DNS with
-  mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
-  regenerates that file on network churn; a pf rule survives it). Loop avoidance needs no clause at all now: the
-  resolver sends nothing to udp/53 (its only egress is DoH on 443), so nothing of ours can match the rule and loop
-  back, so the rule needs no sender exclusion and works on any host. Every direct-doh failure degrades the session to
-  `system` with a loud log line. The block is removed on disconnect and by `cleanup-routing`. The client writes no
-  `/etc/resolver` file; the pf block is the only DNS redirection.
+  The chain's `system` entry is expanded from the real servers before the override exists, and `DetectSystemDns` serves
+  the recorded snapshot while `dns-override.json` yields any recorded server (its own loopback markers filtered from a
+  live read), so the chain can never dial the resolver it expands into. The client writes no `/etc/resolver` file and no
+  `/etc/pf.conf` rule; browser-internal DoH (Chrome/Firefox) bypasses any OS-level redirect and is a known,
+  non-interceptable limitation.
 
 ## The pf blocks
 
-`/etc/pf.conf` carries two marker-delimited blocks the client installs (DNS redirect, exit NAT) plus the cleanup-only
-app-direct pair, each with its own marker pair, each stripped without touching the others (byte-for-byte) and each removed
-by `cleanup-routing`; pf is enabled through the shared `PfDnsRedirect.EnsurePfEnabled()`:
+Since #254 pf carries runtime **anchors**, all children of the stock `anchor "com.apple/*"` wildcard the system
+`/etc/pf.conf` already attaches, plus one cleanup-only marker pair. Since [#322](https://github.com/idchrono/id-network/issues/322)
+**two** anchors are installed by a session — the leak guard and the exit node's NAT — and the DNS one is retired:
+its anchor is only flushed, never loaded, so an older build's redirect does not outlive the upgrade. The install paths
+never write or reload the host's file; `Remove` (explicit Disconnect / `cleanup-routing`) flushes the anchor and strips a
+**pre-#254** marker block once. pf is enabled through the shared `PfDnsRedirect.EnsurePfEnabled()` (the guard and NAT
+roles still need it; the DNS override does not):
 
-| block | markers | when | content |
+| block | anchor (legacy markers) | when | content |
 |---|---|---|---|
-| `PfDnsRedirect` | `# idnet dns redirect begin/end` | DNS mode `direct-doh` | one `rdr` in the translation section ([DNS](#dns-pf-rdr-block)) |
-| `PfNat` | `# idnet exit node begin/end` | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick`, the pair inserted in the translation section ([pf-nat](../features/exit-routing/pf-nat.md)) |
-| `PfAppDirect` | `# idnet app direct begin/end` | never installed any more — cleanup only | the userspace termination relay (issue #19) needs **no pf rule**; what survives of this block is its marker pair plus `StripBlock`/`Remove`, so a pair an older version wrote (its two halves: a `no rdr` + `rdr on lo0 … -> 127.0.0.1 port <relay>` translation half + a `pass … route-to (lo0 127.0.0.1)` filter half) is stripped by app-mode teardown and `cleanup-routing` byte-for-byte; a surviving pair is a **stale run** the doctor reports, never a live session ([below](#app-groups-app-identity-and-the-local-relay)) |
+| `PfLeakGuard` | `com.apple/000.idnet` (`# idnet leak guard begin/end`) | a full-tunnel connect desire — armed at the Connect press | the egress block of [leak-guard](../features/exit-routing/leak-guard.md): INPUT/reply passes, LAN/broadcast/multicast/DHCP/DNS-shaped allows, the `<idnetguard>`/`<idnetguard_doh>` const tables and the catch-all `block drop out quick all` |
+| `PfDnsRedirect` | `com.apple/000.idnet-dns` (`# idnet dns redirect begin/end`) | **never installed any more** — cleanup only | the retired pf form of DNS redirection ([macOS override](../features/system-dns/pf-dns-redirect.md#the-retired-pf-form-history)): `Install` loads one `rdr` — plus a leading `no rdr` source-port escape with a plain entry live (#295) — only after an ordered proof, but nothing on the macOS path calls it. `PfDnsRedirect.Remove` is the only caller left, from `CleanupRouting`, and it flushes the anchor before stripping a pre-#254 `/etc/pf.conf` marker pair |
+| `PfNat` | `com.apple/000.idnet-nat` (`# idnet exit node begin/end`) | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick` ([pf-nat](../features/exit-routing/pf-nat.md)) |
+| `PfAppDirect` | `# idnet app direct begin/end` only | never installed any more — cleanup only | the userspace termination relay (issue #19) needs **no pf rule**; what survives of this block is its marker pair plus `StripBlock`/`Remove`, so a pair an older version wrote (its two halves: a `no rdr` + `rdr on lo0 … -> 127.0.0.1 port <relay>` translation half + a `pass … route-to (lo0 127.0.0.1)` filter half) is stripped by app-mode teardown and `cleanup-routing` byte-for-byte; a surviving pair is a **stale run** the doctor reports, never a live session ([below](#app-groups-app-identity-and-the-local-relay)) |
 
-`PfDnsRedirect.InsertInTranslationSection` places a translation rule before the first top-level filter statement (on the
-stock file Apple's `anchor "com.apple/*"`) and never between the markers of an idnet-managed block.
+`PfAnchor` is the one load path for the two installed blocks: each rule block goes verbatim into a unique 0600 file in the client
+config directory (created 0700 — `$XDG_CONFIG_HOME/idnet`, else `~/.config/idnet`), `pfctl -a <anchor> -f <file>` loads
+it, and the kernel is read back with `-s rules` **and** `-s nat` and must contain every signature — guard: the
+catch-all deny, the broadcast allow and the tunnel pass when a session has one; NAT: the pool target and the overlay pass
+source. A missing signature flushes the anchor best-effort and throws. The `000.` prefix sorts each anchor before Apple's own
+children (guard, then NAT); an anchor the live main ruleset does not attach is inert, which is why the
+doctor reads `pfctl -sr` too — the reason the DNS redirect could never be trusted from the kernel side and was replaced
+by the system-resolver override (#322). A reconnect converges
+because the anchor load replaces its previous content. The only
+file mutation left on this platform is the one-time legacy strip: flush the anchor, remove only that block's own
+pre-#254 marker pair, reload `/etc/pf.conf` only when the strip changed it — and if macOS 26 refuses that whole-file
+reload, the strip is on disk while the old kernel block survives until reboot.
 
 ## App groups (app identity and the local relay)
 
-Routing → Traffic rules → **App rules** (the app groups; the section was named "App groups" before plan
-traffic-rules-switches) work on macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)) with the Linux cgroup v2 semantics, minus "this device" for
-now. Full mechanics: [route modes — macOS owner lookup and the local relay](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay).
+Routing → Traffic rules → the **app rows** of the one ordered table (plan [#283](https://github.com/idchrono/id-network/issues/283); the
+predecessors were per-gateway sections under plan [#119](https://github.com/idchrono/id-network/issues/119) and named "App groups" before that)
+work on macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)) with the Linux cgroup v2 semantics, minus `app → local` for
+now. Full mechanics: [full tunnel — macOS owner lookup and the local relay](../features/exit-routing/full-tunnel.md#macos-owner-lookup-and-the-local-relay).
 
 - **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet
   that reached the utun: `MacSocketOwner` reads the kernel PCB list (`net.inet.tcp|udp.pcblist_n`), finds the socket bound
@@ -230,7 +309,7 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   WebKit helper sockets carry `so_e_pid` = the Safari.app pid, `nsurlsessiond` background transfers leave it 0);
   `proc_pidpath` + `realpath` give the executable, and the **outermost** `.app` on that path gives the bundle id
   (`CFBundleIdentifier`; helpers inside the bundle count as the app). Outside a bundle the real executable path is the id.
-  So group app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
+  So assignable app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
   entitlement, kext, NetworkExtension or Full Disk Access. The xnu layout the parser cites is proven by **sanitized real
   macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` (recorded non-root; lengths/kinds/counts/ports
   verbatim, addresses/pids synthetic — `MacSocketOwnerTests`); the delegated `so_e_pid ≠ so_last_pid` entry is not among
@@ -239,19 +318,19 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   `/System/Applications/Utilities` and `/Users/*/Applications` (`MacAppInventory`; Info.plist as XML or binary via
   `BinaryPlist`). CLI tools are added by path in the "+ add app" modal (`platform.appPaths`); the stored id is the
   symlink-resolved real path, and a missing file is a 400.
-- **Node pinning.** `MacPlatform.GatewayFor` → the shared `AppFlowGatewayResolver` over the owner lookup (owner TTL 30 s,
-  `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of a grouped
-  app exits through the group's node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
+- **Node pinning.** `MacPlatform.AppFor` → the shared `AppFlowGatewayResolver` over the owner lookup (owner TTL 30 s,
+  `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of an
+  assigned app exits through its node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
   warning a minute. On-host verified on macOS 26.6.2 under plan
-  [#45](https://github.com/idchrono/id-network/issues/45) (2026-11-07): a grouped CLI tool added by path and a GUI bundle's
-  helper flows exit with the pinned node's egress IP, non-group apps beside an active group keep the rule › target order,
-  an open connection keeps its node across a group gateway change, a symlinked path is stored resolved.
+  [#45](https://github.com/idchrono/id-network/issues/45) (2026-11-07): a CLI tool added by path and a GUI bundle's
+  helper flows exit with the pinned node's egress IP, unassigned apps beside the assigned ones keep the rule › target order,
+  an open connection keeps its node across a gateway re-assignment, a symlinked path is stored resolved.
 - **"This device" — the userspace termination relay, disabled.** The whole path is in the tree (`IAppLocalEgress`, the
   engine's app mode, the `MeshNode` `LocalEgress` sink, `MacLocalRelay`, `LocalTcpFlow`, `BpfDevice`), but
   `AppLocalUnsupported` = `AppLocalPendingReason`
   until the shipped termination design (issue [#19](https://github.com/idchrono/id-network/issues/19)) passes its manual
   acceptance on a macOS 26 host. Meanwhile the UI shows "this device" disabled with
-  that reason, `PUT /api/routing` refuses a `local` app group, and the engine never starts app mode, so sessions use the
+  that reason, `PUT /api/routing` refuses a `local` app assignment, and the engine never starts app mode, so sessions use the
   usual LOCAL / TUN bases. Once enabled, `Reflect` hands each direct-verdict packet to `MacLocalRelay.Handle`, which
   **terminates it in userspace** (nothing is ever written back into the utun; the relay's own injected replies are the only
   writes into the session's TUN):
@@ -277,26 +356,25 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
     local listener, splice over `IP_BOUND_IF` sockets) failed on macOS 26.6.2: xnu drops non-local-destination input
     packets, so no pf shape delivers them, and `IP_BOUND_IF` dies under the `/1` split —
     [#1](https://github.com/idchrono/id-network/issues/1) → [#19](https://github.com/idchrono/id-network/issues/19)
-    ([details](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay)).
-- **Switches** (plan traffic-rules-switches). Only ACTIVE groups route — the App rules section on AND the group on:
-  `SessionAppRoutes()` (the resolver's `AppRoutesProvider`) and `ConnectAppMode` read `RoutingSettings.ActiveAppGroups`,
-  so the apps of a switched-off group, or of every group while App rules is off, get no verdict and follow the domain
-  rules and the target. The resolver reads the routes per new flow, so after Save a switch reaches new flows live; open
-  connections keep their node. The Domain rules section switch and the domain group switches apply live too (policy hot
-  swap). Stored as `AppRulesEnabled` / `DomainRulesEnabled` and a group `"Enabled": false` in routing.json (missing = on;
+    ([details](../features/exit-routing/full-tunnel.md#macos-owner-lookup-and-the-local-relay)).
+- **Row switches** (plan [#283](https://github.com/idchrono/id-network/issues/283)). Only ENABLED rows route:
+  `SessionAppRoutes()` (the resolver's `AppRoutesProvider`) and `ConnectAppMode` read `AppRoutes.FromRules(Routing.Rules)`,
+  so a disabled app row simply drops out and its app follows the rows below it and the Default. The resolver reads the
+  routes per new flow, so after Save a row edit reaches new flows live; open connections keep their node. Domain and ip
+  rows hot-swap live too (policy hot swap). Stored as the one `Rules` list (per-row `Enabled`, only `false` written;
   [routing settings](../features/exit-routing/routing-settings.md)).
-  The UI is the shared one — the read-only "unmatched traffic →" line on top of the sub-tab, then App rules, then Domain
-  rules ([route modes](../features/exit-routing/route-modes.md#section-and-group-switches)).
+  The UI is the shared one — the one ordered table with the pinned Direct band and the Default picker
+  ([full tunnel](../features/exit-routing/full-tunnel.md#row-switches)).
 - **Limits.** IPv4 only; Safari / WebKit flows ARE attributed to their app (the kernel sets `so_e_pid` to the Safari.app
   pid on the WebKit helper's socket — macOS 26.6.2), background downloads (`nsurlsessiond`) are not — they resolve to the
-  daemon itself, which matches no user group; a
+  daemon itself, which matches no user assignment; a
   pid reused within 30 s can misattribute a new flow; a path id for an interpreter covers every script it runs.
 
 ## Configuration storage
 
 Identical to the Linux client (the code is the same): `~/.config/idnet/profiles.json` (`0600` — a profile is
 credential material: the device's private key, next to the server's public key `ServerPubHex`), plus `stats.json`, `access-rules.json`,
-`domain-rules.json` and `routing.json` (the machine-local LAN-bypass subnets) next to it. On a root launchd run that
+`routing.json` (the one ordered routing table + DNS/transport choices) next to it. On a root launchd run that
 is `/var/root/.config/idnet`. Profiles are import-only (plan #20): a missing, corrupt or empty profile file loads as
 no profile at all — the web UI then offers only "import config" and `POST /api/connect` answers 400 `no profile —
 import a config first` — and a blank profile left by an older build (no node key, no host) is dropped on load. The
@@ -318,7 +396,7 @@ differences are in the payloads, not the shape:
 - `GET /api/state` carries `platform: {name:"macOS", exitNode:true, localExit:true, apps:true, appExitNodes:true,
   appLocal:false, appLocalReason:"this device for app groups on macOS is awaiting verification on macOS 26", appPaths:true, …}`
 - `GET /api/apps` answers the `.app` inventory (`{label, package}` with `package` = bundle id)
-- `PUT /api/routing` refuses a `local` app group (`app group “X”: this device is not available on macOS — …`) and stores a
+- `PUT /api/routing` refuses a `local` app assignment (`“this device” is not available on macOS for app rules — …`) and stores a
   path app id as its real path (`app “/x” does not exist on this Mac` otherwise)
 
 ## Service mode (launchd)
@@ -328,17 +406,41 @@ idnet-client-mac --config /etc/idnet/office.json [--web off]
 idnet-client-mac --config 'https://admin.example.com/join/AbC…'       # one-time join link, burned on fetch
 ```
 
-`--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — full
-tunnel by default (all of this host's traffic routes through the mesh's advertised exit node; the machine-wide
-[mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out). On a failed
+`--config` (a bare positional argument works too) is the whole setup: on FIRST boot (an empty profile store) it imports
+the profile and connects — full
+tunnel by default (all of this host's traffic routes through the mesh's advertised exit node). The import is bootstrap-only
+([#205](https://github.com/idchrono/id-network/issues/205)): once `profiles.json` holds anything it is authoritative, later
+starts skip the re-import (a deleted profile stays deleted across restarts and self-updates, a one-time link is burned once)
+and reconnect via the store's desired-state restore. On a failed
 initial connect it **stays up** — the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting.
-`scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
-(`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
-(restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-client-mac, --config, FILE, …]`,
-`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. It uses the
-`artifacts/idnet-client-mac` binary (osx-arm64 only), building it first if absent. `--remove` boots the daemon out and
-removes the plist. Re-running with `--config` updates in place: a daemon left loaded by an earlier install is booted out
-first, then re-registered against the updated plist + freshly installed binary (on fresh installs that bootout is a no-op).
+The client installs itself: `idnet-client-mac install-service [--join URL|FILE]` (or the one command from the server's
+`/downloads/` page) writes a root **LaunchDaemon** (`/Library/LaunchDaemons/network.idnet.mac.plist`, label
+`network.idnet.mac`) with `RunAtLoad` + `KeepAlive` (restart-on-exit, like systemd `Restart=always`),
+`ProgramArguments = [idnet-client-mac, --join…]` (the join link becomes `--config` in the daemon's arguments),
+`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. The plist
+carries **no admin token** (#211) — the daemon generates its own and persists it 0600 to
+`/var/root/.config/idnet/web-token`, which is the path the install output names (#321: never `err.log`, the banner
+never prints a generated token). A re-run updates the
+binary in place and never rewrites the plist, and since #304 that flow is
+`launchctl bootout system/<label>` → **wait (bounded) for the job to leave launchd's registry** → replace the bytes →
+**verified** `launchctl bootstrap system <plist>`: `bootout` is asynchronous, and bootstrapping while the old instance
+is still tearing down its pf/route state answers `Bootstrap failed: 5: Input/output error` and leaves the new binary
+installed with NO registered job (the incident behind #304). The wait is a poll budget, not a wall clock — 50 probes of
+`launchctl print system/<label>` with 200 ms pauses (the count mirrors the same `ExitTimeOutSeconds` constant that
+writes the plist's `ExitTimeOut`), each probe carries its own `ProbeTimeout` (10 s), plus one final look — and
+`BootstrapVerified` only reports success once that same probe says the job is loaded; anything else is a failure
+carrying
+`sudo launchctl bootstrap system /Library/LaunchDaemons/network.idnet.mac.plist`. Re-running the **same
+version** probes first and says what it found: loaded ⇒ `already up to date (vX) — service is running` with no
+launchd write at all; not loaded ⇒ bootstrap + the post-probe ⇒
+`already up to date (vX) — service was not loaded; started it`; cannot be brought up ⇒ exit 1 with the manual command
+(#304). `--dry-run` names the ensure-start step only when the read-only probe says the job is not loaded. The probe is
+the one self-update already uses (`launchctl print system/<label>` exits 0; `KeepAlive=true` makes loaded ==
+running) — no second state check. `--exit-node` appends `net.inet.ip.forwarding=1` to `/etc/sysctl.conf` once, under
+idnet's #319 mark — a gateway installed before #319 carries that line UNMARKED, and the ownership-gated uninstall
+revert keeps an unmarked line, so such a leftover must be removed by hand;
+`uninstall-service [--purge-data]` boots it out and removes the plist. Full contract:
+[install and update](../features/client-updates/install-service.md).
 
 The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
 `idnet-client-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or
@@ -373,20 +475,22 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   pages intermittently leaves pages non-executable) — dotnet/runtime#132627 / #132710, fixed in the
   **.NET 10.0.13** runtime. Until the binary is built with that runtime: run with `DOTNET_TieredCompilation=0`,
   or rebuild with `scripts/build.sh --no-compress` (disables `EnableCompressionInSingleFile`).
-- **Exit-node NAT placed after Apple's filter anchor (fixed, macOS 26.6.2, issue [#46](https://github.com/idchrono/id-network/issues/46))**: `PfNat` used to append its block — `nat` line included — at the END of `/etc/pf.conf`, which in the stock file is after Apple's `anchor "com.apple/*"` filter statement, and pf requires translation rules before filter rules, so `pfctl -f` refused the whole file ("Rules must be in order"). `BuildFileContent` now hands the block to `PfDnsRedirect.InsertInTranslationSection`, the same placement the DNS block uses: before the first top-level filter statement, never between the markers of another idnet block ([pf-nat](../features/exit-routing/pf-nat.md)). The lesson stands for anything new that writes pf rules: **translation before filtering, always**.
+- **Exit-node NAT placement (fixed, macOS 26.6.2, issue [#46](https://github.com/idchrono/id-network/issues/46); superseded by #254)**: `PfNat` used to append its block — `nat` line included — at the END of `/etc/pf.conf`, which in the stock file is after Apple's `anchor "com.apple/*"` filter statement, and pf requires translation rules before filter rules, so `pfctl -f` refused the whole file ("Rules must be in order"). The fix at the time inserted the block before the first top-level filter statement; since **#254** the NAT (and guard) rules are loaded into their own runtime anchors, so the host file's section order no longer constrains us — but the lesson stays: a rule block must keep translation before filtering, and the install reads **both** `pfctl -sn` and `pfctl -sr` back so a silently dropped translation rule cannot pass as armed ([pf-nat](../features/exit-routing/pf-nat.md)). The DNS anchor that once shared this shape is retired (#322, [above](#the-pf-blocks)).
 
 ## MVP limits
 
-- **Needs root** (creates a utun, edits routes, manages `/etc/pf.conf`). Run as a root LaunchDaemon, or `sudo`.
+- **Needs root** (creates a utun, edits routes, loads pf anchors — and, on a legacy cleanup, strips a pre-#254 `/etc/pf.conf` block). Run as a root LaunchDaemon, or `sudo`.
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
   (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
-- This client joins and full-tunnels its own traffic by default ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)
-  opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
-  the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — the block
-  goes in the translation section, before Apple's filter anchor (pf enforces rule order).
-- App rules (app groups): node pinning only for now; "this device" for app groups is implemented (userspace termination
+- This client joins and full-tunnels its own traffic. It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` rules NAT
+  the overlay space out the WAN in the `com.apple/000.idnet-nat` anchor and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) —
+  no `/etc/pf.conf` write.
+- App rows: node pinning only for now; `app → local` is implemented (userspace termination
   relay, issue [#19](https://github.com/idchrono/id-network/issues/19)) and waits for the macOS 26 host acceptance before
   the `AppLocalUnsupported` gate flips.
 - No menu-bar status item; management is the web UI.
-- The pf DNS redirect is installed only while the DNS mode is `direct-doh` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).
+- The DNS override is installed only while the DNS mode is `dns-forwarding` and a DoH resolver runs; it is restored on
+  disconnect, on a failed apply and by `cleanup-routing` from `dns-override.json`. All nine loopback aliases must be free
+  for a resolver to exist at `:53` — if they are not, no DNS is changed and the session degrades with the named reason —
+  see [DNS](#dns-resolver-on-loopback53-the-active-services-dns-pointed-at-it).

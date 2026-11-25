@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "./Button";
+import { ModalFooter } from "./ModalFooter";
 import { Modal } from "./Modal";
 
 // The promise-based confirm dialog that replaces the browser's native one (plan #66 P5): the
@@ -44,14 +45,15 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       {open && (
         <Modal title={open.title} onClose={() => answer(false)}>
           <p id="confirm-message">{open.message}</p>
-          <div className="btns">
-            <Button id="confirm-ok" variant={open.danger ? "danger" : "primary"} onClick={() => answer(true)}>
-              {open.confirmLabel || "ok"}
-            </Button>
+          {/* plan #125 C5: the shared footer contract — cancel first, the confirming action LAST */}
+          <ModalFooter>
             <Button id="confirm-cancel" variant="ghost" data-autofocus onClick={() => answer(false)}>
               cancel
             </Button>
-          </div>
+            <Button id="confirm-ok" variant={open.danger ? "danger" : "primary"} onClick={() => answer(true)}>
+              {open.confirmLabel || "ok"}
+            </Button>
+          </ModalFooter>
         </Modal>
       )}
     </ConfirmContext.Provider>

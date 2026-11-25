@@ -1,11 +1,12 @@
 using System.Net;
+using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Coordination;
+using IdNet.Core.Web; // SecurityHeaders (#279 baseline trio)
 using IdNet.Core.Settings; // SettingsStore in WebOptions (plan sqlite-storage-and-server-dashboard task 06)
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.HttpOverrides; // ForwardedHeadersOptions / ForwardedHeaders enum for --web-trust-proxy (the IPNetwork type itself stays aliased inside ProxyTrust.cs)
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,9 +14,12 @@ using Microsoft.Extensions.Logging;
 
 namespace IdNet.Server.Web;
 
-/// <summary>Options for the embedded web control plane. Plain HTTP bound to 127.0.0.1 only — it must never bind a
-/// public or mesh interface, so admin access from outside goes through ssh -L (the port is configurable; in tests
-/// pass 0 for an ephemeral one).
+/// <summary>Options for the embedded web control plane. Plain HTTP on a configurable bind address — 127.0.0.1 by
+/// default (the safe posture: outside access normally goes through ssh -L); since #236 the bind is the
+/// <c>webHost</c> setting (Web UI card, applied at the next start), and widening it is an explicit operator choice.
+/// The server node's overlay listener is added
+/// separately by <see cref="WebServer.StartMeshListener"/> (never a public interface, never a wildcard). The port is
+/// configurable; in tests pass 0 for an ephemeral one.
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
 /// CLI; <see cref="JoinLinks"/> is the
 /// one-time join-link store (plan join-links) — the "Add device" response carries a link into it instead of the
@@ -32,22 +36,44 @@ namespace IdNet.Server.Web;
 /// that don't wire it). <see cref="DownloadsState"/> (plan release-upload-web-ui task 03) is the mutable catalog
 /// holder Program.cs resolves ONCE and shares with the public endpoint and the announcement, so this card can never
 /// disagree about versions — the GET card reads its <c>Current</c> per request (a publish appears without a restart)
-/// and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event (null in tests that don't wire it). <see cref="Exit"/> is the embedded exit node's state holder (plan server-embedded-exit-node
+/// and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event (null in tests that don't wire it). <see cref="ServerNode"/> is the embedded server node's state holder (plan server-embedded-exit-node
 /// step 2.3) rendered by /api/server/mesh as the server's one merged node view — null in tests that don't wire it,
-/// which reports the node disabled. <see cref="Proxy"/> is the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
-/// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503. <see cref="Security"/>
+/// which reports the node disabled. <see cref="Security"/>
 /// is the web-admin 2FA service (plan server-web-2fa-totp): it backs /api/auth/* plus the central session gate guarding
 /// every other /api route while TOTP is enabled — null in tests that don't wire it, keeping today's bare-token behavior.
-/// <see cref="TrustProxy"/> is the parsed <c>--web-trust-proxy</c> list (plan admin-public-exposure-hardening task 04):
-/// when set, forwarded-headers processing (X-Forwarded-For + X-Proto trusted ONLY from those peers) runs before every
-/// route on both hosts; null registers no such middleware — byte-for-byte the pre-feature behavior. <see cref="Settings"/> is the shared
+/// <see cref="TrustProxy"/> is the LIVE forwarded-headers trust (plan admin-public-exposure-hardening task 04; mutable
+/// snapshot since spec #236 task 02): when set, the per-request X-Forwarded-For / X-Proto check (trusted peers only) runs
+/// before every route on both hosts and follows <c>PUT /api/settings/trust-proxy</c> on the next request; null registers
+/// no such middleware — byte-for-byte the pre-feature behavior. <see cref="Settings"/> is the shared
 /// <c>&lt;data&gt;/settings.json</c> store (plan sqlite-storage-and-server-dashboard task 06) that PUT /api/logs/level persists through —
 /// null in tests that don't wire it, where the level still applies live but nothing is persisted. <see cref="Dashboard"/> is the ONE
 /// combined handle for GET /api/dashboard (plan sqlite-storage-and-server-dashboard task 09) — monthly traffic + host-sample stores plus the
 /// data dir for the live disk path; null in tests that don't wire it, where the endpoint answers with empty rows and no host block.
 /// <see cref="DownloadsSource"/> is the server's public update source (plan client-update-sources #38, task 08) behind
-/// GET/PUT /api/downloads/source — Program.cs builds it only when downloads are on, so null answers those routes 503.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null);
+/// GET/PUT /api/downloads/source — Program.cs builds it only when downloads are on, so null answers those routes 503.
+/// <see cref="Downloads"/> (spec #236 task 02) is the LIVE downloads runtime — enabled, dir, holder, publisher, sign key,
+/// announcement source, all switchable through <c>GET/PUT /api/downloads/config</c>; when present every downloads endpoint
+/// reads it per request and the four boot-snapshot fields above are only the legacy fallback for test hosts without a
+/// runtime. <see cref="SetPublicIp"/> applies a runtime public-IP pin to the concrete
+/// <see cref="IdNet.Server.Net.PublicAddress"/> behind <see cref="ServerAddress"/> (spec #236 —
+/// <c>PUT /api/settings/public-ip</c>); null in tests that don't wire the detector, where the route answers 503.
+/// <see cref="ServerNodeId"/> resolves the embedded server node's node id (its identity loads asynchronously) — the clients
+/// area refuses to rotate it (#197); null in tests that do not care, and the name guard still applies.
+/// <see cref="ServerNodeGatewayApproved"/> is the approval half of the built-in exit role (spec #334): the embedded node's
+/// device record `ApprovedGateway`, read per request by /api/server/mesh — null in tests that don't wire it, which reads
+/// as unapproved.
+/// <see cref="UpdateSignPublicKey"/> supplies the hex update-signing public key stamped into redeemed join-configs (spec #210);
+/// null = the field stays absent (downloads off / no key).</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null, DownloadsRuntime? Downloads = null, Action<string?>? SetPublicIp = null, IdNet.Server.Maintenance.TempFilesService? Temp = null, Func<bool>? ServerNodeGatewayApproved = null, int EventsKeepaliveMs = 15000)
+{
+    /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Read at startup from
+    /// <c>settings.json</c>'s <c>webHost</c> key (spec #236 — the flag/env is gone, the Web UI bind card writes it);
+    /// a wildcard makes the primary listener cover the mesh endpoint too, so <see cref="WebServer.StartMeshListener"/>
+    /// records it instead of opening a conflicting second host. PUT does NOT rebind — the card reports
+    /// <c>restartRequired</c> until the next start. Tests leave it loopback, which keeps every existing test on the
+    /// safe, unprivileged bind.</summary>
+    public IPAddress Host { get; init; } = IPAddress.Loopback;
+}
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -59,27 +85,33 @@ public sealed class WebServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
     private readonly WebOptions _options;
-    private readonly EmbeddedUi _ui; // loaded once — the loopback host and any mesh host serve statics from the same reader
+    private readonly EmbeddedUi _ui; // loaded once — the primary host and any mesh host serve statics from the same reader
+    private readonly IPAddress _bindHost; // the primary listener's configured address (WebOptions.Host, loopback by default)
 
-    // Mesh listener (plan server-mesh-web-ui task 03): a SECOND Kestrel host bound to the exit node's overlay IP, mapping the
+    // Mesh listener (plan server-mesh-web-ui task 03): a SECOND Kestrel host bound to the server node's overlay IP, mapping the
     // identical route table with the SAME token. A runtime `_app.Urls.Add` after Start is rejected by ASP.NET Core 10
     // ("IServerAddressesFeature.Addresses cannot be modified after the server has started." — proven by MeshWebApiTests), so a
-    // dedicated host reusing MapRoutes is the supported way to widen the bind without touching the loopback listener. All three
+    // dedicated host reusing MapRoutes is the supported way to widen the bind without touching the primary listener. All three
     // fields move under one gate; every endpoint mapper subscribes per-request only, so two hosts over shared options never double-wire state.
+    // When the PRIMARY bind already serves the endpoint (a wildcard address, or the same explicit address on the same port) there
+    // is no second host: a second socket on one endpoint would fight for the port. The endpoint is then only RECORDED
+    // (_meshCoveredByMain), so MeshUrl, /api/server/mesh and the downloads mesh root keep the same shape.
     private readonly object _meshGate = new();
     private WebApplication? _meshApp;
     private IPAddress? _meshIp;
     private int? _meshPort; // the RESOLVED port of the running mesh listener (port 0 → ephemeral), null while down
+    private bool _meshCoveredByMain; // the primary listener already serves _meshIp:_meshPort — no second host exists
 
     private int _disposed; // 0/1 via Interlocked — StartMeshListener after DisposeAsync is a bug, not a silent no-op
 
     public WebServer(WebOptions o)
     {
+        _bindHost = o.Host;
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders(); // the CLI owns the console; no Kestrel noise interleaving [diag] lines
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.Listen(IPAddress.Loopback, o.Port); // loopback only — never a public or mesh interface (ssh -L is the outside path)
+            k.Listen(o.Host, o.Port); // the configured address — loopback by default; only the saved webHost setting moves it (#236)
             k.Limits.MaxRequestBodySize = 100L * 1024 * 1024; // reasonable default for admin uploads
         });
         _app = builder.Build();
@@ -94,24 +126,42 @@ public sealed class WebServer : IAsyncDisposable
     /// <summary>Resolved listen URL (also resolves an ephemeral port 0 — meaningful after <see cref="Start"/>).</summary>
     public string BaseUrl => _app.Urls.FirstOrDefault() ?? "http://127.0.0.1:0";
 
-    /// <summary>The loopback host's live route table — read by the route-enumeration guard test to prove every mapped
+    /// <summary>The primary host's live route table — read by the route-enumeration guard test to prove every mapped
     /// /api/* route sits behind the central session gate (plan server-web-2fa-totp task 03).</summary>
     internal EndpointDataSource Routes => _app.Services.GetRequiredService<EndpointDataSource>();
 
     // ---- mesh listener (plan server-mesh-web-ui task 03) --------------------------------------
 
-    /// <summary>The resolved URL of the running mesh host, or null while it is down — tests hit this when bound with port 0.</summary>
-    public string? MeshUrl { get { lock (_meshGate) { return _meshApp?.Urls.FirstOrDefault(); } } }
+    /// <summary>The resolved URL of the mesh endpoint while it is served, null while it is down — tests hit this when bound
+    /// with port 0. A primary-covered endpoint (wildcard / same address) is synthesized from the recorded address and the
+    /// primary listener's resolved port: no second socket exists, but clients must see the same URL as before.</summary>
+    public string? MeshUrl
+    {
+        get
+        {
+            lock (_meshGate)
+            {
+                if (_meshApp is not null)
+                {
+                    return _meshApp.Urls.FirstOrDefault();
+                }
+
+                return _meshCoveredByMain && _meshIp is { } ip && _meshPort is { } port ? EndpointUrl(ip, port) : null;
+            }
+        }
+    }
 
     /// <summary>Raised after the mesh listener came up, moved to a new endpoint, or went down (stop, dispose, or a failed rebind
     /// that left it down) — never for an idempotent same-endpoint call or a stop with nothing bound. Raised outside the gate, so a
     /// handler may read <see cref="MeshUrl"/> (Program.cs re-announces the mesh downloads root through it, issue #40).</summary>
     public event Action? MeshListenerChanged;
 
-    /// <summary>Binds (or rebinds) the second Kestrel host on an explicit overlay address. Idempotent: calling it again with the
-    /// same ip+port is a no-op; a different one stops the previous bind first, so at most ONE mesh listener ever exists and every
-    /// transition releases what it replaced (rebind = stop-then-start under the gate). The loopback host is untouched. Throws on a
-    /// wildcard address — binding "any" would put the admin UI on public interfaces, which this server must never do.</summary>
+    /// <summary>Binds (or rebinds) the mesh admin endpoint on an explicit overlay address. Idempotent: same ip+port is a no-op;
+    /// a different one stops the previous bind first (rebind = stop-then-start under the gate). The primary host is untouched.
+    /// When the primary bind already serves the endpoint — a wildcard address, or exactly this address on the primary port —
+    /// no second Kestrel is started (two sockets on one endpoint would fight for the port): the endpoint is recorded and the
+    /// change raised like a bind, because MeshUrl, /api/server/mesh and the downloads mesh root must not care which socket
+    /// answers. Throws on a wildcard address — a mesh bind of "any" would put the admin UI on public interfaces.</summary>
     public void StartMeshListener(IPAddress ip, int port)
     {
         ArgumentNullException.ThrowIfNull(ip);
@@ -130,31 +180,42 @@ public sealed class WebServer : IAsyncDisposable
                     throw new ObjectDisposedException(nameof(WebServer), "cannot start the mesh listener on a disposed web server");
                 }
 
-                if (_meshApp is not null && _meshPort == port && IPAddress.Equals(_meshIp, ip))
+                if (_meshIp is not null && IPAddress.Equals(_meshIp, ip) && (port == 0 || _meshPort == port))
                 {
-                    return; // idempotent rebind — same address already serving
+                    return; // idempotent rebind — same endpoint already recorded or serving
                 }
 
                 changed = DisposeMeshLocked(); // stop-then-start: rebinding to an identical endpoint must never race the old bind for it
-                var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
-                builder.Logging.ClearProviders(); // same rule as loopback: no Kestrel noise on the CLI console
-                builder.WebHost.ConfigureKestrel(k => k.Listen(ip, port)); // explicit overlay address only — never Loopback (that host exists), never Any
-                var app = builder.Build();
-                MapRoutes(app); // identical route table + token: full parity with loopback by construction
-                try
+                if (MainCovers(ip, port, out var mainPort))
                 {
-                    app.Start(); // resolves an ephemeral port 0 into the real one before we publish it below
+                    _meshIp = ip;
+                    _meshPort = mainPort;
+                    _meshCoveredByMain = true;
+                    changed = true;
                 }
-                catch
+                else
                 {
-                    DisposeMeshCore(app); // a failed bind must not leak its host — previous listener already stopped above, so mesh is simply down
-                    throw;
-                }
+                    var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
+                    builder.Logging.ClearProviders(); // same rule as the primary host: no Kestrel noise on the CLI console
+                    builder.WebHost.ConfigureKestrel(k => k.Listen(ip, port)); // explicit overlay address only — never Loopback (that host exists), never Any
+                    var app = builder.Build();
+                    MapRoutes(app); // identical route table + token: full parity with the primary host by construction
+                    try
+                    {
+                        app.Start(); // resolves an ephemeral port 0 into the real one before we publish it below
+                    }
+                    catch
+                    {
+                        DisposeMeshCore(app); // a failed bind must not leak its host — previous listener already stopped above, so mesh is simply down
+                        throw;
+                    }
 
-                _meshApp = app;
-                _meshIp = ip;
-                _meshPort = ResolveBoundPort(app.Urls.FirstOrDefault(), fallback: port);
-                changed = true;
+                    _meshApp = app;
+                    _meshIp = ip;
+                    _meshPort = ResolveBoundPort(app.Urls.FirstOrDefault(), fallback: port);
+                    _meshCoveredByMain = false;
+                    changed = true;
+                }
             }
         }
         finally
@@ -166,7 +227,28 @@ public sealed class WebServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Stops and releases the mesh listener (idempotent — a no-op when nothing is bound). The loopback host keeps serving.</summary>
+    /// <summary>True when the primary listener already answers <paramref name="ip"/>:<paramref name="port"/>: its bind is a
+    /// wildcard, or exactly that address, and the port is the primary one (0 = "whatever the primary bound"). Caller holds the
+    /// gate; the primary host is started by then, so its resolved URL carries the port. <paramref name="mainPort"/> is that port.</summary>
+    private bool MainCovers(IPAddress ip, int port, out int? mainPort)
+    {
+        mainPort = ResolveBoundPort(_app.Urls.FirstOrDefault(), fallback: 0);
+        if (mainPort is null)
+        {
+            return false;
+        }
+
+        if (port != 0 && port != mainPort.Value)
+        {
+            return false;
+        }
+
+        return _bindHost.Equals(IPAddress.Any) || _bindHost.Equals(IPAddress.IPv6Any) || _bindHost.Equals(ip);
+    }
+
+    /// <summary>Stops and releases the mesh endpoint (idempotent — a no-op when nothing is served). When the primary bind covered
+    /// it, only the record is dropped and the primary host keeps answering that address; otherwise the dedicated host is closed.
+    /// The primary host is untouched in both cases.</summary>
     public void StopMeshListener()
     {
         bool changed;
@@ -181,19 +263,26 @@ public sealed class WebServer : IAsyncDisposable
         }
     }
 
-    /// <summary>The port the mesh listener actually serves on (resolved for an ephemeral bind), null while down — what /api/server/mesh reports.</summary>
+    /// <summary>The port the mesh endpoint actually serves on (resolved for an ephemeral bind, or the primary port when the
+    /// primary bind covers it), null while down — what /api/server/mesh reports.</summary>
     internal int? MeshPortSnapshot
     {
         get
         {
             lock (_meshGate)
             {
-                return _meshApp is null ? null : _meshPort;
+                if (_meshApp is not null)
+                {
+                    return _meshPort;
+                }
+
+                return _meshCoveredByMain ? _meshPort : null;
             }
         }
     }
 
-    /// <summary>Closes the current mesh host and clears its fields; true when one was up. Caller holds <see cref="_meshGate"/>.</summary>
+    /// <summary>Closes the current mesh host (or drops a primary-covered record) and clears the fields; true when one was being
+    /// served. Caller holds <see cref="_meshGate"/>.</summary>
     private bool DisposeMeshLocked()
     {
         var app = _meshApp;
@@ -202,10 +291,12 @@ public sealed class WebServer : IAsyncDisposable
             DisposeMeshCore(app); // best-effort close under the gate — StopAsync's 3 s grace bounds how long a rebind can block, and only Program.cs drives this path
         }
 
+        var wasServing = app is not null || _meshCoveredByMain;
         _meshApp = null;
         _meshIp = null;
         _meshPort = null;
-        return app is not null;
+        _meshCoveredByMain = false;
+        return wasServing;
     }
 
     private static void DisposeMeshCore(WebApplication app)
@@ -218,6 +309,10 @@ public sealed class WebServer : IAsyncDisposable
     private static int? ResolveBoundPort(string? url, int fallback) =>
         Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Port > 0 ? u.Port : (fallback != 0 ? fallback : null);
 
+    /// <summary>The URL of a recorded mesh endpoint the primary listener serves (IPv6 hosts bracketed).</summary>
+    private static string EndpointUrl(IPAddress ip, int port) =>
+        ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"http://[{ip}]:{port}" : $"http://{ip}:{port}";
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
@@ -225,7 +320,7 @@ public sealed class WebServer : IAsyncDisposable
             bool meshWasUp;
             lock (_meshGate)
             {
-                meshWasUp = DisposeMeshLocked(); // mesh host down first — the overlay stops answering before loopback goes away
+                meshWasUp = DisposeMeshLocked(); // mesh host down first — the overlay stops answering before the primary host goes away
             }
 
             if (meshWasUp)
@@ -240,37 +335,42 @@ public sealed class WebServer : IAsyncDisposable
 
     // ---- route table (order preserved from the original single MapApi) ----------------------
 
-    /// <summary>Maps every endpoint area onto one host — called for the loopback app at construction and again for each mesh host, so both serve byte-identical routes behind the same token.</summary>
+    /// <summary>Maps every endpoint area onto one host — called for the primary app at construction and for each mesh host, so all serve byte-identical routes behind the same token.</summary>
     private void MapRoutes(WebApplication app)
     {
         var o = _options;
-        if (o.TrustProxy is { } trust) // --web-trust-proxy (plan admin-public-exposure-hardening task 04): forwarded-headers processing must precede EVERYTHING on this host — including the session gate below — so RemoteAddress() and scheme-sensitive join links see normalized values. Unset ⇒ nothing registered, today's behavior exactly.
+        if (o.TrustProxy is { } trust) // forwarded-headers trust (plan admin-public-exposure-hardening task 04; LIVE list since spec #236): the check must precede EVERYTHING on this host — including the session gate below — so RemoteAddress() and scheme-sensitive join links see normalized values. The snapshot is read per request (Kestrel's own middleware freezes KnownProxies at construction), which is what makes a settings change effective on the NEXT request without a restart. State absent ⇒ nothing registered, today's behavior exactly.
         {
-            var fwd = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };
-            fwd.KnownProxies.Clear();     // the stock defaults trust loopback + RFC1918 — here ONLY the operator's list may rewrite a peer
-            fwd.KnownIPNetworks.Clear();
-            foreach (var p in trust.KnownProxies)
+            app.Use(async (ctx, next) =>
             {
-                fwd.KnownProxies.Add(p);
-            }
-
-            foreach (var n in trust.KnownNetworks)
-            {
-                fwd.KnownIPNetworks.Add(n);
-            }
-
-            app.UseForwardedHeaders(fwd);
+                trust.ApplyForwardedHeaders(ctx);
+                await next();
+            });
         }
 
+        // #279 baseline security headers for EVERY response on this host: installed ahead of the session gate and every
+        // mapping, so API, SPA, public join/downloads — and the gate's 401/404 answers — all carry the trio. Both the
+        // primary and the mesh host come through MapRoutes, so one seam covers the whole server web surface; the values
+        // are shared with the client UI via SecurityHeaders. No CSP by design — see the helper's doc.
+        app.Use(async (ctx, next) =>
+        {
+            foreach (var (name, value) in SecurityHeaders.Trio)
+            {
+                ctx.Response.Headers[name] = value;
+            }
+
+            await next();
+        });
         AuthEndpoints.UseSessionGate(app, o); // CENTRAL session gate (plan server-web-2fa-totp task 03) — installed before every mapping so all routes on this host inherit it; inert while TOTP is off
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);
         BackupsEndpoints.Map(app, o);
-        ProxyEndpoints.Map(app, o); // GET/PUT /api/proxy — the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
+        TempEndpoints.Map(app, o); // GET /api/temp + POST /api/temp/clean — the Maintenance debris card (spec #237 S4); 503 while Temp is unwired, like /api/backups
         LogsEndpoints.Map(app, o); // GET /api/logs — day files + live ring for the admin UI (plan file-logging-incident-analysis task 04)
+        SettingsEndpoints.Map(app, o); // GET/PUT /api/settings/bind|trust-proxy|public-ip — the Web-UI settings cards (spec #236)
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);
-        MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ExitNodeState holder + this host's live mesh bind
+        MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ServerNodeState holder + this host's live mesh bind
         DashboardEndpoint.Map(app, o); // GET /api/dashboard — host vitals + per-device monthly traffic for the SPA dashboard (plan sqlite-storage-and-server-dashboard task 09)
         AuthEndpoints.Map(app, o); // GET /api/auth/status + POST /api/auth/login — the only API routes outside the gate (plan server-web-2fa-totp)
         PublicDownloadsEndpoints.Map(app, o, _ui); // GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} — public, outside the /api session gate (issue #40); unmapped while downloads are off

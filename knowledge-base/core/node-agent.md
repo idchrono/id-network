@@ -1,11 +1,54 @@
 ---
 type: Component
 title: Node agent (MeshNode)
-description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-only data plane and control-heartbeat RTT.
+description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:45:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+  - id: spec-329
+    resource: https://github.com/idchrono/id-network/issues/329
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 9: the outage cache (mesh-cache.json) is written once per snapshot or restore, not once per member'
+  - id: spec-318
+    resource: https://github.com/idchrono/id-network/issues/318
+    title: 'Mesh liveness: keep one-way flows'' sessions, monotonic heartbeat clock, wakeable reconnect backoff'
+  - id: spec-306
+    resource: https://github.com/idchrono/id-network/issues/306
+    title: 'Presence liveness cycles in the lab — the control heartbeat is unconditional per PingInterval (a received control frame is no liveness evidence toward the server); pinned by PresenceLivenessCycleTests'
+  - id: spec-300
+    resource: https://github.com/idchrono/id-network/issues/300
+    title: 'Route trace in Diagnostics — MeshNode.ExplainRoute (the walk with a recorder, no side effects) and MeshNode.ArmFlowTap (one-shot flow tap on the outbound and inbound packet paths)'
+  - id: route-trace-core
+    resource: src/IdNet.Core/Mesh/RouteTrace.cs
+    title: IRouteWalkRecorder, RouteWalkOutcome, RouteExplanation, RouteTraceRecorder (#300)
+  - id: flow-tap
+    resource: src/IdNet.Core/Mesh/FlowTap.cs
+    title: IFlowTap, FlowTapResult, FlowTap — the one-shot observation of one flow (#300)
+  - id: spec-294
+    resource: https://github.com/idchrono/id-network/issues/294
+    title: "Decompose MeshNode into single-responsibility collaborators behind the facade"
+  - id: spec-244
+    resource: https://github.com/idchrono/id-network/issues/244
+    title: "Control supervisor: a throwing host handler on the link-loss path kills control-plane liveness"
+  - id: spec-242
+    resource: https://github.com/idchrono/id-network/issues/242
+    title: "Presence reaper evicts a just-re-registered member (remove-by-id TOCTOU)"
+  - id: spec-213
+    resource: https://github.com/idchrono/id-network/issues/213
+    title: "Server admission hardening: pre-auth rate limits (flood guard) and a server-approved gateway role (claim && approval, registration echo)"
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
+  - id: issue-190
+    resource: https://github.com/idchrono/id-network/issues/190
+    title: 'Live exit-node ping: ICMP RTT probe in MeshNode + a second hero tile next to the server ping'
+  - id: issue-180
+    resource: https://github.com/idchrono/id-network/issues/180
+    title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
   - id: tun-errno
     resource: src/IdNet.Core/Tun/Tun.cs
     title: LinuxTun.Describe — errno translation for /dev/net/tun open + TUNSETIFF failures (EPERM/EACCES → root/CAP_NET_ADMIN, ENOENT/ENODEV → sudo modprobe tun), plan manage-running-client #73
@@ -20,19 +63,37 @@ sources:
     title: the node's rekeyable UDP and data-link planes
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
-    title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
+    title: 'Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
   - id: meshnode
     resource: src/IdNet.Core/Mesh/MeshNode.cs
-    title: MeshNode engine (incl. the TCP data-link lifecycle; Options.FlowGatewayFor and the per-flow first step of PickExitPeer)
+    title: MeshNode façade — ctor wiring (registration, directory frames, data-link and exit-probe edges, the datagram planes), the packet path, the public surface (incl. Options.RouteFor — the ONE ordered-table walk of PickExitPeer + RouteRefuse; PacketAppFor / KernelRouteFor flow hooks)
+  - id: meshnode-context
+    resource: src/IdNet.Core/Mesh/MeshNodeContext.cs
+    title: MeshNodeContext — the shared state (Options, keys, TUN, UDP socket, counters, throttle), written by exactly one owner, read by ≥2 collaborators (#294)
+  - id: peer-directory
+    resource: src/IdNet.Core/Mesh/PeerDirectory.cs
+    title: PeerDirectory (+ Peer) — per-peer link state, the overlay-IP index, the gateway anchor + preferred selection, the outage directory cache, the on-link prefix cache
+  - id: egress-router
+    resource: src/IdNet.Core/Mesh/EgressRouter.cs
+    title: EgressRouter — the ONE egress routing walk (PickExitPeer / PickFlowExitPeer / RouteRefuse), the FragmentAffinity table and the local-egress sink; owns RefusedVerdictId
+  - id: exit-prober
+    resource: src/IdNet.Core/Mesh/ExitProber.cs
+    title: ExitProber — the exit-peer ICMP RTT probe loop, stamp attribution and sample ring (plan #190)
+  - id: datalink-pump
+    resource: src/IdNet.Core/Mesh/DataLinkPump.cs
+    title: DataLinkPump (+ DataLinkConn) — the live TCP data-link, its supervisor with capped backoff and the bounded drop-oldest send queue
+  - id: control-plane-link
+    resource: src/IdNet.Core/Mesh/ControlPlaneLink.cs
+    title: ControlPlaneLink — the control-plane state machine: dial + Noise-IK register with the #250 plane rollback, supervisor (pings, dead-link detection, reconnect), rekey, the heartbeat RTT ring
   - id: flow-key
     resource: src/IdNet.Core/Mesh/FlowKey.cs
     title: FlowKey — the IPv4 TCP/UDP 5-tuple handed to the host's app-gateway hook (parsed by IpV4.TryFlow)
   - id: fragment-affinity
     resource: src/IdNet.Core/Mesh/FragmentAffinity.cs
-    title: FragmentAffinity — later fragments of a hooked datagram follow its first fragment (1 024 entries, 5 s)
+    title: FragmentAffinity — later fragments follow their first fragment's remembered verdict — node, local, refusal (1 024 entries, 5 s)
   - id: transport
     resource: src/IdNet.Core/Mesh/DataTransport.cs
     title: DataTransport { Udp, Tcp }
@@ -42,11 +103,30 @@ sources:
   - id: client-host-cli
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: shared client program — command dispatch, the bare-start / deep-link gates and cleanup-routing's leftover verification (plan #71)
+  - id: plan-lan-direct
+    resource: https://github.com/idchrono/id-network/issues/178
+    title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
 ---
 
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and sends every data-plane frame through the coordination server's relay — clients never talk to each other's addresses. Engine: `src/IdNet.Core/Mesh/MeshNode.cs`; on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs`, headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](../clients/android-client.md)).
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and sends every data-plane frame through the coordination server's relay — clients never talk to each other's addresses. Engine: `src/IdNet.Core/Mesh/MeshNode.cs` — a façade over single-responsibility collaborators since [#294](https://github.com/idchrono/id-network/issues/294) (see [Structure](#structure-plan-294)); on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs`, headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](../clients/android-client.md)).
+
+## Structure (plan #294)
+
+`MeshNode.cs` is the façade: the ctor wiring (registration application, directory frames, the data-link and exit-probe edges, the two datagram planes), the TUN/UDP packet path, the public surface (events, status, test hooks — all unchanged by the decomposition) and the `Options` record. The engine state lives in collaborators that reference **only** the shared context plus their ctor seams — never each other, never back to the façade:
+
+| file | owns |
+|---|---|
+| `MeshNodeContext.cs` | the shared state (`Options`, node keypair + hex, TUN, UDP socket, `TrafficCounters`, `DiagThrottle`, the disposed/transport/token flags) — each field written by exactly one owner, read by ≥2 collaborators |
+| `PeerDirectory.cs` | `Peer` (per-peer link state), `_peers`/`_ipToNode`/gateways indexes, the gateway anchor + preferred selection, the outage `mesh-cache.json` read/write, the on-link prefix cache (`IsOnLink`/`IpInPrefix`), LAN-candidate sanitize + pin bookkeeping |
+| `EgressRouter.cs` | the ONE egress routing walk (`PickExitPeer`/`PickFlowExitPeer` + `RouteRefuse`), the `FragmentAffinity` table, the live `LocalEgress` sink; owns `RefusedVerdictId` (the `MeshNode` const aliases it). Since #300 the walk takes an optional `IRouteWalkRecorder` (null on the packet path), and `Explain` runs it for the route trace |
+| `RouteTrace.cs` · `FlowTap.cs` | #300 [route trace](../features/observability/route-trace.md) seams: the walk recorder and `RouteExplanation`; the one-shot `FlowTap` the façade holds in its single tap slot |
+| `ExitProber.cs` | the exit-peer ICMP RTT probe loop — interval, stamp attribution, sample ring and `ExitRtt` snapshot (the façade keeps the target walk + the send edge) |
+| `DataLinkPump.cs` | `DataLinkConn` (socket, raw stream, bounded drop-oldest send queue, single writer) and the pump: dial/hello/accept supervisor with capped backoff (`Start`/`Stop`/`Dispose`) |
+| `ControlPlaneLink.cs` | the control-plane state machine: dial + Noise-IK register with the #250 plane capture/rollback, the supervisor (heartbeat pings, dead-link detection, reconnect with capped backoff), session rekey, the heartbeat RTT ring; raises `LinkLost`/`LinkRestored` under the #244 `SafeInvoke` contract — the façade re-fires them on the public events |
+
+Two seams deliberately stay on the façade: the two datagram-plane fields (`_udpPlane`/`_linkPlane`) — `MeshNodeConnectLeakTests` reflects them by name to prove the #250 rollback — reached by ControlPlaneLink through capture/write/rekey delegates, and the raw directory-frame handler passed in whole. The `IpInPrefix`/`FragmentAffinityCount`-style test hooks forward rather than move.
 
 ## Lifecycle (`StartAsync`)
 
@@ -57,7 +137,7 @@ Runs on every device in the mesh: owns the TUN interface, establishes encrypted 
    - `UdpReceiveLoopAsync` — inbound frames → decrypt → write to TUN,
     - `ControlReadLoopAsync` — apply `PeerJoined` / `PeerLeft`,
     - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s, so the server's view of our UDP endpoint (its relay target for us) and our NAT binding stay fresh (no probe while the tcp transport is active — the loop then only carries the stats heartbeat),
-    - `KeepaliveSweepAsync` — every 20 s: encrypted keepalive to idle sessioned peers, stale-session teardown,
+    - `KeepaliveSweepAsync` — every 20 s: encrypted keepalive to every sessioned peer not heard from for ¾ of an interval, stale-session teardown,
     - `RekeyLoopAsync` (one per live control session) — every `Options.RekeyInterval` (5 min) sends `rekey-init` and, on `rekey-ok`, switches the tcp keys, rekeys the UDP / link planes (the previous receive key stays valid for `RekeyGrace`, 10 s) and pings under the new key; no `rekey-ok` within `RekeyTimeout` (30 s) → `LinkLost("rekey-timeout")` and a full reconnect ([rekey](PROTOCOL.md#rekey-rekey-init--rekey-ok)).
 4. With `Options.Transport = Tcp`, open the [TCP data-link](#data-plane-transport-udp--tcp-data-link) before returning (waits ≤ 12 s for the first attempt; a slow link keeps retrying in the background).
 
@@ -85,30 +165,42 @@ flowchart TD
 
 `ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; once it completes, `FlushQueueAsync` drains buffered packets as Data frames.
 
+**Route trace seams** ([#300](https://github.com/idchrono/id-network/issues/300), [route trace](../features/observability/route-trace.md)). `ExplainRoute(dest)` answers where a data packet to `dest` would go, as a `RouteExplanation` (action `gateway|local|block|none|mesh`, source, row index, node, steps). It runs the same dispatch and `EgressRouter` walk as this path, with a recorder and without side effects. `ArmFlowTap(dest, destPort, ttl)` arms the façade's single tap slot. `OnTunPacketAsync` then calls `TapOutbound` for every packet and records the first verdict of the tapped flow at each exit of this path: `peer` + node before the send, `refused` (a block or a member's access rules), `reflected`, or `no-route`. The inbound delivery calls `TapInbound` right before the TUN write. While disarmed, each check is one volatile read of a null field. Arming a second tap throws, and the tap disarms on `Dispose` or its TTL.
+
 ## Inbound path: UDP → TUN (`UdpReceiveLoopAsync`)
-Per-datagram dispatch lives in `HandleDatagramAsync(buffer, link)`, shared by the UDP loop and the TCP data-link reader: it first opens the session datagram with the receiving plane (the link's plane for a data-link frame, the UDP plane otherwise — a datagram that does not open, e.g. a replay or another session's keys, is dropped; before the first registration there is no plane and everything is dropped). Every frame arrives via the server relay either way, and the source address is never recorded. It then parses the inner envelope and dispatches `HsInit` / `HsReply` / `Data`; any other type (including the reserved 4/5) is ignored. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
+Per-datagram dispatch lives in `HandleDatagramAsync(buffer, link)`, shared by the UDP loop and the TCP data-link reader: it first opens the session datagram with the receiving plane (the link's plane for a data-link frame, the UDP plane otherwise — a datagram that does not open, e.g. a replay or another session's keys, is dropped; before the first registration there is no plane and everything is dropped). Every frame arrives via the server relay either way, and the source address is never recorded. It then parses the inner envelope and dispatches `HsInit` / `HsReply` / `Data`; a type byte that is not a defined `UdpType` fails `Wire.TryParse` outright (#329), so the reserved 4/5 and any other undefined byte never reach that dispatch, while a parsed envelope of a type the node does not consume (`WhoAmI` / `WhoAmIResp`) is ignored. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
 
 ## Session establishment
 - **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting or not yet known to the relay) is abandoned and re-initiated on the next outbound packet once it is older than 8 s (diag `udp: handshake to <peer> went unanswered — re-initiating`) — a single lost first attempt must not wedge the peer pair forever. A placeholder peer whose static key the directory hasn't delivered yet is skipped (nothing to authenticate against) until `UpsertPeer` adopts the real key.
 - **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply` (through the relay, like every frame).
-- **Stale-session recovery** (`KeepaliveSweepAsync`): a session where authenticated replies stopped while we keep sending (peer restarted — its replay window/keys reset, so every frame now fails its AEAD silently forever) is torn down after ~60 s (3× the 20 s keepalive interval): ciphers and any pending handshake dropped, the next packet re-handshakes. Nothing about the peer's address needs fixing on our side — the relay already follows the restarted peer's fresh `ObservedUdp` (its first `WhoAmI` or relayed frame). The sweep also probes: idle session-ready peers get an encrypted empty-payload Data keepalive, which keeps the session's liveness clock and our NAT binding toward the server fresh.
+- **Stale-session recovery** (`KeepaliveSweepAsync`): a session where authenticated replies stopped while we keep sending (peer restarted — its replay window/keys reset, so every frame now fails its AEAD silently forever) is torn down after ~60 s (3× the 20 s keepalive interval): ciphers and any pending handshake dropped, the next packet re-handshakes. Nothing about the peer's address needs fixing on our side — the relay already follows the restarted peer's fresh `ObservedUdp` (its first `WhoAmI` or relayed frame). The sweep also probes, on **rx silence** ([#318](https://github.com/idchrono/id-network/issues/318)): every session-ready peer that sent us no authenticated frame for ¾ of a keepalive interval (`now - LastEncryptedRxUtc >= ¾ × KeepaliveInterval` — the sweep itself runs once per interval, so a full-interval threshold could leave a peer that went quiet just after one sweep unprobed until the sweep after next) gets an encrypted empty-payload Data keepalive, whatever our own tx activity — at most one per peer per sweep. The peer answers it in kind (`OnData`, every shipped build), which refreshes the session's liveness clock; the answer is throttled to one per **½ interval** of the answerer's own keepalive tx (`LastKeepaliveTxUtc`) — enough to stop probe ping-pong, since the prober's own stamp is only an RTT old when the answer lands, yet loose enough that probes from an out-of-phase sweep, arriving slightly less than one interval apart, are all answered (a full-interval throttle swallowed every other answer, pushing the prober's rx age past 2× the interval). The probe also keeps our NAT binding toward the server fresh. Probing on rx silence is what keeps a steady one-way flow (camera RTP, syslog, statsd) alive: the sender's tx is always busy while the receiver writes nothing, and when the sweep probed only after an interval with neither rx nor tx, neither side probed and the sender tore the session down every 60–80 s. Two-way traffic refreshes the rx clock and needs no probe; a one-way session costs one probe plus its answer per interval. Probes count as sent Data — `SendFrameAsync` stamps `LastDataTxUtc` for every non-empty Data body, and a sealed probe is never empty — so an idle session to a vanished peer is still torn down within ~3× the interval by its own unanswered probes.
 
-## Relay-only data plane (`SendFrameAsync`)
-Every outbound data-plane frame — `HsInit`, `HsReply`, `Data` and the empty-`Data` keepalive — is sealed under our session (`SealDatagram`: udp-c2s, or link-c2s on a data-link) and goes to the **server**, which opens it, re-seals it under the recipient's session and relays it by `dstId` (plan #15 removed the direct peer-to-peer path; #17 made the outer seal per client):
+## Data plane: relay + LAN-direct (`SendFrameAsync`)
+Every outbound data-plane frame — `HsInit`, `HsReply`, `Data` and the empty-`Data` keepalive — is sealed under our session (`SealDatagram`: udp-c2s, or link-c2s on a data-link) and goes to the **server**, which opens it, re-seals it under the recipient's session and relays it by `dstId` (plan #15 removed the old P2P path; #17 made the outer seal per client; #178 re-opened a *same-subnet* lane beside the relay — see [LAN-direct lane](#lan-direct-lane-plan-178)):
 
 - `ActiveTransport == Tcp` → enqueue on the [data-link](#data-plane-transport-udp--tcp-data-link) (a down link drops and counts the frame — handshake retries and keepalives heal it);
 - otherwise → UDP from the node's single socket to `Options.ServerUdp`.
 
-There is no other send target: the node keeps no per-peer endpoint state, the directory carries no peer addresses, and a frame is never addressed to a peer's own IP. The server delivers to the destination's data-link when one is bound, else to its `ObservedUdp` — the source the server last saw from that member (`WhoAmI` or any frame it relayed for it), see [server.md](../server/server.md#udp-loop-whoami--relay). Consequences: every client↔client byte crosses the server twice (counted in its `relayed=` heartbeat counter and the traffic ledger), NAT type no longer matters (a client only needs outbound UDP to the server, or the tcp transport), and the server learns traffic volume and timing between members — but never plaintext: sessions stay end-to-end between the two peers. The receiving code is identical for both carriers — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](wire-protocol.md)).
+Relay is always the baseline send target. The one extra target is a pinned same-subnet peer: once `DirectEp` is set (see [LAN-direct lane](#lan-direct-lane-plan-178) below), `Data` frames go there **instead of** the relay (with relay rescue if the direct send throws). Otherwise the server delivers to the destination's data-link when one is bound, else to its `ObservedUdp` — the source the server last saw from that member (`WhoAmI` or any frame it relayed for it), see [server.md](../server/server.md#udp-loop-whoami--relay). Consequences: client↔client bytes cross the server twice (counted in its `relayed=` heartbeat counter and the traffic ledger) for every peer that is not a live direct peer, NAT type no longer matters (a client only needs outbound UDP to the server, or the tcp transport), and the server learns traffic volume and timing between relayed members — but never plaintext: sessions stay end-to-end between the two peers. The receiving code is identical for every carrier — transparency lives entirely in routing, not new message types (see [wire-protocol.md](wire-protocol.md)).
 
 **Socket exemption** is unchanged and still needed: under a full tunnel the UDP socket (and the control / data-link sockets) is `TryMark`ed (SO_MARK, Linux) or passed to `ProtectSocket` (Android `VpnService.protect`), and the per-OS server bypass route (Linux fwmark rule, macOS / Windows server escape route) keeps the relay traffic out of our own TUN.
+
+## LAN-direct lane (plan #178)
+
+A same-subnet peer can be reached without the server. The node keeps, per peer, `LanCandidates` (the `PeerEntry.LanAddresses` claim: RFC1918 `ip:port`s the peer announced and the server sanitized) and `DirectEp` (the live pin).
+
+- **On-link predicate** (`IsOnLink`): the candidate address falls in one of this host's live non-loopback, non-TUN IPv4 prefixes (30 s cache, owned by `PeerDirectory` since #294; `Options.LocalSubnetsProvider` injects CIDRs for tests). Announcements change → the on-link set is recomputed and any stale pin drops.
+- **Dual-copy then pin** (UDP transport only): while unpinned, a `Data` frame goes to the relay AND to every on-link candidate as a bare unsealed `Wire` envelope (the payload's Noise frame is the same as over the relay); the first candidate whose frame arrives **authenticated** (AEAD opens) pins the peer, and everything after flows direct-only. A failed direct send clears the pin back to dual/relay. Keepalives never take the direct path, and a stale keepalive teardown clears the pin.
+- **Announcement surface**: `MeshPeer.SameSubnet` (candidates on-link OR pinned — shown even with `direct = off`, it is a reachability fact) and `DirectActive` (traffic is actually bypassing the server now) drive the desktop Devices list's `LAN` badge and the doctor's `peer-path` wording (`online — relay | lan | lan, direct`). The active per-peer endpoint set is also reported to the platform (`Options.DirectEndpointsChanged`): macOS/Windows add `/32` escape routes around their full tunnel (`DirectEndpointRoutes`, cleanup-routing sweeps its `mesh-direct-routes.json`); Linux/Android escape by socket mark/protection instead.
+- **Outage mode** (control down, `Options.Direct` on, UDP transport): the node answers **raw** LAN `HsInit` handshakes only from a source address equal to one of that member's **cached** candidates while on-link, throttled by `LanHandshakeBudget` (default 5/min per source, 10/min global). The cache is `mesh-cache.json` (`Options.DirectoryCachePath`, written on every directory change and read at startup before dialing, mode 0600; a whole-file rewrite, so a batch writes it ONCE — a `Registered` snapshot after its reconcile, a startup restore after the whole cache is applied — and only a single live `PeerJoined`/leave writes per event, spec [#321](https://github.com/idchrono/id-network/issues/321) item 9; `MeshDirectoryCache.Save` keeps a per-path write count the tests observe) — so a same-subnet session can (re)handshake and keep working while the server is down. Initiating during outage: when control is down, `StartHandshakeAsync` sends its `HsInit` raw to the on-link candidates too.
+- **Switches & counters**: `direct = off|lan` (client-local: `RoutingSettings` key `direct`, CLI `--direct off`; `off` must be byte-identical to the relay-only build). The stats heartbeat grows `, direct tx=… rx=…` (bare direct frames sent/received, `TrafficStats.DirectFramesSent/DirectFramesReceived`); with `direct = off` the suffix is absent.
 
 ## Data-plane transport (UDP / TCP data-link)
 
 `Options.Transport` (`DataTransport { Udp, Tcp }`, default `Udp`; plan tcp-data-transport) is a manual "UDP is bad here" switch. With `Tcp`, every data-plane frame — handshakes, `Data`, keepalives — rides ONE TCP connection to the coordination server (the **data-link**, on the control port), and the server relays it exactly as it relays UDP. Wire details: [wire-protocol.md](wire-protocol.md#tcp-data-link-optional-data-plane-carrier), normative: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport).
 
 - **Effective transport.** `ActiveTransport` follows `Options.Transport` once registered (every `Registered` carries the required `DataToken` that opens the link); before the first registration it reads `Udp`. It is settled in `ApplyRegistration` BEFORE `OverlayIp` is published, so hosts that wait for the overlay IP read a final value.
-- **No UDP at all.** `SendFrameAsync` picks the link whenever `ActiveTransport == Tcp`, and `WhoAmILoopAsync` skips its probe, so a tcp node sends **zero UDP datagrams** (pinned by tests). Like every node, its traffic to peers and exits always transits the server.
+- **No UDP at all.** `SendFrameAsync` picks the link whenever `ActiveTransport == Tcp`, and `WhoAmILoopAsync` skips its probe, so a tcp node sends **zero UDP datagrams** (pinned by tests). The LAN-direct lane is part of that rule: `SendFrameAsync` only ever dual-copies or pins when `ActiveTransport == Udp`, so a tcp node's traffic to peers and exits always transits the server.
 - **Link lifecycle.** After every successful (re)registration `RestartDataLink` tears down the old link and starts a supervisor bound to the new token: dial `ServerControlTcp` (socket `TryMark`ed on Linux full tunnel and passed to `ProtectSocket` on Android, both before connect — like the control socket; `NoDelay`, `SO_KEEPALIVE`), send `DataLinkHello` in a sealed opening frame under the session's link-c2s key (`DataLinkFraming.SealOpening`), await a `DataLinkAccepted` that opens under link-s2c (10 s budget for dial + hello + accept), then run a reader (`HandleDatagramAsync` per frame) and a single writer draining a bounded send queue (1024 frames, drop-oldest — producers never block). A link lost while control stays up is re-dialled with the same token, backoff 1→2→4…30 s; a refusal (close instead of accept) ends the supervisor until the next registration brings a fresh token. Control loss stops the link (it belongs to the dead registration); `DisposeAsync` closes it. While the link is down, frames are dropped and counted — handshake retries and keepalives heal the session.
 - **Diagnostics.** Event lines only: `transport: tcp data-link up to …`, `… down (…) — reconnecting in Ns`, `… failed (…) — retrying in Ns`, `… refused by the server — waiting for the next registration`, (no per-frame route trace). The stats heartbeat gains `link tx=… rx=… up|down` and `transport=tcp|udp`, and its `drops … data-link=N` counter carries the link drops; link bytes also count into the wire tx/rx totals (`TrafficCounters.LinkFrameSent/Received`, `DropDataLink`).
 - **Trade-offs.** TCP-over-TCP: helps where loss is UDP-specific (policing, aggressive UDP NAT timeouts), can be worse than UDP on randomly lossy links (outer head-of-line blocking + double retransmission); all of a node's peers share one stream. See [deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).
@@ -159,48 +251,58 @@ Ctrl+C leaves the mesh (disposes node + closes the fd). Running without privileg
 The agent raises `event Action<MeshPresence>` for peers as seen through the directory:
 - **Joined=true** on first sight of a peer id (a `PeerJoined` whose id isn't already in `_peers`). Later `PeerJoined`s for a known id are directory refreshes (e.g. its re-registration) and stay silent. Peers learned from the initial `Registered.Peers` snapshot predate this node, so they don't announce either.
 - **Joined=false** on `PeerLeft`, which now also removes the peer from `_peers`/`_ipToNode`.
+- **Registration-time reconcile** ([#251](https://github.com/idchrono/id-network/issues/251)): `Registered.Peers` is authoritative about membership — after every (re)registration upsert, `ApplyRegistration` removes every sessionless local peer absent from the snapshot (the outage-cache seed can carry members that left while this node was offline, their `PeerLeft` never delivered) through the same `RemoveDepartedPeer` bookkeeping the live `PeerLeft` case does: `Joined=false` fires for the pruned peer, its escape routes retire (`DirectEndpointsChanged []`), and the outage cache rewrite drops it. Session guard: an absent peer with an ESTABLISHED session is never pruned — after a server restart the first re-registering node sees everyone else absent, but end-to-end sessions outlive the server, and pruning one blackholes the direction of the node that kept its side until the stale-session teardown; such a peer re-announces via `PeerJoined` (live) or is pruned at the next registration once its session is torn down. The departure itself tears no session down, but the data plane does: `SessionLooksStale` wants a Data frame sent AFTER the last authenticated receive, and keepalive probes count as sent Data frames, so even an idle session to a vanished peer is torn down within ~3× `KeepaliveInterval` by its own unanswered probes and the guarded entry is pruned by the next registration's reconcile (or re-added by `PeerJoined`). ([#318](https://github.com/idchrono/id-network/issues/318) corrected the earlier claim here that probes do not count and an idle session may never look stale.) Peers the snapshot carries are reconciled, never cleared-and-re-added: they keep their directory state and fire no presence event.
 
 Each `MeshPresence` carries the peer's device hostname as `Name`. The desktop client subscribes and logs `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left` (web UI log panel + stderr), falling back to a short node id when unnamed. Right after joining it also calls `GetPeers()` (a snapshot of `(NodeIdHex, Name, OverlayIp)`) to print the **full list of already-connected devices** by name — sourced from the server's `Registered.Peers`. Closing a node (`DisposeAsync`) closes its control socket so the server observes the departure and broadcasts `PeerLeft` to everyone else.
 
 ## Exit node & full tunnel
 
-The gateway advertises itself with `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
+The gateway advertises itself with `Register.Gateway=true` — a CLAIM since [#213](https://github.com/idchrono/id-network/issues/213): the server only marks a member a gateway when its device record is also operator-approved, and the directory entry (`PeerEntry.Gateway`) carries that effective conjunction — an unapproved claim shows up as a plain member everywhere (and the claimant's own `MeshNode.GatewayApproved` property reads `false`, refreshed per registration; `Engine.GatewayApproved` surfaces it for the web/doctor, and the `gateway-approval` check warns). A promoted record flips the live directory entry without a reconnect, so `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`) as soon as the approval lands.
 
-An exit node is **a mesh member in the gateway role**. The mesh ALWAYS has one: the coordination server runs an
-always-on **embedded exit node** (device `exit-node`, `AdvertiseGateway=true` — plan server-embedded-exit-node;
-see [server.md](../server/server.md#embedded-exit-node-embeddedexitnode) — its TUN `idnetE%d`, host shape via
-`GatewayIface`, `ExitNode.SetupNat()`). External exit clients work alongside it as
-just another gateway: `idnet-client-linux --exit-node` advertises the gateway over the control channel like any
-other client (its config keypair + TUN). Remote members reach an external gateway through the server relay, like any peer; at
-startup its host enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using idempotent iptables
-chains. The embedded exit needs no host-side prep beyond the server unit's own grants; it rides a loopback data-link, so its
-frames never leave the host.
+An exit node is **a mesh member in the gateway role**, and the mesh has as many as its operator makes effective: the
+server supplies a **built-in exit** — its own embedded mesh node (device `server`,
+[server.md](../server/server.md#embedded-mesh-node-embeddedservernode)) always advertises the gateway claim
+(`AdvertiseGateway: true`, since [#334](https://github.com/idchrono/id-network/issues/334)), and becomes effective
+the moment the operator approves the `server` record in Devices (claim && approval, #213; until then it is a plain
+member). An external host can opt in the same way: `idnet-client-linux --exit-node` advertises the gateway over the
+control channel like any other client (its config keypair + TUN). Remote members reach either gateway through the
+server relay, like any peer — the built-in one is simply already on the server host, so its exit traffic does not
+cross the relay twice; at startup an external gateway's host enables forwarding + MASQUERADE for the overlay space
+(`100.64.0.0/10`) using idempotent iptables chains (the server's own host state is set up by its embedded node, not
+by `--exit-node`). With no gateway approved and up, full-tunnel members find none and drop their non-mesh traffic
+([leak guard](../features/exit-routing/leak-guard.md)) — never silently past the tunnel.
 
-A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection BY DEFAULT (the exit-node role and the machine-wide [mesh-only mode](../features/exit-routing/mesh-only-mode.md) are excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
+A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection (the exit-node role is excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP), data-plane (UDP) and — tcp transport — data-link (TCP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
 
-Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — foreign-name DNS queries ride it too in the
+Requires root/`CAP_NET_ADMIN`. The exit host sees tunneled plaintext — foreign-name DNS queries ride it too in the
 default `system` mode (ordinary :53 traffic through the tunnel; [client DNS
 modes](../features/system-dns/client-dns-modes.md)). The exit serves no DNS itself.
-With the embedded exit this decryption point IS the server process (see
-[security-and-limitations.md](security-and-limitations.md) for the accepted trust-model change); exit traffic also
-transits the server twice (public in → relay → loopback data-link out), so the server pays the relay hop plus the
-exit's own decrypt + NAT work per frame (a remote gateway costs it only the relay hop) ([deploy-run.md](../guides/deploy-run.md) sizing note). Experimental — validated in-process, not
+The exit-role host is a decryption point for the network's exit traffic (see
+[security-and-limitations.md](security-and-limitations.md) for the trust model); exit traffic also
+transits the server relay like any peer-to-peer flow. Experimental — validated in-process, not
 against every NAT/firewall combination.
 
 ## Multiple exit nodes & selection
 
-A mesh always has at least ONE exit node — the server's embedded one (device `exit-node`, above). Additional exits are external devices running the client's gateway role, each just another host:
+A mesh has as many exit nodes as its operator makes effective — the server's built-in exit (its embedded `server`
+node, once approved) plus any external devices in the client's gateway role ([#334](https://github.com/idchrono/id-network/issues/334)), each just another host:
 
 ```bash
-sudo idnet-client-linux --config gw-ru.json --exit-node        # on VPS "gw-ru" — an ADDITIONAL exit beside the server's built-in one
+sudo idnet-client-linux --config gw-ru.json --exit-node        # on VPS "gw-ru" — an internet exit for the mesh
 sudo idnet-client-linux --config gw-eu.json --exit-node        # on VPS "gw-eu"
 ```
 
 `--exit-node` sets `Options.AdvertiseGateway=true` (the node announces `Register.Gateway=true`) and runs
 `ExitNode.SetupNat()` once the overlay IP is up: idempotent `IDNET`/`IDFWD` iptables chains + `ip_forward`,
-MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too).
+MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too). The teardown
+counterpart `ExitNode.TeardownNat()` deletes the two jump rules and flushes + deletes both chains — best effort and
+idempotent, run at every exit-role session's end (`Engine.TeardownAsync` → `platform.TeardownExitNodeNat`, #247) and
+by the Linux uninstaller; it deliberately does not revert `ip_forward` (the runtime value has no owner — the sysctl
+drop-in and its uninstaller own persistence). The server's built-in exit is not a client session and has no
+`--exit-node` flag: `EmbeddedServerNode` runs the same `SetupNat`/`TeardownNat` pair around the node's lifetime, with
+the installer owning `90-idnet-server.conf` ([server.md](../server/server.md#embedded-mesh-node-embeddedservernode)).
 
 An exit-node does **not** install full-tunnel policy routing for its own host: the Engine skips `SetupFullTunnel`
 for `ExitNode` sessions and passes `FullTunnel=false` to MeshNode (basic TUN addressing — overlay /16 in the main
@@ -209,26 +311,26 @@ other members' traffic would match the priority-100 rule, get re-routed back out
 re-exit via whatever gateway *its* `PickExitPeer()` auto-picks — silently blackholing "switched" egress onto a
 different exit. (Regression of 2a03b3f, which made full tunnel unconditional for every desktop connection.)
 
-A desktop [mesh-only](../features/exit-routing/mesh-only-mode.md) consumer session does the same for the opposite
-reason — zero host footprint: the Engine skips `SetupFullTunnel`/`SetupLocalExitBase`, never creates the per-destination
-routers, and passes `FullTunnel=false`, so only the interface's overlay-subnet route exists and peers are reachable by
-overlay IP alone.
-
 Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferred* (set at connect time via
 `Options.PreferredGatewayNodeId`, or live via `SetPreferredGateway(nodeIdHex?)`) → anchored gateway (`_gatewayNodeId`,
 the first seen) → any available → none. A runtime switch needs no reconnect — the preference is re-evaluated for every
 outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
 egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown on the Connection card
-(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on the server's embedded exit, exit-node sessions or Mesh only): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`, skipped for destinations inside a live advertised LAN subnet; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it; independent of the hooks, the advertiser of a LAN subnet containing the destination ([LAN access](../features/exit-routing/lan-subnet-access.md)) is picked right after the rules, before the preference ([route modes](../features/exit-routing/route-modes.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
+(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node the one routing table behind this order (none of them on exit-node sessions): `Options.RouteFor` consults the compiled table row by row for every packet — the app identity of the flow where `PacketAppFor` names one (Android's owner uid, macOS's socket owner), the session's observed domains for `domain` rows — and the first enabled match decides: a live `gateway` wins, a `block` row answers `refused` and the packet meets `RouteRefuse`, a `local` row is a verdict resolved below the tunnel; the kernel echo (`KernelRouteFor`, Linux's SNAT slot) leads, and `RouteDefault` joins the tail: preference → default → anchor → first available (plan [one routing table #283](https://github.com/idchrono/id-network/issues/283); a dead row gateway falls through to the next row, never blackholing). Fragments follow: the later fragments of a datagram follow their first fragment's remembered verdict through `FragmentAffinity` — its node, a local reflection, or its refusal, in which case they drop silently ([#286](https://github.com/idchrono/id-network/issues/286); [full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 
 Idle TCP control links die silently behind intermediate NATs (~30-60 s), which used to evict quiet members (`PeerLeft` churn). The protocol now carries `ControlPing`/`ControlPong`:
 
-- **Node** — a supervisor task owns the control stream: it reads directory frames, and whenever no frame arrives within 15 s it sends a `ControlPing`. Every received frame (incl. Pongs) refreshes a liveness clock; if nothing arrives for 60 s (~3 missed pings + margin) the link is treated as half-open — blackholed TCP never errors on its own, only silence reveals it — and the node reconnects with capped exponential backoff (1→2→4…max 30 s), re-registering against the server. Exactly one read stays in flight per stream; abandoning a pending read attaches a fault-observer so dead-link detection can't leak unobserved exceptions. OS-level `SO_KEEPALIVE` is enabled as a backstop.
-- **Heartbeat RTT** (plan client-web-ui-server-ping — purely additive observation, cadence and liveness untouched): the send tick is stamped only after a successful `ControlPing` write, and the `ControlPong` arm — which otherwise just keeps the liveness clock — turns the stamp's age into the round trip. One pong consumes one stamp (`_pingSentTicks`, 0 = none outstanding), so a pong is attributed to exactly one heartbeat; the outstanding stamp is cleared wherever the link is declared lost (`NoteLinkLost`) and again before the freshly (re)connected stream is adopted, so the first pong after a reconnect is never attributed to a dead link and a failed ping write can never start the clock. Samples land in a drop-oldest ring of the last 12 (≈3 min at the default cadence); `MeshNode.ControlRtt` snapshots it thread-safe: `ControlRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc)` — `Avg` = ring mean, `Jitter` = the ring's mean absolute deviation, both null until ≥2 samples, `AtUtc` = when the last sample landed, the whole snapshot null until the first sample; a backward system-clock step is discarded rather than poisoning the ring. Hosts read it for the stats frame ([desktop-client.md](../clients/desktop-client.md#traffic-and-link-statistics-statsstore)). `MeshNode.Options.PingInterval` (test knob, same pattern as `KeepaliveInterval`) shrinks the 15 s cadence for tests — null/absent keeps production behaviour byte-identical.
-- **Server** — replies to every ping with a Pong, stamps `Member.LastSeenUtc` on any frame, and runs a presence reaper that evicts members silent longer than the timeout (default 45 s; configurable for tests). Eviction goes through the normal departure path (`PeerLeft` broadcast + `PresenceChanged`). A member's own connection close only removes it if its socket is still the bound one — reconnecting nodes and already-reaped entries are never double-counted.
+- **Node** — a supervisor task owns the control stream: it reads directory frames and sends a `ControlPing` on a fixed 15 s cadence — a monotonic cadence (the next ping is due one `PingInterval` after the previous one, measured with the control link's `TimeProvider` `GetTimestamp`/`GetElapsedTime`, [#318](https://github.com/idchrono/id-network/issues/318)), NOT an idle timer restarted by received frames (#306). The asymmetry is the point: the server counts only frames sent *toward* it as liveness, so a received frame is no liveness evidence toward it — gating the ping on "one interval with no inbound frame at all" let any peer flapping faster than the cadence keep every quiet member silent through its PeerJoined/PeerLeft storm, and the presence reaper then evicted and closed those links while the rejoin fed the next round (the lab's self-sustaining ~60 s cycle; `PresenceLivenessCycleTests` pins that a broadcast storm silences neither the heartbeat nor the membership). Every received frame (incl. Pongs) still refreshes the client's own liveness clock (`_lastControlActivityTs`, a monotonic timestamp too); if nothing arrives for 60 s (~3 missed pings + margin) the link is treated as half-open — blackholed TCP never errors on its own, only silence reveals it — and the node reconnects with capped exponential backoff (1→2→4…max 30 s), re-registering against the server. Exactly one read stays in flight per stream; abandoning a pending read attaches a fault-observer so dead-link detection can't leak unobserved exceptions. OS-level `SO_KEEPALIVE` is enabled as a backstop. Every host callback the supervisor raises — `LinkLost`, `LinkRestored`, the `Diag` narration — runs through the non-throwing `SafeInvoke`/`SafeDiag` guards ([#244](https://github.com/idchrono/id-network/issues/244)): the task is fire-and-forget, so an escaping handler throw would silently kill all control-plane liveness — a throwing host handler instead costs one narrated line, never the loop, at every site including the restore call on reconnect success (swallowed in place, the loss timestamp cleared).
+- **Control-link clock** ([#318](https://github.com/idchrono/id-network/issues/318)): every elapsed-time decision of `ControlPlaneLink` — the ping cadence and the 60 s dead-link check — runs on monotonic timestamps of `MeshNodeContext.Clock` (a `TimeProvider`, `TimeProvider.System` in production), so a wall-clock step (NTP, a manual change) can neither silence the pings until the server's 45 s presence reaper evicts the node (backward step) nor fake a `no-reply` reconnect (forward step). Wall-clock stamps — `LinkLost`/`LinkRestored` times, link uptime and downtime, the heartbeat RTT stamps — read the same provider's `GetUtcNow()`; the file has no direct `DateTime.UtcNow` read (a source-scan test pins it). `MeshNode.Clock` is the internal test hook, set before `StartAsync` (`HeartbeatClockTests` steps the wall clock ±1 h while monotonic time runs on). The peer timestamps of the stale-session sweep stay wall-clock.
+- **Waking the reconnect** ([#318](https://github.com/idchrono/id-network/issues/318)): the backoff waits on a single-slot `_wake` semaphore with the backoff as its timeout, so any number of wake calls before the next wait merge into one immediate redial; a wake resets the series to 1 s (if that redial fails too, the next waits 2 s), and a wake that arrived during a dial that then succeeded is discarded so it cannot skip a later outage's backoff. Each dial runs under its own token linked to the supervisor's. Two entry points, both on `MeshNode` (and forwarded by `Engine.ForceReconnect` / `Engine.WakeReconnect`):
+  - `ForceReconnect()` — the platform reports the old network gone: drops the live control socket, cancels an in-flight dial (a dial hung on a server that accepted but never answers m1; it is logged as a failed attempt — `reconnect attempt #N failed — aborted by a forced reconnect` — and the loop keeps running) and wakes a pending backoff. Disruptive: it drops a healthy link too.
+  - `WakeReconnect()` — the platform reports a new network: a no-op while the supervisor is reading a live link, otherwise it only wakes the backoff — including the first backoff after a loss, while the dead socket is still installed and `ControlUp` still reads true. Safe on spurious callbacks (registration, non-default networks); Android calls it from `OnAvailable` ([android-client.md](../clients/android-client.md)).
+- **Heartbeat RTT** (plan client-web-ui-server-ping — purely additive observation, cadence and liveness untouched): the send tick is stamped only after a successful `ControlPing` write, and the `ControlPong` arm — which otherwise just keeps the liveness clock — turns the stamp's age into the round trip. One pong consumes one stamp (`_pingSentTicks`, 0 = none outstanding), so a pong is attributed to exactly one heartbeat; the outstanding stamp is cleared wherever the link is declared lost (`NoteLinkLost`) and again before the freshly (re)connected stream is adopted, so the first pong after a reconnect is never attributed to a dead link and a failed ping write can never start the clock. Samples land in a drop-oldest ring of the last 12 (≈3 min at the default cadence; the ring and its stamp live on `ControlPlaneLink` since #294); `MeshNode.ControlRtt` snapshots it thread-safe: `ControlRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc)` — `Avg` = ring mean, `Jitter` = the ring's mean absolute deviation, both null until ≥2 samples, `AtUtc` = when the last sample landed, the whole snapshot null until the first sample; a backward system-clock step is discarded rather than poisoning the ring. Hosts read it for the stats frame ([desktop-client.md](../clients/desktop-client.md#traffic-and-link-statistics-statsstore)). `MeshNode.Options.PingInterval` (test knob, same pattern as `KeepaliveInterval`) shrinks the 15 s cadence for tests — null/absent keeps production behaviour byte-identical.
+- **Exit-peer RTT** (plan [exit-node-ping #190](https://github.com/idchrono/id-network/issues/190) — the ACTIVE twin of the heartbeat RTT, purely additive observation, zero wire change): once per `ExitPingInterval` (5 s default; test knob `Options.ExitPingInterval`) the node echoes one ICMP request to the **effective** exit peer (`PickExitPeer()` with no destination — the same walk `ActiveGatewayNodeId` reports) through the ordinary `SendIpPacketAsync` path, so the probe rides the same live carrier as user data (relay, LAN-direct lane, TCP data-link) and is queued like any packet while that peer's handshake is in flight. The packet is `IcmpProbe.BuildPeerEchoRequest(our overlay IP, peer overlay)` — src is OUR OWN address so the remote host's kernel answers us, and the request carries the codec's **second magic pair** (`PeerMagicId`/`PeerMagicSeq`, distinct from the `TunSelfTest` `MagicId`/`MagicSeq`) so exit probes and self-test probes can never recognize each other. The kernel answer rides back as an ordinary authenticated Data frame — an old exit build answers it too, there is no new wire type. `OnData` recognizes it (`IsPeerEchoReply`) right after the keepalive branch and **before** the anti-spoof verdict, folds it into the sample and swallows it — the local stack never sees an echo it did not send. Attribution mirrors the heartbeat: one outstanding stamp (`_exitProbeSentTicks` on `ExitProber`, armed only after a delivered send, cleared on `NoteLinkLost` and on retarget), a reply from another address never completes it (`IsPeerEchoReplyFrom`), and a backward clock step or an age over 10 intervals (the probe sat in the handshake queue) is dropped rather than poisoning the ring. Drop-oldest ring of 12 with the same mean/MAD aggregates, snapshotted as `MeshNode.ExitRtt` → `ExitRttSample(LastMs, AvgMs, JitterMs, AtUtc, NodeIdHex)` — the ring retargets (and the snapshot goes null) when the effective exit changes, so a snapshot never mixes two exits. Nothing is probed — and the snapshot is null — while the node has no full tunnel (no gateway target), has the exit-role/forwarding advertisement (it IS an exit), or has no advertising gateway. Hosts read it for the stats frame ([desktop-client.md](../clients/desktop-client.md#traffic-and-link-statistics-statsstore)).
+- **Server** — replies to every ping with a Pong, stamps `Member.LastSeenUtc` on any **inbound** frame — registration included, it IS liveness evidence; frames a member merely RECEIVES (broadcasts toward it) never stamp it, which is why the node's ping cadence is unconditional (#306) — and runs a presence reaper that evicts members silent longer than the timeout (default 45 s; configurable for tests). Eviction goes through the normal departure path (`PeerLeft` broadcast + `PresenceChanged`). Both removal paths are identity-guarded ([#242](https://github.com/idchrono/id-network/issues/242)): a re-registration REUSES the same `Member` object and rebinds its `ControlConn`, so a removal lands only while the registry still holds the exact registration its actor captured — a connection close removes the member only if its socket is still the bound one, and a reaper sweep removes it only if the id still holds the snapshotted member AND the snapshotted connection, skipping (diag `sweep skipped`) rather than evicting a fresh session that would sit "connected" but invisible. Reconnecting nodes and already-reaped entries are never double-counted.
 - **Server shutdown** closes live control connections so nodes observe EOF immediately instead of waiting out a dead link.
 
 

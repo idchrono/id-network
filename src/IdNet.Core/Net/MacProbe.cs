@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.RegularExpressions;
 
 namespace IdNet.Core.Net;
 
@@ -99,6 +100,12 @@ public static class MacProbe
     public static bool EscapeRouteIsPhysical(string routeGetOutput)
         => ParseField(routeGetOutput, "interface") is { } iface && !iface.StartsWith(TunPrefix, StringComparison.Ordinal);
 
+    /// <summary>Does a <c>route -n get default</c> answer describe a real default route — a <c>gateway:</c> or
+    /// <c>interface:</c> field present (both sides trimmed, the FM2 lesson)? A host without one makes route(8) exit
+    /// non-zero instead. The uplink fact of plan #177: dead network vs FM2 self-DoS.</summary>
+    public static bool HasDefaultRoute(string routeGetOutput)
+        => ParseField(routeGetOutput, "gateway") is not null || ParseField(routeGetOutput, "interface") is not null;
+
     /// <summary>Whether a pf-config body carries an app-direct pf block (<see cref="PfAppDirect"/>): its begin marker on a line of
     /// its own (indentation tolerated, like the strip). Nothing writes such a block any more — issue #19 terminated the relay in
     /// userspace and retired the pf redirection — so a hit is a stale block of an older-version run, see
@@ -122,4 +129,150 @@ public static class MacProbe
     public static (bool Ok, string? Note) AppDirectVerdict(bool hasBlock) => hasBlock
         ? (false, "stale app-direct pf block in /etc/pf.conf — run cleanup-routing (the relay no longer uses pf)")
         : (true, null);
+
+    // ---- leak guard verdict (plan leak-guard-desktop task 07) ----------------------------------------------------
+
+    /// <summary><c>pfctl -sr</c>'s rule-text dialect for the builder's: pfctl prints a single port as <c>port = 7098</c>,
+    /// <c>PfLeakGuard.Block</c> writes <c>port 7098</c>. Collapsing the equality spacing lets both sides meet — the same
+    /// class of gap <see cref="LinuxProbe.NormalizeSavedRule"/> bridges for iptables-save's dialect (issue #175).</summary>
+    private static string NormalizeRule(string line) => line.Replace(" = ", " ", StringComparison.Ordinal).Trim();
+
+    /// <summary>Judge the installed macOS leak guard from <c>pfctl -a com.apple/000.idnet -s rules</c> — the guard ANCHOR's
+    /// rule text (issue #254), never a marker block in the host's <c>/etc/pf.conf</c>. The anchor must carry the explicit
+    /// <c>block drop out quick all</c>, pf must actually be serving a ruleset (<paramref name="pfEnabled"/> from
+    /// <c>pfctl -s info</c> — a loaded anchor proves nothing when pf is off) AND the live main ruleset must attach the
+    /// stock <c>anchor "com.apple/*"</c> wildcard (<paramref name="anchorAttached"/> from <c>pfctl -sr</c>): an unattached
+    /// anchor is inert, so reporting it installed would be a lie.
+    /// <paramref name="expected"/> (null = only ask whether the block stands) is compared against the fragments that
+    /// survive <c>-s rules</c>: the tunnel pass (<c>on &lt;tun&gt;</c>), every LAN pass (<c>to &lt;cidr&gt;</c>), the server
+    /// passes (<c>to &lt;idnetguard&gt;</c> with <c>proto tcp</c>/<c>udp</c> and the expected port), the DoH pass
+    /// (<c>to &lt;idnetguard_doh&gt;</c> with <c>port 443</c>) and each plain-forwarder pass (<c>to &lt;addr&gt;</c> with its
+    /// port). Server/DoH table CONTENTS cannot be compared here: <c>pfctl -s rules</c> prints rule text only, never table
+    /// contents, so address drift inside those tables is invisible to this read-back — rule presence with the expected
+    /// port is the whole drift check for them.</summary>
+    public static (bool Installed, bool AllowListMatches, string Detail) ParseGuard(
+        string anchorRules, bool pfEnabled, GuardPolicy? expected, bool anchorAttached = true)
+    {
+        var rules = anchorRules.Split('\n').Select(NormalizeRule).Where(l => l.Length > 0).ToList();
+        if (!rules.Any(l => l.StartsWith(PfLeakGuard.DenySignature, StringComparison.Ordinal)))
+        {
+            return (false, true, rules.Count == 0 ? "no rules in the guard anchor" : "guard anchor loaded but its final deny is gone");
+        }
+
+        if (!pfEnabled)
+        {
+            return (false, true, "guard anchor loaded but pf is not serving it (Status: disabled)");
+        }
+
+        if (!anchorAttached)
+        {
+            return (false, true, "the live ruleset does not attach anchor \"com.apple/*\" — the guard anchor is inert; fix the host /etc/pf.conf (validate with `sudo pfctl -n -f /etc/pf.conf`)");
+        }
+
+        if (expected is null)
+        {
+            return (true, true, $"{rules.Count} pf rules in the guard anchor (intent not compared)");
+        }
+
+        var missing = new List<string>();
+        if (expected.TunnelInterface is { Length: > 0 } tun && !rules.Any(l => l.Contains($"on {tun} ", StringComparison.Ordinal)))
+        {
+            missing.Add($"on {tun}");
+        }
+
+        foreach (var cidr in expected.LanCidrs)
+        {
+            if (!rules.Any(l => l.StartsWith("pass out quick inet", StringComparison.Ordinal) && l.Contains($"to {cidr} ", StringComparison.Ordinal)))
+            {
+                missing.Add($"to {cidr}");
+            }
+        }
+
+        if (expected.ServerAddresses.Count > 0)
+        {
+            if (!rules.Any(l => l.Contains($"to <{PfLeakGuard.ServerTable}>", StringComparison.Ordinal)
+                && l.Contains("proto tcp", StringComparison.Ordinal)
+                && l.Contains($"port {expected.ControlTcpPort} ", StringComparison.Ordinal)))
+            {
+                missing.Add($"tcp/{expected.ControlTcpPort}");
+            }
+
+            if (!rules.Any(l => l.Contains($"to <{PfLeakGuard.ServerTable}>", StringComparison.Ordinal)
+                && l.Contains("proto udp", StringComparison.Ordinal)
+                && l.Contains($"port {expected.ControlUdpPort} ", StringComparison.Ordinal)))
+            {
+                missing.Add($"udp/{expected.ControlUdpPort}");
+            }
+        }
+
+        if ((expected.DoHAddresses?.Count ?? 0) > 0
+            && !rules.Any(l => l.Contains($"to <{PfLeakGuard.DohTable}>", StringComparison.Ordinal) && l.Contains("port 443 ", StringComparison.Ordinal)))
+        {
+            missing.Add("doh/443");
+        }
+
+        foreach (var (addr, port) in expected.PlainDnsAddresses ?? []) // plain forwarders (plan dns-forwarding #135): one line per transport after the kernel expands the proto pair
+        {
+            if (!rules.Any(l => l.Contains($"to {addr} ", StringComparison.Ordinal) && l.Contains($"port {port} ", StringComparison.Ordinal)))
+            {
+                missing.Add($"plain {addr}/{port}");
+            }
+        }
+
+        return missing.Count == 0
+            ? (true, true, $"{rules.Count} pf rules in the guard anchor, allow-list matches")
+            : (true, false, "missing: " + string.Join(", ", missing.Take(4)) + (missing.Count > 4 ? $" (+{missing.Count - 4} more)" : ""));
+    }
+
+    /// <summary>Whether the live main ruleset (<c>pfctl -sr</c>) still attaches Apple's filter wildcard — a top-level
+    /// <c>anchor "com.apple/*"</c> line (leading indentation tolerated; pfctl may print the anchor's <c>all</c> restriction
+    /// or omit it). Our guard anchor is a CHILD of that wildcard, so without this line the kernel never evaluates it and
+    /// the guard is inert no matter what the anchor holds (issue #254).</summary>
+    public static bool AttachesAppleWildcard(string mainRules)
+    {
+        const string attachment = "anchor \"com.apple/*\"";
+        foreach (var raw in mainRules.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith(attachment, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var rest = line[attachment.Length..].Trim();
+            if (rest.Length == 0 || rest == "all")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The host's own <c>/etc/pf.conf</c> syntax error in a failed <c>pfctl -n -f /etc/pf.conf</c>'s captured
+    /// stderr, or null for every other failure (issue #254). Only a line naming <c>:&lt;line&gt;: syntax error</c> or
+    /// pfctl's <c>Syntax error in config file</c> summary is the file not parsing; macOS 26's <c>Use of -f option …</c>
+    /// warning, an EBUSY (<c>cannot define table … Resource busy</c>) and unrelated failures are NOT, and must never be
+    /// reported as the host's syntax error. The returned line drops pfctl's <c>pfctl: </c> tool prefix so the doctor can
+    /// quote it verbatim.</summary>
+    public static string? HostConfParseError(string pfctlStderr)
+    {
+        foreach (var raw in pfctlStderr.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!HostConfSyntaxError.IsMatch(line))
+            {
+                continue;
+            }
+
+            const string toolPrefix = "pfctl: ";
+            return line.StartsWith(toolPrefix, StringComparison.Ordinal) ? line[toolPrefix.Length..] : line;
+        }
+
+        return null;
+    }
+
+    private static readonly Regex HostConfSyntaxError = new(
+        @":\d+: syntax error|Syntax error in config file",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 }

@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using IdNet.Core.Logging;
@@ -85,6 +87,40 @@ public class SettingsStoreTests
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         Assert.Equal(1, doc.RootElement.GetProperty("settings").GetProperty("x").GetInt32());
         Assert.Contains("not json at all", File.ReadAllText(path + ".corrupt")); // and the evidence is still there afterwards
+    }
+
+    [Fact]
+    public void Permission_Denied_File_Falls_Back_To_Defaults_Instead_Of_Crashing_Startup()
+    {
+        var path = TempPath();
+        File.WriteAllText(path, """{ "version": 1, "settings": { "logLevel": "error" } }""");
+        DenyRead(path); // e.g. a settings file left owned by another account
+        try
+        {
+            File.ReadAllText(path);
+            return; // the OS still lets this process read it (running as root) — the denied read cannot be produced here
+        }
+        catch (UnauthorizedAccessException) { /* precondition holds: the read is refused */ }
+
+        var store = SettingsStore.Open(path);                       // no throw
+        Assert.True(store.RecoveredFromCorruptFile);
+        Assert.Equal(IdNetLogging.DefaultLevel, store.LogLevel);    // defaults, not the unreadable "error"
+        Assert.True(File.Exists(path + ".corrupt"));                // same path as corruption: the bytes are moved aside, not destroyed
+    }
+
+    private static void DenyRead(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new FileInfo(path);
+            var acl = info.GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ReadData, AccessControlType.Deny));
+            info.SetAccessControl(acl);
+        }
+        else
+        {
+            File.SetUnixFileMode(path, UnixFileMode.None);
+        }
     }
 
     [Fact]
@@ -176,5 +212,59 @@ public class SettingsStoreTests
         store.LogLevel = LogLevel.Error;                            // the setter overwrites the junk with the canonical token
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         Assert.Equal("error", doc.RootElement.GetProperty("settings").GetProperty("logLevel").GetString());
+    }
+
+    [Fact]
+    public void Saved_Settings_File_Is_Born_0600()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // mode bits are a Unix concept
+        }
+
+        var path = TempPath();
+        var store = SettingsStore.Open(path);
+        store.Set("x", true); // immediate persistence per Set
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600, not the umask's 0644
+    }
+
+    [Fact]
+    public void Server_Settings_Keys_Round_Trip_Across_Reopen()
+    {
+        // Spec #236 task 02: the Web settings cards persist through these pinned keys — the file shape is the contract
+        // between "saved" and "effective after restart", so the exact key names and JSON types are pinned here.
+        var path = TempPath();
+        Assert.Equal("webHost", SettingsStore.WebHostKey);
+        Assert.Equal("publicIpPin", SettingsStore.PublicIpPinKey);
+        Assert.Equal("trustProxy", SettingsStore.TrustProxyKey);
+        Assert.Equal("downloadsEnabled", SettingsStore.DownloadsEnabledKey);
+        Assert.Equal("downloadsDir", SettingsStore.DownloadsDirKey);
+
+        var first = SettingsStore.Open(path);
+        first.Set(SettingsStore.WebHostKey, "0.0.0.0");
+        first.Set(SettingsStore.PublicIpPinKey, "203.0.113.9");
+        first.Set(SettingsStore.TrustProxyKey, new[] { "10.0.0.0/24", "127.0.0.1" });
+        first.Set(SettingsStore.DownloadsEnabledKey, false); // explicit false is a state, not an absence
+        first.Set(SettingsStore.DownloadsDirKey, "/srv/idnet-downloads");
+
+        using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
+        {
+            var s = doc.RootElement.GetProperty("settings");
+            Assert.Equal("0.0.0.0", s.GetProperty("webHost").GetString());
+            Assert.Equal(JsonValueKind.Array, s.GetProperty("trustProxy").ValueKind); // a JSON array of strings, not a CSV blob
+        }
+
+        var second = SettingsStore.Open(path);
+        Assert.Equal("0.0.0.0", second.Get<string?>(SettingsStore.WebHostKey, null));
+        Assert.Equal("203.0.113.9", second.Get<string?>(SettingsStore.PublicIpPinKey, null));
+        Assert.Equal(["10.0.0.0/24", "127.0.0.1"], second.Get<string[]?>(SettingsStore.TrustProxyKey, null)!);
+        Assert.False(second.Get(SettingsStore.DownloadsEnabledKey, true));
+        Assert.Equal("/srv/idnet-downloads", second.Get<string?>(SettingsStore.DownloadsDirKey, null));
+
+        second.Set(SettingsStore.TrustProxyKey, Array.Empty<string>()); // clearing the list persists as an EMPTY array…
+        Assert.Empty(SettingsStore.Open(path).Get<string[]?>(SettingsStore.TrustProxyKey, null)!);
+
+        second.Set<string?>(SettingsStore.PublicIpPinKey, null); // …and clearing a string setting stores an explicit null → reads back unset
+        Assert.Null(SettingsStore.Open(path).Get<string?>(SettingsStore.PublicIpPinKey, null));
     }
 }

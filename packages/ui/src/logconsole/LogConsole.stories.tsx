@@ -5,20 +5,24 @@ import type { PageParams, PageResult, WireLogEntry } from "./types";
 // The shared log console (plan log-search-console, in the kit since plan #66 P6) on a scripted
 // fetcher: newest-first rows with level colouring, manual search (submit only), the kit-ChipGroup
 // time presets, match cycling (prev/next / Enter in the list), the no-match note for a committed search
-// that returns nothing, the truncated banner + load-older cursor, the pinned row-detail pane
-// (contextFetcher) and the polling follow toggle. Since plan #74 task 03 exclude + ci/re sit in the
+// that returns nothing, the truncated banner + load-older cursor, and the polling follow toggle.
+// Since plan #74 task 03 exclude + ci/re sit in the
 // collapsed "advanced" disclosure — open it here to watch draft/commit stay submit-only. Check the
-// controls, hits and detail against both toolbar themes.
+// controls and hits against both toolbar themes.
 const at = (sec: number, ms = 123): string => new Date(Date.UTC(2026, 10, 5, 6, 0) + sec * 1000).toISOString().slice(0, -5) + `.${String(ms).padStart(3, "0")}Z`;
 
 const ROWS: WireLogEntry[] = [
+  // plan #230 long-line material on top: a >1 000-char sentence (wrapped continuations align under the message column) and a
+  // 4 000-char whitespace-free token (hard-breaks at the console edge instead of scrolling sideways).
+  { tsUtc: at(11), level: "warn", message: `route audit: ${"the exit path through the european gateway cluster crossed a reevaluated latency budget while the mesh recomputed preferred peers and the failover ranking stayed stable across the whole window ".repeat(6)}(word-wrap proof, plan #230)` },
+  { tsUtc: at(10), level: "info", message: `server key : ${"0123456789abcdef".repeat(250)}  (hard-break proof, plan #230)` },
   { tsUtc: at(9), level: "error", message: "peer gw-2 handshake failed: timeout after 10s" },
   { tsUtc: at(8), level: "warn", message: "slow handshake with gw-1: 812ms" },
   { tsUtc: at(7), level: "info", message: "session established with gw-1 (10.64.0.2), noise state handshaked" },
   { tsUtc: at(6), level: "debug", message: "route update: 10.64.0.0/24 via gw-1 metric 5" },
   { tsUtc: at(5), level: "info", message: "peer gw-2 connected (192.0.2.41:51820)" },
   { tsUtc: at(4), level: "warn", message: "retry handshake with gw-2: token rejected — regenerate the join link" },
-  { tsUtc: at(3), level: "info", message: "a very long line that overflows the fixed-height row and scrolls sideways inside it: " + "detail=".repeat(40) },
+  { tsUtc: at(3), level: "info", message: "a moderately long line that wraps to the console width: " + "detail=".repeat(40) },
   { tsUtc: at(2), level: "debug", message: "stats frame: rx 4821330 tx 1102904 bytes" },
   { tsUtc: at(1), level: "info", message: "starting up — idnet-server v0.9.4" },
 ];
@@ -34,7 +38,6 @@ const meta = {
       return ok(p.cursor ? ROWS.slice(ROWS.length - 20) : q);
     }) satisfies ((p: PageParams) => Promise<PageResult>),
     storageKeyPrefix: "story-logconsole",
-    contextFetcher: async () => ROWS,
   },
 } satisfies Meta<typeof LogConsole>;
 

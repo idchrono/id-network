@@ -4,8 +4,50 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: "Server: restore the always-on embedded exit node — the server is the mesh's built-in internet exit once its `server` record is approved; install-service persists forwarding in /etc/sysctl.d/90-idnet-server.conf and uninstall-service reverts it"
+  - id: spec-319
+    resource: https://github.com/idchrono/id-network/issues/319
+    title: 'Service host-state cleanup — the routing/DNS drain runs on EVERY service start (--config, Windows --service, or a Unix parent PID 1), the Linux stop hook becomes ExecStopPost="<target>" cleanup-routing --keep-leak-guard and installed legacy units are migrated at service start'
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
+  - id: spec-315
+    resource: https://github.com/idchrono/id-network/issues/315
+    title: 'Server safety — the server address is auto-detected by the IP-echo probe only (no client-traffic source); one startup Warn when nothing is known'
+  - id: issue-322
+    resource: https://github.com/idchrono/id-network/issues/322
+    title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the DNS-redirection sentence names the active-service override instead of a pf block'
+  - id: spec-254
+    resource: https://github.com/idchrono/id-network/issues/254
+    title: "macOS leak guard, DNS redirect and exit NAT load runtime pf anchors under com.apple/* — cleanup-routing flushes them and only strips a pre-#254 /etc/pf.conf marker block"
+  - id: spec-252
+    resource: https://github.com/idchrono/id-network/issues/252
+    title: "Remove the built-in Let's Encrypt subsystem — the --tls-* deploy pins and the public :443/:80 host are gone (a unit still passing the pins exits 2 → install-service --force), the unit's bind-capability grant leaves on that rewrite, and open-firewall.sh keeps no 80/443 pair"
+  - id: spec-236
+    resource: https://github.com/idchrono/id-network/issues/236
+    title: "Server CLI slim-down — deploy surface sync: install-service renders --web-port and writes IDNET_WEB_TRUST_PROXY as Environment=; bind/trust-proxy/public-IP/downloads edited in the Web UI (settings.json); --log-level default warn; update-server.sh --keep-stage + post-publish artifact pruning; breaking for old units that pass the removed flags"
+  - id: spec-234
+    resource: https://github.com/idchrono/id-network/issues/234
+    title: 'Downloads page: downloadable server binary + one-command server install — build.sh --release also emits idnet-server-linux-x64/-arm64, and the /downloads/install-server.sh bootstrap installs/updates the server over https'
+  - id: spec-220
+    resource: https://github.com/idchrono/id-network/issues/220
+    title: 'Join/config fetch: reject plain-http URLs to non-private addresses (TLS-or-LAN transport guard)'
+  - id: issue-205
+    resource: https://github.com/idchrono/id-network/issues/205
+    title: 'Service mode re-imports --config on every start: a deleted profile is resurrected and auto-connected after self-update / restart'
+  - id: spec-202
+    resource: https://github.com/idchrono/id-network/issues/202
+    title: "Deploy scripts: git-keyed build reuse (client .idnet-client.built marker), RID-honest pre-seed (.server.<rid> stashes), --no-macos/--no-windows deploy builds; guarded by scripts/tests/deploy-build.test.sh"
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
+  - id: plan-132-per-platform-retention
+    resource: https://github.com/idchrono/id-network/issues/132
+    title: "Client updates: the publisher retains one latest artifact per platform and skips a byte-identical publish (nothing changed → no upload, no stamp, manifest untouched)"
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps — generated server admin code persisted 0600 to <data>/web-token (Warn names the path, never printed)"
@@ -15,9 +57,18 @@ sources:
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
-  - id: deploy-server
-    resource: scripts/deploy-server.sh
-    title: deploy-server.sh — no key flags; the server mints <data>/server-key.json on first start
+  - id: spec-215
+    resource: https://github.com/idchrono/id-network/issues/215
+    title: 'Self-installing client and server: install/update from the downloads page and retire the install/deploy scripts'
+  - id: server-install
+    resource: src/IdNet.Server/Install/ServerInstallService.cs
+    title: idnet-server install-service / uninstall-service — user, dirs, 0600 web.env (token via stdin), systemd unit, enable/start; re-run = in-place update
+  - id: publish-release
+    resource: src/IdNet.Server/Install/ReleasePublishCommand.cs
+    title: idnet-server publish-release — ReleasePublisher staging/retention/manifest over a release directory, nothing-changed exit 0, unit-ownership restore
+  - id: restore-command
+    resource: src/IdNet.Server/Install/RestoreCommand.cs
+    title: idnet-server restore — host-side restore (stop, safety copy, extract, chown, start)
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -26,22 +77,23 @@ sources:
     title: IDNET_LOG_LEVEL, default debug, console minimum max(info, level), flag-over-env resolution
   - id: server-program
     resource: src/IdNet.Server/Program.cs
-    title: server --log-level / IDNET_LOG_LEVEL; masked admin code log lines, weak-code Warn, --web-trust-proxy (plan admin-public-exposure-hardening)
+    title: server --log-level / IDNET_LOG_LEVEL; masked admin code log lines, weak-code Warn, forwarded-headers trust list (plan admin-public-exposure-hardening; the flag became the trust-proxy setting in #236)
   - id: client-cli
     resource: src/IdNet.Client.Core/Cli/CliOptions.cs
     title: desktop client --log-level / IDNET_LOG_LEVEL
-  - id: deploy-script
-    resource: scripts/deploy-server.sh
-    title: --trust-proxy forwarded verbatim to the installer; --web-token stored in /etc/idnet/web.env on the target (kept when the flag is omitted); binary reuse only on a clean-HEAD marker (plan deploy-scripts-token-and-trust-proxy); --firewall streams open-firewall.sh over ssh stdin after the health wait, --ssh-port from the target's $SSH_CONNECTION (plan vps-external-security-hardening)
+
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
     title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, in on idnetE* — no downloads port since #40, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
-  - id: installer-script
-    resource: scripts/install-service-linux.sh
-    title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
+  - id: build-script
+    resource: scripts/build.sh
+    title: --release emits the canonical client AND server artifact names + .release-stamp; the git-keyed reuse markers live here now (spec #215, server names spec #234)
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
+  - id: issue-192-server-web-host
+    resource: https://github.com/idchrono/id-network/issues/192
+    title: 'Server web UI: opt-in bind address with deploy and firewall support (replaced by the Web UI bind setting in #236 — no deploy flag anymore)'
 ---
 
 # Deploy and run
@@ -52,29 +104,32 @@ and join nodes. Both binaries come from [`scripts/build.sh`](../../scripts/build
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
 secret.
 
-> **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service-linux.sh server`; no
-> secret to supply — the server mints its own key) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
+> **TL;DR flow:** build (`build.sh --release`) → scp the release → `idnet-server install-service` +
+> `publish-release` (no secret to supply — the server mints its own key) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record minted by the server; a config without a node key is refused. The deployed server
-> IS the mesh's internet exit out of the box (embedded, always on) — one SSH trip gives you coordination, relay,
-> admin UI and egress; no separate exit host is needed.
+> gives you coordination, relay and the admin UI in one SSH trip; the web UI also answers on the mesh
+> via its own `server` node, and that node is the mesh's built-in internet exit — always claiming the gateway
+> role, effective once you approve its device in the web UI (Devices).
 
 ## 0. Build (any dev machine)
 
 ```bash
 # both binaries (self-contained single-file):
 ./scripts/build.sh                            # -> artifacts/idnet-server + artifacts/idnet-client-linux (+ idnet-android.apk when an android toolchain is present; --android / --no-android)
+# or the publishable release layout (canonical names + .release-stamp) for the new install/publish flow:
+./scripts/build.sh --release --out release
 # version is YYYY.MM.DD.HHMMSS, stamped inside each binary via InformationalVersion (not in the file name);
 # pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
 
-## 1. Distribute the client binaries
+## 1. Install the clients
 
-```bash
-scp artifacts/idnet-client-linux user@client:~/bin/    # then chmod +x there
-```
-
-(The server binary is not distributed by hand — `deploy-server.sh` builds and ships it to the VPS itself.)
+The primary path is the server's public **`/downloads/`** page: it shows one command per desktop OS (https only) that
+downloads the current release, verifies its sha-256 and runs the client's own `install-service` — which installs the
+client as a system service, or updates an existing install in place
+([install and update](../features/client-updates/install-service.md)). A manual `scp` of the built binary still works
+for a machine with no page access (`chmod +x` it there; `--config <link>` to enrol).
 
 ## 2. Start the server (on the VPS)
 
@@ -84,83 +139,145 @@ shared secret** to admit clients (they are minted in the admin UI): on first sta
 (`<data>/server-key.json`) and every client authenticates it in a per-client session handshake — see
 [Per-client session keys](#per-client-session-keys-server-key-file-and-reissuing-configs).
 
-From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](../../scripts/deploy-server.sh) takes a
-`user@host` and does the whole trip: builds the standalone binary locally for the target's architecture
-(`linux-x64` / `linux-arm64`), rsyncs it + the installer to `/opt/idnet`, installs a **systemd unit**
-(`idnet-server.service`) with the state in the host dir `/var/lib/idnet`, starts it and waits for the web port.
+From any dev machine, without SSHing in first — one command builds the release, copies it over, and lets the binary
+install itself and publish the clients:
 
 ```bash
-./scripts/deploy-server.sh root@1.2.3.4                      # server + desktop clients, one command (web UI on 127.0.0.1:8787)
-./scripts/deploy-server.sh root@1.2.3.4 --no-clients         # server only (skip the client staging + publish)
-./scripts/deploy-server.sh vps --firewall                    # also enable a DEFAULT-DENY ufw/firewalld allowing only ssh, the idnet ports, the mesh TUN (see Host hardening)
+./scripts/update-server.sh root@1.2.3.4                                   # build → copy → install-service → publish-release
+./scripts/update-server.sh root@1.2.3.4 --rids "linux-x64 linux-arm64"    # both Linux client arches
 ```
 
-- **Server deploys publish desktop clients by default**: a plain `deploy-server.sh <host>` stages all desktop
-  artifacts under ONE release stamp (same `build.sh` passes as `--publish-clients`; `jq` required locally;
-  `CLIENT_RIDS` narrows the RID set), deploys the server, then publishes the staged release into the target's
-  downloads dir (`<dl-dir>/<stamp>/`, newest-3 retention + merged `manifest.json` written over ssh) — one command
-  ships server + clients. `--no-clients` skips staging + publishing (the target keeps serving whatever is already
-  there); `--remove` / `--restore` never touch client artifacts. Staging happens BEFORE the server deploy, so a
-  failed client build never touches a running server, and the staged linux-x64 `idnet-server` is reused by the
-  deploy step on a clean tree (nothing compiles twice). Alternatively, releases can still be published from the
-  **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick a release folder
-  (`scripts/build.sh` output or `deploy-server.sh --publish-clients DIR`), upload its whitelisted artifacts, and
-  the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no
-  restart. `--publish-clients DIR` remains a local-only staging mode (staging into the dir you pick, newest-3
-  retention + merged manifest there) — it never touches the server. Downloads are always
-  forwarded to the installer as `--dl --dl-dir <dir>` (`--dl-dir DIR` picks the dir); the unit gets
-  `IDNET_DL=1 IDNET_DL_DIR=<dir>` (not with `--web off`: downloads live on the web host) and serves artifacts
-  unauthenticated under the **web port's** `/downloads/` — on the mesh at `http://<overlay-ip>:8787/downloads/`, and
-  publicly only through a reverse proxy in front of the web port (`https://<domain>/downloads/`,
-  [web-admin-public-exposure](web-admin-public-exposure.md)). No port of its own and no firewall rule; an old
-  `--dl PORT` is accepted and ignored with a note (both scripts). The newest 3 version dirs are kept;
-  rollback = delete a release from the card (or publish an older retained folder again) — clients never
-  auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
+`scripts/update-server.sh` is the thin transport around the product commands below (no unit/manifest logic of its own;
+the old shell deploy scripts stay retired): it keeps `/opt/idnet/idnet-server.prev` for rollback, accepts `--force`
+plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. After a
+successful `publish-release` it **prunes the release artifacts** it staged — on the host, exactly the top-level files
+of this run's staging dir, each by explicit name (`rm -f -- '<name>' …`; `idnet-server`, `idnet-server.prev` and
+`.release-stamp` stay), never any other file in `--remote-dir`, which is operator-chosen (#320; a staged name holding a
+quote skips the remote prune with a `WARN`, the deploy still succeeds) — and the local `artifacts/release-<version>/`,
+because the published copies in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
+steps:
 
-Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
-place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs as a dedicated **`idnet`** system user
-(non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded exit node (the
-server's one mesh member). Internet
-exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — it NATs members' internet traffic
-out this host. No exit flags exist; an external exit-role client on another
-host is optional ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
+```bash
+./scripts/build.sh --release --out release          # server (idnet-server + copied idnet-server-linux-x64/-arm64) + desktop clients under canonical names (one Linux RID per pass)
+ssh root@1.2.3.4 mkdir -p /opt/idnet
+scp -r release/. root@1.2.3.4:/opt/idnet/
+ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
+ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet --dl-dir /var/lib/idnet-downloads'
+```
 
-- **Exit boot persistence**: the installer writes `net.ipv4.ip_forward=1` to `/etc/sysctl.d/90-idnet.conf`, so a
-  reboot restores forwarding before the service starts; the NAT chains + host shape are re-applied at every server
-  start (install-only — never removed on shutdown).
-- **VPS sizing**: exit traffic transits the server TWICE (public in → relay → loopback data-link out) with an extra
-  encrypt/decrypt per frame versus a remote gateway. Public-NIC bandwidth is unchanged either way, but CPU per frame
-  roughly doubles — and the exit is always on. Size CPU (not just bandwidth) accordingly; the per-minute stats counters
-  (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
-  show whether the exit is up.
+`publish-release` resolves its downloads dir as `--dl-dir` → `IDNET_DL_DIR` → the installed unit's
+`IDNET_DL_DIR`/`--dl-dir` → the sibling of `--data`; the explicit flag above pins the service's directory (the one
+the admin UI and `/downloads/` serve), so publishing from `/opt/idnet` cannot create a side directory the server
+never reads.
 
-- The **server address** stamped into new configs (their `server` field) is auto-detected (IP-echo, then the observed
-  client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
-  (CGNAT, no egress).
-- The web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
-  (deliberately never public; the bind address is not configurable) — and since plan
+- **`install-service`** (`src/IdNet.Server/Install/ServerInstallService.cs`) does what the deleted shell installer did:
+  copies the binary to `/usr/local/bin/idnet-server`, creates the `idnet` system user, `/var/lib/idnet` +
+  `bundle-extract` + the downloads dir, the optional `/etc/idnet/web.env` (0600; the token comes from
+  `--web-token-stdin` — or `--web-token-file` — never argv, #211), the `idnet-server.service` unit (rendered by the
+  shared `IdNet.Core.Install.SystemdUnit`), then `daemon-reload` + `enable --now` and a bounded `is-active` wait.
+  `--web-port [PORT]` / `--web-port off`, `--trust-proxy` (repeatable), `--dl`/`--no-dl`, `--dl-dir`, `--tcp`,
+  `--udp`, `--data`, `--run-as`, `--prefix`, `--unit`, `--dry-run`. Re-running it **updates the binary and restarts
+  the service while keeping state, unit and env file**; `uninstall-service [--purge-data]` removes it.
+- **`publish-release <dir>`** (`src/IdNet.Server/Install/ReleasePublishCommand.cs`) feeds the release directory through
+  the same `ReleasePublisher` the admin UI uses: per-platform retention, the merged `manifest.json`, and a
+  byte-identical re-publish prints `nothing changed` and exits 0. It then restores ownership of the downloads dir to
+  the unit's `User=`. The running server's `DownloadsState` top-level watcher hot-reloads the catalog, so the release
+  is announced without a restart. `--version` overrides the stamp from `<dir>/.release-stamp`; `--dl-dir` targets a
+  local/CI directory.
+- **One `--release` pass covers the server and one Linux RID's clients**; a second pass
+  (`--release -r linux-arm64 --out release`) adds that client and merges `.release-stamp`. macOS/Windows cross-builds
+  ride the first pass as before. Reuse markers (server binary + release stamp) now live in `build.sh`, keyed by the
+  clean HEAD commit. The pass also **copies** `idnet-server` to the canonical artifact name for its RID
+  (`idnet-server-linux-x64` / `idnet-server-linux-arm64`, spec #234) — a copy, not a rename, so `install-service` still
+  finds the plain `idnet-server` in the release dir; the merged `.release-stamp` RID set then carries the `server-*`
+  names alongside the client ones.
+- **Client artifacts ship with the server** when you publish as above. The admin web UI's Downloads card remains the
+  browser path (upload a staged folder); both go through the same kernel. Downloads are configured by
+  `install-service` (`--web-port [PORT]` default 8787, `--dl-dir DIR` default `/var/lib/idnet-downloads`; the unit gets
+  `IDNET_DL=1 IDNET_DL_DIR=<dir>` as `Environment=` lines — and `--web-port off` means no downloads either, they live on the web host) and served unauthenticated
+  under the **web port's** `/downloads/` — on the mesh at `http://<overlay-ip>:8787/downloads/`, and publicly only
+  through a reverse proxy in front of the web port (`https://<domain>/downloads/`,
+  [web-admin-public-exposure](web-admin-public-exposure.md)). No port of its own and no firewall rule. Across the dl
+  root exactly one latest artifact per platform survives (plan #132; a platform a newer release skipped keeps its
+  older copy); rollback = delete a release from the card (or publish an older retained folder again) — clients never
+  auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md),
+  [client self-update](../features/client-updates/client-self-update.md),
+  [install and update](../features/client-updates/install-service.md).
+
+On the target itself `./idnet-server install-service` re-runs the same install/update path (`--dry-run` previews). The unit runs as a dedicated **`idnet`** system user
+(non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded mesh node (the
+server's one mesh member — device `server`). The server always joins its own mesh as the mesh's **built-in internet
+exit** ([#334](https://github.com/idchrono/id-network/issues/334)): the gateway claim is advertised on every
+registration and the host forwards + MASQUERADEs the mesh's internet traffic, but the role is effective only after
+the operator approves the `server` device in the web UI (Devices) — the same #213 toggle that later revokes it (the
+coordination-only control). The web UI answers on its overlay IP either way. External exit-role clients remain a
+supported alternative or addition
+([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
+
+- **Forwarding persistence.** `install-service` writes the server's own `/etc/sysctl.d/90-idnet-server.conf`
+  (`net.ipv4.ip_forward=1`, 0644, idempotent) and applies the runtime value best-effort; `uninstall-service` removes
+  that drop-in, reverts `net.ipv4.ip_forward=0` only when it existed (its presence is the ownership proof) and then
+  drains the `IDNET`/`IDFWD` chains — all after `systemctl disable --now`. The file is deliberately not the client's
+  `/etc/sysctl.d/90-idnet.conf`, so a client uninstall on the same host cannot remove the server's persistence.
+  `install-service --exit-node` remains the CLIENT role's separate drop-in (below).
+- **VPS sizing**: relay traffic crosses the server once per hop like any relay design, and once the built-in exit is
+  approved its full-tunnel traffic is decrypted and NATed here as well (one extra decrypt/NAT per frame for those
+  flows). The per-minute stats counters
+  (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`), the
+  `[server-node] nat on: …` startup line and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)
+  show whether the node is up and its NAT installed.
+
+- The **server address** stamped into new configs (their `server` field) is auto-detected by an IP-echo probe only —
+  client traffic is never a source ([#315](https://github.com/idchrono/id-network/issues/315)); pin it on the Web UI
+  `server access` card (`PUT /api/settings/public-ip`, live) or with env `IDNET_PUBLIC_IP` when auto-detection cannot
+  work (CGNAT, no egress). Without egress and without a pin the address stays unknown: the server logs one startup Warn
+  (`public address: unknown — set the public IP on the Server access card (or IDNET_PUBLIC_IP); …`) and new configs
+  fall back to the address you browse the admin UI from.
+- The web UI **binds the host's loopback by default** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
+  (deliberately never public by default). Moving the bind off loopback is a **Web UI setting** since
+  [#236](https://github.com/idchrono/id-network/issues/236) (the `server access` card bind section writes `webHost` into
+  `<data>/settings.json`; it applies on the NEXT `systemctl restart idnet-server` — there is no bind flag or env) —
+  plain HTTP, so front it with TLS and keep 2FA on, and remember a
+  default-deny `--firewall` still keeps the port closed unless you allow it. Since plan
   [#83](https://github.com/idchrono/id-network/issues/83) the startup banner itself spells the recipe under the
   `web ui` line: `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)`, with
-  `<host>` a literal the operator replaces. The pinned admin token is the only guard; pass
-  `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs) — on the target it lands in
+  `<host>` a literal the operator replaces. The pinned admin token is the only guard; pin one at install with
+  `--web-token-stdin` / `--web-token-file` (sent over ssh stdin, never argv/logs) — on the target it lands in
   **`/etc/idnet/web.env`** (`0600 root:root`, written atomically); units read it via `EnvironmentFile=-/etc/idnet/web.env`,
   so it appears in no `ExecStart` / `ps` anymore. Without a pinned code the server generates one, logs it **masked**
   in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
-  startup `Warn` names the path; the file is re-minted on every unpinned start and never read back —
+  startup `Warn` names the path; the file is re-minted on every unpinned start —
   [#81](https://github.com/idchrono/id-network/issues/81)): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
-  Exposing the UI publicly through a TLS reverse proxy is documented in
-  [web-admin-public-exposure](web-admin-public-exposure.md); trusted proxies are set per deploy with repeatable
-  `deploy-server.sh --trust-proxy <IP|CIDR>` (forwarded verbatim to the installer → one `--web-trust-proxy` entry each
-  in the server unit's `ExecStart`).
+  Exposing the UI publicly over HTTPS is documented in
+  [web-admin-public-exposure](web-admin-public-exposure.md) — **Nginx Proxy Manager** in front of the loopback port
+  (the built-in TLS path was removed in [#252](https://github.com/idchrono/id-network/issues/252); the guide's
+  removal note covers the upgrade). Trusted proxies are set per deploy with repeatable
+  `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
+  `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
-  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except two deliberate exclusions: root-level
-  `security.json` (the TOTP secret) — restoring brings the web admin up with 2FA OFF, re-enroll via the Security tab or
-  `--web-totp-reset` — and the live SQLite store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be
-  archived consistently), so a restored node comes up with **empty logs and empty dashboard history**. Restore it with
-  `./scripts/deploy-server.sh vps --restore idnet-backup-….tar.gz` (uploaded over ssh stdin: stop → safety-copy the
-  data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
-- **Update** = re-run the script: binary and unit are replaced in place; without `--web-token` the token already in
-  `/etc/idnet/web.env` on the target is kept (`--web-token` replaces it). The version stamp lives inside the binary
+  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except deliberate exclusions: the backup
+  directory itself, root-level `security.json` (the TOTP secret; restoring brings the web admin up with 2FA OFF —
+  re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/` directory (leftover keys from the
+  removed built-in TLS feature), the root-level `bundle-extract/` directory (a regenerable single-file payload extract
+  cache, never a credential, [#248](https://github.com/idchrono/id-network/issues/248)), any stray `*.tmp` file at
+  any depth (the stores write atomically via tmp+rename, so a leftover is never the live copy), and the live SQLite
+  store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be archived consistently), so a restored
+  node comes up with **empty logs and empty dashboard history**. Restore it with
+  `sudo idnet-server restore idnet-backup-….tar.gz` on the host (stop → safety-copy the data dir to
+  `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
+- **Update** = re-run `idnet-server install-service`: the binary is replaced and the service restarted in place; the
+  unit, `/var/lib/idnet` and the token already in `/etc/idnet/web.env` are kept (`--web-token-stdin` replaces it).
+  Add `--force` to rewrite the unit from changed `--web-port`/`--dl`/`--trust-proxy` flags — without it the
+  existing service definition stays authoritative. **Breaking since [#236](https://github.com/idchrono/id-network/issues/236):**
+  an existing unit whose `ExecStart` passes a removed flag (`--web`, `--web-host`, the trust-proxy/public-IP/networks/downloads/token
+  flags) exits 2 after the binary update — the supported fix is one re-run of `install-service --force` (the self-update path of [#215](https://github.com/idchrono/id-network/issues/215));
+  everything those flags carried lives in `settings.json` / the `Environment=` lines of the rewritten unit.
+  **Breaking since [#252](https://github.com/idchrono/id-network/issues/252):** the built-in TLS flags
+  (`--tls-domain` / `--tls-email` / `--tls-ca-staging`) are gone — a unit still passing them exits 2 the same way;
+  re-run `install-service --force` and follow the guide's
+  [removal note](web-admin-public-exposure.md#removing-the-built-in-tls-spec-252) (the stored update source and the
+  leftover `<data>/tls/`).
+  Publishing a new client release is `idnet-server publish-release <release-dir>` (or the admin card). The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
   Clients can update themselves independently of server deploys: a release published through the admin UI is announced
@@ -169,7 +286,7 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   stores as that ONE source — so they pick it up without reconnecting
   ([client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g.
   `https://<domain>/downloads/` behind a reverse proxy) is its public update source — set on the admin Downloads page or
-  pinned with `--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` (a loopback host is refused); with neither, it is
+  pinned with `--public-url` / `IDNET_PUBLIC_URL` (a loopback host is refused); with neither, it is
   the mesh root `http://<overlay-ip>:8787/downloads/`, so clients update only while connected — **off-mesh updates need
   the public source** ([downloads endpoint](../features/client-updates/downloads-endpoint.md#public-update-source)).
   Upgrading a host deployed before issue #40: the separate downloads port is removed — delete the stale `ufw` rule for
@@ -194,10 +311,20 @@ device's X25519 node key, stores the record, and shows a **one-time join link**
 - **headless**: `--config <link>` (fetches the config over HTTP and burns the link), or the join page's
   "Download config (.json)" as the file fallback.
 
+Since [#220](https://github.com/idchrono/id-network/issues/220) a plain-`http://` link is fetched only when its host is a
+**private** address — loopback / `localhost`, RFC1918, link-local, or the CGNAT overlay space `100.64.0.0/10` (so joining over
+the mesh at `http://100.64.x.y:8787/join/…` keeps working); any other host over plain http is refused before a request is
+sent. For a server not behind TLS with no mesh or LAN path, put it behind the [reverse proxy](web-admin-public-exposure.md)
+— or, understanding the cleartext key hand-over, pass `--allow-insecure-config-url` (env `IDNET_ALLOW_INSECURE_CONFIG_URL`):
+CLI-only, one `Warn` per fetch, and the desktop web UI import and Android offer no such override.
+
 Treat the link like the old config file — credential material, never log it. An expired/used link of a device that
 has **never connected** is recoverable: **regenerate join link** on its Devices row (burns the old link, fresh
-working one — plan [#81](https://github.com/idchrono/id-network/issues/81), [contract](../server/web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-a-join-link-plan-81-iclientadminrotateclientidentity));
-an already-connected device keeps the old answer — revoke it and add it again.
+working one — plan [#81](https://github.com/idchrono/id-network/issues/81), [contract](../server/web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-or-replace-a-join-link-81-197-iclientadminrotateclientidentity)).
+Since plan [#197](https://github.com/idchrono/id-network/issues/197) the same action also recovers a device that has
+**already connected** and lost its config (wiped phone, reinstalled OS, leaked config): the row asks first, then replaces
+the device's identity — the previous config stops working immediately (its next handshake is refused), the live session
+is dropped, and the device stays offline until it imports the new link, while its `clientId`, name and overlay IP are kept. There is no need to revoke and re-add.
 
 ## 4. Join a node (on each device, Linux)
 
@@ -248,15 +375,16 @@ The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0
 
 ### DNS (client-side; plan dns-two-mode-unification)
 
-The server serves no DNS — there is no `:53` on the exit node, no `Register.Dns` capability, no DNS push on the
+The server serves no DNS — there is no `:53` on the embedded node, no `Register.Dns` capability, no DNS push on the
 wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made on each device
 ([client DNS modes](../features/system-dns/client-dns-modes.md)):
 
 - **`system` (default)** — the client never touches the machine's DNS; `*.idnet` names do not resolve for
   applications (peers stay reachable by overlay IP). Full-tunnel exit egress carries :53 like any other traffic.
-- **`direct-doh`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
+- **`dns-forwarding`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
   device-name conventions below still hold) plus DoH forwarding for foreign names from the client's own connection,
-  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS pf block, Windows adapter
+  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS active-service DNS override with the
+  resolver on loopback:53, Windows adapter
   DNS override; Android points the tunnel's resolver at the in-tunnel responder). Failures degrade to `system`
   automatically.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
@@ -280,14 +408,14 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   ([residual risks](../core/security-and-limitations.md#residual-risks-of-the-session-layer)).
 - **No key flags.** `--psk-file` / `--psk-hex` and the old network-secret file are removed: as the first argument
   the server rejects them as unknown options (exit 2); later on a command line the server does not validate flags, so
-  an old unit line would start and ignore them — re-run the current installer / `deploy-server.sh` to rewrite the
-  unit. The scripts no longer take or write them (`deploy-server.sh --psk-file` is an unknown argument), and an old
+  an old unit line would start and ignore them — re-run `idnet-server install-service` to rewrite the unit. The
+  binary no longer takes or writes them (`install-service --psk-file` is an unknown option), and an old
   `/etc/idnet/psk.hex` on a deployed host is simply unused (`--remove --purge-data` deletes `/etc/idnet`).
 - **One-time step when upgrading to this release: reissue every device's config.** Configs issued before #17 carry no
   `serverPubHex`, so they cannot connect (the client refuses them with `profile '<name>': missing or malformed server key — import a
   fresh config from the server's web ui`; there is no compatibility mode). For **every** device: in the web UI **Revoke** it and **Add device**
   again (or create a new join link for it), then import the new link / config on the device. Plan a maintenance
-  window: all devices must be reissued at once. The embedded exit node re-registers by itself. The same step applies
+  window: all devices must be reissued at once. The embedded server node re-registers by itself. The same step applies
   whenever the server key changes.
 - **Serve the join link over TLS.** A join link delivers the device's private key and the server public key; over plain
   HTTP an on-path attacker can read it or swap `serverPubHex` for its own key. Hand links out through the `ssh -L`
@@ -301,18 +429,33 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
 - **Upgrade every peer together** (server and all clients): the protocol now requires the fields current builds always
   send (`Register.Network`, `Registered.DataToken`), so a mixed fleet does not connect.
 - **Reinstall services whose arguments carry a removed flag** — a client with `--stealth` (launchd plist, Windows
-  `service-args.json`) or a server unit with `--verbose` exits with a usage error (exit 2). Re-run the current
-  installer (`install-service-macos.sh`, `install-service-windows.ps1`) or `deploy-server.sh`; drop `IDNET_VERBOSE`
-  from server environments (it is ignored).
+  `service-args.json`) or a server unit with `--verbose` exits with a usage error (exit 2). Re-run `install-service`
+  on that host (client or server) to rewrite the service definition; drop `IDNET_VERBOSE` from server environments (it
+  is ignored).
 - **Linux hosts that ran builds from before 2026-10-27:** reboot once, or delete the old-build rules by hand
   (`sudo ip rule del fwmark 0x4945 priority 101 lookup 200`, plus any `to <LAN CIDR> priority 98 lookup main` rule
   without a fwmark) — `cleanup-routing` removes only the current rule forms. The tunnel-subnet rules that also live at
   101 are current; leave those.
+- **Leak-guard debris after a killed guarded client (plan [#123](https://github.com/idchrono/id-network/issues/123)):**
+  a client killed while its guard stood leaves the OS internet block in place — deliberately strict (the block IS the
+  leak prevention). Restore internet the honest way in the UI (**Disconnect**), or drain the leftovers with
+  `idnet-client-linux cleanup-routing` (same command on the other desktop builds): Linux deletes the `IDNETGUARD`/
+  `IDNETGUARD2` and `IDNETGUARD6`/`IDNETGUARD62` chains (both atomic-rotation slots of each family, #246) and their
+  OUTPUT jumps, macOS flushes its pf anchors and strips any pre-#254 `/etc/pf.conf`
+  marker block, Windows deletes the
+  `idnet leak guard` rule group and restores the pre-guard profile policy from the snapshot file. Reboot semantics
+  differ: Linux/macOS blocks do not survive reboot (plain internet returns until the next guarded connect), the Windows
+  policy flip DOES survive until cleanup/restore. Since [#319](https://github.com/idchrono/id-network/issues/319) the manual
+  `cleanup-routing` is drain **plus guard lift** (`--keep-leak-guard` drains the routing and keeps the block — that is what
+  the Linux unit's `ExecStopPost` stop hook runs, so crash/`restart`/self-update restarts no longer fail open until the next
+  start re-arms); the routing/DNS drain itself runs automatically on **every service start** before connecting — keyed on
+  the service shape (`--config` present, the Windows `--service` entry, or a Unix parent PID 1), not on `--config`, which
+  #277 scrubs after the first boot — and that automatic drain never touches the guard.
 - **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
   its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
   profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit
-  rules or `RouteMode: apps|domains` reads as defaults (no app groups, no such rules, mesh-only with one warning).
-  Re-create them in the web UI.
+  rules or a bygone `RouteMode` value (`apps|domains`, later `full|mesh`) reads as defaults — the keys are ignored and
+  vanish on the next save. Re-create what matters in the web UI.
 - Container installs are no longer converted by the scripts: every host must already run the binary deploy with
   `/etc/idnet/web.env`.
 
@@ -321,7 +464,9 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
 Every node keeps `debug | info | warn | error` lines; the effective level is the minimum written to its SQLite log
 store, ring and web UI Logs view ([file logging](../features/observability/file-logging.md#levels)). Resolution:
 `--log-level LEVEL` flag, else env **`IDNET_LOG_LEVEL`**, else the persisted setting (`settings.json` under the data
-dir on the server / config dir on a client), else the code default **`debug`**. An invalid flag/env value refuses to
+dir on the server / config dir on a client), else the built-in default — **`warn` on the server** (quiet out of the box
+since [#236](https://github.com/idchrono/id-network/issues/236)) and **`debug` on the client binaries**
+(`AppLog.ClientDefaultLevel`). An invalid flag/env value refuses to
 start (usage error, exit 2). The stdout/stderr mirror — what journald sees — never carries debug (minimum `info`, or
 the configured level if higher), so read debug lines from the Logs UIs or the database.
 
@@ -330,11 +475,11 @@ without a restart and persists to settings.json — surviving reboots as long as
 flag/env wins for the whole boot and the UI says so with a warning). Use the env/flag route below when you want a
 setting that survives even UI changes and re-deploys pinned in the unit.
 
-**Current stage: stabilization / trial operation.** The default `debug` is deliberate — every node writes the full
-diagnostic trail without any setting. **At the end of trial operation** (operator decision) switch deployed nodes to
-`info` — either flip it live from each web UI (persists; nothing to restart), or set `IDNET_LOG_LEVEL=info` and
-restart them — no rebuild, no redeploy. A later release will flip the code default to `info` (separate future task);
-nodes that already configured a level are unaffected by it.
+**The server ships quiet; debug is opt-in.** With no setting the server keeps only warn/error in its log store and Logs
+view (journald still sees info+) — the stabilization-period `debug` default is gone on the server (#236; the earlier
+plan to raise the code default to `info` was superseded by choosing `warn` outright). When diagnosing a node, flip its
+level live from its web UI (persists; nothing to restart) or pin it with the env/flag route below; the client
+binaries still default to `debug` while they stabilize.
 
 | node | how to set the level |
 |---|---|
@@ -349,8 +494,8 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
 ## Notes & troubleshooting
 
 - **`ssh user … is not root and has no passwordless sudo`** → the deploy script's pre-flight probe (section
-  "Remote host permissions"); fix the target's sudoers, or deploy as `root@<host>`. Typing the command with a stray
-  character glued to `--web-token '<code>'` (e.g. `…f1c0'Z`) silently changes the pinned token — drop it.
+  "Remote host permissions"); fix the target's sudoers, or deploy as `root@<host>`. Typing the pinned code with a stray
+  character glued to it (e.g. `…f1c0'Z` through `--web-token-stdin`) silently changes the token — drop it.
 - **Ports**: the VPS must accept inbound TCP *and* UDP on the control/data ports. Clients only make outbound
   connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join
   work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay
@@ -361,8 +506,9 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
   config is outdated / the server key changed; import a new config" and stops retrying. The server logs the reason
   (`tcp: … refused silently — <reason>` and `[mesh] ! refused … : <reason>`; a wrong server key logs `handshake failed (…)
   — closing silently`). Revoke + re-add the device and import the new config.
-- **NAT type does not matter**: the data plane is relay-only — every frame goes client → server → client — so a client
-  needs only outbound UDP to the server's port (or the [tcp transport](#tcp-data-plane-transport)). The server's
+- **NAT type does not matter for the relay**: frames go client → server → client, so a client needs only outbound UDP to
+  the server's port (or the [tcp transport](#tcp-data-plane-transport)); only same-subnet peers take the [#178 LAN-direct
+  lane](../core/PROTOCOL.md#lan-direct-data-plane-plan-178), and that needs no NAT traversal either — one shared LAN. The server's
   per-minute `udp: rx=… relayed=… dropped=…` debug line shows relaying; `dropped=` growth means it has no known
   endpoint/link for the destination yet.
 - **Server restart**: live membership and sessions are in-memory; all nodes re-register with a fresh handshake
@@ -384,8 +530,9 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 - **TCP-over-TCP caveat**: on randomly lossy links inner TCP flows can do WORSE than over UDP (the outer TCP stream
   blocks every peer behind one lost segment — head-of-line — and both layers retransmit). All of a client's peers
   share its one link.
-- **Server load**: the transport does not change WHAT transits the VPS (with the relay-only data plane every client's
-  traffic does, either way); tcp adds one TCP connection per tcp client and the TCP stream processing. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
+- **Server load**: the transport does not change WHAT transits the VPS (every client's relayed traffic does, either way —
+  only #178 LAN-direct frames skip it, and those exist only between same-subnet udp clients); tcp adds one TCP connection
+  per tcp client and the TCP stream processing. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
   clients table marks online tcp clients with a `tcp` badge.
 - **How to set it**: desktop — Connection page transport selector (or `"Transport": "tcp"` in
   `~/.config/idnet/routing.json`, `/root/.config/idnet/` for the service), or `--transport udp|tcp` for one run
@@ -394,16 +541,11 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 
 ## Remote host permissions (sudo requirement)
 
-Every one-SSH deploy script (`deploy-server.sh`, `deploy-client-node.sh`)
-installs a **systemd system unit**, so before it copies anything it probes the target:
-
-1. `systemctl` exists and `/run/systemd/system` is present (else `no systemd on <target>` — container hosts fail here),
-2. the SSH user is **root**, or `sudo -n true` succeeds. Otherwise the script aborts with
-   `error: ssh user '<user>' on <host> is not root and has no passwordless sudo.` — this check runs *before* the
-   remote dir, the binary or the config are touched, so nothing is half-installed when it fires.
-
-The target user must therefore be a **passwordless** sudoer; an interactive password prompt cannot be answered over the
-script's non-tty SSH session, and `sudo -n` is exactly what distinguishes the two. On Fedora/RHEL the wheel group grants
+Every install (`idnet-server install-service`, or the client's `install-service` behind the `/downloads/` command)
+registers a **systemd system unit**, so it needs a target with systemd (`/run/systemd/system` present — containers
+without it fail) and **root** (the command refuses a non-root run; run it via `sudo`). A non-root SSH session is fine as
+long as `sudo -n true` succeeds: an interactive password prompt cannot be answered in a non-tty provisioning step, and
+`sudo -n` is exactly what distinguishes the two. On Fedora/RHEL the wheel group grants
 sudo *with* a password by default, so a fresh Fedora Server user needs an explicit NOPASSWD grant:
 
 ```bash
@@ -415,14 +557,13 @@ sudo visudo -c                                      # syntax check — a broken 
 sudo -n true && echo OK                             # must print OK; this is the script's own probe
 ```
 
-Alternatives to granting NOPASSWD: deploy as `root@<host>` (then no sudo path is taken at all), or run the installer
-locally on the host instead of over SSH — `sudo scripts/install-service-linux.sh desktop|server` uses the interactive
-`sudo` you already have. Debian/Ubuntu cloud images ship `<user> ALL=(ALL) NOPASSWD:ALL` in
+Alternatives to granting NOPASSWD: deploy as `root@<host>`, or log in to the host and run the install command
+interactively with `sudo`. Debian/Ubuntu cloud images ship `<user> ALL=(ALL) NOPASSWD:ALL` in
 `/etc/sudoers.d/90-cloud-init-users`, which is why the check normally passes there and surprises on Fedora.
 
 ## Host hardening (server VPS)
 
-The deploy scripts install idnet; they do not make the rest of the VPS safe. A fresh cloud image typically ships with
+Installing idnet does not make the rest of the VPS safe. A fresh cloud image typically ships with
 no firewall (`INPUT ACCEPT`), root + password SSH (cloud-init's `/etc/ssh/sshd_config.d/50-cloud-init.conf` sets
 `PasswordAuthentication yes`) and, on some providers, `unattended-upgrades` removed. Do the steps below once per host,
 in this order: patching first (later steps then run on a patched openssh/openssl), then SSH, then the firewall. The
@@ -496,7 +637,7 @@ ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password root@<host>
 
 fail2ban bans sources that keep failing SSH auth. `backend = systemd` reads sshd's journal (no dependency on
 `/var/log/auth.log`); `ignoreip` keeps loopback and the mesh overlay range (`100.64.0.0/10`) from ever being banned.
-Successful key logins never count, so the many short sessions of a `deploy-server.sh` run are safe.
+Successful key logins never count, so the short sessions of an rsync + ssh install are safe.
 
 ```bash
 sudo apt-get install -y fail2ban python3-systemd
@@ -521,13 +662,13 @@ If a machine of yours with a static address could keep failing auth (a stale key
 
 ### Firewall: `--firewall` is default-deny
 
-`deploy-server.sh --firewall` runs [`scripts/open-firewall.sh`](../../scripts/open-firewall.sh) on the target (streamed
-over ssh stdin as `sh -s -- …`, no copy left behind) **after** the deploy and the health wait, so the mesh TUN already
-exists. It turns the host firewall into **default-deny incoming** with exactly this allow-set:
+[`scripts/open-firewall.sh`](../../scripts/open-firewall.sh) is streamed to the target over ssh stdin (`sudo sh -s -- …`,
+no copy left behind) **after** the install and the first start, so the mesh TUN already exists. It turns the host firewall into **default-deny incoming** with exactly this allow-set:
 
 ```bash
-./scripts/deploy-server.sh root@<host> --firewall                                 # no reverse proxy
-./scripts/deploy-server.sh root@<host> --firewall --trust-proxy 172.31.99.0/24   # + dockerized NPM → admin web port
+ssh root@<host> 'sudo sh -s' < scripts/open-firewall.sh                                  # no reverse proxy
+ssh root@<host> 'sudo sh -s -- --trust-proxy 172.31.99.0/24' < scripts/open-firewall.sh  # + dockerized NPM → admin web port
+ssh root@<host> 'sudo sh -s -- --web-allow 192.168.1.0/24' < scripts/open-firewall.sh    # LAN admin bind + the matching allow
 ```
 
 ufw (preferred when installed) — the rules in the order they are applied:
@@ -536,17 +677,18 @@ ufw (preferred when installed) — the rules in the order they are applied:
 |---|---|---|
 | 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
 | 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
-| 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
-| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) |
+| 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
+| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
 | 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
 | 6 | `ufw --force enable` | **last**, when every allow is in place |
 
-There is no downloads-port rule (client downloads ride the web port since issue #40); an old caller's `--dl [PORT]` is
+There is no downloads-port rule (client downloads ride the web port since issue #40); an old unit's `IDNET_DL_PORT` env is
 accepted and ignored with a note. A rule for the removed downloads port left on an older host is not deleted by the
 script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
 
 - **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet
-  ports, the TUN(s) into the `trusted` zone, a rich rule per `--trust-proxy` (`ipv4`/`ipv6` by the value),
+  ports, the TUN(s) into the
+  `trusted` zone, a rich rule per `--trust-proxy` / `--web-allow` (`ipv4`/`ipv6` by the value),
   then `--reload`; the public zone is already default-deny. **Neither**: the script prints what to open and exits 0.
 - **Idempotent**: re-running `--firewall` (every redeploy) adds no duplicate rules — ufw/firewalld skip existing ones.
   A rule you added by hand stays.
@@ -555,68 +697,89 @@ script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
   reachable without a rule, and **any port you publish in compose is public whatever ufw says**: bind admin-ish ports
   to loopback (`127.0.0.1:8123:81`). A proxy that is *not* in Docker (native nginx, `network_mode: host`) needs
   `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` by hand.
-- **Embedded exit node**: its mesh socket's ephemeral UDP port needs no rule — the exit rides a loopback data-link, and
-  every member reaches it through the server relay (the data plane is relay-only).
-- **Cloud firewall**: still open the idnet ports (and 80/443 for a reverse proxy) in the provider's firewall if it
+- **Embedded server node**: its mesh socket's ephemeral UDP port needs no rule — it rides a loopback data-link, and
+  every member reaches it through the server relay (a mesh member is never on the server's LAN; LAN-direct does not apply).
+- **Cloud firewall**: still open the idnet ports (and 80/443 for a reverse proxy) in the
+  provider's firewall if it
   has one — `--firewall` only manages the host.
-- **Preview** without changing anything — the deploy's dry run prints the exact remote command, and the script has
-  its own `--dry-run` you can pipe to the host by hand (it prints every `ufw`/`firewall-cmd` call it would make):
+- **Preview** without changing anything — the script has its own `--dry-run` (it prints every `ufw`/`firewall-cmd`
+  call it would make):
 
 ```bash
-./scripts/deploy-server.sh root@<host> --dry-run --no-clients --firewall --trust-proxy 172.31.99.0/24
 ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --trust-proxy 172.31.99.0/24 --dry-run' < scripts/open-firewall.sh
-# drop --dry-run to apply it without a redeploy; --ssh-port N overrides the detected port, --web-port N the 8787 default
+# drop --dry-run to apply it; --ssh-port N overrides the detected port, --web-port N the 8787 default
 ```
 
 Verify with `sudo ufw status verbose` (`Status: active`, `deny (incoming), allow (outgoing)`, the rules above), a new
-SSH login, mesh peers still reaching the admin/proxies on the overlay IP, and a full-tunnel client still egressing.
+SSH login, mesh peers still reaching the admin UI on the overlay IP, and a full-tunnel client still egressing.
 The rules persist across reboots (ufw is enabled at boot).
 
 ## Run the client as a systemd service (Debian/Ubuntu)
 
-To run the **desktop client** at boot instead of in the foreground, use
-[`scripts/install-service-linux.sh`](../../scripts/install-service-linux.sh). It installs the binary to `/usr/local/bin/`, writes and
-enables a unit under `/etc/systemd/system/`, and starts it. Re-running updates the service; `-n/--dry-run` previews
-everything without touching the system or requiring root.
+The desktop client installs itself: `sudo idnet-client-linux install-service [--join URL|FILE]` copies the binary to
+`/usr/local/bin/idnet-client-linux`, writes and enables `idnet-client-linux.service`, and starts it. Re-running the same
+command updates the binary in place (the unit and its arguments are never rewritten); `--dry-run` prints the plan and the
+unit text without touching the system. The primary path is still the server's `/downloads/` one-liner, which
+downloads + verifies the release and calls exactly this verb
+([install and update](../features/client-updates/install-service.md)).
 
 ```bash
-sudo ./scripts/install-service-linux.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-client-linux.service
-# --config also takes a one-time join link URL (fetched + burned at service start)
-# sudo ./scripts/install-service-linux.sh desktop --remove                                  # stop/disable/remove the unit
+sudo ./idnet-client-linux install-service --join 'https://<server>/join/<token>'   # first install + enrolment
+# --join is bootstrap-only (#205): once a profile is stored, profiles.json is authoritative and the config is never re-read
+sudo ./idnet-client-linux install-service                                          # update in place
+sudo ./idnet-client-linux uninstall-service [--purge-data]                         # stop/disable/remove
 ```
 
 Notes:
-- The unit runs as root by default because the client creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
-  drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's
-  node key + the server's public key — the config is the whole credential. Without `--config` it starts web-UI driven (import a
-  link in the UI).
-- The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
+- The unit runs as root by default because the client creates a TUN device and edits routes (`CAP_NET_ADMIN`), and it
+  drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. `--exit-node` additionally persists
+  `net.ipv4.ip_forward=1` in `/etc/sysctl.d/90-idnet.conf`.
+- With `--join` the unit's `--config` carries the config / join link — the whole credential. The import happens only on
+  first boot (empty profile store, [#205](https://github.com/idchrono/id-network/issues/205)); later starts and updates
+  never re-read it (a deleted profile stays deleted, a one-time link is burned once), and reconnect is the store's
+  desired-state restore. Without it the client starts web-UI driven (import a link in the UI).
+- The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path, and
+  `ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` — quoted like `ExecStart`, and since
+  [#319](https://github.com/idchrono/id-network/issues/319) it DRAINS THE ROUTING BUT KEEPS THE LEAK GUARD: a stop,
+  crash or self-update restart must not restore plain internet while the connect desire still stands; the next service
+  start drains the routing debris itself. A unit installed by an older build (the legacy `<binary> cleanup-routing`
+  line) is rewritten in place by the running service at its next start — only that line, the unit stays 0600, one
+  best-effort `daemon-reload` — and `uninstall-service` drains routing + guard after `disable --now`
+  ([install-service](../features/client-updates/install-service.md)).
+- **The service is assumed to be the machine's only client** (#319 accepted exposure): the single-instance guard rides a
+  PER-USER control socket (`~/.config/idnet/ctl.sock`), so a root service start cannot see another account's
+  interactive desktop client, and its automatic start-time drain tears through that session's live routing/DNS state
+  (the kernel state is machine-wide) — and if the service starts with no wanted connection, #319's start rule lifts
+  that desktop session's standing leak guard too. Running an elevated interactive client of another account alongside
+  the service on one machine is not supported.
 
 ### External exit gateway & full tunnel via services
 
-The deployed server already IS the exit — these roles are for an **additional** external gateway (e.g. a different
-egress geography) and for consumers:
+The deployed server already carries the **built-in exit** ([#334](https://github.com/idchrono/id-network/issues/334) —
+approve its `server` device in Devices). These services add an external gateway where you want one (e.g. a separate
+VPS you trust with egress), or consumers that use whichever approved gateway they select. Both are the same
+`install-service` verb with or without `--exit-node`:
 
 ```bash
-# egress host (e.g. a spare VPS): a client that also advertises as an additional exit + enables forwarding/NAT automatically
-sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/gw.json --exit-node
-# a consumer node — every connection routes all of its traffic through the mesh's advertised exit (the built-in
-# one by default); unit adds ExecStopPost=idnet-client-linux cleanup-routing
-sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
+# egress host (e.g. a spare VPS): advertises as the mesh's exit + enables forwarding/NAT automatically
+sudo ./idnet-client-linux install-service --join /etc/idnet/gw.json --exit-node
+# a consumer node — every connection routes all of its traffic through the mesh's advertised exit (dropped while
+# none is up); the unit adds ExecStopPost="<binary>" cleanup-routing --keep-leak-guard
+sudo ./idnet-client-linux install-service --join /etc/idnet/office.json
 ```
 
-The consumer role has a one-SSH deploy script, [`scripts/deploy-client-node.sh`](../../scripts/deploy-client-node.sh)
-(build here → rsync → `install-service-linux.sh` on the target, no .NET needed there): it
-installs a **consumer full-tunnel node** — all of its traffic routes through the mesh's exit-nodes, with runtime
-exit-node selection available in its web UI (`GET /api/gateways`, `POST /api/gateway/select`). It takes `<user@host>`
-and supports `--firewall`, `--web-port/--web-token`, `-n/--dry-run`, `--remove [--purge-data]`.
-`--config FILE` (the server-web-UI device config) is optional: when supplied it travels over ssh stdin and lands at
-`/etc/idnet/client.json`; without it the client installs unenrolled — enroll later through its own web UI (open it via
-the `ssh -L` tunnel the summary prints) by pasting the config JSON or a one-time join link minted by the server's web
-UI. The exit-node role (the code block above) is deployed by running
-`install-service-linux.sh desktop --exit-node` on the target itself.
+A consumer node on another machine can be provisioned over one ssh call with the public installer (it downloads and
+verifies the current release, then installs the service unenrolled or with a one-time join link):
 
-`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
-installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
-— only run it on hosts you trust. See [node-agent.md](../core/node-agent.md#exit-node--full-tunnel) for how routing and
-loop-avoidance work.
+```bash
+ssh <host> 'curl -fsSL "https://<server>/downloads/install.sh?base=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=\"\"))" "https://<server>/downloads/")" | sudo sh -s -- --join "<link>"'
+# or scp a locally built client and run it: sudo ./idnet-client-linux install-service --join <link>
+```
+
+The role is part of the service arguments (`--exit-node`); changing it means re-installing with or without the flag (or
+editing the unit), because an update deliberately never rewrites the service definition. `--exit-node` writes
+`/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself installs idempotent
+MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext — only run it on hosts
+you trust, and do **not** put an exit-role client on the server host: the built-in exit and a client exit own the same
+`IDNET`/`IDFWD` chains, so either teardown removes the other's rules. See
+[node-agent.md](../core/node-agent.md#exit-node--full-tunnel) for how routing and loop-avoidance work.

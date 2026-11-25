@@ -5,35 +5,36 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type {
   AccessRule,
-  AppGroupDraft,
-  CapturedDomain,
   DiagStatus,
-  ExitGroup,
-  ExitRule,
   PageName,
   PeerInfo,
   PortForward,
   Profile,
-  RouteMode,
+  Rule,
+  RuleAction,
+  RuleKind,
   StateFrame,
   StatsFrame,
+  SystemDnsServer,
+  TraceProgressStatus,
+  TraceProgressStep,
 } from "./types";
-import { appendRulesToGroups, canonicalizeExitRules, exitRuleKey, nextUid, pushRateSample, type RateSample } from "./utils";
+import { nextUid, normalizeRules, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
-// Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the route mode
+// Why a reconnect is due: a next-connect setting saved while connected — DNS egress or the route mode
 // (the last one is derived from the live session vs the stored mode, see reconnectReasons in utils.ts).
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
-export type ReconnectReason = "dns" | "subnets" | "mode" | "transport";
+export type ReconnectReason = "dns" | "transport"; // plan one-routing-table #283: "subnets" retired with the LAN list
 
-// Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the Routing page's Local
-// subnets / Advertised LANs inputs and the DNS page's mode/provider form. Each card compares its draft against the
+// Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the DNS card's
+// mode/provider form. Each card compares its draft against the
 // stored truth and dispatches "draft-dirty" with the outcome; the registry is pure UI state (never sent, never persisted),
-// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns: localSubnets/advertisedLans
-// live on Routing, dns on the DNS tab.
-export type DraftDirtyKey = "localSubnets" | "advertisedLans" | "dns";
+// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns; plan one-routing-table
+// #283 retired the Local subnets draft with the card itself (an "ip → local" row is the LAN bypass now).
+export type DraftDirtyKey = "dns";
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
@@ -42,7 +43,8 @@ export interface Store {
   authed: boolean; // gate passed — the app shell is visible (vanilla: #app without .hidden)
   gateError: string; // the gate's <p class="error"> — kept across logout like vanilla (showGate() without an arg leaves it)
   page: PageName;
-  routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>") — also gates the capture poll
+  routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>")
+  diagSub: DiagSub; // …and the Diagnostics page's (plan #124), mirrored as "#/diagnostics/<sub>" — gates the logs panel's lazy mount
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
   profiles: Profile[];
@@ -54,37 +56,27 @@ export interface Store {
   // known texts into an action; cleared by the next connect attempt and by a state frame showing connected
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
-  localSubnets: string[];
-  advertisedSubnets: string[]; // plan exit-node-lan-access
-  observeDns: boolean; // capture flag (plan exit-node-domain-capture)
+  observeDns: boolean; // capture flag (plan exit-node-domain-capture) — the table's DNS observation switch
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
-  dohProvider: string; // preset name or custom https URL
-  routeMode: RouteMode; // plan route-mode-selector: the Connection page's stored "Routing mode" (next connect) — the live session's is st.routeMode
+  dnsProviders: string[]; // plan dns-doh-failover-cache: ordered DoH provider chain (preset names / custom https URLs) — tried in order
+  systemDns: SystemDnsServer[]; // plan system-dns #167: this machine's detected DNS servers — a read-only display of the DNS page (server truth), never a working set, never PUT
+  appBlockReason: string | null; // plan refuse-app-block-on-linux #285: why an `app → block` row is refused HERE (server truth, never PUT) — the rules editor disables the action with it as the hint; null = accepted
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
-  exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
-  exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
-  exitRules: ExitRule[]; // {uid,id,pattern,gateway,group} — canonical layout: each group's block in group order
-  appGroups: AppGroupDraft[]; // plan traffic-rules-app-groups: {uid,name,gateway,apps} in file order — the Traffic rules sub-tab's app part (a draft until save, like the rules)
-  // Plan traffic-rules-switches: the two section switches of the Traffic rules sub-tab — drafts like the groups (and like each group's own
-  // `enabled`): off keeps every group / app / rule stored and editable, but none of them applies once saved. Default on.
-  appRulesEnabled: boolean;
-  domainRulesEnabled: boolean;
+  exitDefault: string; // the table's Default ("" = auto): the Connection page's picker and the table toolbar write the same slot
+  // Plan one-routing-table #283: the ONE ordered table — every routing mechanism is a row here. {uid,id,kind,match,action,nodeId,enabled};
+  // a draft until the table's Save writes it; local rows lead the flow rows (normalizeRules keeps the draft legal while editing).
+  rules: Rule[];
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
-  // moments app.js called renderLocalSubnets+renderDnsSettings+renderAdvertisedSubnets) — page drafts re-sync on it
+  // moments app.js re-rendered the routing / DNS / LAN cards) — page drafts re-sync on it
   // Plan #74: the three card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
   // (UnsavedDot: nav dot + the one beforeunload registration) reads them together with isTrafficDirty; the cards keep
   // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
   draftDirty: Record<DraftDirtyKey, boolean>;
-  // The last server truth of the Traffic rules sub-tab (domain groups + rules + app groups + the section switches) — isTrafficDirty compares
-  // against it, discard restores it, and everything that predicts the NEXT connect (nextConnectRouteMode, the reconnect banner) or reads
-  // what is APPLIED (the DNS-observation rule count) uses it, never the draft. The two switches are optional only so a snapshot built by
-  // hand (tests) may leave them out — absent reads as on; the reducer always sets them.
-  exitSaved: { groups: ExitGroup[]; rules: ExitRule[]; appGroups: AppGroupDraft[]; appRulesEnabled?: boolean; domainRulesEnabled?: boolean };
+  // The last server truth of the routing table AND its Default (the Save fold of plan one-routing-table #283 carries both on
+  // one PUT) — isTrafficDirty compares against it, discard restores both, and everything that predicts the NEXT connect (the
+  // reconnect banner) or reads what is APPLIED (the DNS-observation row count) uses it, never the draft.
+  exitSaved: { rules: Rule[]; default: string };
   pendingReconnect: ReconnectReason[]; // next-connect settings saved during the live session; cleared when a session connects
-
-  capturedDomains: CapturedDomain[]; // live session's capture registry, newest first
-  captureSelected: Record<string, true>; // domain → checked; survives the ~2 s poll re-render
-  captureGroupSelected: Record<string, true>; // registrable-domain family → checked, kept apart from member keys
 
   accessRules: AccessRule[];
 
@@ -95,10 +87,8 @@ export interface Store {
   restarting: string | null;
   restartSawDown: boolean;
 
-  updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates card refetches /api/update
+  updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates panel refetches /api/update
   // on it instead of waiting for its 10 s poll (the routingRev counter precedent, kept apart because updates are machine-wide, not per-profile)
-  updateAvailable: boolean; // the latest GET /api/update offer says "update-available" (plan 71-silent-state-traps task 05) — the
-  // UpdatesCard dispatches it on every fetched snapshot; the nav badge (UpdateBadge) and the collapsed card's summary CTA read it
 
   // Diagnostics (plan diagnostics-doctor-page task 08): a "diag-progress" SSE frame marks a doctor run active wherever it was
   // started (this tab's button or the CLI), and diagLive accumulates each check's latest terminal status so the page flips rows
@@ -107,20 +97,46 @@ export interface Store {
   diagLive: Record<string, DiagStatus>; // checkId → latest progress status since the run start ("diag-idle" resets it)
   diagRunRequested: boolean; // plan 72-state-to-action task 01: the hero's one-shot "start a doctor run" hand-off — DiagnosticsPage
   // consumes (clears) it in an effect when it becomes visible and calls its own run() right away
+  // Route trace (spec #300): each SSE "trace-progress" frame records its step's latest status while POST /api/diag/trace
+  // runs, so the trace panel's step list flips live; the panel resets it ("trace-reset") when it starts a trace.
+  traceLive: Partial<Record<TraceProgressStep, TraceProgressStatus>>;
 }
 
-export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection; diagnostics added after Updates (plan diagnostics-doctor-page)
+export const PAGES: readonly PageName[] = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // nav order — plan #144: six first-level views; Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
+
+// The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
+// "checks" is the default), Route trace (spec #300: a URL really requested through the live session, desktop-only — the
+// page hides it where /api/state.platform.routeTrace is not true), plus the retired Statistics and Logs tabs as panels,
+// plus Storage (spec #237 S3): the temporary-files card. Mirrored as "#/diagnostics/<sub>", the bare form meaning
+// checks — so an old doctor bookmark lands untouched.
+export type DiagSub = "checks" | "trace" | "stats" | "logs" | "storage";
+
+export const DIAG_SUBS: readonly DiagSub[] = ["checks", "trace", "stats", "logs", "storage"];
+
+// The route trace's SSE progress vocabulary (spec #300): the steps in the order the tracer runs them, and the statuses a
+// "trace-progress" frame may carry — App drops any frame outside them.
+export const TRACE_STEPS: readonly TraceProgressStep[] = ["dns", "route", "probe", "verdict"];
+export const TRACE_STATUSES: readonly TraceProgressStatus[] = ["running", "pass", "warn", "fail", "skip"];
+
+// Retired page ids that still parse, so old bookmarks keep landing: "#/updates" moved onto the Connection page,
+// "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" is its own page again (plan #144). A Map, not an object literal: the
+// hash segment is user input and "constructor" must not resolve through the prototype.
+const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
+  ["updates", "connection"],
+  ["statistics", "diagnostics"],
+  ["logs", "diagnostics"],
+]);
 
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
 // A bare "#/routing" means rules — the Traffic rules sub-tab (plan traffic-rules-app-groups merged the old Rules and Apps sub-tabs
 // into it); an unknown sub is invalid like an unknown page.
-export type RoutingSub = "rules" | "dns" | "capture";
+export type RoutingSub = "rules" | "dns";
 
-export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns", "capture"];
+export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns"];
 
 // Retired sub-tab names that still parse, so an old bookmark keeps landing (plan traffic-rules-app-groups: "#/routing/apps" → Traffic
 // rules). A Map, not an object literal: the hash segment is user input and "constructor" must not resolve through the prototype.
-const ROUTING_SUB_ALIASES: ReadonlyMap<string, RoutingSub> = new Map([["apps", "rules"]]);
+const ROUTING_SUB_ALIASES: ReadonlyMap<string, RoutingSub> = new Map([["apps", "rules"], ["capture", "rules"]]);
 
 // A "#/routing/<sub>" segment → its sub-tab (a current name or a retired alias), else null = not a routing sub at all.
 const routingSubOf = (sub: string): RoutingSub | null =>
@@ -131,17 +147,24 @@ const routingSubOf = (sub: string): RoutingSub | null =>
 // after the route ("#/logs?q=…") via replaceState, so the matchers below strip a "?…" tail before matching.
 const LEGACY_LOGS_SUB = "search";
 
-// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it), and Routing carries its
-// sub-tab as "#/routing/<sub>". Anything else — no hash, a typo, an old bookmark, a bad or misplaced sub — is null and
-// the caller falls back to the connection page. A trailing "?…" (the console's committed params) is ignored for routing purposes.
+// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it); Routing carries its sub-tab as
+// "#/routing/<sub>" and Diagnostics its "#/diagnostics/<sub>". The retired "#/dns", "#/updates", "#/statistics" and
+// "#/logs" bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124). Anything else — no hash, a typo,
+// a bad or misplaced sub — is null and the caller falls back to the connection page. A trailing "?…" (the console's
+// committed params) is ignored for routing purposes.
 export function pageFromHash(hash: string): PageName | null {
-  const cut = hash.indexOf("?"); // "#/logs?q=err" routes exactly like "#/logs"
+  const cut = hash.indexOf("?"); // "#/diagnostics/logs?q=err" routes exactly like "#/diagnostics/logs"
   const m = /^(#\/[a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
-  if (!m || !(PAGES as readonly string[]).includes(m[1].slice(2))) return null;
-  const page = m[1].slice(2);
-  const subsOk = m[2] === undefined || (m[1] === "#/routing" && routingSubOf(m[2]) !== null) || (m[1] === "#/logs" && m[2] === LEGACY_LOGS_SUB);
-  if (!subsOk) return null; // only routing carries subs (plus the retired logs one), and only the known ones parse
-  return page as PageName;
+  if (!m) return null;
+  const seg = m[1].slice(2);
+  const page = (PAGES as readonly string[]).includes(seg) ? (seg as PageName) : LEGACY_PAGES.get(seg) ?? null;
+  if (!page) return null;
+  const subsOk =
+    m[2] === undefined ||
+    (m[1] === "#/routing" && routingSubOf(m[2]) !== null) ||
+    (m[1] === "#/diagnostics" && (DIAG_SUBS as readonly string[]).includes(m[2])) ||
+    (m[1] === "#/logs" && m[2] === LEGACY_LOGS_SUB); // only the four pages carry subs (plus the retired logs one), and only the known ones parse
+  return subsOk ? page : null;
 }
 
 // The sub-tab a hash selects: its explicit "#/routing/<sub>" value when valid (a retired alias maps to its successor — "apps" is
@@ -153,10 +176,29 @@ export function routingSubFromHash(hash: string): RoutingSub {
   return (m && m[1] === "routing" && routingSubOf(m[2])) || "rules";
 }
 
+// The sub-tab a hash selects for Diagnostics (the diagSubFromHash counterpart of routingSubFromHash): its explicit
+// "#/diagnostics/<sub>" value when valid, the retired "#/statistics" → "stats" and "#/logs" (or "#/logs/search") →
+// "logs" — and "checks" for everything else, including a bare "#/diagnostics", so an old doctor bookmark lands on the
+// checklist. Callers pair this with pageFromHash, which already rejected any invalid second segment.
+export function diagSubFromHash(hash: string): DiagSub {
+  const cut = hash.indexOf("?");
+  const m = /^#\/([a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
+  if (!m) return "checks";
+  if (m[1] === "diagnostics") return (DIAG_SUBS as readonly string[]).includes(m[2] ?? "") ? (m[2] as DiagSub) : "checks";
+  if (m[1] === "statistics") return "stats";
+  if (m[1] === "logs") return "logs";
+  return "checks";
+}
+
 // The canonical hash for a view: a sub is written only when it differs from its default, so "#/routing/rules", bare
-// "#/routing" round-trip to the same URL instead of rewriting each other.
-export const pageHash = (page: PageName, routingSub?: RoutingSub): string =>
-  page === "routing" && routingSub && routingSub !== "rules" ? `#/routing/${routingSub}` : "#/" + page;
+// "#/routing" (and likewise "#/diagnostics/checks" vs bare "#/diagnostics") round-trip to the same URL instead of
+// rewriting each other.
+export const pageHash = (page: PageName, routingSub?: RoutingSub, diagSub?: DiagSub): string =>
+  page === "routing" && routingSub && routingSub !== "rules"
+    ? `#/routing/${routingSub}`
+    : page === "diagnostics" && diagSub && diagSub !== "checks"
+      ? `#/diagnostics/${diagSub}`
+      : "#/" + page;
 
 export function initStore(): Store {
   return {
@@ -167,6 +209,7 @@ export function initStore(): Store {
     gateError: "",
     page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
     routingSub: routingSubFromHash(location.hash), // …and "#/routing/capture" reopens its Capture sub-tab
+    diagSub: diagSubFromHash(location.hash), // …"#/diagnostics/logs" and the retired "#/logs" its logs panel (plan #124)
     connLive: "init",
     profiles: [],
     activeId: null,
@@ -174,41 +217,38 @@ export function initStore(): Store {
     stats: null,
     rateHistory: [],
     connectError: null,
-    localSubnets: [],
-    advertisedSubnets: [],
     observeDns: false,
     dnsMode: "system",
-    dohProvider: "cloudflare",
-    routeMode: "full", // full tunnel is the historical behavior — the default until /api/routing says otherwise
+    dnsProviders: ["cloudflare", "google", "adguard"], // the never-configured chain, mirrored from the server default
+    systemDns: [], // plan system-dns #167: nothing detected until GET /api/routing says otherwise
+    appBlockReason: null, // plan refuse-app-block-on-linux #285: nothing refused until GET /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
-    exitDefault: "",
-    exitGroups: [],
-    exitRules: [],
-    appGroups: [], // no app groups until routing.json carries some
-    appRulesEnabled: true, // plan traffic-rules-switches: both sections on until /api/routing says otherwise
-    domainRulesEnabled: true,
+    exitDefault: "", // auto until routing.json names a Default
+    rules: [], // plan one-routing-table #283: an empty table — everything falls to the Default
     routingRev: 0,
-    draftDirty: { localSubnets: false, advertisedLans: false, dns: false },
-    exitSaved: { groups: [], rules: [], appGroups: [], appRulesEnabled: true, domainRulesEnabled: true },
+    draftDirty: { dns: false },
+    exitSaved: { rules: [], default: "" },
     pendingReconnect: [],
-    capturedDomains: [],
-    captureSelected: {},
-    captureGroupSelected: {},
     accessRules: [],
     portForwards: [],
     restarting: null,
     restartSawDown: false,
     updateRev: 0,
-    updateAvailable: false,
     diagRunning: false,
     diagLive: {},
     diagRunRequested: false,
+    traceLive: {},
   };
 }
 
-// The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
-// capture add-only merge to refresh the snapshot from server truth).
-export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault" | "exitGroups" | "exitRules" | "appGroups" | "appRulesEnabled" | "domainRulesEnabled">;
+// The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings".
+export type RoutingSettings = Pick<Store, "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "rules"> & {
+  // plan system-dns #167: the detected servers — App's routingSettingsFrom ALWAYS carries them; optional for the same
+  // hand-built-snapshot reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
+  systemDns?: SystemDnsServer[];
+  // plan refuse-app-block-on-linux #285: the host's block gate reason — same optional-snapshot discipline as systemDns above.
+  appBlockReason?: string | null;
+};
 
 export type Action =
   // auth / shell
@@ -218,7 +258,7 @@ export type Action =
   | { type: "gate"; message: string } // 401 mid-session: back to the gate, token kept (exactly vanilla's showGate("token rejected …"))
   | { type: "logout" }
   | { type: "clear-gate-error" }
-  | { type: "page"; page: PageName; routingSub?: RoutingSub } // the hash sync passes the parsed sub explicitly; a nav click omits it and keeps the last pick
+  | { type: "page"; page: PageName; routingSub?: RoutingSub; diagSub?: DiagSub } // the hash sync passes the parsed subs explicitly; a nav click omits them and keeps the last picks
   | { type: "conn-live"; live: boolean }
   // live state / stats
   | { type: "state-frame"; st: StateFrame }
@@ -229,45 +269,21 @@ export type Action =
   | { type: "active-id"; id: string | null }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault">> }
-  // exit-rules editor (working set — nothing persists until save)
-  | { type: "add-rule-in-group"; groupUid: string; pattern: string } // the ONLY way a rule row is minted in this UI now: inside an EXISTING group, gateway inherited from it
-  | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position
-  | { type: "delete-exit-rule"; uid: string }
-  | { type: "add-group"; uid: string; name: string; gateway: string }
-  | { type: "rename-group"; uid: string; to: string } // members follow the rename (refs are names, matched case-insensitively)
-  | { type: "set-group-gateway"; uid: string; gateway: string }
-  | { type: "delete-group"; uid: string } // removes the group AND all of its member rows — every rule belongs to a group
-  | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules" (callers mint each uid)
-  // The capture add-only save (plan 71-silent-state-traps) persisted: the snapshot becomes the fresh server truth while the
-  // draft keeps every pending edit — its still-idless rows that the server now has take their minted ids.
-  | { type: "add-rules-saved"; exitSaved: Store["exitSaved"] }
-  | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME block only; a no-op at block edges
-  | { type: "move-group"; uid: string; dir: -1 | 1 } // the group moves together with its whole member block
-  | { type: "set-group-enabled"; uid: string; on: boolean } // plan traffic-rules-switches: one domain group's switch (its rules stay, editable)
-  // app-groups editor (plan traffic-rules-app-groups; the same working set — nothing persists until the Traffic rules save). No reorder:
-  // group order carries no meaning for the user, so there is no ↑/↓ and no move action.
-  | { type: "add-app-group"; uid: string; name: string; gateway: string } // empty for now — apps land in it through "+ add app"
-  | { type: "rename-app-group"; uid: string; to: string }
-  | { type: "set-app-group-gateway"; uid: string; gateway: string } // a node id, "local" or "" (not chosen)
-  | { type: "delete-app-group"; uid: string } // the member apps go with it — they simply leave every group
-  | { type: "add-app"; groupUid: string; app: string } // a no-op when the app is already in ANY group (one membership per app) or the group is gone
-  | { type: "remove-app"; groupUid: string; app: string }
-  | { type: "set-app-group-enabled"; uid: string; on: boolean } // plan traffic-rules-switches: one app group's switch (its apps stay members)
-  | { type: "set-app-rules-enabled"; on: boolean } // plan traffic-rules-switches: the App rules section switch (a draft)
-  | { type: "set-domain-rules-enabled"; on: boolean } // plan traffic-rules-switches: the Domain rules section switch (a draft)
-  | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved: domain groups, rules, app groups AND both section switches) — the other routing drafts are untouched
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault">> }
+  | { type: "routing-default-persisted"; value: string } // a Default that landed by its own immediate PUT (the Connection page): working set and snapshot move together, so the table draft never sees it as drift (plan one-routing-table #283)
+  // the routing table editor (plan one-routing-table #283 — working set; nothing persists until the table's Save).
+  // Rows are addressed by their client uid, never by position. The local-prefix law (local rows lead) is kept by
+  // normalizeRules on every mutation, so the draft is always something the server would accept.
+  | { type: "rule-add"; kind: RuleKind; match?: string } // a fresh row: an app/domain row opens as "gateway" (auto node), an ip row as "local" — the ip→gateway combo is out of this cut; match comes from the inventory picker when there is one
+  | { type: "rule-update"; uid: string; patch: Partial<Pick<Rule, "kind" | "match" | "action" | "nodeId" | "enabled">> } // kind/action flips re-place the row across the Direct boundary
+  | { type: "rule-remove"; uid: string }
+  | { type: "rule-move"; uid: string; dir: -1 | 1 } // swap with the neighbour inside the SAME group only; a no-op at the Direct boundary and at the ends
+  | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved.rules) — the other routing drafts are untouched
   // Plan #74: one card-local draft's "differs from the stored truth" flag — dispatched by its card on every edit,
   // re-sync and save; the identical answer is silent (no listener wakes). The drafts themselves never move here.
   | { type: "draft-dirty"; key: DraftDirtyKey; dirty: boolean }
   // apply semantics
   | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
-  // captured domains
-  | { type: "captured-domains"; domains: CapturedDomain[] }
-  | { type: "capture-toggle"; domain?: string; familyKey?: string; on: boolean }
-  | { type: "capture-set-families"; keys: string[]; on: boolean }
-  | { type: "capture-uncheck"; domains: string[]; familyKeys: string[] }
-  | { type: "capture-clear" }
   // access rules
   | { type: "access-rules"; rules: AccessRule[] }
   // port forwards (plan port-forwarding)
@@ -275,15 +291,16 @@ export type Action =
   // self-update restart overlay
   | { type: "restart-begin"; version: string }
   | { type: "restart-dismiss" }
-  // SSE "update" frame (plan update-push-on-publish): the service's observable state moved — bump updateRev so UpdatesCard refetches now
+  // SSE "update" frame (plan update-push-on-publish): the service's observable state moved — bump updateRev so UpdatePanel refetches now
   | { type: "update-changed" }
-  // The UpdatesCard's fetched snapshot (plan 71-silent-state-traps task 05): mirrors whether an offer stands into the store so the
-  // nav badge can warn from any tab — the card is the single reader of GET /api/update, it dispatches every answer here.
-  | { type: "update-offer"; available: boolean }
   // SSE "diag-progress" frame (plan diagnostics-doctor-page task 08): one doctor check reached a terminal status — mark a run active
   // (even when this tab didn't start it) and remember the flip for live row coloring; "diag-idle" resets both once the report lands.
   | { type: "diag-progress"; checkId: string; status: DiagStatus }
   | { type: "diag-idle" }
+  // SSE "trace-progress" frame (spec #300): one route-trace step changed status — the panel's live step list reads it;
+  // "trace-reset" clears it when the panel starts a new trace.
+  | { type: "trace-progress"; step: TraceProgressStep; status: TraceProgressStatus }
+  | { type: "trace-reset" }
   // The Connection hero's action slot (plan 72-state-to-action task 01): the refused connect's message (null = cleared — the
   // next connect attempt, or a state frame showing connected), and the one-shot doctor-run hand-off (hero sets, page clears).
   | { type: "connect-error"; message: string | null }
@@ -304,9 +321,10 @@ export function reducer(s: Store, a: Action): Store {
     case "clear-gate-error":
       return { ...s, gateError: "" };
     case "page": {
-      // same tab AND sub (e.g. the hashchange echo of our own write) is silent; a nav click without an explicit sub keeps the last pick
+      // same tab AND subs (e.g. the hashchange echo of our own write) is silent; a nav click without explicit subs keeps the last picks
       const routingSub = a.routingSub ?? s.routingSub;
-      return a.page === s.page && routingSub === s.routingSub ? s : { ...s, page: a.page, routingSub };
+      const diagSub = a.diagSub ?? s.diagSub;
+      return a.page === s.page && routingSub === s.routingSub && diagSub === s.diagSub ? s : { ...s, page: a.page, routingSub, diagSub };
     }
     case "conn-live":
       if (s.restarting && !a.live) return { ...s, connLive: "down", restartSawDown: true }; // the old process went away…
@@ -343,129 +361,56 @@ export function reducer(s: Store, a: Action): Store {
       return {
         ...s,
         ...a.settings,
-        // working set + snapshot share the arrays until the first edit replaces one; the section switches are copied by value
-        exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules, appGroups: a.settings.appGroups, appRulesEnabled: a.settings.appRulesEnabled, domainRulesEnabled: a.settings.domainRulesEnabled },
+        // working set + snapshot share the array until the first edit replaces it; the Default snapshot rides the same truth
+        exitSaved: { rules: a.settings.rules, default: a.settings.exitDefault },
         routingRev: s.routingRev + 1,
       };
-    case "add-rules-saved": {
-      // The capture "add selected to rules" add-only save landed (plan 71-silent-state-traps): the snapshot is the fresh
-      // server truth, the draft keeps every pending edit. Only the rows still without a server id take the minted ids the
-      // re-fetch carried, so the next full save writes them as the rules they already are — never as fresh duplicates.
-      // routingRev stays: the other cards' drafts are not re-synced by an add.
-      const ids = new Map<string, string>();
-      for (const r of a.exitSaved.rules) if (r.id) ids.set(exitRuleKey(r), r.id);
-      const exitRules = s.exitRules.map((r) => {
-        if (r.id) return r;
-        const id = ids.get(exitRuleKey(r));
-        return id ? { ...r, id } : r;
-      });
-      return { ...s, exitRules, exitSaved: a.exitSaved };
-    }
     case "routing-patch":
       return { ...s, ...a.patch };
 
-    case "add-rule-in-group": {
-      // "+ add rule" (the editor's modal dispatches this): the row inherits its group's gateway and lands at the end of that
-      // block. An unknown/absent uid is a no-op — every rule belongs to a group.
-      const g = s.exitGroups.find((x) => x.uid === a.groupUid);
-      if (!g) return s;
-      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, [{ uid: nextUid(), id: "", pattern: a.pattern.trim(), gateway: g.gateway, group: g.name }]) };
-    }
-    case "update-exit-rule": {
-      const exitRules = s.exitRules.map((r) => (r.uid === a.uid ? { ...r, ...a.patch } : r));
-      return { ...s, exitRules };
-    }
-    case "delete-exit-rule":
-      return { ...s, exitRules: s.exitRules.filter((r) => r.uid !== a.uid) }; // unsaved edit — no confirm, nothing persisted yet
+    case "routing-default-persisted": // already server truth: the folded Save must not count it as an unsaved Default
+      return { ...s, exitDefault: a.value, exitSaved: { rules: s.exitSaved.rules, default: a.value } };
 
-    case "add-group":
-      // empty for now — its block renders with no rows until patterns land in it
-      return { ...s, exitGroups: [...s.exitGroups, { uid: a.uid, name: a.name, gateway: a.gateway }] };
-    case "rename-group": {
-      const g = s.exitGroups.find((x) => x.uid === a.uid);
-      if (!g) return s;
-      const from = g.name.toLowerCase();
-      return {
-        ...s,
-        exitGroups: s.exitGroups.map((x) => (x.uid === a.uid ? { ...x, name: a.to } : x)),
-        exitRules: s.exitRules.map((r) => ((r.group || "").toLowerCase() === from ? { ...r, group: a.to } : r)), // the rename carries its members along
-      };
+    case "rule-add": {
+      // "+ add row": an ip row opens as "local" (the Direct group — ip→gateway is out of this cut), an app/domain row as a
+      // gateway row with no node picked yet (auto). The row lands inside its group's end: local rows at the end of the
+      // Direct prefix, everything else at the very end — normalizeRules makes that true for any draft anyway.
+      const action: RuleAction = a.kind === "ip" ? "local" : "gateway";
+      const rules = normalizeRules([...s.rules, { uid: nextUid(), id: "", kind: a.kind, match: a.match ?? "", action, nodeId: null, enabled: true }]);
+      return { ...s, rules };
     }
-    case "set-group-gateway":
-      return { ...s, exitGroups: s.exitGroups.map((x) => (x.uid === a.uid ? { ...x, gateway: a.gateway } : x)) };
-    case "set-group-enabled": // members are untouched — an off group's rules are kept (and saved), just never applied
-      if (!s.exitGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, exitGroups: s.exitGroups.map((x) => (x.uid === a.uid ? { ...x, enabled: a.on } : x)) };
-    case "delete-group": {
-      const g = s.exitGroups.find((x) => x.uid === a.uid);
-      if (!g) return s;
-      // The members go with the group — every rule belongs to a group, so there is nothing to demote them into. No
-      // re-canonicalization: dropping one contiguous block from an already-canonical layout leaves the rest in order (refs are matched case-insensitively, like rename-group).
-      const name = g.name.toLowerCase();
-      return { ...s, exitGroups: s.exitGroups.filter((x) => x.uid !== a.uid), exitRules: s.exitRules.filter((r) => String(r.group || "").toLowerCase() !== name) };
+    case "rule-update": {
+      // an action flip across the Direct boundary re-places the row (normalizeRules); a plain field edit keeps the order
+      const cur = s.rules.find((r) => r.uid === a.uid);
+      if (!cur) return s;
+      const next = { ...cur, ...a.patch };
+      if (next.action === "gateway" && next.kind === "ip") {
+        next.action = "local"; // the law: an ip row never sends to a node — the editor's Select never offers it either
+        next.nodeId = null; // …and it never keeps a node it cannot use
+      }
+      if ((cur.action === "local") !== (next.action === "local")) {
+        return { ...s, rules: normalizeRules([...s.rules.filter((r) => r.uid !== a.uid), next]) };
+      }
+      return { ...s, rules: s.rules.map((r) => (r.uid === a.uid ? next : r)) };
     }
-    case "add-rules":
-      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, a.rules) };
-    case "move-exit-rule": {
-      // the layout is canonical, so a block is a contiguous run of equal group refs — the neighbour must share it
-      const i = s.exitRules.findIndex((r) => r.uid === a.uid);
+    case "rule-remove":
+      return { ...s, rules: s.rules.filter((r) => r.uid !== a.uid) }; // unsaved edit — no confirm, nothing persisted yet
+
+    case "rule-move": {
+      // the Direct prefix is a contiguous run of local rows — a move never crosses it, matching the pinned group in the editor
+      const i = s.rules.findIndex((r) => r.uid === a.uid);
       const j = i + a.dir;
-      if (i < 0 || j < 0 || j >= s.exitRules.length) return s;
-      const block = (r: ExitRule) => String(r.group || "").toLowerCase();
-      if (block(s.exitRules[i]) !== block(s.exitRules[j])) return s; // the block edge: never hop into another group
-      const exitRules = [...s.exitRules];
-      [exitRules[i], exitRules[j]] = [exitRules[j], exitRules[i]];
-      return { ...s, exitRules };
+      if (i < 0 || j < 0 || j >= s.rules.length) return s;
+      if ((s.rules[i].action === "local") !== (s.rules[j].action === "local")) return s; // the group edge
+      const rules = [...s.rules];
+      [rules[i], rules[j]] = [rules[j], rules[i]];
+      return { ...s, rules };
     }
-    case "move-group": {
-      const i = s.exitGroups.findIndex((g) => g.uid === a.uid);
-      const j = i + a.dir;
-      if (i < 0 || j < 0 || j >= s.exitGroups.length) return s;
-      const groups = [...s.exitGroups];
-      [groups[i], groups[j]] = [groups[j], groups[i]];
-      const canon = canonicalizeExitRules(s.exitRules, groups); // members follow their header — display order == match priority == saved order
-      return { ...s, exitGroups: canon.groups, exitRules: canon.rules };
-    }
-    case "add-app-group":
-      return { ...s, appGroups: [...s.appGroups, { uid: a.uid, name: a.name, gateway: a.gateway, apps: [] }] };
-    case "rename-app-group":
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, name: a.to } : g)) };
-    case "set-app-group-gateway":
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, gateway: a.gateway } : g)) };
-    case "delete-app-group":
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.filter((g) => g.uid !== a.uid) }; // its apps go with it: they are in no group any more
-    case "add-app": {
-      // ONE membership per app — the server rejects an app listed by two groups ("app “x” is in two groups"), so the draft never builds one
-      const app = a.app.trim();
-      if (!app || !s.appGroups.some((g) => g.uid === a.groupUid) || s.appGroups.some((g) => g.apps.includes(app))) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.groupUid ? { ...g, apps: [...g.apps, app] } : g)) };
-    }
-    case "remove-app": {
-      const g = s.appGroups.find((x) => x.uid === a.groupUid);
-      if (!g || !g.apps.includes(a.app)) return s;
-      return { ...s, appGroups: s.appGroups.map((x) => (x.uid === a.groupUid ? { ...x, apps: x.apps.filter((p) => p !== a.app) } : x)) };
-    }
-    case "set-app-group-enabled": // its apps stay members (one group per app still holds) — they just act as if in no group once saved
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, enabled: a.on } : g)) };
-    case "set-app-rules-enabled":
-      return { ...s, appRulesEnabled: a.on };
-    case "set-domain-rules-enabled":
-      return { ...s, domainRulesEnabled: a.on };
 
     case "discard-exit-edits":
-      // fresh uids so no row of the dropped working set keeps its DOM; routingRev stays — the other cards' drafts are not reset
-      return {
-        ...s,
-        exitGroups: s.exitSaved.groups.map((g) => ({ ...g, uid: nextUid() })),
-        exitRules: s.exitSaved.rules.map((r) => ({ ...r, uid: nextUid() })),
-        appGroups: s.exitSaved.appGroups.map((g) => ({ ...g, uid: nextUid(), apps: [...g.apps] })),
-        appRulesEnabled: s.exitSaved.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches go back too
-        domainRulesEnabled: s.exitSaved.domainRulesEnabled !== false,
-      };
+      // rows AND the Default go back to the last saved table (the Save fold of plan one-routing-table #283; the observation
+      // switch is not part of the working set); fresh uids so no row of the dropped working set keeps its DOM; routingRev stays
+      return { ...s, exitDefault: s.exitSaved.default, rules: s.exitSaved.rules.map((r) => ({ ...r, uid: nextUid() })) };
 
     case "draft-dirty": // the card re-dispatches its comparison on every edit — an unchanged flag stays completely silent
       if (s.draftDirty[a.key] === a.dirty) return s;
@@ -474,33 +419,6 @@ export function reducer(s: Store, a: Action): Store {
     case "reconnect-pending":
       if (s.st.state !== "connected" || s.pendingReconnect.includes(a.reason)) return s; // idle: the next connect applies it anyway
       return { ...s, pendingReconnect: [...s.pendingReconnect, a.reason] };
-
-    case "captured-domains":
-      return { ...s, capturedDomains: a.domains };
-    case "capture-toggle": {
-      if (a.familyKey !== undefined) {
-        const sel = { ...s.captureGroupSelected };
-        if (a.on) sel[a.familyKey] = true; else delete sel[a.familyKey];
-        return { ...s, captureGroupSelected: sel };
-      }
-      const sel = { ...s.captureSelected };
-      if (a.domain && a.on) sel[a.domain] = true; else if (a.domain) delete sel[a.domain];
-      return { ...s, captureSelected: sel };
-    }
-    case "capture-set-families": {
-      const sel = { ...s.captureGroupSelected };
-      for (const k of a.keys) if (a.on) sel[k] = true; else delete sel[k]; // the SHOWN family headers only
-      return { ...s, captureGroupSelected: sel };
-    }
-    case "capture-uncheck": {
-      const fam = { ...s.captureGroupSelected };
-      for (const k of a.familyKeys) delete fam[k];
-      const mem = { ...s.captureSelected };
-      for (const d of a.domains) delete mem[d];
-      return { ...s, captureGroupSelected: fam, captureSelected: mem };
-    }
-    case "capture-clear":
-      return { ...s, capturedDomains: [], captureSelected: {}, captureGroupSelected: {} };
 
     case "access-rules":
       return { ...s, accessRules: a.rules };
@@ -515,13 +433,15 @@ export function reducer(s: Store, a: Action): Store {
     case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump (routingRev precedent)
       return { ...s, updateRev: s.updateRev + 1 };
 
-    case "update-offer": // same answer is silent — the 10 s poll re-dispatches every offer without waking the badge's subscribers
-      return s.updateAvailable === a.available ? s : { ...s, updateAvailable: a.available };
-
     case "diag-progress": // tiny {checkId,status} frame — merge the flip; any frame means SOME run is in flight until its report lands
       return { ...s, diagRunning: true, diagLive: { ...s.diagLive, [a.checkId]: a.status } };
     case "diag-idle": // the page saw the completed report (its own POST or a poll of GET /api/diag/last) — clear the live overlay
       return s.diagRunning || Object.keys(s.diagLive).length ? { ...s, diagRunning: false, diagLive: {} } : s;
+
+    case "trace-progress": // tiny {step,status} frame — the identical status is silent
+      return s.traceLive[a.step] === a.status ? s : { ...s, traceLive: { ...s.traceLive, [a.step]: a.status } };
+    case "trace-reset":
+      return Object.keys(s.traceLive).length ? { ...s, traceLive: {} } : s;
 
     case "connect-error": // the identical refusal is silent — a retried connect refused the same way must not re-render the hero
       return s.connectError === a.message ? s : { ...s, connectError: a.message };

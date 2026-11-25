@@ -11,7 +11,7 @@ internal static class DiagCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var usage = $"usage: {binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json] — run the layered active connectivity checklist suite against the running instance's web ui (status only echoes state); exit 0 = no failing check, --json prints the raw report";
+        var usage = $"usage: {binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json | report [file]] — run the layered active connectivity checklist suite against the running instance's web ui (status only echoes state); exit 0 = no failing check, --json prints the raw report; report downloads the one-file AI-ready diagnostic report (stdout or FILE, plan #171)";
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
 
         // Plan manage-running-client task 10: the shared OneShotClient chain — --web-token > $IDNET_WEB_TOKEN > the
@@ -28,6 +28,40 @@ internal static class DiagCommand
         var json = positional.Contains("--json");
         using (client)
         {
+            // Plan #171: `doctor report [file]` — download the single-file diagnostic report (Markdown attachment)
+            // instead of running the suite: it bundles state + dns counters + the last run + platform probes + the
+            // warn/error tail for handing to a human or an AI agent. No run required first.
+            if (positional.Contains("report"))
+            {
+                var target = positional.FirstOrDefault(p => p != "report" && !p.StartsWith("--", StringComparison.Ordinal));
+                var resp = await client.GetAsync("/api/diag/report");
+                if (resp is null)
+                {
+                    return 1;
+                }
+
+                using (resp)
+                {
+                    var body = await resp.Content.ReadAsStringAsync();
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        return client.ReportFailure(resp, "/api/diag/report");
+                    }
+
+                    if (target is { Length: > 0 })
+                    {
+                        File.WriteAllText(target, body);
+                        Console.WriteLine($"wrote {target}");
+                    }
+                    else
+                    {
+                        Console.Write(body);
+                    }
+
+                    return 0;
+                }
+            }
+
             var res = await client.PostAsync("/api/diag/run", json: null);
             if (res is null)
             {

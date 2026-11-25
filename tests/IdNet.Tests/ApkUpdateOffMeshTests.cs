@@ -52,6 +52,18 @@ public class ApkUpdateOffMeshTests
     }
 
     [Fact]
+    public void The_Offer_Carries_The_Manifest_Declared_Artifact_Size()
+    {
+        // spec #278: UpdateFlow's download cap holds the stream to Size + margin — selection must carry the number.
+        var json = Manifest(Newer, (Newer, [Android(Newer) with { Size = 42_000_000 }]));
+
+        var offer = ApkUpdate.SelectOfferFromManifest(json, Base, Current);
+
+        Assert.Equal(42_000_000, offer!.Size);
+        Assert.Equal(0, ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer)])), Base, Current)!.Size); // a manifest without Size → 0 = uncapped
+    }
+
+    [Fact]
     public void The_Manifest_Names_The_File_As_Published()
     {
         // Unlike an announcement (fixed name from the deploy contract), a manifest lists each release's file explicitly — selection honors it.
@@ -85,14 +97,50 @@ public class ApkUpdateOffMeshTests
     }
 
     [Fact]
-    public void Latest_Marker_Decides_The_Offered_Release_Newest_Stamp_Falls_Back()
+    public void Marker_Takes_No_Part_And_The_Newest_Android_Artifact_Is_Offered()
     {
         const string middle = "2098.01.01.000000";
         var json = Manifest(middle, (middle, [Android(middle, "bb")]), (Newer, [Android(Newer, "cc")]));
-        Assert.Equal("bb", ApkUpdate.SelectOfferFromManifest(json, Base, Current)!.Sha256); // the marked release wins even when a newer stamp sits in the document…
+        Assert.Equal("cc", ApkUpdate.SelectOfferFromManifest(json, Base, Current)!.Sha256); // plan #132: the marker is inert for offers — this platform's newest artifact wins…
 
         var unmarked = Manifest(null, (middle, [Android(middle, "bb")]), (Newer, [Android(Newer, "cc")]));
-        Assert.Equal("cc", ApkUpdate.SelectOfferFromManifest(unmarked, Base, Current)!.Sha256); // …and without a marker the newest stamp is offered (shared Core resolution)
+        Assert.Equal("cc", ApkUpdate.SelectOfferFromManifest(unmarked, Base, Current)!.Sha256); // …with or without a marker (shared Core resolution)
+
+        // And the plan #132 case: v2 skipped android, the retained v1 APK no longer hides behind it — the android client is offered v1.
+        var skipped = Manifest(Newer,
+            (Newer, [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = "aa" }]),
+            (middle, [Android(middle, "bb")]));
+        var offer = ApkUpdate.SelectOfferFromManifest(skipped, Base, Current);
+        Assert.NotNull(offer);
+        Assert.Equal(middle, offer.Version);
+        Assert.Equal("bb", offer.Sha256);
+        Assert.Equal($"{Base}/{middle}/idnet-android.apk", offer.Url); // the download URL follows the OFFERED version's dir
+    }
+
+    [Fact]
+    public void A_Retained_Older_Apk_Contradicts_The_Newer_Announcement_Strictly()
+    {
+        // #210 replaced the #38 "accepted gap": on a root the announcement vouches for, binding is STRICT — an offer read from an
+        // older retained entry while the announcement speaks of a newer release is a contradiction (Error), not silence. Android
+        // reaches such releases through the signature layer instead (task 07: pinned key, no announcement for the fetched root).
+        var real = Sha(ApkBytes);
+        const string middle = "2098.01.01.000000";
+        var announcement = new UpdateAnnouncement
+        {
+            Version = Newer, // the announcement names v2…
+            BaseUrl = ServerRoot,
+            Artifacts = new Dictionary<string, string> { ["linux-x64"] = real }, // …whose publish skipped android
+        };
+        var json = Manifest(Newer,
+            (Newer, [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = "ab" }]),
+            (middle, [Android(middle, real)])); // v1 retains this app's APK
+
+        var selected = ServerRoot.TrimEnd('/');
+        var offer = ApkUpdate.SelectOfferFromManifest(json, selected, Current)!;
+        Assert.Equal(middle, offer.Version); // the retained v1 APK is still what the manifest offers android…
+        Assert.NotNull(ApkUpdate.AnnouncedHashConflict(announcement, selected, offer)); // …but it contradicts the announcement's release → strict rejection
+        Assert.Contains($"announced v{Newer}", ApkUpdate.AnnouncedHashConflict(announcement, selected, offer));
+        Assert.True(ApkUpdate.Sha256Matches(new MemoryStream(ApkBytes), offer.Sha256)); // (bytes would verify against the OFFER's own hash — the download gate is unchanged)
     }
 
     // ---- announcement hash cross-check (the connected server's http source vs its own announcement) -------------------
@@ -120,7 +168,7 @@ public class ApkUpdateOffMeshTests
         Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, Base, forged));          // a source the server did not announce: no cross-check, the manifest's hash rules
         Assert.Null(ApkUpdate.AnnouncedHashConflict(null, selected, forged));              // no session announcement recorded: nothing to compare against
         var older = ApkUpdate.SelectOfferFromManifest(Manifest(Older, (Older, [Android(Older, tampered)])), selected, "2025.01.01.000000")!;
-        Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, selected, older));       // the announcement speaks about another release
+        Assert.NotNull(ApkUpdate.AnnouncedHashConflict(announcement, selected, older)); // #210: the announcement speaks about another release — strict binding rejects, silence was the RCE gap
     }
 
     // ---- hash verification (a manifest offer's own hash gates the download) ---------------------------------------

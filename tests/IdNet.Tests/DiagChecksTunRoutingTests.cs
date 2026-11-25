@@ -245,7 +245,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("1 adapter(s)", verdict.Detail);
     }
 
-    // ---- route-mode adaptation (plan full-tunnel-app-domain-rules) -------------------------------------------------
+    // ---- the probe's single verdict (plan full-tunnel-app-domain-rules) -------------------------------------------------
 
     [Fact]
     public void LinuxRules_FullMode_TunBaseWithAppRule_Passes()
@@ -262,7 +262,7 @@ public class DiagChecksTunRoutingTests
             """);
         Assert.True(rules.AppRuleAtPrio97);
 
-        var (ok, detail) = LinuxProbe.Assess(rules, "full");
+        var (ok, detail) = LinuxProbe.Assess(rules);
 
         Assert.True(ok);
         Assert.Contains("selected-app rule at prio 97", detail);
@@ -276,14 +276,13 @@ public class DiagChecksTunRoutingTests
         var rules = LinuxProbe.ParseRules("""
             0:	from all lookup local
             99:	from all fwmark 0x4944/0xffffffff lookup main
-            101:	from all to 10.20.0.0/16 lookup 200
             32766:	from all lookup main
             """);
-        Assert.True(rules.TunnelSubnetAtPrio101); // an advertised LAN subnet
 
-        var (ok, detail) = LinuxProbe.Assess(rules, "full");
+        var (ok, detail) = LinuxProbe.Assess(rules);
 
         Assert.True(ok);
+        Assert.False(rules.TableWired); // nothing sends into table 200 — the prio-101 advertised slot is gone with #180
         Assert.Contains("no rule at prio 100 yet", detail);
     }
 
@@ -293,7 +292,6 @@ public class DiagChecksTunRoutingTests
         0:	from all lookup local
         96:	from all to 192.168.1.0/24 lookup main
         97:	from all fwmark 0x4945/0xffff lookup 200
-        97:	from all to 10.20.0.0/16 fwmark 0x4946/0xffff lookup 200
         98:	from all to 203.0.113.9 lookup main
         98:	from all fwmark 0x4946/0xffff lookup main
         99:	from all fwmark 0x4944/0xffffffff lookup main
@@ -307,16 +305,13 @@ public class DiagChecksTunRoutingTests
     {
         var rules = LinuxProbe.ParseRules(LinuxRulesAppGroups);
         Assert.True(rules.AppRuleAtPrio97);         // the masked rule routes every tunnel slot
-        Assert.True(rules.LocalAppSubnetAtPrio97);  // a "this device" app's advertised LAN — not mistaken for the tunnel-app rule…
-        Assert.True(rules.LocalAppRuleAtPrio98);    // …and their rule next to the direct carve-outs (which carry no fwmark)
-        Assert.False(rules.TunnelSubnetAtPrio101);
+        Assert.True(rules.LocalAppRuleAtPrio98);    // …and the "this device" rule next to the direct carve-outs (which carry no fwmark)
 
-        var (ok, detail) = LinuxProbe.Assess(rules, "full");
+        var (ok, detail) = LinuxProbe.Assess(rules);
 
         Assert.True(ok); // no stale-rule finding for the new rules
         Assert.Contains("selected-app rule at prio 97", detail);
         Assert.Contains("this-device app rule at prio 98", detail);
-        Assert.Contains("this-device advertised-LAN rules at prio 97", detail);
         Assert.DoesNotContain("stale", detail);
     }
 
@@ -329,69 +324,33 @@ public class DiagChecksTunRoutingTests
             """);
         Assert.True(onlyLocal.LocalAppRuleAtPrio98);
         Assert.False(onlyLocal.AppRuleAtPrio97);
-        Assert.True(LinuxProbe.Assess(onlyLocal, "full").Ok);
+        Assert.True(LinuxProbe.Assess(onlyLocal).Ok);
 
         var carveOutsOnly = LinuxProbe.ParseRules("98:\tfrom all to 203.0.113.9 lookup main\n99:\tfrom all fwmark 0x4944/0xffffffff lookup main\n");
         Assert.False(carveOutsOnly.LocalAppRuleAtPrio98);
     }
 
     [Fact]
-    public void LinuxRules_MeshMode_ThisDeviceLeftoversFail()
-    {
-        var localRule = LinuxProbe.Assess(LinuxProbe.ParseRules("98:\tfrom all fwmark 0x4946/0xffff lookup main\n"), "mesh");
-        Assert.False(localRule.Ok); // a killed app session's "this device" rule
-        Assert.Contains("local-app@98:True", localRule.Detail);
-
-        Assert.False(LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all to 10.20.0.0/16 fwmark 0x4946/0xffff lookup 200\n"), "mesh").Ok);
-        Assert.True(LinuxProbe.Assess(LinuxProbe.ParseRules("98:\tfrom all to 203.0.113.9 lookup main\n"), "mesh").Ok); // a direct carve-out is no app rule — judged exactly as before
-    }
-
-    [Fact]
     public void LinuxRules_FullMode_AppRuleWithoutFwmarkEscape_IsTheFm2Signature()
     {
-        var (ok, detail) = LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all fwmark 0x4945 lookup 200\n"), "full");
+        var (ok, detail) = LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all fwmark 0x4945 lookup 200\n"));
 
         Assert.False(ok);
         Assert.Contains("FM2 self-loop signature", detail);
     }
 
     [Fact]
-    public void LinuxRules_MeshMode_CleanHostPasses_LeftoversFail()
-    {
-        var clean = LinuxProbe.ParseRules("0:\tfrom all lookup local\n32766:\tfrom all lookup main\n");
-        Assert.True(LinuxProbe.Assess(clean, "mesh").Ok);
-
-        var debris = LinuxProbe.ParseRules("99:\tfrom all fwmark 0x4944/0xffffffff lookup main\n100:\tfrom all lookup 200\n");
-        var (ok, detail) = LinuxProbe.Assess(debris, "mesh");
-        Assert.False(ok); // mesh-only touches nothing — any idnet rule is a killed run's debris
-        Assert.Contains("leftover idnet rules", detail);
-
-        Assert.False(LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all fwmark 0x4945 lookup 200\n"), "mesh").Ok); // a lone app rule too
-    }
-
-    [Fact]
-    public void LinuxRules_NullOrFullMode_RequiresTheFwmarkEscape()
+    public void LinuxRules_RequiresTheFwmarkEscape()
     {
         var pair = LinuxProbe.ParseRules("""
             99:	from all fwmark 0x4944/0xffffffff lookup main
             100:	from all lookup 200
             """);
-        Assert.True(LinuxProbe.Assess(pair, null).Ok);
-        Assert.True(LinuxProbe.Assess(pair, "full").Ok);
-        Assert.True(LinuxProbe.Assess(new LinuxProbe.RuleVerdict(true, false), null).Ok); // LOCAL base — the probe cannot see the picked target
-        var (ok, detail) = LinuxProbe.Assess(new LinuxProbe.RuleVerdict(false, false), null);
+        Assert.True(LinuxProbe.Assess(pair).Ok);
+        Assert.True(LinuxProbe.Assess(new LinuxProbe.RuleVerdict(true, false)).Ok); // LOCAL base — the probe cannot see the picked target
+        var (ok, detail) = LinuxProbe.Assess(new LinuxProbe.RuleVerdict(false, false));
         Assert.False(ok);
         Assert.Contains("missing fwmark escape to main at prio 99", detail);
-    }
-
-    [Fact]
-    public async Task TunRouting_ForwardsEffectiveRouteMode_ToTheProbe()
-    {
-        var probe = new FakeProbe();
-        var ctx = new DiagContext { Platform = probe, ControlStatusProvider = () => Status(routeMode: "mesh") };
-        await new TunRoutingCheck().RunAsync(ctx, CancellationToken.None);
-
-        Assert.Equal("mesh", probe.SeenRouteMode); // the check must judge against what the session actually installed
     }
 
     // ---- check-level behaviour ---------------------------------------------------------------------------------------
@@ -402,19 +361,17 @@ public class DiagChecksTunRoutingTests
         public string Os { get; init; } = "Linux";
         public bool TunOk { get; init; } = true;
         public bool RouteOk { get; init; } = true;
-        public string? SeenRouteMode { get; private set; } // what the check forwarded from the live control snapshot
 
         public string Name => Os;
         public DiagProbeResult TunProbe() => new(TunOk, TunOk ? "'idnet0' up with 100.64.0.7" : "no 'idnet*' TUN interface carries an IPv4 address");
-        public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
-        {
-            SeenRouteMode = routeMode;
-            return new(RouteOk, RouteOk ? "policy routing in place" : "policy routing incomplete — missing fwmark escape to main at prio 99 (its absence while the catch-all lives is the FM2 self-loop signature)");
-        }
+        public DiagProbeResult RoutingProbe(TunnelRouting? active)
+            => new(RouteOk, RouteOk ? "policy routing in place" : "policy routing incomplete — missing fwmark escape to main at prio 99 (its absence while the catch-all lives is the FM2 self-loop signature)");
+
+        public LeakGuardObserved? LeakGuardProbe(IdNet.Core.Net.GuardPolicy? expected) => null; // not this class's subject
     }
 
-    private static DiagControlStatus Status(bool connected = true, bool fullTunnel = true, string? routeMode = null)
-        => new(connected, connected ? "connected" : "idle", true, DateTime.UtcNow.AddSeconds(-3), true, fullTunnel, 42, routeMode);
+    private static DiagControlStatus Status(bool connected = true, bool fullTunnel = true)
+        => new(connected, connected ? "connected" : "idle", true, DateTime.UtcNow.AddSeconds(-3), true, fullTunnel, 42);
 
     [Fact]
     public async Task TunRouting_Skip_WhenDisconnected()
@@ -499,5 +456,34 @@ public class DiagChecksTunRoutingTests
         var health = Assert.Single(report.Layers.Single(l => l.Layer == DiagLayer.Health).Checks);
         Assert.Equal(DiagStatus.Skip, health.Status); // the layer above never ran — it would only measure noise
         Assert.Contains("blocked by failed gate 'tun-routing'", health.Detail);
+    }
+
+    [Fact]
+    public async Task TunRouting_EscapeSignature_Visible_Even_WhenServerTcpGateFailed()
+    {
+        // #177 (the incident): server-tcp failing with ENETUNREACH used to skip tun-routing — the one check whose via-utun
+        // escape answer IS the FM2 self-DoS signature. Unskippable means the report shows the signature, not a skip.
+        var runner = new DiagRunner([new BrokenServer(), new TunRoutingCheck()]);
+        var ctx = new DiagContext { Platform = new FakeProbe { Os = "macOS", RouteOk = false }, ControlStatusProvider = () => Status() };
+
+        var report = await runner.TryStart(ctx)!;
+
+        var server = Assert.Single(report.Layers.Single(l => l.Layer == DiagLayer.Server).Checks);
+        Assert.Equal(DiagStatus.Fail, server.Status);
+        var tun = Assert.Single(report.Layers.Single(l => l.Layer == DiagLayer.TunRouting).Checks);
+        Assert.Equal(DiagStatus.Fail, tun.Status);
+        Assert.Contains("FM2", tun.Detail); // the escape verdict stands in the report behind the failed gate
+        Assert.DoesNotContain("blocked by failed gate", tun.Detail);
+    }
+
+    /// <summary>A scripted failed gate at the Server layer (the runner test's subject, not any real probe).</summary>
+    private sealed class BrokenServer : IDiagCheck
+    {
+        public string Id => "server-tcp";
+        public DiagLayer Layer => DiagLayer.Server;
+        public string Title => "Server control port reachable";
+        public bool Gate => true;
+        public Task<DiagCheckResult> RunAsync(DiagContext ctx, CancellationToken ct)
+            => Task.FromResult(new DiagCheckResult(Id, Layer, Title, DiagStatus.Fail, "unreachable: Network is unreachable", null, 0));
     }
 }

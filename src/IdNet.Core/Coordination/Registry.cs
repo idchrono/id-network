@@ -50,7 +50,8 @@ public sealed record DeviceStatus(
     string OverlayIp,
     bool Online,                // control heartbeat seen within the presence timeout — implementations decide freshness
     DateTime LastSeenUtc,       // last control frame received; basis for both Online and a "last seen" column
-    bool Gateway = false,       // advertises internet exit (full-tunnel) service
+    bool Gateway = false,       // advertises internet exit (full-tunnel) service — the EFFECTIVE role (claim && approval, plan #213)
+    bool GatewayClaimed = false, // the raw registration claim beside the effective flag: an unapproved claim shows here (plan #213)
     string ClientVersion = "",  // build stamp reported at registration
     string Transport = "udp")   // data-plane path the server delivers this member's frames over: "tcp" while a data-link is bound, else "udp" (plan tcp-data-transport)
 { }
@@ -87,7 +88,9 @@ public sealed record ClientRecord(
     string Name,            // DNS-safe label, unique among ACTIVE clients — the <c><name>.<networkId>.idnet</c> label
     string NodeIdHex,       // 16-byte fingerprint of the client's (server-generated) pubkey; joins presence lookups
     DateTime CreatedAtUtc,
-    bool Revoked)           // revoked clients can no longer connect but stay in the list (audit trail)
+    bool Revoked,           // revoked clients can no longer connect but stay in the list (audit trail)
+    bool EverConnected = false, // the identity has been used at least once (a registration persisted an overlay IP) — #197
+    bool ApprovedGateway = false) // the server-APPROVED gateway role of the device record (plan server-admission-hardening #213)
 { }
 
 /// <summary>A configured client merged with its live presence — the web UI's clients-table row (GET /clients).
@@ -105,7 +108,10 @@ public sealed record ClientStatus(
     bool Gateway = false,     // the live session advertises internet exit (an exit node in the mesh)
     IReadOnlyDictionary<string, ExitTrafficStats>? ExitTraffic = null, // per-exit-node traffic: key=exitNodeIdHex
     string? Transport = null, // data-plane path of the live session: "udp" | "tcp"; null while offline (plan tcp-data-transport)
-    string? NodeIdHex = null) // the record's node key fingerprint — the id the proxy allow-list keys on (plan server-socks5-proxy)
+    string? NodeIdHex = null, // the record's node key fingerprint — the id identity rotation (#197) keys on
+    bool EverConnected = false, // the record's identity has been used at least once (joined before) — #197's destructive row gate
+    bool ApprovedGateway = false, // the record's server-approved gateway flag (plan #213) — the UI toggle and the effective role's approval half
+    bool GatewayClaimed = false) // the live session's raw gateway CLAIM beside the effective flag: true + Gateway false = waiting for approval (plan #213, display-only)
 { }
 
 public sealed record ExitTrafficStats(long TxBytes, long RxBytes);
@@ -143,12 +149,21 @@ public interface IClientAdmin
     void RenameClient(string clientId, string name) =>
         throw new NotSupportedException("this client store cannot rename a client");
 
-    /// <summary>Re-issue support (plan server-ux-silent-state-traps #81): mints a FRESH node keypair for a client that
-    /// has NEVER connected — its identity was never used by anyone (no registration, no session, no assigned IP) — and
-    /// returns the ready <see cref="ClientConfig"/> under the SAME clientId/name, so a lost or spent join link can be
-    /// replaced with a working one. Credential material with the same one-time rule as <see cref="CreateClient"/>.
-    /// Throws <see cref="KeyNotFoundException"/> for an unknown clientId and <see cref="InvalidOperationException"/>
-    /// when the client was revoked or has ever connected — its identity is in use and must not be silently rotated.
+    /// <summary>Approve or revoke the gateway role of a device record (plan server-admission-hardening #213): control-plane
+    /// metadata only — the effective LIVE role is recomputed by the host from this approval AND the session's own gateway
+    /// claim. Throws <see cref="KeyNotFoundException"/> for an unknown clientId and <see cref="InvalidOperationException"/>
+    /// for a revoked record; setting the value the record holds is a no-op. Stores without persistence keep the default: it throws.</summary>
+    void SetApprovedGateway(string clientId, bool approved) =>
+        throw new NotSupportedException("this client store cannot change a client's gateway approval");
+
+    /// <summary>Re-issue support (plan server-ux-silent-state-traps #81; extended by #197 to a device that has already
+    /// connected): mints a FRESH node keypair in place and returns the ready <see cref="ClientConfig"/> under the SAME
+    /// clientId, name, created date and persisted overlay IP, so a lost, spent or replaced config can be regenerated.
+    /// Rotating a joined identity is destructive — the previous config stops working and the host evicts its live session
+    /// on <see cref="ClientStore.ClientIdentityRotated"/> — so the caller is responsible for the confirmed-replacement
+    /// gate; the store cannot distinguish a never-connected record from a joined one. Credential material with the same
+    /// one-time rule as <see cref="CreateClient"/>. Throws <see cref="KeyNotFoundException"/> for an unknown clientId and
+    /// <see cref="InvalidOperationException"/> when the client was revoked.
     /// Implementations without a persisted store simply keep the default: it throws.</summary>
     ClientConfig RotateClientIdentity(string clientId, string serverHost) =>
         throw new NotSupportedException("this client store cannot rotate a client identity for join-link re-issue");

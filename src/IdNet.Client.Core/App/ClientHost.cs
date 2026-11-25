@@ -7,6 +7,7 @@ using IdNet.Client.Cli;
 using IdNet.Client.Platform;
 using IdNet.Client.Web;
 using IdNet.Core;
+using IdNet.Core.Install;
 using IdNet.Core.Settings;
 
 namespace IdNet.Client.App;
@@ -29,11 +30,24 @@ public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatf
 /// <c>Program.cs</c> that calls this — so the binaries cannot drift in anything but the OS layer.</summary>
 public static class ClientHost
 {
+    // Issue #241: grace window for the route/DNS/leak-guard teardown Engine.Shutdown() runs. It must stay under
+    // the Windows SCM's ~30 s stop timeout — the SCM KILLs a service whose stop runs long, and a killed process
+    // is exactly the half-configured host this wait exists to prevent — while leaving room inside it for the
+    // dispose + final flush + log detach and the SCM round-trip; 20 s is that balance. On expiry the shutdown
+    // proceeds anyway (loudly logged): never hang, and on the service path ExecStopPost/cleanup-routing
+    // (Linux) or the start-time drain retry what a wedge left behind.
+    internal static readonly TimeSpan TeardownGrace = TimeSpan.FromSeconds(20);
+
     /// <summary>Runs the client until signalled. <paramref name="stopRequest"/> is the external stop seam
     /// (plan windows-client-real-service): the Windows service runtime cancels it on SCM STOP/PRESHUTDOWN so a
     /// session-0 process — which has no console signals — still runs the exact existing teardown.</summary>
     public static async Task<int> RunAsync(string[] args, ClientHostOptions o, CancellationToken? stopRequest = null)
     {
+        // Spec #243: the global fire-and-forget fault observer at the top of the run path — every platform client and the
+        // Windows service enter here, so one line covers them all. Warn rides AppLog (kept at the default level; ring +
+        // stderr mirror); idempotent, so a repeated in-process start never double-subscribes.
+        UnobservedTaskLogging.Install((_, message) => AppLog.Warn(message));
+
         // Plan silent-state-traps task 04: a bare run is the plain `start` every platform's usage text promises — the old
         // early "print Usage, exit 0" is gone, so no args fall through to CliOptions.Parse's defaults (exactly the `--web`
         // desktop path) and start the host. The one-shot commands, -h/--help and -v/--version below are unchanged and
@@ -43,16 +57,29 @@ public static class ClientHost
             switch (args[0])
             {
                 case "cleanup-routing":
+                    // Spec #319: the command is drain + guard lift — CleanupRouting() itself never touches the guard
+                    // anymore (the service stop hook and the start-time drain call ONLY that half), so the guard's
+                    // debris removal is this command's own second call. --keep-leak-guard skips it: the standing block
+                    // belongs to a still-wanted connection, only the routing/DNS debris goes.
+                    var keepLeakGuard = args.Length > 1 && args[1..].Contains("--keep-leak-guard", StringComparer.Ordinal);
                     o.Platform.CleanupRouting();
+                    if (!keepLeakGuard)
+                    {
+                        o.Platform.CleanupLeakGuardDebris();
+                    }
+
                     // Task 04: the teardown is best-effort — verify it actually drained what idnet owns, so an
-                    // unprivileged run says so (exit 1 + the sudo hint) instead of claiming "removed.".
-                    if (o.Platform.RoutingLeftoversPresent())
+                    // unprivileged run says so (exit 1 + the sudo hint) instead of claiming "removed.". The guard
+                    // chains are markers only when this run was allowed to lift them (#319).
+                    if (o.Platform.RoutingLeftoversPresent(includeLeakGuard: !keepLeakGuard))
                     {
                         Console.Error.WriteLine($"error: idnet routing rules are still present — the best-effort teardown was not permitted; re-run with sudo: sudo {o.Binary} cleanup-routing");
                         return 1;
                     }
 
-                    Console.WriteLine("full-tunnel routing rules and any system-DNS redirection left behind removed.");
+                    Console.WriteLine(keepLeakGuard
+                        ? "full-tunnel routing rules and any system-DNS redirection left behind removed (the leak guard was kept — --keep-leak-guard)."
+                        : "full-tunnel routing rules and any system-DNS redirection left behind removed.");
                     return 0;
 
                 // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) -----------------
@@ -68,12 +95,16 @@ public static class ClientHost
                 case "connect": return await ConnectCommand.RunAsync(args, o.Binary);
                 case "disconnect": return await DisconnectCommand.RunAsync(args, o.Binary);
                 case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
-                // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
-                case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
-                // Route mode (plan route-mode-selector): prints/sets full|apps|domains|mesh in the shared routing file — applies at the next connect.
-                case "route-mode": return RouteModeCommand.Run(args, o.Binary);
+                // The one routing table (plan one-routing-table #283): edits the shared routing file — a running instance hot-reloads it; verdicts flip on the next packet.
+                case "rules": return RulesCommand.Run(args, o.Binary, o.Platform.AppBlockUnsupported); // the platform's block gate travels to `add` (plan refuse-app-block-on-linux #285)
                 // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
                 case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
+
+                // spec #215: install this binary as the OS service / update the installed one in place, and remove it.
+                // Dispatched before the host starts: the installer must work on a machine where nothing is running, with
+                // no web UI, no instance lock and no config.
+                case "install-service": return await ServiceCommand.InstallAsync(o.Platform, o.Binary, args, Console.Out, Console.Error);
+                case "uninstall-service": return await ServiceCommand.UninstallAsync(o.Platform, o.Binary, args, Console.Out, Console.Error);
 
                 case "-h":
                 case "--help":
@@ -168,6 +199,7 @@ public static class ClientHost
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
 
         WireAppSplitTunnel(app, o.Platform); // plan linux-per-app-split-tunnel: GET /api/apps + platform.apps where the OS can split by app
+        WireNetworkChanges(app.Engine.ForceReconnect, o.Platform.WatchNetworkChanges); // plan #177: OS network event → debounced immediate control re-dial (Android gets this from VpnService callbacks; desktop watches reachability/route notifications)
 
         // Plan client-auto-update: the CLI/env autoUpdate override (CliOptions already resolved flag > env IDNET_AUTO_UPDATE);
         // null here means neither was set and ~/.config/idnet/update-settings.json decides.
@@ -176,45 +208,112 @@ public static class ClientHost
         // Plan tcp-data-transport: --transport wins over routing.json for this run (null = the file decides at each connect).
         app.TransportOverride = opts.Transport;
 
+        // Plan lan-direct #178: --direct wins over routing.json for this run (null = the file decides at each connect).
+        app.DirectOverride = opts.Direct;
+
         // The running instance's side of a deep link: fetch + import only (no auto-connect), and the AppLog line is
         // visible live in the web ui's log tail over SSE.
         instance.UrlReceived += url => _ = Task.Run(async () =>
         {
             try
             {
-                var cfg = await ClientConfig.FetchAsync(url);
+                if (InsecureConfigFetchWarning(opts, url) is { } insecureWarn)
+                {
+                    AppLog.Warn(insecureWarn); // #220: one Warn per fetch the hatch lets through
+                }
+
+                var cfg = await ClientConfig.FetchAsync(url, allowInsecureHttp: opts.AllowInsecureConfigUrl);
                 var profile = app.ImportConfig(cfg.ToJson());
                 AppLog.Info($"deep link: imported '{profile.Name}' (a running instance only imports — press Connect in the web ui to switch)");
             }
             catch (Exception e) { AppLog.Error($"deep link: import failed: {e.Message}"); }
         });
 
-        // ---- service mode: --config FILE|URL — import + connect immediately --------------------
+        // Plan leak-guard-yields-this-device (#172): the OS egress block survives process death (on Windows even the
+        // reboot), and before this change only the --config drain below touched it — an interactive start whose
+        // unmatched-traffic target is "this device" could therefore hold a dead predecessor's block forever. Drain the
+        // guard leftovers HERE — unconditionally at every start but TARGET-GATED: with "this device" any standing block
+        // is debris by definition and goes; with a tunnel intent standing NOTHING is touched (the #148 posture — the
+        // block is that desire's own, only Disconnect / cleanup-routing may lift it). Best-effort, never throws, runs
+        // before the service connect below and before the desire restore can dial.
+        app.ReconcileLeakGuardForLocalTarget();
+
+        // ---- service mode: --config FILE|URL — bootstrap-only import + connect (plan #205) -----------------------
         // A URL (plan join-links) is the server's one-time join link — the config is fetched over HTTP (the server
-        // burns the link on this fetch); a FILE path keeps the offline / old-server fallback.
+        // burns the link on this fetch); a FILE path keeps the offline / old-server fallback. The import happens ONLY
+        // into an EMPTY profile store: after the first boot profiles.json is authoritative — re-importing on every
+        // start would resurrect a profile the user deleted (and burn a one-time join link again) on every restart,
+        // self-update or reboot. Reconnect on later starts is the desired-state restore below.
+        var configBootstrapped = false; // this start imported --config and requested its connect — the restore must not dial a second one
+        if (opts.ConfigPath is not null || o.Platform.IsServiceProcess)
+        {
+            // Plan service-start-cleanup-drain (#148) under spec #319: the docs (deploy-run §cleanup-routing, leak-guard
+            // debris table) promise that cleanup-routing runs on EVERY service start before connecting — routing debris
+            // a killed previous run left (a stale prio-100 catch-all included) must never be connected on top of. It used
+            // to key on --config, but #277 scrubs that argument after the first boot, so the service shape is what counts:
+            // --config still present (first boot), the Windows SCM entry, or a Unix service parent — see IClientPlatform.IsServiceProcess.
+            // The single-instance guard has already run, so whatever is here is debris, never a live interactive session's rules.
+            // Every platform's CleanupRouting is best-effort by contract (never throws), so a start can never fail over the drain —
+            // and it never lifts the leak guard (#319): a standing block belongs to the connect desire the restore below re-dials.
+            o.Platform.ConvergeServiceArtifacts(); // #319: the installed unit/plist/service-args converge onto this binary's contract (Linux migrates legacy ExecStopPost lines) — best effort, never throws, default no-op
+            o.Platform.CleanupRouting();
+            AppLog.Info("service start: drained any routing leftovers a previous run left (best effort)");
+        }
+
         if (opts.ConfigPath is not null)
         {
-            ClientConfig cfg;
-            var isUrl = CliOptions.IsConfigUrl(opts.ConfigPath);
-            try { cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath) : ClientConfig.LoadFile(opts.ConfigPath); }
-            catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{opts.ConfigPath}': {ex.Message}"); return 2; }
-
-            var profile = app.ImportConfig(cfg.ToJson());
-
-            var err = app.RequestConnect(profile);
-            if (err is not null)
+            if (app.HasStoredProfiles)
             {
-                // Stay up: the web UI can fix the profile (re-import a config with a bad host or server key) and retry without restarting the service.
-                AppLog.Warn($"initial connect failed: {err} (staying up — fix it in the web ui)");
-                Console.Error.WriteLine($"initial connect failed: {err} (staying up — fix it in the web ui)");
+                AppLog.Info("--config present but the profile store is not empty — bootstrap already done, profiles.json is authoritative; skipping re-import");
+            }
+            else
+            {
+                ClientConfig cfg;
+                var isUrl = CliOptions.IsConfigUrl(opts.ConfigPath);
+                try
+                {
+                    if (isUrl && InsecureConfigFetchWarning(opts, opts.ConfigPath) is { } insecureWarn)
+                    {
+                        AppLog.Warn(insecureWarn); // #220: one Warn per insecure fetch the hatch lets through
+                    }
+
+                    cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath, allowInsecureHttp: opts.AllowInsecureConfigUrl) : ClientConfig.LoadFile(opts.ConfigPath);
+                }
+                catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{opts.ConfigPath}': {ex.Message}"); return 2; }
+
+                var profile = app.ImportConfig(cfg.ToJson());
+
+                // #277: this import consumed the one-time join token the unit/plist/service-args carried — the artifact
+                // was already created root/Admin-only; now the burned argument goes as well (best effort, never fatal).
+                try
+                {
+                    o.Platform.ScrubBootstrapArgs();
+                    AppLog.Info("one-time --config bootstrap scrub attempted (best effort — silent no-op unless the artifact carries the pair)");
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"--config scrub failed ({ex.Message}) — the artifact stays root-restricted and the token is already consumed");
+                }
+
+                var err = app.RequestConnect(profile);
+                if (err is not null)
+                {
+                    // Stay up: the web UI can fix the profile (re-import a config with a bad host or server key) and retry without restarting the service.
+                    AppLog.Warn($"initial connect failed: {err} (staying up — fix it in the web ui)");
+                    Console.Error.WriteLine($"initial connect failed: {err} (staying up — fix it in the web ui)");
+                }
+
+                configBootstrapped = true; // the connect was requested (whatever its later outcome) — no second dial from the restore
             }
         }
 
         // ---- restore the desired connection state (plan client-desired-state-reconnect) --------------------------
         // "The user WANTED to be connected with profile X" is persisted by every successful connect request and survives
         // crashes, updates, reboots and redeploys alike; an explicit disconnect (or deleting the desired profile) cleared
-        // it, so an idle last state is a no-op. Service mode is skipped: its unit connects via --config on its own.
-        app.TryRestoreConnection(opts.ConfigPath is not null);
+        // it, so an idle last state is a no-op. Service mode restores too (plan #205): the profile store is authoritative
+        // there, so a standing desire is the service's reconnect mechanism — suppressed only on a first boot that just
+        // dialed the freshly imported --config profile.
+        app.TryRestoreConnection(configBootstrapped);
 
         // ---- web control plane (same pattern as the server's admin UI) -------------------------
         ClientWebServer? web = null;
@@ -223,6 +322,10 @@ public static class ClientHost
         // into opts.WebToken) > the token file > a fresh generate. Reusing the file's token keeps every one-shot
         // command's auth and any open browser session valid across restarts instead of minting a new secret.
         var webToken = opts.WebToken;
+        if (WebTokenArgvWarning(opts.WebTokenFromArgs) is { } argvWarn)
+        {
+            AppLog.Warn(argvWarn); // #211: one Warn per process for the token carried in argv (visible to ps/proc)
+        }
         // plan manage-running-client task 06: one TUN-capability probe per start, asked before the web plane comes
         // up — a "no" with the UI serving prints one advisory line beside the banner (StartupWarnings) and the run
         // keeps going; the connect path keeps its own EPERM message. --web off: nothing would read it.
@@ -298,6 +401,14 @@ public static class ClientHost
 
             AppLog.Info("shutting down…");
             app.Engine.Shutdown();
+            // Issue #241: wait for the teardown to COMPLETE before the stats writer, the app and the log store go
+            // away — the route/DNS/leak-guard removal runs inside it and its child ip/iptables/netsh processes die
+            // with the exit, mid-list, leaving the host half-configured. Bounded by TeardownGrace: a teardown that
+            // cannot finish is announced and the exit proceeds rather than hanging shutdown forever.
+            if (!app.Engine.WaitForShutdownCompletion(TeardownGrace))
+            {
+                AppLog.Error($"teardown did not complete within {TeardownGrace.TotalSeconds:0}s — exiting with the route/DNS/leak-guard teardown still running (its unfinished kernel changes outlive this process; a service start routing drain or manual cleanup-routing will retry them)");
+            }
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
             app.Dispose();          // stop the access-rules file watcher (plan mesh-inter-device-access)
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)
@@ -321,9 +432,25 @@ public static class ClientHost
         return 0;
     }
 
+    /// <summary>Quiet window between a burst of OS network-change notifications and the single debounced control
+    /// re-dial (plan #177): a Wi-Fi handover emits several reachability flips inside a second; one re-dial, through
+    /// the freshly re-carved escape route, is what heals it.</summary>
+    internal static readonly TimeSpan NetworkChangeQuietWindow = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Plan #177: wire the platform's network-change source to an immediate control re-dial, debounced so a
+    /// handover burst re-dials once. The engine hook chain is then: dial → <c>OnBeforeControlReconnect</c> →
+    /// <c>IClientPlatform.RefreshControlEscape</c> → the escape leaves via the CURRENT physical gateway. Returns the
+    /// debouncer (caller keeps it alive for the process; nothing tears it down today).</summary>
+    internal static NetworkChangeDebounce WireNetworkChanges(Action onChange, Action<Action> watch)
+    {
+        var debounce = new NetworkChangeDebounce(NetworkChangeQuietWindow, onChange);
+        watch(() => debounce.Trigger());
+        return debounce;
+    }
+
     /// <summary>Plan linux-per-app-split-tunnel: an OS layer that can route by app (<see cref="IAppSplitTunnel"/>, usable right now)
     /// publishes its inventory as <see cref="DesktopApp.Apps"/> (GET /api/apps answers, <c>/api/state.platform.apps</c> turns true)
-    /// and gets a fresh reader of the app groups' routes, gated on the session's route mode (<see cref="DesktopApp.SessionAppRoutes()"/>,
+    /// and gets a fresh reader of the app groups' routes, gated on the session's role (<see cref="DesktopApp.SessionAppRoutes()"/>,
     /// plan traffic-rules-app-groups); every session start then logs the connect note (<see cref="AppGroupsConnectNote"/>).
     /// Unsupported (cgroup v1) or a platform without the capability → Apps stays null: 404 + the Routing page explains itself.
     /// Android does not come through here (its AppHost wires its own inventory and tunnel membership).</summary>
@@ -346,8 +473,8 @@ public static class ClientHost
         app.Engine.SessionStarted += _ => LogAppGroupsConnectNote(app); // right after the engine's "connect: profile …" line
     }
 
-    /// <summary>The connect note (plan traffic-rules-app-groups): how the app groups route the session that just started — nothing
-    /// for a session without app routes (mesh-only, exit node, no groups). Runs inside the engine's connect, so it never throws.</summary>
+    /// <summary>The connect note (plan one-routing-table #283): how the ONE table's app rows route the session that just
+    /// started — nothing for a session without app routes (exit node, no app rows). Runs inside the engine's connect, so it never throws.</summary>
     internal static void LogAppGroupsConnectNote(DesktopApp app)
     {
         try
@@ -359,12 +486,12 @@ public static class ClientHost
         }
         catch (Exception ex)
         {
-            AppLog.Debug($"app groups: connect note skipped ({ex.Message})");
+            AppLog.Debug($"app routes: connect note skipped ({ex.Message})");
         }
     }
 
-    /// <summary>The connect note's text: the tunnel apps counted per gateway — an exit node, or none chosen (the Connection page
-    /// target) — in group order, then the "this device" apps counted separately; null when <paramref name="routes"/> is empty.</summary>
+    /// <summary>The connect note's text: the tunnel apps counted per gateway row's node — in row order, the first row per app
+    /// winning — then the "this device" apps counted separately; null when <paramref name="routes"/> is empty.</summary>
     internal static string? AppGroupsConnectNote(AppRoutes routes)
     {
         if (routes.IsEmpty)
@@ -377,7 +504,7 @@ public static class ClientHost
             .GroupBy(gateway => gateway, StringComparer.Ordinal)
             .Select(g => $"{Apps(g.Count())} via {(g.Key.Length == 0 ? "the Connection page target (no node chosen)" : $"node {g.Key}")}"));
         var local = routes.LocalApps.Count > 0 ? $"{Apps(routes.LocalApps.Count)} on this device" : "";
-        return "app groups: " + string.Join(" · ", new[] { tunnel, local }.Where(part => part.Length > 0));
+        return "app routes: " + string.Join(" · ", new[] { tunnel, local }.Where(part => part.Length > 0));
     }
 
     /// <summary>What the web-setup block must do with <see cref="ClientHostOptions.TokenFile"/> (pure + tested
@@ -396,6 +523,19 @@ public static class ClientHost
     /// file's CONTENTS so the precedence tests never touch a filesystem.</summary>
     internal static string? ResolveWebToken(string? operatorToken, string? tokenFileContents) =>
         string.IsNullOrWhiteSpace(operatorToken) ? TokenFileToken(tokenFileContents) : operatorToken;
+
+    /// <summary>#211: the one Warn line for a web token supplied via the <c>--web-token</c> flag (env/file supply never sees it) —
+    /// pure and value-free BY CONSTRUCTION (it takes only the origin flag), so the token itself can never reach a log line.</summary>
+    internal static string? WebTokenArgvWarning(bool fromArgs) =>
+        fromArgs ? "--web-token: the web token passed in the command line is visible to every local process (ps, /proc) — prefer IDNET_WEB_TOKEN or the 0600 token file; the value itself is never logged." : null;
+
+    /// <summary>#220: the one Warn line when <c>--allow-insecure-config-url</c> lets a fetch through that the transport
+    /// guard would have refused — pure and token-free BY CONSTRUCTION (it reads only the url's scheme + host shape through
+    /// <see cref="ClientConfig.IsInsecureConfigUrl"/>), so the join token can never ride a log line.</summary>
+    internal static string? InsecureConfigFetchWarning(StartOptions opts, string url) =>
+        opts.AllowInsecureConfigUrl && ClientConfig.IsInsecureConfigUrl(url)
+            ? "insecure config transport: --allow-insecure-config-url let a plain http:// join link to a public address through — the device key and the server key cross this network unencrypted; an https:// url (or a LAN/mesh-overlay address) needs no override."
+            : null;
 
     /// <summary>The ONE token-file content contract (plan manage-running-client task 04; shared with
     /// <see cref="Cli.OneShotClient"/> so reader and writer cannot drift): the token is the file's LAST non-empty
@@ -428,7 +568,28 @@ public static class ClientHost
     {
         try
         {
-            return path is null || !File.Exists(path) ? null : File.ReadAllText(path);
+            if (path is null || !File.Exists(path))
+            {
+                return null;
+            }
+
+            var contents = File.ReadAllText(path);
+
+            // #211 self-heal: a 0644 token file from an older build stays readable forever otherwise — ResolveWebToken
+            // reuses it without rewriting. Tighten on load, best-effort: never let the chmod turn a good read into null.
+            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) != 0)
+            {
+                try
+                {
+                    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch
+                {
+                    // best effort — the read stands regardless
+                }
+            }
+
+            return contents;
         }
         catch
         {
@@ -456,20 +617,19 @@ public static class ClientHost
 
     // plan windows-client-real-service: the persistence behind TokenFile — best-effort by contract, never fatal;
     // the success and the failure both land in the web log tail an operator can still reach in service mode.
+    // #211: through the shared secret writer — the file is BORN 0600 and published atomically (the old
+    // write-final-path-then-chmod order left a 0644 crash leftover that ResolveWebToken then reused forever).
     internal static void WriteTokenFile(string path, string url, string token)
     {
         try
         {
-            File.WriteAllText(path, $"{url}\n{token}");
-
-            // plan manage-running-client task 04: the file holds a secret, so on Unix it is 0600 — this also
-            // tightens an existing file a restart rewrites. Guarded because File.SetUnixFileMode is NOT a Windows
-            // no-op: the net10.0 runtime's File.Windows.cs throws PlatformNotSupportedException (verified against
-            // dotnet/runtime release/10.0), while Windows keeps the installer's ACL-restricted file untouched.
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
+            // File.SetUnixFileMode is NOT a Windows no-op (the net10.0 File.Windows.cs throws PlatformNotSupportedException,
+            // verified against dotnet/runtime release/10.0) — WriteSecretFile's !IsWindows guard keeps Unix/Android on the
+            // 0600 creation mode, and #277 re-restricts the Windows file right after the publish: the tmp+rename lands with
+            // the parent directory's inherited ACL, so without this the live web token is BUILTIN\Users-readable again.
+            ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); // #211: the state dir is 0700, never umask mode
+            ServiceFiles.WriteSecretFile(path, $"{url}\n{token}");
+            WindowsSecretAcl.Apply(path); // best-effort (Warn, never lose the token) — no-op true off Windows
 
             AppLog.Info($"web token persisted to {path}");
         }

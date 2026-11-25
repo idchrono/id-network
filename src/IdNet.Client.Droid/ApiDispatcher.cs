@@ -59,7 +59,11 @@ internal static class ApiDispatcher
     /// <summary>The toast the SPA shows on its first render (profile-imported handoff); setting it re-injects the HTML.</summary>
     public static void SetStartupToast(string? message)
     {
-        if (_startupToast == message) return;
+        if (_startupToast == message)
+        {
+            return;
+        }
+
         _startupToast = message;
         _spaHtml = null;
     }
@@ -89,9 +93,20 @@ internal static class ApiDispatcher
             {
                 // The bridge transport never fetches this URL; answering loudly beats silently 404-ing a stale page.
                 if (req.Path == "/api/events")
+                {
                     return Json(501, JsonSerializer.SerializeToUtf8Bytes(new { error = "events are delivered over the native JS bridge" }, ApiJson.Options));
-                if (req.Path == "/api/connect" && IsPost(req.Method)) return Connect(req);
-                if (req.Path == "/api/disconnect" && IsPost(req.Method)) return Disconnect();
+                }
+
+                if (req.Path == "/api/connect" && IsPost(req.Method))
+                {
+                    return Connect(req);
+                }
+
+                if (req.Path == "/api/disconnect" && IsPost(req.Method))
+                {
+                    return Disconnect(req);
+                }
+
                 return Api(req);
             }
 
@@ -156,7 +171,9 @@ internal static class ApiDispatcher
             try
             {
                 foreach (var key in uri.QueryParameterNames ?? Enumerable.Empty<string>())
+                {
                     query[key] = uri.GetQueryParameter(key) ?? "";
+                }
             }
             catch (Exception e)
             {
@@ -171,7 +188,9 @@ internal static class ApiDispatcher
         try
         {
             foreach (var h in request.RequestHeaders ?? new Dictionary<string, string>())
+            {
                 headers[h.Key] = h.Value;
+            }
         }
         catch (Exception e)
         {
@@ -265,9 +284,9 @@ internal static class ApiDispatcher
     // ---- tunnel lifecycle: consent + service handoff ----------------------------------------------------------
 
     /// <summary>The tunnel-consent handoff (the task's design point): the SPA just POSTs /api/connect like on desktop;
-     /// here a missing system consent is surfaced as the VpnService.Prepare dialog BEFORE the request resolves, and an
-     /// accepted dialog proceeds to start the service — one user action end to end. Denied/timed-out → an ordinary API
-     /// error the page toasts, so no bespoke failure UI exists.</summary>
+    /// here a missing system consent is surfaced as the VpnService.Prepare dialog BEFORE the request resolves, and an
+    /// accepted dialog proceeds to start the service — one user action end to end. Denied/timed-out → an ordinary API
+    /// error the page toasts, so no bespoke failure UI exists.</summary>
     private static WebResourceResponse Connect(RequestSnapshot req)
     {
         string? profileId = null;
@@ -295,21 +314,47 @@ internal static class ApiDispatcher
         return Json(ApiStatus.Accepted, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options)); // same 202 shape as desktop TunnelApi
     }
 
-    private static WebResourceResponse Disconnect()
+    private static WebResourceResponse Disconnect(RequestSnapshot req)
     {
-        StartVpnService(IdNetVpnService.ActionStop, profileId: null); // clears the desire + tears down in-service, then stops self
-        Log("disconnect: tunnel service stop requested");
+        // The reconnect banner's drop half carries {"keepLeakGuard":true}: the SERVICE must stay alive then — its blocking
+        // interface owns the hold (the desktop twin keeps the firewall block through the same gap), a plain Disconnect
+        // stops self as always. Parsing mirrors the desktop TunnelApi (same optional shape, absent/garbage = plain stop).
+        var keepGuard = KeepLeakGuardRequested(req.Body);
+        StartVpnService(IdNetVpnService.ActionStop, profileId: null, keepGuard);
+        Log(keepGuard ? "disconnect: session drop requested — leak guard stands, service stays for the reconnect" : "disconnect: tunnel service stop requested");
         return Json(ApiStatus.Accepted, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options));
+    }
+
+    private sealed record DisconnectBody(bool? KeepLeakGuard);
+
+    private static bool KeepLeakGuardRequested(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return false;
+        }
+
+        try { return JsonSerializer.Deserialize<DisconnectBody>(body, ApiJson.Options)?.KeepLeakGuard ?? false; }
+        catch (JsonException) { return false; } // the fail-safe path never throws on an optional flag — plain Disconnect
     }
 
     private sealed record ConnectBody(string? ProfileId);
 
     private const int StatusForbidden = 403;
 
-    private static void StartVpnService(string action, string? profileId)
+    private static void StartVpnService(string action, string? profileId, bool keepLeakGuard = false)
     {
         var intent = new Android.Content.Intent(_context, typeof(IdNetVpnService)).SetAction(action);
-        if (profileId is not null) intent.PutExtra(IdNetVpnService.ExtraProfileId, profileId);
+        if (profileId is not null)
+        {
+            intent.PutExtra(IdNetVpnService.ExtraProfileId, profileId);
+        }
+
+        if (keepLeakGuard)
+        {
+            intent.PutExtra(IdNetVpnService.ExtraKeepLeakGuard, true);
+        }
+
         _context.StartForegroundService(intent);
     }
 
@@ -318,10 +363,14 @@ internal static class ApiDispatcher
     private static WebResourceResponse Api(RequestSnapshot req)
     {
         if (!ClientApiRegistry.TryFind(req.Method, req.Path, out var route, out var idPath) || route is null)
+        {
             return Json(ApiStatus.NotFound, JsonSerializer.SerializeToUtf8Bytes(new { error = $"no route {req.Method} {req.Path}" }, ApiJson.Options));
+        }
 
         if (route.ConsumesJson && !ContentTypeIs(req.Headers, "application/json"))
+        {
             return Json(415, JsonSerializer.SerializeToUtf8Bytes(new { error = "Content-Type must be application/json" }, ApiJson.Options));
+        }
 
         var apiReq = new ApiRequest(req.Method, req.Path, req.Query, req.Body, idPath);
         var resp = route.Handler(apiReq, _app).GetAwaiter().GetResult(); // interceptor thread may block — handlers are quick and in-process
@@ -333,16 +382,22 @@ internal static class ApiDispatcher
     private static string? ReadBody(IWebResourceRequest request, string method, IDictionary<string, string> headers)
     {
         if (IsGet(method) || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
+        {
             return null;
+        }
 
         var raw = GetBodyViaJni(request);
         if (raw is { Length: > 0 })
+        {
             return Encoding.UTF8.GetString(raw);
+        }
 
         foreach (var h in headers)
         {
             if (string.Equals(h.Key, BodyHeader, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(h.Value))
+            {
                 return Encoding.UTF8.GetString(Convert.FromBase64String(h.Value));
+            }
         }
 
         return null;
@@ -357,7 +412,11 @@ internal static class ApiDispatcher
             var handle = ((IJavaObject)request).Handle;
             clazz = JNIEnv.GetObjectClass(handle);
             var mid = JNIEnv.GetMethodID(clazz, "getBody", "()[B");
-            if (mid == IntPtr.Zero) return null;
+            if (mid == IntPtr.Zero)
+            {
+                return null;
+            }
+
             result = JNIEnv.CallObjectMethod(handle, mid);
             return result == IntPtr.Zero ? null : JNIEnv.GetArray<byte>(result);
         }
@@ -374,8 +433,15 @@ internal static class ApiDispatcher
             // JNI too — with a peer dying mid-call they must not throw out of the interceptor either (task 04b).
             try
             {
-                if (result != IntPtr.Zero) JNIEnv.DeleteLocalRef(result);
-                if (clazz != IntPtr.Zero) JNIEnv.DeleteLocalRef(clazz);
+                if (result != IntPtr.Zero)
+                {
+                    JNIEnv.DeleteLocalRef(result);
+                }
+
+                if (clazz != IntPtr.Zero)
+                {
+                    JNIEnv.DeleteLocalRef(clazz);
+                }
             }
             catch (Exception e)
             {
@@ -458,7 +524,10 @@ internal static class ApiDispatcher
         var sb = new StringBuilder();
         sb.Append("window.__IDNET_NATIVE__=true;");
         if (!string.IsNullOrEmpty(startupToast))
+        {
             sb.Append("window.__IDNET_STARTUP_TOAST__=").Append(JsonSerializer.Serialize(startupToast)).Append(';');
+        }
+
         sb.Append("""
                   try{var mq=matchMedia("(prefers-color-scheme: dark)");console.log("idnet-native color-scheme dark="+mq.matches);mq.addEventListener("change",function(){console.log("idnet-native color-scheme changed dark="+mq.matches)});}catch(e){}
                   (function(){var f=window.fetch;if(!f)return;window.fetch=function(i,init){try{if(init&&typeof init.body==="string"){init.headers=init.headers||{};init.headers["X-Idnet-Body-B64"]=btoa(unescape(encodeURIComponent(init.body)));}}catch(e){}return f.apply(this,arguments)};})();
@@ -493,10 +562,17 @@ internal static class ApiDispatcher
             ["Cache-Control"] = "no-store", // never let the WebView cache an API answer or a stale page
         };
         if (extraHeaders is not null)
+        {
             foreach (var h in extraHeaders)
+            {
                 headers[h.Key] = h.Value;
+            }
+        }
+
         if (contentDisposition is not null)
+        {
             headers["Content-Disposition"] = contentDisposition;
+        }
 
         return new WebResourceResponse(mimeType, mimeType is null ? null : "utf-8", status, Reason(status), headers, data ?? new MemoryStream());
     }
@@ -522,8 +598,13 @@ internal static class ApiDispatcher
     private static bool ContentTypeIs(IDictionary<string, string> headers, string expected)
     {
         foreach (var h in headers)
+        {
             if (string.Equals(h.Key, "Content-Type", StringComparison.OrdinalIgnoreCase))
+            {
                 return (h.Value ?? "").Contains(expected, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         return false;
     }
 

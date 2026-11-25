@@ -4,8 +4,14 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — the egress check may now advertise the server''s built-in exit once approved'
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: plan-jni-sigabrt
     resource: https://github.com/idchrono/id-network/issues/2
     title: 'Android: JNI SIGABRT in WebView request interceptor — this guide carries its regression stress recipe'
@@ -29,7 +35,7 @@ sources:
     title: App log mirrored to logcat under tag "idnet"
   - id: join-endpoints
     resource: src/IdNet.Server/Web/ClientsEndpoints.cs
-    title: /join/{token} page + /join/{token}/config redemption (served by the loopback-bound admin web UI)
+    title: /join/{token} page + /join/{token}/config redemption (served by the admin web UI, loopback-bound by default)
 ---
 
 # Android test device — emulator or real phone
@@ -192,9 +198,9 @@ adb shell appops set network.idnet.app ACTIVATE_VPN allow                     # 
 
 You need a running server ([deploy-run.md](deploy-run.md)) whose control port **7443 is open for both TCP and
 UDP** from where the device sits. The address baked into minted configs is the server's public IP (auto-detected;
-pin it with `--public-ip` / `IDNET_PUBLIC_IP` — e.g. a host LAN IP for a server in a local VM).
+pin it with env `IDNET_PUBLIC_IP` or the public-address field of the overview server access card (#236, live) — e.g. a host LAN IP for a server in a local VM).
 
-The admin web UI binds the server's loopback only (`127.0.0.1:8787`), and the join link follows the origin you opened
+The admin web UI binds the server's loopback by default (`127.0.0.1:8787`), and the join link follows the origin you opened
 it on (`http://127.0.0.1:8787/join/<token>` through the tunnel below), so it is generally **not** reachable from the
 device as printed. On a dev machine, forward it and hand the device the config URL directly — no camera, no QR:
 
@@ -235,7 +241,7 @@ adb logcat -s idnet > .tmp/droid.log      # capture a run for incident analysis 
 adb shell ip addr show tun0               # overlay address 100.64.x.y on the tunnel interface
 adb shell dumpsys connectivity | grep -i -A3 vpn
 adb shell ping -c 3 <peer-overlay-ip>     # mesh reachability (the shell uid uses the tunnel like any app — not when an app allowlist is set)
-adb shell ping -c 3 1.1.1.1               # full tunnel: egress via the exit node
+adb shell ping -c 3 1.1.1.1               # full tunnel: egress via an exit node — only if an approved gateway is advertised (the server's built-in exit appears once its `server` record is approved in Devices; else dropped)
 adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
 ```
 
@@ -286,7 +292,7 @@ scripts/android-shell-soak.sh --check-log FILE    # offline re-run of the detect
 | Emulator: "x86_64 emulation currently requires hardware acceleration" | Windows Hypervisor Platform / KVM not enabled (section 2) |
 | Emulator boots to a black screen headless | add `-gpu swiftshader_indirect`; cold boot with `-no-snapshot-load` |
 | Join intent: "unable to resolve Intent" | APK not installed on *that* device (`adb -s`), or a typo in `idnet://join?url=` |
-| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — since plan [#81](https://github.com/idchrono/id-network/issues/81) the join page states which; **regenerate join link** on the device's row in the server web ui (never-connected devices), or add a new device |
+| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — since plan [#81](https://github.com/idchrono/id-network/issues/81) the join page states which; **regenerate join link** on the device's row in the server web ui — silently for a never-connected device, or (plan [#197](https://github.com/idchrono/id-network/issues/197)) after a confirm that replaces an already-connected device's config (the old one stops working and the device goes offline until it imports the new link) |
 | Toast: offline / connection refused on the join fetch | forward missing: `ssh -L` not running, `adb reverse` not set (real phone), or `10.0.2.2` used on a real phone |
 | Connected, but no traffic | UDP 7443 blocked between device and server — switch the transport selector to **TCP** on the Connection page to confirm, then fix the firewall ([deploy-run.md](deploy-run.md)) |
 | Wireless adb drops at Connect | full tunnel captured the LAN — test over USB (Local-subnet carve-outs don't work on Android yet; section 3) |

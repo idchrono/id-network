@@ -1,11 +1,12 @@
 // Compact "Mesh access" dashboard card (plan single-server-mesh-identity task 02): where this admin panel answers
-// inside the mesh and what the same node serves — one embedded mesh node (device exit-node) is both the admin UI's
-// overlay host and the internet exit. Reads GET /api/server/mesh ({ state, overlayIp?, port?, reason? } —
-// null-omitted) on mount and every 30 s, ClientsTable's refresh cadence; no SSE event exists for node state, so
-// polling is the sibling pattern. Since plan #84 task 07 it renders on the Dashboard tab (moved off Devices); the
-// dashboard's exit-node tile keeps only the state word so the address is stated once — here, in the admin URL.
+// inside the mesh. One embedded mesh node (device `server`) is the admin UI's overlay host and the mesh's built-in
+// internet exit (spec #334 — effective once approved in Devices). Reads GET /api/server/mesh
+// ({ state, overlayIp?, port?, reason?, gateway?, exitNat? } — null-omitted) on mount and every 30 s, ClientsTable's
+// refresh cadence; no SSE event exists for node state, so polling is the sibling pattern. Since plan #84 task 07 it
+// renders on the Dashboard tab (moved off Devices); the dashboard's mesh tile keeps only the state word so the address
+// is stated once — here, in the admin URL.
 import { useEffect, useState } from "react";
-import { CopyButton, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1: the shared copy button + text tones; P4: the panel on the kit Section, its head on SectionHead
+import { CopyButton, Panel, Text } from "@idnet/ui"; // plan #66 P1: the shared copy button + text tones; plan #155: the card is a kit Panel
 import type { MeshStatus } from "../types";
 import { useAdmin } from "../store";
 
@@ -17,6 +18,18 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
     const url = status.overlayIp && status.port ? `http://${status.overlayIp}:${status.port}` : "";
 
     if (status.state === "up" && url) {
+        // spec #334: the built-in exit role, one line — degraded wins over the role's approval state (a NAT failure is
+        // the actionable fact), approved reads "on", and an unapproved claim says exactly what the operator must do.
+        // The line is gated on `gateway` being PRESENT: a pre-#334 (or non-Linux host) payload omits it, and such a
+        // card must not claim a role this server does not report.
+        const exitDegraded = status.gateway !== undefined && status.exitNat?.ok === false;
+        const exitLine = status.gateway === undefined
+            ? null
+            : exitDegraded
+              ? `exit node — degraded: ${status.exitNat?.reason ?? "NAT setup failed"}`
+              : status.gateway
+                ? "exit node — on (this host NATs the mesh's internet)"
+                : "exit node — awaiting gateway approval in Devices";
         // join.tsx's copy-button pattern via the kit CopyButton: clipboard API + execCommand fallback for the
         // plain-http mesh URL, 1500 ms "copied" flip on the button itself.
         return (
@@ -24,14 +37,23 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
                 {/* a poll that failed after a first success keeps the last-known URL (it may well still work) but
                     says out loud the state is stale and why — the dashboard's stale line, same shape. */}
                 {reason != null && <p className="warn" id="mesh-stale">stale — {reason}</p>}
-                <div className="mesh-url-row">
-                    <Text tone="mono">{url}</Text>
-                    <CopyButton id="mesh-copy" text={url} />
+                {/* plan #125 C2: the URL and its copy button are cells of one rows-grid — the kit label/control
+                    pattern the client rows use (no htmlFor: the URL is text, not a control's label). */}
+                <div className="mesh-url-row rows-grid">
+                    <Text tone="mono" className="row-label">{url}</Text>
+                    <div className="row-cell">
+                        <CopyButton id="mesh-copy" text={url} />
+                    </div>
                 </div>
-                {/* task 04's reminder, verbatim: full admin — same token as loopback — joined with the internet-exit
-                    role (plan server-embedded-exit-node step 2.3): plan #84 AC3 states the overlay address exactly
-                    once, in the URL above; this one line keeps both meanings without repeating it. */}
-                <p className="dim">full admin on the mesh — sign in with the same token as loopback; the same address is the internet exit — natted egress from this server.</p>
+                {/* spec #334: the exit role the node carries — on / awaiting approval / NAT degraded, one line;
+                    omitted entirely when the payload carries no `gateway` (pre-#334 / non-Linux host). */}
+                {exitLine !== null && (
+                    <p className={exitDegraded ? "warn" : "dim"} id="mesh-exit">{exitLine}</p>
+                )}
+                {/* task 04's reminder, trimmed by #189: full admin — same token as loopback; the old
+                    "and this address is the internet exit" half is now its own line above. plan #84 AC3 states
+                    the overlay address exactly once, in the URL above. */}
+                <p className="dim">full admin on the mesh — sign in with the same token as loopback.</p>
             </>
         );
     }
@@ -71,11 +93,9 @@ export default function MeshAccessCard() {
     }, [api]);
 
     return (
-        // plan #66 P4: the .mesh-card chrome is the kit page Section (the flow gap above it stays app-side, on
-        // #mesh-access in style.css), the head the kit SectionHead
-        <Section id="mesh-access">
-            <SectionHead title="mesh access" />
+        // plan #155: the card is a kit Panel — the head carries the title, the body the live address and its copy key
+        <Panel id="mesh-access" title="mesh access" subtitle="the address devices reach this server at">
             <MeshStatusView status={status} reason={reason} />
-        </Section>
+        </Panel>
     );
 }

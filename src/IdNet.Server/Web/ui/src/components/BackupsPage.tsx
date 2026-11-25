@@ -3,7 +3,7 @@
 // create/save/delete call loadBackups() instead of openBackups(). Restore stays a host-side operation (:462-464).
 import { useEffect, useState } from "react";
 import type { BackupsResponse, CreateBackupResult } from "../types";
-import { Button, Card, Checkbox, EmptyState, Field, fmtBytes, Input, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
+import { Button, EmptyState, Field, fmtBytes, Input, ModalFooter, Panel, ShaCell, Switch, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
 import { useAdmin } from "../store";
 
 // Plan #81 item 10: the form seeds once, on the first payload; a later store.backupsData refresh (backup SSE frame,
@@ -25,7 +25,7 @@ const snapshotOf = (d: BackupsResponse): FormFields => ({
 const sameFields = (a: FormFields, b: FormFields): boolean =>
     a.enabled === b.enabled && a.intervalHours === b.intervalHours && a.keep === b.keep && a.directory === b.directory;
 
-// The partial PATCH body (ProxyPage's diff() is the named pattern): only fields that differ from the `loaded`
+// The partial PATCH body (the named partial-patch pattern, kept by this page's diffSettings): only fields that differ from the `loaded`
 // snapshot; omitted fields keep the server's values — BackupConfigBody reads a missing field as null and
 // BackupService.UpdateConfig keeps those. Matches the server record BackupConfigBody(bool?, int?, int?, string?).
 type ConfigPatch = { enabled?: boolean; intervalHours?: number; keep?: number; directory?: string };
@@ -52,7 +52,8 @@ const validateSettings = (f: FormFields): string => {
     return "";
 };
 
-export default function BackupsPage() {
+// Plan #155: `onState` feeds the Maintenance page's state strip without a second GET.
+export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse | null) => void }) {
     const { api, toast, store, loadBackups } = useAdmin();
     const ask = useConfirm();
     const data = store.backupsData;
@@ -77,17 +78,31 @@ export default function BackupsPage() {
         if (!data) void loadBackups();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+    // Plan #155: the Maintenance page's strip mirrors the loaded archives.
+    useEffect(() => {
+        onState?.(data);
+    }, [data, onState]);
+
     const dirty = loaded !== null && !sameFields(form, loaded);
 
-    if (!data) return <Card page><p className="dim">loading…</p></Card>;
+    if (!data) {
+        return (
+            <Panel title="backups" subtitle="the data-directory snapshots and their retention">
+                <p className="dim">loading…</p>
+            </Panel>
+        );
+    }
 
     return (
-        <Card page>
-            <h2>backups</h2>
-            <p>The server snapshots its own data directory on a schedule — a full credential dump (the server's private key + all client records) — treat every archive as a secret. Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation, not this ui — the server keeps writing the very files a restore overwrites. From a checkout of this repo run <span className="mono">{"./scripts/deploy-server.sh <host> --restore <archive>.tar.gz"}</span> — it stops the service, safety-copies the data dir, extracts the archive, fixes ownership and restarts.</p>
-            <Checkbox checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
-                {" run scheduled backups"}
-            </Checkbox>
+        <Panel title="backups" subtitle="the data-directory snapshots and their retention">
+            <p>The server snapshots its data directory on a schedule — a full credential dump, so treat every archive as a secret. Restoring one is a host-side operation, not this ui: copy the archive to the host and run <span className="mono">{"sudo idnet-server restore <archive>.tar.gz"}</span>.</p>
+            <details>
+                <summary>What the restore does, and where archives live</summary>
+                Archives are kept for the retention below and can be downloaded or deleted here. The restore stops the service,
+                safety-copies the data dir, extracts the archive, fixes ownership and restarts — the server keeps writing the very
+                files a restore overwrites, which is why it is run from the host, not from this ui.
+            </details>
+            <Switch id="backups-enabled" block checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} ariaLabel="run scheduled backups" label="run scheduled backups" />
             <Field label="interval (hours)">
                 <Input type="number" min={1} max={8760} value={form.intervalHours} onChange={(e) => setForm({ ...form, intervalHours: e.target.value })} />
             </Field>
@@ -97,7 +112,43 @@ export default function BackupsPage() {
             <Field label="directory (optional)">
                 <Input placeholder="absolute path — default: a backups/ subdir of the data dir" value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} />
             </Field>
-            <div className="btns">
+            <ModalFooter error={errText}>
+                {/* plan #125 C5: primary LAST — save settings / discard read first, the create-now primary closes the row */}
+                <Button
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => {
+                        setErr("");
+                        const problem = validateSettings(form);
+                        if (problem) {
+                            setErr(problem); // plain words, before the round trip — the PATCH would only echo the server's 400
+                            return;
+                        }
+                        const body = loaded === null ? {} : diffSettings(loaded, form);
+                        if (Object.keys(body).length === 0) {
+                            toast("nothing to save"); // the partial-patch path — an unchanged config needs no round trip
+                            return;
+                        }
+                        setSaving(true);
+                        void api("/api/backups/config", { method: "PATCH", body: JSON.stringify(body) }).then(
+                            () => {
+                                toast("backup settings saved");
+                                // The PATCH landed — what is on screen is now what the server has: advance the snapshot so
+                                // the form is pristine again and the incoming loadBackups() refresh may re-seed it.
+                                setLoaded({ ...form });
+                                void loadBackups();
+                            },
+                            (e: Error) => setErr(e.message),
+                        ).finally(() => setSaving(false));
+                    }}
+                >
+                    save settings
+                </Button>
+                {dirty && (
+                    <Button variant="ghost" disabled={saving} title="discard unsaved edits — restore the values the server currently reports" onClick={() => loaded && setForm(loaded)}>
+                        discard
+                    </Button>
+                )}
                 <Button
                     variant="primary"
                     disabled={creating}
@@ -122,43 +173,7 @@ export default function BackupsPage() {
                 >
                     {creating ? "creating…" : "create now"}
                 </Button>
-                <Button
-                    variant="ghost"
-                    disabled={saving}
-                    onClick={() => {
-                        setErr("");
-                        const problem = validateSettings(form);
-                        if (problem) {
-                            setErr(problem); // plain words, before the round trip — the PATCH would only echo the server's 400
-                            return;
-                        }
-                        const body = loaded === null ? {} : diffSettings(loaded, form);
-                        if (Object.keys(body).length === 0) {
-                            toast("nothing to save"); // ProxyPage's path — an unchanged config needs no round trip
-                            return;
-                        }
-                        setSaving(true);
-                        void api("/api/backups/config", { method: "PATCH", body: JSON.stringify(body) }).then(
-                            () => {
-                                toast("backup settings saved");
-                                // The PATCH landed — what is on screen is now what the server has: advance the snapshot so
-                                // the form is pristine again and the incoming loadBackups() refresh may re-seed it.
-                                setLoaded({ ...form });
-                                void loadBackups();
-                            },
-                            (e: Error) => setErr(e.message),
-                        ).finally(() => setSaving(false));
-                    }}
-                >
-                    save settings
-                </Button>
-                {dirty && (
-                    <Button variant="ghost" disabled={saving} title="discard unsaved edits — restore the values the server currently reports" onClick={() => loaded && setForm(loaded)}>
-                        discard
-                    </Button>
-                )}
-                <p className="error">{errText}</p>
-            </div>
+            </ModalFooter>
             <h3>archives</h3>
             {data.backups.length === 0 ? (
                 <EmptyState>{"nothing yet — use \"create now\"."}</EmptyState>
@@ -208,6 +223,6 @@ export default function BackupsPage() {
                     </Table>
                 </TableWrap>
             )}
-        </Card>
+        </Panel>
     );
 }

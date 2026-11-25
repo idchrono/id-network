@@ -1,8 +1,8 @@
-using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using IdNet.Core.Install;
 using Microsoft.Win32;
 
 namespace IdNet.Core.Net;
@@ -619,16 +619,22 @@ public static class WinDnsOverride
 
         try
         {
-            // No console window (a service session has none to pop); the tool's output is small, so the sequential
-            // stdout-then-stderr drain is safe — WinPlatform's sc.exe query uses the same pattern.
-            var psi = new ProcessStartInfo(fileName, arguments) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-            using var process = Process.Start(psi) ?? throw new InvalidOperationException("the tool did not start");
-            var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-            process.WaitForExit();
-            return new ExecResult(process.ExitCode, output.Trim());
+            // #245: through the shared runner — bounded wait with a tree kill on expiry, concurrent stdout/stderr
+            // drain, and (UseShellExecute=false) no console window in a service session. SplitCommandLine reproduces
+            // the old ProcessStartInfo(string) quoting: the -Command payload survives as one argument.
+            var result = Runner.Run(fileName, SplitCommandLine(arguments), ProcessRunner.DefaultTimeout);
+            return new ExecResult(result.ExitCode, (result.StandardOutput + result.StandardError).Trim());
         }
-        catch (Exception ex) { throw new Exception($"could not run {fileName} ({ex.Message}) — the adapter-DNS write needs the documented external tool"); }
+        catch (Exception ex) { throw new Exception($"could not run {fileName} ({ex.Message}) — the adapter-DNS write needs the documented external tool"); } // a timeout surfaces here too, named with its bound
     }
+
+    private static readonly ProcessRunner Runner = new();
+
+    /// <summary>Split a composed command line into arguments the way <c>ProcessStartInfo(string, string)</c> did:
+    /// spaces separate, double quotes group (quotes stripped), so passing the parts through the runner's
+    /// ArgumentList keeps powershell's <c>-Command "…"</c> payload intact. Delegated (#245 review) to the one shared
+    /// tokenizer, <see cref="ProcessRunner.SplitArguments"/> — this stays the seam its tests exercise.</summary>
+    internal static IReadOnlyList<string> SplitCommandLine(string arguments) => ProcessRunner.SplitArguments(arguments);
 
     /// <summary>The first non-empty line of tool output — powershell/netsh print the actual error message first, then
     /// position/category noise; truncated so the composed error stays readable. Internal: WinResolverBind composes its

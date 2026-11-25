@@ -2,9 +2,8 @@
 // (:395-445). The server address stays read-only (plan auto-server-address): the card GETs /api/server/address on open
 // and whenever an SSE `address` event bumps store.serverAddressRev while it is mounted — vanilla's refreshServerAddress
 // re-rendering its global serverAddressEl. QR renders via npm `qrcode` (the old vendored generator is gone).
-import { useEffect, useRef, useState } from "react";
-import { toCanvas } from "qrcode";
-import { Badge, Button, CopyButton, copyText, Field, Input, Modal, ModalFooter, MonoBlock, Text, useConfirm } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive; plan #66 P1: the mono/warn text tones + the cfg MonoBlock join the kit imports; P3: the source chip on Badge; P5: the cards are kit Modal bodies (ActionCard folded in) with the OK/cancel + error pair on ModalFooter; plan #81: CopyButton + copyText replace the raw navigator.clipboard, useConfirm gates the link card's close
+import { useEffect, useState } from "react";
+import { Badge, Button, CopyButton, copyText, Field, Input, Modal, ModalFooter, MonoBlock, QrCode, Text, useConfirm } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive; plan #66 P1: the mono/warn text tones + the cfg MonoBlock join the kit imports; P3: the source chip on Badge; P5: the cards are kit Modal bodies (ActionCard folded in) with the OK/cancel + error pair on ModalFooter; plan #81: CopyButton + copyText replace the raw navigator.clipboard, useConfirm gates the link card's close
 import type { CopyButtonProps } from "@idnet/ui";
 import type { AddClientResponse, ServerAddress } from "../types";
 import { useAdmin } from "../store";
@@ -19,7 +18,7 @@ export function AddDeviceCard() {
     const [name, setName] = useState(""); // vanilla read the bare input's .value on submit (app.js:377)
     const [addr, setAddr] = useState<ServerAddress | null>(null); // serverAddressEl content — "…" until a GET lands
     const [err, setErr] = useState(""); // ActionCard's inline error p (runAction's catch → e.message)
-    const [saving, setSaving] = useState(false); // plan #81 item 3 (ProxyPage's save pattern): one POST /api/clients in flight — a double-click minted two devices and two one-time links, the second card burying the first link
+    const [saving, setSaving] = useState(false); // plan #81 item 3 (the save-in-flight pattern): one POST /api/clients in flight — a double-click minted two devices and two one-time links, the second card burying the first link
 
     useEffect(() => {
         // app.js refreshServerAddress (:350-361): called right after the card opens (:390) and on every SSE `address`
@@ -89,7 +88,7 @@ export function AddDeviceCard() {
                     ) : (
                         <div className="dim">
                             {/* app.js:358-359 — location.hostname fallback text, verbatim */}
-                            <Text tone="warn">{`not detected — ${location.hostname} will be used instead; pin it with --public-ip`}</Text>
+                            <Text tone="warn">{`not detected — ${location.hostname} will be used instead; pin the public address on the server access card`}</Text>
                         </div>
                     )}
                 </Field>
@@ -97,11 +96,11 @@ export function AddDeviceCard() {
                     {/* plan #82 task 02: no onClick — OK is the form's submit button (default type=submit inside
                         a <form>), one path through onSubmit; disabled while saving it blocks the click AND the
                         native Enter submission, and onOk's saving flag stays the belt behind both. */}
-                    <Button variant="primary" disabled={saving}>
-                        {saving ? "creating…" : "OK"}
-                    </Button>
                     <Button type="button" variant="ghost" onClick={closeModal}>
                         cancel
+                    </Button>
+                    <Button variant="primary" disabled={saving}>
+                        {saving ? "creating…" : "OK"}
                     </Button>
                 </ModalFooter>
             </form>
@@ -130,6 +129,9 @@ function countdownText(joinExpiresAtUtc: string): { text: string; expired: boole
 // silently burned the link and re-adding hit 409. Button, Escape and backdrop all arrive through Modal's onClose,
 // so ONE guarded handler gates all three through the kit Confirm (ClientsTable's revoke is the pattern); an
 // already-expired link is worthless, so that closes unwarned. The wording points at the task-05 re-issue button.
+// #197: a card opened by the Devices row's confirmed replacement carries `replaced` — the previous config no longer
+// works and the device is offline until it imports this link (the row's confirm already spelled the consequence out;
+// the card says it once more because the card is what gets handed to the person re-importing).
 const LINK_LOST_WARNING =
     "This card holds the one-time join link — closing it now loses it, and the link stops working. Regenerate the link on the device row for a fresh one, or add the device again.";
 
@@ -139,19 +141,11 @@ const LINK_LOST_WARNING =
 // reaches the toast: client App.tsx's copyText thunk is the precedent for toasting either outcome (plan #81 item 5).
 type CopyLinkProps = CopyButtonProps & { onClick: () => void };
 
-export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
+export function DeviceAddedCard({ resp, replaced = false }: { resp: AddClientResponse; replaced?: boolean }) {
     const { api, toast, closeModal, openModal } = useAdmin();
     const ask = useConfirm();
     const name = (resp.client && resp.client.name) || "device"; // app.js:399 — guards a missing client object too
     const joinLink = resp.joinLink;
-
-    const canvasRef = useRef<HTMLCanvasElement>(null);
-    const [qrError, setQrError] = useState<string | null>(null); // qrWrap.replaceChildren(p("QR unavailable: …")) on failure (:419)
-    useEffect(() => {
-        // app.js:416-420 drew synchronously with the old vendored generator (Ecc.MEDIUM, 240×240 canvas); npm `qrcode` is promise-based.
-        if (!canvasRef.current || qrError !== null) return;
-        toCanvas(canvasRef.current, joinLink, { errorCorrectionLevel: "M", width: 240 }).catch((e: Error) => setQrError(e.message));
-    }, [joinLink, qrError]);
 
     // app.js tick (:423-435): MM:ss countdown to joinExpiresAtUtc; at expiry the line flips .error and the timer stops.
     const [countdown, setCountdown] = useState(() => countdownText(resp.joinExpiresAtUtc)); // vanilla called tick() synchronously while building the card (:434)
@@ -208,28 +202,30 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
         // labelling <h2>, and with no inline error p the footer carries only the buttons.
         <Modal title={"device added — " + name} onClose={guardedClose}>
             <p>One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device.</p>
+            {replaced && (
+                // #197: the destructive replacement's own statement — the row confirm is gone once the card is open.
+                <Text tone="warn">
+                    The previous config for {name} no longer works — the device is offline until it imports this link. Its name and overlay IP are unchanged.
+                </Text>
+            )}
             <MonoBlock>{joinLink}</MonoBlock> {/* kit pre.cfg box: monospace + selectable, tap to copy on mobile (app.js:401) */}
-            <div className="qr-wrap">
-                {qrError === null ? (
-                    <canvas ref={canvasRef} width={240} height={240} className="qr" /> // app.js:403 — 240×240 canvas.qr
-                ) : (
-                    <p>{"QR unavailable: " + qrError}</p>
-                )}
-            </div>
+            {/* plan #155: the kit QrCode primitive owns the drawing and the white scanning square */}
+            <QrCode value={joinLink} label="join link QR" />
             <p className={countdown.expired ? "error" : "dim"}>{countdown.text}</p>
             <ModalFooter>
                 {/* app.js:438-441's copy button on the kit CopyButton (see CopyLinkProps above for why its click is passed through the spread) */}
                 <CopyButton {...copyBtn}>copy link</CopyButton>
+                <Button variant="ghost" onClick={guardedClose}>
+                    close
+                </Button>
                 {countdown.expired && resp.client?.clientId != null && (
                     // plan #82 task 02: the expired link's real CTA — the dead hint above, this button beside copy.
                     // A live card keeps its buttons untouched; the close gate on a live link still guards the only copy.
+                    // plan #125 C5: the primary regenerate closes the row (last).
                     <Button variant="primary" title="regenerate this device's join link — the old link stops working" onClick={() => void regenerate()}>
                         regenerate join link
                     </Button>
                 )}
-                <Button variant="ghost" onClick={guardedClose}>
-                    close
-                </Button>
             </ModalFooter>
         </Modal>
     );

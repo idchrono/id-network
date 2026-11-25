@@ -74,6 +74,24 @@ public class HandshakeTests
     }
 
     [Fact]
+    public void Oversized_And_Undersized_Frames_Are_Rejected()
+    {
+        // #270 strict frame lengths: PROTOCOL.md pins m1 = eA||sealed static = 80 B, m2 = eB||tag = 48 B.
+        // A valid-tag frame of any other length must not create a peer whose NodeId derives from non-32-byte key material.
+        var sA = NewPriv(); var sR = NewPriv(); var pubR = Crypto.PublicKeyFromPrivate(sR);
+        var (pending, m1) = Handshake.Initiate(sA, pubR);
+        var (_, m2) = Handshake.Respond(m1, sR);
+        Assert.Equal(80, m1.Length); // sealed static 32 + tag: an extra plaintext byte (33 B → 81 B total) is a forgery of shape, not a variant
+        Assert.Equal(48, m2.Length);
+
+        Assert.Throws<CryptographicFailure>(() => Handshake.Respond(Handshake.Frame(m1, new byte[] { 0x42 }), sR)); // 81 B, sealed static 33
+        Assert.Throws<CryptographicFailure>(() => Handshake.Respond(m1[..79], sR));                                  // 79 B, sealed static truncated
+        Assert.Throws<CryptographicFailure>(() => pending.Complete(Handshake.Frame(m2, new byte[] { 0 })));          // 49 B — the embedded tag stays VALID; only the length lies
+        Assert.Throws<CryptographicFailure>(() => pending.Complete(m2[..47]));                                       // 47 B
+        Assert.Throws<CryptographicFailure>(() => Handshake.Respond(Array.Empty<byte>(), sR));                       // the pre-#270 floor of ">= 48" is gone: any wrong length is refused
+    }
+
+    [Fact]
     public void Replay_Window_Rejects_Duplicates_And_Too_Old()
     {
         var key = new byte[32]; RandomNumberGenerator.Fill(key);
@@ -107,5 +125,42 @@ public class HandshakeTests
         Assert.Null(rxOld.Open(txNew.Seal("post-restart"u8))); // silently dropped by the old receiver...
         var rxNew = new CipherState(key); // ...but a fresh session state accepts it fine
         Assert.Equal("post-restart", System.Text.Encoding.UTF8.GetString(rxNew.Open(txNew.Seal("post-restart"u8))!));
+    }
+
+    [Fact]
+    public void ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure()
+    {
+        // #212, mirroring NoiseIKTests' active-probe contract for the mesh XK handshake: the receive loops catch
+        // CryptographicFailure to drop forgeries silently, so a scanner's probe must throw nothing else — no
+        // ArgumentException from a short body, no InvalidOperationException from a low-order curve point.
+        var serverStatic = NewPriv();
+
+        foreach (var length in Enumerable.Range(0, 97).Concat([32 + Crypto.TagLen, 32 + Crypto.TagLen + 1, 512]))
+        {
+            var probe = RandomNumberGenerator.GetBytes(length);
+            AssertOnlyCryptographicFailure(() => Handshake.Respond(probe, serverStatic), $"m1 probe of {length} random bytes");
+        }
+
+        // All-zero eA: X25519 low-order point — BouncyCastle rejects it, and the rejection must arrive as CryptographicFailure.
+        var zeroEa = Handshake.Frame(new byte[32], RandomNumberGenerator.GetBytes(Crypto.TagLen));
+        AssertOnlyCryptographicFailure(() => Handshake.Respond(zeroEa, serverStatic), "all-zero eA");
+
+        var (pending, m1) = Handshake.Initiate(NewPriv(), Crypto.PublicKeyFromPrivate(serverStatic));
+        Assert.Equal(32 + 32 + Crypto.TagLen, m1.Length); // the honest m1 shape is untouched by the hardening
+        foreach (var length in Enumerable.Range(0, 97))
+        {
+            var m2 = RandomNumberGenerator.GetBytes(length);
+            AssertOnlyCryptographicFailure(() => pending.Complete(m2), $"m2 of {length} random bytes");
+        }
+
+        // A peer static claimed by the directory is peer-claimed data: a low-order point must not crash Initiate.
+        AssertOnlyCryptographicFailure(() => Handshake.Initiate(NewPriv(), new byte[32]), "all-zero remote static");
+    }
+
+    private static void AssertOnlyCryptographicFailure(Action step, string context)
+    {
+        var ex = Record.Exception(step);
+        Assert.True(ex is CryptographicFailure,
+            $"{context}: expected CryptographicFailure, got {(ex is null ? "success" : $"{ex.GetType().Name}: {ex.Message}")}");
     }
 }

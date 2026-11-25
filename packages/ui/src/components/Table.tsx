@@ -23,14 +23,22 @@ import { Th } from "./Th";
 export interface TableProps {
   id?: string; // table ids anchor the sweeps and app CSS (#clients, #profiles, …)
   className?: string; // merged after "rt" (e.g. the Statistics drops table's `hidden` toggle)
+  fixed?: boolean; // fixed layout for a narrow card table (with `widths`)
+  widths?: readonly string[]; // optional column widths, used with fixed
+  headless?: boolean; // render column headers for semantics but hide them visually (rule-group cards)
   columns?: readonly ReactNode[]; // head cells — omit only for a head-less table (none today)
   children: ReactNode; // body rows
   foot?: ReactNode; // renders <tfoot role="rowgroup"> after the body — a totals row (the traffic table's, task 13)
 }
 
-export function Table({ id, className, columns, children, foot }: TableProps) {
+export function Table({ id, className, columns, children, foot, fixed, widths, headless }: TableProps) {
   return (
-    <table id={id} className={cx("rt", className)} role="table">
+    <table id={id} className={cx("rt", className, fixed && "fixed", headless && "headless")} role="table">
+      {widths != null && (
+        <colgroup>
+          {widths.map((w, i) => <col key={i} style={{ width: w }} />)}
+        </colgroup>
+      )}
       {columns != null && (
         <thead role="rowgroup">
           <tr role="row">

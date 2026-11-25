@@ -79,7 +79,9 @@ public sealed record Register : ControlMessage
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; omitted (null) otherwise. An unverified claim at the same trust level as the Gateway flag
+    public List<string>? LanAddresses { get; init; }     // plan lan-direct #178: "ip:port" pairs of this member's own UDP data socket on its LAN interfaces, declared so same-subnet peers can reach it directly; sanitized server-side (LanEndpoints.Sanitize), omitted when none or direct=off
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Transport { get; init; }              // plan tcp-badge #186: the data transport this node connects with — only "tcp" is ever written (the routing.json shape), absent = udp; echoed on PeerEntry so peers can tell a direct path is impossible by design
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics
     public required string Network { get; init; }        // target network id — must name the server's hosted network
 }
@@ -107,6 +109,10 @@ public sealed record Registered : ControlMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
     public required string DataToken { get; init; }      // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; opens the node's TCP data-link (DataLinkHello)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? GatewayApproved { get; init; }          // plan server-admission-hardening #213: the verdict on a gateway:true claim — true = role effective, false = claim awaiting the server's approval; omitted when the registration declared no gateway (additive both directions: an old server never sends it, an old client ignores it)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UpdateSignPublicHex { get; init; }    // spec #210: hex Ed25519 public half of the server's update-signing key — clients pin it and verify the signature field of a manifest.json no announcement vouches for. Omitted when the server has no key (downloads off) or runs an older build — additive both directions like GatewayApproved
 }
 
 /// <summary>Server -> node: the client-artifact announcement changed while the session was live (plan update-push-on-publish) —
@@ -134,7 +140,9 @@ public sealed record PeerEntry
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? LanSubnets { get; init; }         // physical LAN CIDRs this exit node can reach (plan exit-node-lan-access) — sanitized server-side, omitted when empty/absent
+    public List<string>? LanAddresses { get; init; }       // plan lan-direct #178: the member's sanitized LAN endpoint claims ("ip:port"); omitted when none — presence doubles as the direct-capability marker (old builds send none)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Transport { get; init; }                // plan tcp-badge #186: the transport the member declared at registration ("tcp" only, the server echoes Register.Transport verbatim); omitted = udp — an old member that never sent it reads as udp
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
 }
 
@@ -145,14 +153,17 @@ public sealed record MeshPresence(string NodeIdHex, string Name, string? Overlay
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.
 /// The last four fields are display-only liveness/identity extras for the peer panels: <see cref="LastSeenUtc"/> is when we last
 /// authenticated traffic from this peer, <see cref="Online"/> whether it has a live session or was seen recently (plan mesh-inter-device-access),
-/// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>), and <see cref="LanSubnets"/> the physical LAN CIDRs its
-/// exit node advertises reaching (plan exit-node-lan-access) — empty for non-gateways.</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, IReadOnlyList<string>? LanSubnets = null); // nullable (no constant default is allowed for a collection): consumers treat null as "none advertised"
+/// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>).</summary>
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, bool SameSubnet = false, bool DirectActive = false, bool DirectEligible = false); // SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay; DirectEligible (plan tcp-badge #186): a direct path is possible at all — this node's active transport and the peer's declared one are both UDP
 
-/// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
+/// <summary>A control frame this build skips instead of throwing for: a message type it does not know (a NEWER
+/// peer), or a known type whose body fails to decode (#249). Produced by
 /// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution
 /// (new message types) never breaks a mixed-version mesh. Never serialized: it has no wire discriminator.</summary>
-public sealed record ControlUnknown(string Type) : ControlMessage;
+/// <param name="Undecodable">The #249 class: a KNOWN type whose body this build could not decode. Both readers key
+/// their per-frame "newer peer?" skip line on it, so that line stays reserved for a genuinely unknown discriminator —
+/// the decode-failure class is reported once by <see cref="ControlFraming"/>'s throttled notice instead.</param>
+public sealed record ControlUnknown(string Type, bool Undecodable = false) : ControlMessage;
 
 /// <summary>In-process view of a refused registration (an authenticated handshake whose key has no usable record, a replayed
 /// m1, a foreign network), delivered by the server's event. The client itself gets no answer — the server closes silently. NOT a wire message.</summary>
@@ -162,6 +173,14 @@ public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex,
 public static class ControlFraming
 {
     public static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+    /// <summary>Throttle modulus of the #249 skip diagnostic: the first undecodable known-type frame logs, then every
+    /// <see cref="UndecodableSkipDiagThrottle"/>th one — a buggy sender stays visible without flooding the diag.</summary>
+    private const int UndecodableSkipDiagThrottle = 64;
+
+    /// <summary>Throttle counter for the #249 skip diagnostic: every <see cref="UndecodableSkipDiagThrottle"/>th
+    /// undecodable known-type frame logs, plus the first.</summary>
+    private static int _undecodableSkips;
 
     /// <summary>One message as bare JSON (no length prefix) — the session handshake's m1 / m2 payload (Register / Registered).</summary>
     public static byte[] Serialize(ControlMessage msg) => JsonSerializer.SerializeToUtf8Bytes(msg, Json);
@@ -176,7 +195,7 @@ public static class ControlFraming
         }
 
         try { return JsonSerializer.Deserialize<ControlMessage>(json, Json); }
-        catch (JsonException) { return null; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or NotSupportedException) { return null; } // #270: the never-throws promise covers the #249 InvalidOperationException twin, not just JsonException — same guard ReadAsync applies; #313: and NotSupportedException, which STJ throws when "t" is not the first property (out-of-order metadata stays off: one canonical form)
     }
 
     /// <summary>One whole wire frame: [4-byte big-endian length][UTF-8 JSON].</summary>
@@ -192,7 +211,7 @@ public static class ControlFraming
     public static async Task WriteAsync(Stream s, ControlMessage msg, CancellationToken ct) =>
         await s.WriteAsync(Frame(msg), ct).ConfigureAwait(false); // one single write: a sealing stream treats each call as exactly one frame to seal
 
-    public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct)
+    public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct, Action<string>? diag = null)
     {
         var header = new byte[4];
         if (!await ReadFull(s, header, 0, 4, ct).ConfigureAwait(false))
@@ -219,7 +238,28 @@ public static class ControlFraming
             return new ControlUnknown(type);
         }
 
-        return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
+        try
+        {
+            return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            // #313: NotSupportedException is what STJ throws for a known "t" that is not the first property (it then
+            // tries to build the abstract ControlMessage) — the same undecodable-body class, so the same skip.
+            // #249: the same never-fatal discipline covers a KNOWN type whose body this build cannot decode (a missing
+            // required member, a wrong field type — mixed-version senders evolve message fields). Throwing here would
+            // let one malformed frame from an authenticated member tear the session down into a reconnect loop; a
+            // skip cannot desync the stream because the sealed session already consumed the frame before this decode.
+            // Throttled one-in-N so a buggy sender stays visible in diag without flooding it; the frame's sender is
+            // tagged on by the reader's diag sink (ControlFraming knows no identity).
+            var n = Interlocked.Increment(ref _undecodableSkips);
+            if (n == 1 || n % UndecodableSkipDiagThrottle == 0)
+            {
+                diag?.Invoke($"control: frame of known type '{type}' failed to decode ({e.Message}) — skipped, #{n} total");
+            }
+
+            return new ControlUnknown(type, Undecodable: true);
+        }
     }
 
     private static readonly HashSet<string> KnownTypes = new()
@@ -240,7 +280,7 @@ public static class ControlFraming
                 return KnownTypes.Contains(name);
             }
         }
-        catch (JsonException) { /* malformed frame: surface as unknown, never fatal */ }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { /* malformed frame: surface as unknown, never fatal */ } // #270: the probe guard is part of the never-throws promise — same twin
         return false;
     }
 

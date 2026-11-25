@@ -453,6 +453,85 @@ public class SessionCipherTests
     }
 
     [Fact]
+    public void Tai64N_Windowed_Floor_Admits_The_Past_Window_And_Keeps_The_Edges_Refused()
+    {
+        // #269: the replay floor admits a stamp strictly inside (floor − window, floor) — a clock that stepped
+        // backwards recovers — while an equal stamp stays a replay and a stamp at or past the window edge stays refused.
+        var floor = Tai64N.Encode(new DateTime(2026, 11, 19, 12, 0, 0, DateTimeKind.Utc));
+        var window = Tai64N.MaxFutureSkew; // 5 min
+        Assert.True(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 12, 0, 1, DateTimeKind.Utc)), floor, window)); // strictly newer: the plain replay rule
+        Assert.True(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 56, 0, DateTimeKind.Utc)), floor, window)); // in the window: a 4-min backward step
+        Assert.False(Tai64N.IsAfterWithWindow(floor, floor, window)); // equal to the floor is still a replay
+        Assert.False(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 55, 0, DateTimeKind.Utc)), floor, window)); // exactly the window edge (floor − 5 min): refused
+        Assert.False(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 50, 0, DateTimeKind.Utc)), floor, window)); // older than the window edge: refused
+        Assert.False(Tai64N.IsAfterWithWindow(Tai64N.Encode(new DateTime(2026, 11, 19, 11, 40, 0, DateTimeKind.Utc)), floor, window)); // older than the window: refused
+    }
+
+    private static byte[] At(int hour, int minute, int second = 0) => Tai64N.Encode(new DateTime(2026, 11, 19, hour, minute, second, DateTimeKind.Utc));
+
+    [Fact]
+    public void Tai64N_Replay_Floor_Admits_Each_Newer_Or_Unseen_In_Window_Stamp_Once_And_Never_Rewinds()
+    {
+        // #313: the #269 window still lets a clock that stepped backwards recover with a fresh stamp, but a stamp the
+        // table accepted before — the floor or any in-window one — is a replay, and the floor only moves forward.
+        var window = Tai64N.MaxFutureSkew; // 5 min
+        var table = new Tai64NReplayFloor(At(12, 0));
+
+        Assert.True(table.TryAdmit(At(12, 0, 1), window)); // strictly newer: becomes the floor
+        Assert.Equal(At(12, 0, 1), table.Floor.ToArray());
+        Assert.True(table.TryAdmit(At(11, 57), window));   // unseen, strictly inside the window: a 3-min backward step
+        Assert.Equal(At(12, 0, 1), table.Floor.ToArray()); // …admitted without rewinding the floor
+
+        Assert.False(table.TryAdmit(At(11, 57), window));    // the in-window stamp again: a replay
+        Assert.False(table.TryAdmit(At(12, 0), window));     // the earlier floor, now inside the window: a replay
+        Assert.False(table.TryAdmit(At(12, 0, 1), window));  // the floor itself: a replay
+        Assert.False(table.TryAdmit(At(11, 55, 1), window)); // exactly floor − window: refused
+        Assert.False(table.TryAdmit(At(11, 50), window));    // older than the window: refused
+        Assert.True(table.TryAdmit(At(11, 55, 2), window));  // unseen, just inside the window edge
+        Assert.Equal(At(12, 0, 1), table.Floor.ToArray());
+    }
+
+    [Fact]
+    public void Tai64N_Replay_Floor_Prunes_Only_Stamps_That_Left_The_Window()
+    {
+        var window = Tai64N.MaxFutureSkew;
+        var table = new Tai64NReplayFloor(At(12, 0));
+        Assert.True(table.TryAdmit(At(11, 56), window));
+        Assert.True(table.TryAdmit(At(11, 58), window));
+        Assert.Equal(3, table.SeenCount);
+
+        Assert.True(table.TryAdmit(At(12, 1), window)); // floor − window = 11:56: that stamp is pruned, 11:58 and 12:00 stay
+        Assert.Equal(3, table.SeenCount);
+        Assert.False(table.TryAdmit(At(11, 58), window)); // a kept stamp is still a replay
+    }
+
+    [Fact]
+    public void Tai64N_Replay_Floor_At_Its_Cap_Refuses_Older_Stamps_But_Admits_Newer_Ones()
+    {
+        // An honest node accepts a few handshakes per window; 64 remembered stamps is an abusive key holder. The table
+        // stays bounded: further below-floor stamps wait for the window to move on, a newer stamp is always admitted.
+        var window = Tai64N.MaxFutureSkew;
+        var table = new Tai64NReplayFloor(At(12, 0));
+        for (var i = 1; i < Tai64NReplayFloor.MaxSeen; i++)
+        {
+            Assert.True(table.TryAdmit(Tai64N.Encode(new DateTime(2026, 11, 19, 12, 0, 0, DateTimeKind.Utc).AddSeconds(-i)), window)); // 11:59:59 down to 11:58:57
+        }
+
+        Assert.Equal(Tai64NReplayFloor.MaxSeen, table.SeenCount);
+        Assert.False(table.TryAdmit(At(11, 57), window));  // unseen and in the window, but the table is full
+
+        Assert.True(table.TryAdmit(At(12, 0, 1), window)); // strictly newer: still admitted
+        Assert.Equal(At(12, 0, 1), table.Floor.ToArray());
+        Assert.Equal(Tai64NReplayFloor.MaxSeen, table.SeenCount); // bounded: the oldest stamp made room
+        Assert.False(table.TryAdmit(At(11, 58, 57), window)); // …and that evicted stamp is not readmitted: the in-window path stays closed
+        Assert.False(table.TryAdmit(At(11, 57), window));
+
+        Assert.True(table.TryAdmit(At(12, 5, 0), window)); // the window moves past every remembered stamp but 12:00:01
+        Assert.Equal(2, table.SeenCount);
+        Assert.True(table.TryAdmit(At(12, 4), window));    // room again: an unseen in-window stamp recovers
+    }
+
+    [Fact]
     public void Tai64N_Rejects_Malformed_Stamps_And_Pre_Epoch_Times()
     {
         Assert.False(Tai64N.TryDecode(new byte[11], out _));

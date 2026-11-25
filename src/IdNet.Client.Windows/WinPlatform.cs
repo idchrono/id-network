@@ -1,13 +1,16 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
 using IdNet.Core;
+using IdNet.Core.Install;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
@@ -37,8 +40,8 @@ namespace IdNet.Client.Windows;
 ///   deferred to v2, so the shared web UI can say so instead of silently doing nothing.</item>
 /// </list>
 /// Everything here needs elevation (creating/opening a Wintun adapter, editing routes): run from an administrator
-/// terminal or install as a service (<c>scripts/install-service-windows.ps1</c>, LocalSystem is elevated).</summary>
-public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
+/// terminal or install as a service (<c>install-service</c>, LocalSystem is elevated).</summary>
+public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuard
 {
     /// <summary>The adapter this process opened/created — routing installs on its LUID, which only the open handle
     /// can authoritatively provide (wireguard-go's approach; .NET 10's managed NetworkInterface exposes no numeric
@@ -49,8 +52,16 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
     private IPAddress? _serverIp;      // whose escape route goes with the global tunnel default (live mode switches)
     private IReadOnlyList<string>? _localSubnets; // LAN bypass CIDRs — a live switch to full tunnel must install them with the /1s
     private WinNetConfig.Egress? _physEgress;     // physical egress LUID + gateway for direct routes — captured at setup (see each capture site)
+    private volatile bool _escapeInstalled; // #177: is the /1 split with the server escape row LIVE right now (both full-tunnel forms)? RefreshControlEscape re-carves exactly that row — and only that row
+    private WinNetworkMonitor? _networkMonitor; // #177: one OS route-change watch per process
 
     public string Name => "Windows";
+
+    /// <summary>Spec #319: true when this process was routed through the SCM dispatcher (<c>--service</c> →
+    /// <see cref="ServiceRuntime"/>), the one entry point the service control manager uses — the start-time routing
+    /// drain keys on this once #277 scrubbed the <c>--config</c> argument from <c>service-args.json</c>. A plain
+    /// elevated desktop run is never the service.</summary>
+    public bool IsServiceProcess => ServiceRuntime.IsServiceMode;
 
     public ITun CreateTun()
     {
@@ -58,7 +69,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
         // creating and opening Wintun adapters, and AV/EDR driver-blocks surface as the same access-denied.
         if (!IsElevated())
         {
-            throw new Exception("creating/opening the 'idnet' Wintun adapter needs elevation — run idnet-client-win from an administrator terminal (or install it as a service: scripts/install-service-windows.ps1)");
+            throw new Exception("creating/opening the 'idnet' Wintun adapter needs elevation — run idnet-client-win from an administrator terminal (or install it as a service: idnet-client-win.exe install-service)");
         }
 
         var tun = new WinTun(); // reuse-first; creates + installs wintun.sys on first use
@@ -72,7 +83,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
     public void SetupFullTunnel(TunnelRouting r)
     {
         // Without the server address there is no loop-avoidance escape route (no SO_MARK/fwmark on Windows) — refuse
-        // rather than install a tunnel that cuts off the server it depends on. The engine then keeps mesh-only.
+        // rather than install a tunnel that cuts off the server it depends on. The engine then keeps the tunnel up without full-tunnel routing.
         if (r.ServerIp is null)
         {
             throw new Exception("full tunnel on Windows needs the resolved server IP (for the loop-avoidance escape route)");
@@ -86,9 +97,34 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
         // routes need its LUID + gateway; null only if the table changed under us mid-call, and AddDirectRoute then
         // throws with an actionable message that LocalExitRouter retries on its next change.
         _physEgress = WinNetConfig.GetEgress(r.ServerIp);
+        _escapeInstalled = true; // from here the escape /32 is the control link's lifeline — every re-dial may need it re-carved (#177)
     }
 
-    public void TeardownFullTunnel(TunnelRouting r) => WinNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets); // stateless: matches routes by destination, no LUID needed
+    public void TeardownFullTunnel(TunnelRouting r)
+    {
+        _escapeInstalled = false; // the escape row goes with the /1s — nothing left to refresh (and no stale row may be re-added on a late event)
+        WinNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets); // stateless: matches routes by destination, no LUID needed
+    }
+
+    /// <inheritdoc />
+    /// <remarks>#177: only meaningful between the escape's install and teardown; the fresh egress comes from the REAL
+    /// default route (the /1 split never moves it), never from a lookup poisoned by a handover. Converges to no-op when
+    /// already current — that is what keeps the route-change notification loop honest. Best effort by contract.</remarks>
+    public void RefreshControlEscape()
+    {
+        if (_escapeInstalled && _serverIp is { } server)
+        {
+            WinNetConfig.RefreshControlEscape(server);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Starts the <c>NotifyRouteChange2</c> watch once (see <see cref="WinNetworkMonitor"/>); the HOST debounces.
+    /// Never throws — a monitor that cannot start leaves the dead-link deadline as the fallback, exactly the pre-#177 behavior.</remarks>
+    public void WatchNetworkChanges(Action onChange)
+    {
+        _networkMonitor ??= WinNetworkMonitor.TryStart(onChange);
+    }
 
     /// <summary>Refused by name (deferred to v2): NATting the overlay range for other members' traffic needs a WFP
     /// callout driver — kernel-mode code plus signing. The refusal reason says so instead of pretending.</summary>
@@ -97,7 +133,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
 
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported);
 
-    /// <summary>The adapter-DNS override form of the redirection (<see cref="WinDnsOverride"/>): while direct-doh is active,
+    /// <summary>The adapter-DNS override form of the redirection (<see cref="WinDnsOverride"/>): while dns-forwarding is active,
     /// every UP adapter that carries a DNS server list points at this host's local resolver. There is no mDNSResponder
     /// indirection on Windows to escape — apps ask our port directly and DoH goes straight out.
     /// <paramref name="serverAddress"/> is the bind-fallback chain's pick
@@ -107,6 +143,10 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
     public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => WinDnsOverride.Install(localPort, DnsStatePath, serverAddress);
 
     public void TeardownDnsRedirect() => WinDnsOverride.Remove(DnsStatePath); // best-effort by contract — never throws (no state file → nothing to do)
+
+    /// <summary>The machine's current system DNS (plan system-dns #167): up interfaces' configured DNS servers — the
+    /// live-session override marker aliases are loopback and drop out by the grammar filter (see WindowsSystemDns).</summary>
+    public IReadOnlyList<SystemDnsServer> DetectSystemDns() => WindowsSystemDns.Detect();
 
     /// <summary>Per-destination local-exit routing (plan desktop-platform-parity): per-/32 forward entries on the Wintun
     /// vs physical LUIDs, live-switchable global default-via-tunnel.</summary>
@@ -137,9 +177,14 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
         }
 
         _physEgress = WinNetConfig.InstallGlobalTunnelDefault(_tun.Luid, _serverIp, _localSubnets); // resolves the egress itself BEFORE its own /1 install; LAN bypass routes come with it (see method docs)
+        _escapeInstalled = true; // the /1 pair + escape rows are live in this mode too — same re-carving need on a handover (#177)
     }
 
-    public void RemoveGlobalTunnelDefault() => WinNetConfig.RemoveGlobalTunnelDefault(_serverIp, _localSubnets); // best effort by contract; null server = never connected → quiet no-ops
+    public void RemoveGlobalTunnelDefault()
+    {
+        _escapeInstalled = false; // back to local default: the escape rows left with the /1s (#177)
+        WinNetConfig.RemoveGlobalTunnelDefault(_serverIp, _localSubnets); // best effort by contract; null server = never connected → quiet no-ops
+    }
 
     public void AddDirectRoute(IPAddress ip)
     {
@@ -161,19 +206,96 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
         WinNetConfig.AddHostRoute(_tun.Luid, ip, IPAddress.Any); // no gateway: the driver takes whole packets (same as the /1 halves)
     }
 
-    // Plan exit-node-lan-access v1 scope: advertised-LAN subnet routing ships for Linux desktop only. The router catches this once and degrades to per-IP rules (a Wintun prefix-route port is the natural follow-up).
-    public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException("advertised-LAN subnet routing is not supported on Windows in v1");
-
     public void RemoveDirectRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip); // best effort by contract — destination-matched delete needs no stored state; works in crash recovery too
     public void RemoveTunnelRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip);
-    public void RemoveTunnelSubnet(string cidr) { } // nothing was ever installed on this platform — best-effort by contract
 
-    /// <summary>Crash recovery for the <c>cleanup-routing</c> command: restore any adapter-DNS override a killed process left
-    /// behind (state file), flush the full-tunnel /1 halves, and remove per-destination local-exit routes from their state file.</summary>
-    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes)
+    /// <summary>The state files one per-dir drain sweeps (#319): the adapter-DNS snapshot plus the three
+    /// per-destination route mirrors — the exact names the live session writes (LocalExitRouter, DohProviderRoutes,
+    /// DirectEndpointRoutes) and what <c>--purge-data</c> fixtures hold in the tests.</summary>
+    internal const string DnsStateFileName = "dns-override.json";
+    internal const string LocalExitStateFileName = "local-exit-routes.json";
+    internal const string GuardStateFileName = "leak-guard.json";
+
+    /// <summary>One state dir's crash-recovery drain (#319): restore the adapter-DNS override recorded there and flush
+    /// the local-exit / DoH-provider / mesh-direct host routes from their state files. Every helper is best-effort by
+    /// its own contract — a missing file just means nothing was installed under this dir.</summary>
+    internal void CleanupRoutingIn(string stateDir)
+    {
+        WinDnsOverride.Remove(Path.Combine(stateDir, DnsStateFileName));
+        LocalExitRouter.CleanupLeftovers(this, Path.Combine(stateDir, LocalExitStateFileName)); // per-destination routes a killed run left behind (plan local-exit-node)
+        DohProviderRoutes.CleanupLeftovers(this, Path.Combine(stateDir, DohProviderRoutes.StateFileName)); // + DoH provider host routes (plan client-dns-modes)
+        DirectEndpointRoutes.CleanupLeftovers(this, Path.Combine(stateDir, DirectEndpointRoutes.StateFileName));
+    }
+
+    /// <summary>Crash recovery for the <c>cleanup-routing</c> command: flush the full-tunnel /1 halves (stateless,
+    /// destination-matched — they live in the route table, not in a state dir), drain the invoking user's state dir,
+    /// and under the #319 stop rule (<see cref="ServiceStateDrainAllowed"/> plus a confirmed-stopped probe) the
+    /// LocalSystem service's dir too — where a crashed service run left its DNS snapshot and route files (#247).
+    /// A running service's dir is never drained: the note names the remedy for once it is down (#247 H1).
+    /// Spec #319: it NEVER lifts the leak guard — the start-time drain runs this on every service start, and a standing block
+    /// belongs to the connect desire; the manual command's guard half is <see cref="CleanupLeakGuardDebris"/>.</summary>
+    public void CleanupRouting()
+    {
+        WinNetConfig.CleanupRouting();
+        CleanupRoutingIn(ConfigPaths.Directory); // the caller's own dir — always this process's business
+        if (!ServiceStateDrainAllowed())
+        {
+            return; // the service process / an unprivileged run / one shared dir: the drain above was the whole job
+        }
+
+        if (IsServiceRunning())
+        {
+            AppLog.Info($"the {ServiceName} service is running — drained only '{ConfigPaths.Directory}'; run '{InstalledName} cleanup-routing' once it is stopped to drain the service's state dir '{LocalSystemStateDirectory}' too");
+            return; // never tear down the live guarded service's state
+        }
+
+        CleanupRoutingIn(LocalSystemStateDirectory);
+    }
+
+    /// <summary>Whether this process may touch the LocalSystem service's state dir at all (#319): it is not the service
+    /// itself (its session is live — a service-process drain already covers its own dir, the caller dir being the same
+    /// profile), it is elevated (the LocalSystem profile and the adapters both need it), and the two dirs genuinely
+    /// differ. The stopped-check stays with each caller because they report it differently:
+    /// <see cref="CleanupRouting"/> logs the note, <see cref="UninstallServiceAsync"/> prints a result line, and
+    /// <see cref="CleanupLeakGuardDebris"/> stays quiet (the cleanup-routing command said it moments before).</summary>
+    private bool ServiceStateDrainAllowed() =>
+        !IsServiceProcess
+        && (IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess)
+        && !string.Equals(LocalSystemStateDirectory, ConfigPaths.Directory, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The DNS-override snapshot's home — next to routing.json, one shared file (only one session runs at a time).</summary>
-    private static string DnsStatePath => ConfigPaths.File("dns-override.json");
+    private static string DnsStatePath => ConfigPaths.File(DnsStateFileName);
+
+    /// <summary>The leak guard's snapshot home (the saved firewall policy the restore re-applies).</summary>
+    private static string GuardStatePath => ConfigPaths.File(GuardStateFileName);
+
+    // ---- leak guard (plan leak-guard-desktop): profile default-block + group rules + snapshot restore. Install throws
+    // with the failing tool's output; Remove is the guard drain's per-dir half (CleanupLeakGuardDebris routes here;
+    // CleanupRouting never touches the guard, #319); GuardInstalled = snapshot standing.
+    public void Install(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy);
+    public void Refresh(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy); // the rule group converges; the snapshot keeps the true original policy
+    public void Remove() => WinLeakGuard.Remove(GuardStatePath);
+    public bool GuardInstalled => WinLeakGuard.IsInstalled(GuardStatePath);
+
+    /// <summary>The manual command's guard half (#319 — overrides the <see cref="IClientPlatform"/> default): lift the
+    /// caller's standing block, and under the same stop rule as <see cref="CleanupRouting"/> also restore the profile
+    /// policy from the LocalSystem service's snapshot — the crashed guarded session ran as the service, so that dir
+    /// holds the restore point #247 needed. A running service's snapshot stays untouched.</summary>
+    public void CleanupLeakGuardDebris()
+    {
+        var removeGuard = GuardDebrisRemover ?? WinLeakGuard.Remove; // the null default is byte-for-byte what Remove() does to the caller's snapshot
+        removeGuard(GuardStatePath);
+        if (ServiceStateDrainAllowed() && !IsServiceRunning())
+        {
+            removeGuard(Path.Combine(LocalSystemStateDirectory, GuardStateFileName));
+        }
+    }
+
+    /// <summary>Test seam for the per-state-dir guard debris removal (#319): the real <see cref="WinLeakGuard.Remove"/>
+    /// is OS-gated by its own contract — off-Windows it is a no-op — so the off-Windows suite records WHICH guard
+    /// snapshots the confirmed-stop rule let through instead of the WFP calls (the real-adapter / firewall restore stays
+    /// on the Windows-host manual list, cf. <see cref="RoutingDrain"/>). Production: null.</summary>
+    internal Action<string>? GuardDebrisRemover { get; set; }
 
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: netsh reads the interface table, the state file is opened for reading — nothing here mutates routes
@@ -200,14 +322,9 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
     /// is DNS-override half-state (plan windows-exit-rules-dns-observation), so the routing verdict reads the override's own
     /// crash-recovery file: absent = nothing installed, present must be parseable AND name a recognized resolver target —
     /// plain 127.0.0.1 or one of the bind-fallback marker aliases 127.0.0.54–58. <paramref name="active"/> plays no part.</remarks>
-    public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    public DiagProbeResult RoutingProbe(TunnelRouting? active)
     {
         _ = active; // the override state file is self-describing — session parameters add nothing
-        if (routeMode == IdNet.Client.Storage.RouteModes.Mesh)
-        {
-            return new(true, "host adapter DNS untouched by design (mesh-only)"); // plan route-mode-selector: mesh installs no override
-        }
-
         string? json = null;
         try
         {
@@ -225,21 +342,123 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
         return new(verdict.Healthy, verdict.Detail);
     }
 
-    /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunScCommand
-    /// below — same child-process posture, but capturing output instead of discarding it).</summary>
-    private static string Capture(string fileName, string arguments)
+    /// <inheritdoc />
+    /// <remarks>#177: walks the live forward table for the real 0.0.0.0/0 (<see cref="WinNetConfig.DefaultRouteEgress"/>)
+    /// — the /1 split never touches it, so a hit is the physical uplink path itself; an unreadable table answers null, not false.</remarks>
+    public bool? HasDefaultRoute()
     {
-        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        string output = p.StandardOutput.ReadToEnd();
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode
-        if (p.ExitCode != 0)
+        try
         {
-            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+            return WinNetConfig.DefaultRouteEgress() is not null;
+        }
+        catch
+        {
+            return null; // cannot read the routing table ≠ no default route
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Windows reads three facts (plan leak-guard-desktop): the current profile's firewall policy (the outbound
+    /// half IS the block), every <c>idnet-guard-*</c> rule with verbose detail (presence + remote-address/interface drift),
+    /// and the guard's restore snapshot — then hands all three to the pure <see cref="WinProbe.ParseGuard"/>. Absent rules
+    /// are a normal answer (netsh prints "No rules match"), so nothing here throws at the caller.</remarks>
+    public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
+    {
+        string? profile;
+        try
+        {
+            profile = Capture("netsh.exe", "advfirewall show currentprofile");
+        }
+        catch (Exception ex)
+        {
+            return new LeakGuardObserved(false, true, $"firewall profile unreadable: {ex.Message}");
         }
 
-        return output;
+        var rules = new Dictionary<string, string?>();
+        foreach (var name in WinLeakGuard.RuleNames)
+        {
+            rules[name] = ShowRule($"idnet-guard-{name}");
+        }
+
+        string? state = null;
+        try
+        {
+            state = File.Exists(GuardStatePath) ? File.ReadAllText(GuardStatePath) : null;
+        }
+        catch
+        {
+            // an unreadable snapshot reads as a missing one — the parser already treats that as "no restore memory", not "no block"
+        }
+
+        var (installed, allowListMatches, detail) = WinProbe.ParseGuard(profile, rules, state, expected);
+        return new LeakGuardObserved(installed, allowListMatches, detail);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Plan #171: the raw enumeration — same NIC walk as <c>WindowsSystemDns.Detect</c> but deliberately NOT
+    /// through its Filter, which drops loopback addresses and the override marker (127.0.0.5x) is loopback. An
+    /// enumeration failure (transient API hiccups happen on flaky NICs) answers null = unknown, not broken.</remarks>
+    public DnsRedirectObserved? DnsRedirectProbe(string resolverAddress, int resolverPort)
+    {
+        List<(string Name, IReadOnlyList<string> Dns)> adapters;
+        try
+        {
+            adapters = [];
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up
+                    || nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                adapters.Add((nic.Name, nic.GetIPProperties().DnsAddresses.Select(a => a.ToString()).ToList()));
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        var (chainPresent, pointsAtResolver, toPort, guardAllows, detail) = WinProbe.AssessDnsRedirect(adapters, resolverAddress);
+        return new DnsRedirectObserved(chainPresent, pointsAtResolver, toPort, guardAllows, detail);
+    }
+
+    /// <summary>One guard rule's verbose dump, null when netsh says it does not exist (or fails — same answer for the probe).</summary>
+    private string? ShowRule(string fullName)
+    {
+        try
+        {
+            var output = Capture("netsh.exe", $"advfirewall firewall show rule name={fullName} verbose");
+            return output.Contains("Rule Name", StringComparison.OrdinalIgnoreCase) ? output : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Shared bounded runner for the static spawn helpers (#245) — the instance's <see cref="Runner"/> seam
+    /// covers the service-manager calls; these probe helpers have no seam and go straight to production.</summary>
+    private static readonly ProcessRunner CommandRunner = new();
+
+    /// <summary>#245: the read-only netsh probes and the `sc.exe query` self-update probe run seconds-scale — the same
+    /// bound task 02 put on the equivalent Core probes — so a hung netsh/SCM read cannot park a doctor refresh.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunScCommand
+    /// below — same child-process posture, but capturing output instead of discarding it). A #245 timeout arrives as
+    /// <see cref="ProcessTimeoutException"/> naming the hung command and its bound — <see cref="ShowRule"/> reads it
+    /// as "no rule", exactly like a nonzero exit.</summary>
+    private static string Capture(string fileName, string arguments)
+    {
+        var result = CommandRunner.Run(fileName, ProcessRunner.SplitArguments(arguments), ProbeTimeout);
+        if (result.ExitCode != 0)
+        {
+            throw new Exception($"`{fileName} {arguments}` failed: {result.StandardError.Trim()}");
+        }
+
+        return result.StandardOutput;
     }
 
     /// <summary>The LUID of our own adapter, or an actionable error when this platform instance never created one
@@ -249,7 +468,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
 
-    /// <summary>The name of the LocalSystem service scripts/install-service-windows.ps1 installs — a stop/start of THIS is what brings an updated binary back up in service mode.</summary>
+    /// <summary>The name of the LocalSystem service the product installer registers — a stop/start of THIS is what brings an updated binary back up in service mode.</summary>
     internal const string ServiceName = "idnet-client-win";
 
     /// <summary>Where the running exe parks itself during a self-update: `<exe>.old` next to it (Windows cannot replace a running image in place). Deleted at the next start by SelfInstall.CleanupLeftovers — so a crash between copy and restart leaves an old binary behind, never a broken install path.</summary>
@@ -298,10 +517,25 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
         // Between attempts the old binary rolls back home — the install path is never left empty — and only the FINAL
         // failure answers with the unchanged CannotWriteError text. Cancellation stays honored before destructive steps
         // only, exactly as before: a cancelled mid-retry would abandon a rolled-back-consistent state for no gain.
+        // #319 follow-up: the protected InstallDirSddl belongs to the INSTALLED SERVICE's directory only. For the
+        // interactive (non-service) client `target` sits in the user's own folder (e.g. Downloads) and the protected
+        // DACL would strip the owner's inherited write ACE — the copy below would fail and non-service auto-update
+        // would break. Gate on the service-process shape (IsServiceProcess — the same mark the restart plan below
+        // already reads): a non-service self-update touches no ACL at all.
+        var serviceInstallDir = IsServiceProcess ? Path.GetDirectoryName(target)! : null; // the dir holding the running image, for the service only
         for (var attempt = 1; ; attempt++)
         {
             try
             {
+                // #319: the protected install-dir DACL lands BEFORE every exe copy (see WindowsSecretAcl.InstallDirSddl
+                // and the install-service call sites) — the SERVICE's install-dir binary write included: re-grant
+                // ahead of the rename-aside + copy, and a failed grant refuses exactly like install-service does (a
+                // LocalSystem binary in a dir ordinary users can write is an escalation path).
+                if (serviceInstallDir is not null && !WindowsSecretAcl.ApplyInstallDirectory(serviceInstallDir))
+                {
+                    return $"could not restrict the ACL of install directory '{serviceInstallDir}' — refusing to write the updated binary where ordinary users could write; grant 'icacls \"{serviceInstallDir}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX' as Administrator and press update again";
+                }
+
                 var old = OldPathFor(target);
                 File.Move(target, old, overwrite: true); // overwrite: a previous attempt that installed but failed to restart left <exe>.old behind WHILE this process kept running (startup cleanup already ran) — the rename must replace it, not die on "file exists"
                 try { File.Copy(stagedFile, target, overwrite: true); } // the new binary under the original name (wintun.dll sits next to it and stays put)
@@ -352,7 +586,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
     /// <summary>Forces <c>System.Diagnostics.Process</c> into the loaded-assemblies set BEFORE the rename-aside.
     /// The single-file bundle resolves some assemblies lazily, keyed to the running image's path — once the exe
     /// is renamed to <c>&lt;exe&gt;.old</c> those loads fail. Measured 2026-10-18 06:35 press: the first-ever
-    /// Process use in a mesh-only session is inside <see cref="RunRestartPlan"/> (nothing spawns a child before
+    /// Process use on the self-restart path is inside <see cref="RunRestartPlan"/> (nothing spawns a child before
     /// it), and the rename had already happened, so the load threw FileNotFoundException
     /// ('System.Diagnostics.Process, Version=10.0.0.0 ...') and — with no catch on the chain — the press vanished
     /// silently, process alive, restart never triggered. Loading the assembly while the exe still sits at its
@@ -406,14 +640,632 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
     {
         try
         {
-            var psi = new ProcessStartInfo("sc.exe", $"query {ServiceName}") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            using var p = Process.Start(psi)!;
-            string outp = p.StandardOutput.ReadToEnd();
-            p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — the exit code + STATE line are all we read
-            p.WaitForExit();
-            return p.ExitCode == 0 && ServiceRunningFromQuery(outp);
+            // #245 bounded: a hung SCM query must read as "not running" (→ relaunch branch), never as a stalled self-update install
+            var result = CommandRunner.Run("sc.exe", ["query", ServiceName], ProbeTimeout);
+            return result.ExitCode == 0 && ServiceRunningFromQuery(result.StandardOutput);
         }
         catch { return false; } // no sc.exe at all (not on Windows) → relaunch branch
+    }
+
+    // ---- service install / uninstall (spec #215) --------------------------------------------------------------
+
+    /// <summary>The canonical installed file name — the product installs every Windows client under exactly this name,
+    /// so the SCM service and the self-update keep addressing the same binary.</summary>
+    internal const string InstalledName = "idnet-client-win.exe";
+
+    /// <summary>Where the executable + <c>service-args.json</c> + <c>web-token.txt</c> live (a temp dir in tests).</summary>
+    internal string InstallDirectory => InstallDirectoryOverride ?? @"C:\Program Files\idnet";
+
+    internal string? InstallDirectoryOverride { get; set; }
+
+    /// <summary>LocalSystem's client state directory (purged by <c>uninstall-service --purge-data</c>); overridden in tests.</summary>
+    internal string LocalSystemStateDirectory => LocalSystemStateDirectoryOverride ?? Path.Combine(
+        Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows",
+        "System32", "config", "systemprofile", "AppData", "Local", "idnet");
+
+    internal string? LocalSystemStateDirectoryOverride { get; set; }
+
+    /// <summary>Whether this process is elevated (production: <see cref="Environment.IsPrivilegedProcess"/>).</summary>
+    internal Func<bool>? IsAdminProbe { get; set; }
+
+    /// <summary>This binary's build stamp — <see cref="AppVersion.Current"/> in production; a pinned value in tests.</summary>
+    internal Func<string>? CurrentVersionProvider { get; set; }
+
+    /// <summary>The runner behind every <c>sc.exe</c> call — tests record instead of executing.</summary>
+    internal IProcessRunner? ServiceRunner { get; set; }
+
+    /// <summary>The uninstall's best-effort host-state drain (#247 under #319) — production: <see cref="DrainUninstallRouting"/>
+    /// (never throws); the argument is the ordered client STATE DIRS to drain: the invoking user's dir always, plus
+    /// <see cref="LocalSystemStateDirectory"/> only once the SCM confirmed STOPPED (#247 H1 — never drain a live
+    /// service's guarded state). Tests record the dirs instead of touching the machine's firewall / adapter DNS (cf. <see cref="StopPause"/>).</summary>
+    internal Action<IReadOnlyList<string>>? RoutingDrain { get; set; }
+
+    /// <summary>How many STOPPED polls a stop waits for (30 × 500 ms ≈ 15 s in production; tests pin it low).</summary>
+    internal Func<int>? StopWaitAttempts { get; set; }
+
+    /// <summary>The pause between STOPPED polls — replaced with a no-op in tests.</summary>
+    internal Action? StopPause { get; set; }
+
+    /// <summary>How many RUNNING polls a verified start waits for (#304 — the start-side twin of
+    /// <see cref="StopWaitAttempts"/>; 30 × 500 ms ≈ 15 s in production, pinned low in tests).</summary>
+    internal Func<int>? StartWaitAttempts { get; set; }
+
+    /// <summary>The pause between RUNNING polls — replaced with a no-op in tests.</summary>
+    internal Action? StartPause { get; set; }
+
+    /// <summary>Where the single-file host extracted native libraries (production: the AppContext data; tests inject a
+    /// temp dir). Used to locate <c>wintun.dll</c> for the copy beside the installed exe.</summary>
+    internal Func<IEnumerable<string>>? NativeSearchDirectoriesProvider { get; set; }
+
+    private IProcessRunner Runner => ServiceRunner ??= new ProcessRunner();
+
+    private string CurrentVersion => (CurrentVersionProvider ?? (() => AppVersion.Current))();
+
+    private string ServiceArgsPath(string installDir) => Path.Combine(installDir, "service-args.json");
+
+    private string WebTokenPath(string installDir) => Path.Combine(installDir, "web-token.txt");
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> InstallServiceAsync(ServiceInstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var installDir = string.IsNullOrWhiteSpace(o.Prefix) ? InstallDirectory : o.Prefix!;
+        var target = Path.Combine(installDir, InstalledName);
+        var serviceArgs = ServiceInstallArgs.Build(o);
+        var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+        if (source is null || !File.Exists(source))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads"));
+        }
+
+        if (o.DryRun)
+        {
+            // #304: the plan names the ensure-start step only when the probe says the service is not up — and the
+            // probe is a read-only `sc.exe query`, so the dry run still writes nothing and spawns no writer.
+            var alreadyRunning = IsServiceRunning();
+            var plan = new List<string>
+            {
+                // #319: the dir carries the protected DACL BEFORE anything is copied into it (see WindowsSecretAcl.InstallDirSddl).
+                $"+ restrict '{installDir}' — protected DACL: SYSTEM FullAccess, Administrators FullAccess, Users ReadAndExecute, inherited ACEs stripped",
+                $"+ copy '{source}' -> '{target}'",
+                $"+ write '{ServiceArgsPath(installDir)}' = {string.Join(' ', serviceArgs)}",
+                $"+ write empty '{WebTokenPath(installDir)}'",
+                $"+ copy '{WintunLocator.FileName}' beside the installed exe (from the build output or the single-file extraction dir, when present)",
+                $"+ {ScLine(CreateArguments(target))}",
+                $"+ {ScLine(SplitArguments(RecoveryFailureArguments(ServiceName)))}",
+                $"+ {ScLine(SplitArguments(RecoveryFailureFlagArguments(ServiceName)))}",
+                // Plan-line marker convention: `+` names an action the dry run would take; `=` is the informational
+                // "nothing to do" marker — a `+` here would advertise a start step the plan does not take.
+                alreadyRunning
+                    ? $"= ensure-start: the probe says {ServiceName} is already running — no start step; the create lines above are the fresh-registration plan"
+                    : $"+ sc.exe start {ServiceName} (ensure-start: the probe says it is not running)",
+            };
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as an administrator, or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            if (ServiceExists())
+            {
+                // A service whose argument file vanished cannot start with its real args: rebuild it (and the empty
+                // token file the service fills in) instead of silently leaving a broken install.
+                if (!File.Exists(ServiceArgsPath(installDir)))
+                {
+                    // #319: the install dir keeps its protected DACL FIRST — nothing is written into it before the grant lands.
+                    if (!WindowsSecretAcl.ApplyInstallDirectory(installDir))
+                    {
+                        return InstallDirAclFailure(installDir);
+                    }
+
+                    ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
+                    if (!File.Exists(WebTokenPath(installDir)))
+                    {
+                        File.WriteAllBytes(WebTokenPath(installDir), []);
+                        WindowsSecretAcl.Apply(WebTokenPath(installDir)); // #277: a plain write inherits the dir's Users-readable ACL
+                    }
+
+                    CopyWintunBeside(source, installDir);
+                    RunSc(SplitArguments(RecoveryFailureArguments(ServiceName)), bestEffort: true);
+                    RunSc(SplitArguments(RecoveryFailureFlagArguments(ServiceName)), bestEffort: true);
+                    var repairStart = StartService();
+                    if (repairStart is not null)
+                    {
+                        return Task.FromResult(ServiceInstallResult.Fail(repairStart));
+                    }
+
+                    return Task.FromResult(ServiceInstallResult.Success(
+                        $"repaired the missing service arguments at {ServiceArgsPath(installDir)} and started {ServiceName}.",
+                        $"status: sc.exe query {ServiceName}"));
+                }
+
+                // UPDATE IN PLACE: service-args.json and the service definition stay untouched (spec #215).
+                var installed = ReadInstalledVersion(target);
+                var comparison = installed is null ? 1 : AppVersion.Compare(CurrentVersion, installed);
+                if (installed is not null && comparison < 0 && !o.Force)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail($"refusing to downgrade: the installed client is v{installed}, this binary is v{CurrentVersion} — pass --force to reinstall"));
+                }
+
+                if (installed is not null && comparison == 0 && !o.Force)
+                {
+                    // #304: same version is NOT "nothing to do" until the SCM says the service is up — the operator's
+                    // whole reason for re-running the installer is that they suspect the service is down. Running is a
+                    // true no-op (no start issued); down goes through the verified start; a service that cannot be
+                    // brought up fails with the manual command instead of printing a success line.
+                    if (IsServiceRunning())
+                    {
+                        return Task.FromResult(ServiceInstallResult.Success(
+                            $"already up to date (v{installed}) — service is running",
+                            $"status: sc.exe query {ServiceName}"));
+                    }
+
+                    var ensureStartError = StartService();
+                    if (ensureStartError is not null)
+                    {
+                        return Task.FromResult(ServiceInstallResult.Fail(ensureStartError));
+                    }
+
+                    return Task.FromResult(ServiceInstallResult.Success(
+                        $"already up to date (v{installed}) — service was not running; started it",
+                        $"status: sc.exe query {ServiceName}"));
+                }
+
+                // #319: re-grant the protected install-dir DACL BEFORE the image is touched — an inherited
+                // user-writable ACL on a LocalSystem binary is an escalation path, and a failed grant fails the install.
+                if (!WindowsSecretAcl.ApplyInstallDirectory(installDir))
+                {
+                    return InstallDirAclFailure(installDir);
+                }
+
+                lines.Add($"stopping {ServiceName}");
+                var stopError = RunSc(["stop", ServiceName], bestEffort: true);
+                if (stopError is not null)
+                {
+                    lines.Add($"note: {stopError} — continuing");
+                }
+
+                // sc.exe stop only REQUESTS the stop; the image stays locked until the SCM reports STOPPED.
+                if (!WaitServiceStopped())
+                {
+                    lines.Add($"note: {ServiceName} did not report STOPPED in time — replacing the binary anyway");
+                }
+
+                var replaceError = SelfInstall.ReplaceExecutable(source, target);
+                if (replaceError is not null)
+                {
+                    var restartAfterFailure = RunSc(["start", ServiceName], bestEffort: true);
+                    var suffix = restartAfterFailure is null
+                        ? "the previous binary was kept and the service was restarted."
+                        : $"the service could not be restarted — run 'sc.exe start {ServiceName}'.";
+                    return Task.FromResult(ServiceInstallResult.Fail($"{replaceError} — {suffix}"));
+                }
+
+                var wintun = CopyWintunBeside(source, installDir);
+                var startError = StartService(); // #304: the success line below may only print once the RUNNING probe agrees
+                if (startError is not null)
+                {
+                    return Task.FromResult(ServiceInstallResult.Fail(startError));
+                }
+
+                lines.Add(wintun is null
+                    ? $"updated to v{CurrentVersion} and restarted {ServiceName} (no wintun.dll to copy — a published one-file build embeds it)."
+                    : $"updated to v{CurrentVersion} and restarted {ServiceName} (wintun.dll refreshed).");
+                return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+            }
+
+            // First install: the exe, the argument file (so no secret ever rides the SCM ImagePath), an empty token file
+            // the service fills in, then the service + its recovery actions.
+            Directory.CreateDirectory(installDir);
+            if (!WindowsSecretAcl.ApplyInstallDirectory(installDir)) // #319: the grant lands before ANYTHING is copied in — see WindowsSecretAcl.InstallDirSddl
+            {
+                return InstallDirAclFailure(installDir);
+            }
+
+            File.Copy(source, target, overwrite: true);
+            var wintunPath = CopyWintunBeside(source, installDir);
+            ServiceArgs.Save(ServiceArgsPath(installDir), serviceArgs);
+            File.WriteAllBytes(WebTokenPath(installDir), []);
+            WindowsSecretAcl.Apply(WebTokenPath(installDir)); // #277: SYSTEM + Administrators only — a plain write inherits the dir's Users-readable ACL
+            var createError = RunSc(CreateArguments(target));
+            if (createError is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(createError));
+            }
+
+            var failureError = RunSc(SplitArguments(RecoveryFailureArguments(ServiceName)), bestEffort: true);
+            if (failureError is not null)
+            {
+                lines.Add($"note: {failureError} — the service will not auto-restart after a crash");
+            }
+
+            var flagError = RunSc(SplitArguments(RecoveryFailureFlagArguments(ServiceName)), bestEffort: true);
+            if (flagError is not null)
+            {
+                lines.Add($"note: {flagError} — the service will not auto-restart after a self-update");
+            }
+
+            var startError2 = StartService(); // #304: "installed and started" is only true once the RUNNING probe says so
+            if (startError2 is not null)
+            {
+                return Task.FromResult(ServiceInstallResult.Fail(startError2));
+            }
+
+            lines.Add($"installed {target} and started {ServiceName} as LocalSystem.");
+            if (wintunPath is not null)
+            {
+                lines.Add($"wintun   : {wintunPath}");
+            }
+            lines.AddRange([
+                $"status : sc.exe query {ServiceName}",
+                $"stop   : sc.exe stop {ServiceName}",
+                "remove : idnet-client-win.exe uninstall-service",
+                o.WebPort is { } port
+                    ? $"web ui : open http://127.0.0.1:{port}/ — the generated token is persisted to {WebTokenPath(installDir)}"
+                    : "web ui : disabled (--web off)",
+            ]);
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"install failed: {ex.Message}"));
+        }
+    }
+
+    /// <summary>The uniform install failure when the install-dir DACL could not be applied (#319): a LocalSystem
+    /// service living where ordinary users can write is an escalation path, so the install refuses — with the manual
+    /// <c>icacls</c> (the <see cref="WindowsSecretAcl.InstallDirSddl"/> grant spelled out) the operator can run first,
+    /// cf. <see cref="WindowsSecretAcl.Apply"/>'s Warn. The test seam proves the call sites; the real grant is a
+    /// Windows-host manual check.</summary>
+    private static Task<ServiceInstallResult> InstallDirAclFailure(string installDir) =>
+        Task.FromResult(ServiceInstallResult.Fail(
+            $"could not restrict the ACL of install directory '{installDir}' — refusing to place a LocalSystem service where ordinary users could write; grant 'icacls \"{installDir}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX' as Administrator and re-run"));
+
+    /// <inheritdoc />
+    public Task<ServiceInstallResult> UninstallServiceAsync(ServiceUninstallOptions o, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var installDir = string.IsNullOrWhiteSpace(o.Prefix) ? InstallDirectory : o.Prefix!;
+        var target = Path.Combine(installDir, InstalledName);
+
+        if (o.DryRun)
+        {
+            var plan = new List<string>
+            {
+                $"+ sc.exe stop {ServiceName} (best effort)",
+                $"+ cleanup-routing (best effort: leak-guard block + routing/DNS state)",
+                $"+ sc.exe delete {ServiceName}",
+                $"+ delete '{target}' + '{ServiceArgsPath(installDir)}'",
+                o.PurgeData ? $"+ delete '{LocalSystemStateDirectory}'" : $"+ keep '{LocalSystemStateDirectory}' (pass --purge-data to delete it)",
+            };
+            return Task.FromResult(ServiceInstallResult.Success([.. plan]));
+        }
+
+        if (!(IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess))
+        {
+            return Task.FromResult(ServiceInstallResult.Fail("must run as an administrator, or --dry-run to preview."));
+        }
+
+        var lines = new List<string>();
+        try
+        {
+            RunSc(["stop", ServiceName], bestEffort: true);
+            var stopped = WaitServiceStopped(); // deletion of a running image fails; sc stop itself is only a request
+
+            // #247: a crashed guarded run leaves the BLOCKED firewall profile standing, and uninstall is about to delete
+            // the only tool that could clear it — drain the guard + routing/DNS state first, while the service is down
+            // and the binary still exists. #319: the drain names the STATE DIRS — the invoking user's own, and the
+            // LocalSystem service's (the crashed guarded session ran as the service, so its restore snapshot and state
+            // files live under LocalSystemStateDirectory) — but the service's dir ONLY after the SCM confirmed STOPPED
+            // (#247 H1: never drain a live guarded service; the timeout leaves that dir alone and one note names the
+            // manual remedy). Best-effort by the drain's contract (never throws), so a dead helper cannot abort the uninstall.
+            var stateDirs = new List<string> { ConfigPaths.Directory };
+            var serviceStateDir = LocalSystemStateDirectory;
+            if (!string.Equals(serviceStateDir, ConfigPaths.Directory, StringComparison.OrdinalIgnoreCase))
+            {
+                if (stopped)
+                {
+                    stateDirs.Add(serviceStateDir);
+                }
+                else
+                {
+                    lines.Add($"note: {ServiceName} did not report STOPPED — its state in '{serviceStateDir}' was left alone; run '{InstalledName} cleanup-routing' once the service is stopped");
+                }
+            }
+
+            (RoutingDrain ?? DrainUninstallRouting)(stateDirs);
+            lines.Add("drained the leak-guard block + routing/DNS state (best effort).");
+            RunSc(["delete", ServiceName], bestEffort: true);
+            if (File.Exists(target))
+            {
+                File.Delete(target);
+            }
+
+            if (File.Exists(ServiceArgsPath(installDir)))
+            {
+                File.Delete(ServiceArgsPath(installDir));
+            }
+
+            if (File.Exists(WebTokenPath(installDir)))
+            {
+                File.Delete(WebTokenPath(installDir));
+            }
+
+            lines.Add($"removed {ServiceName} and {target}.");
+            if (o.PurgeData)
+            {
+                TryDeleteDirectory(LocalSystemStateDirectory);
+                lines.Add($"purged {LocalSystemStateDirectory}.");
+            }
+            else
+            {
+                lines.Add($"kept {LocalSystemStateDirectory} — pass --purge-data to delete it.");
+            }
+
+            return Task.FromResult(ServiceInstallResult.Success([.. lines]));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(ServiceInstallResult.Fail($"uninstall failed: {ex.Message}"));
+        }
+    }
+
+    /// <summary>The uninstall's production drain (#247 under spec #319): the route-table /1 halves once, then for each
+    /// state dir it was handed — that dir's routing/DNS files (<see cref="CleanupRoutingIn"/>) and its guard restore
+    /// (uninstall IS the manual remedy: the standing block belongs to a session the uninstall is deleting, and
+    /// <see cref="WinLeakGuard.Remove"/> restores the profile policy only from the snapshot in that dir — the
+    /// LocalSystem one is where the crashed guarded service wrote it). Best-effort: a missing snapshot is nothing to
+    /// restore, and neither helper throws.</summary>
+    private void DrainUninstallRouting(IReadOnlyList<string> stateDirs)
+    {
+        WinNetConfig.CleanupRouting(); // the /1 halves live in the route table, not a state dir — one stateless sweep
+        foreach (var dir in stateDirs)
+        {
+            CleanupRoutingIn(dir);
+            WinLeakGuard.Remove(Path.Combine(dir, GuardStateFileName));
+        }
+    }
+
+    /// <summary>The <c>sc.exe create</c> argument list (name, ImagePath, auto-start, display name) — the product's
+    /// replacement for the old installer's <c>New-Service</c> call, pinned by the tests.</summary>
+    internal static IReadOnlyList<string> CreateArguments(string installedExecutable) =>
+    [
+        "create", ServiceName,
+        "binPath=", $"\"{installedExecutable}\" --service",
+        "start=", "auto",
+        "DisplayName=", "idnet mesh client",
+    ];
+
+    /// <summary>The whole <c>sc.exe</c> call as one line for dry-run output.</summary>
+    internal static string ScLine(IReadOnlyList<string> args) => "sc.exe " + string.Join(' ', args);
+
+    /// <summary>Splits a <c>sc.exe</c> argument string (the recovery helpers return one, no quoted values) into argv.</summary>
+    internal static IReadOnlyList<string> SplitArguments(string arguments) =>
+        ProcessRunner.SplitArguments(arguments);
+
+    /// <summary>Whether the SCM reports the service RUNNING right now (a missing/stopped service answers false).
+    /// <see cref="ServiceRunningProbe"/> overrides it wholesale (the self-update path's seam); the default is the real
+    /// <c>sc.exe query</c> through <see cref="Runner"/>, which is the seam the install tests record against.</summary>
+    private bool IsServiceRunning() => (ServiceRunningProbe ?? IsServiceRunningFromScm)();
+
+    private bool IsServiceRunningFromScm()
+    {
+        try
+        {
+            var query = Runner.Run("sc.exe", ["query", ServiceName]);
+            return query.ExitCode == 0 && ServiceRunningFromQuery(query.StandardOutput);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Waits (bounded) for the SCM to report RUNNING after a start request (#304 — the start-side twin of
+    /// <see cref="WaitServiceStopped"/>). A success line may only print once this says the service is actually up;
+    /// false on timeout is reported as a failure carrying the manual start command, never folded into success (#245).</summary>
+    private bool WaitServiceRunning()
+    {
+        var attempts = StartWaitAttempts?.Invoke() ?? 30;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (IsServiceRunning())
+            {
+                return true;
+            }
+
+            (StartPause ?? (() => Thread.Sleep(500)))();
+        }
+
+        return IsServiceRunning();
+    }
+
+    /// <summary>The <c>sc.exe start</c> exit code that says the service was already up — for an idempotent
+    /// ensure-start that is the same success as 0 (#304: a re-run must not die on "already running").</summary>
+    private const int AlreadyRunningExitCode = 1056; // ERROR_SERVICE_ALREADY_RUNNING (winerror.h) — sc.exe surfaces the SCM error code as its exit code
+
+    /// <summary>The verified start every install/update/repair path goes through (#304): <c>sc.exe start</c> — where
+    /// 1056 (<see cref="AlreadyRunningExitCode"/>, already running) is success — followed by the bounded RUNNING
+    /// probe. Returns the error to report, null when the service is confirmed running; the caller prints nothing
+    /// until this says so, and a <c>null</c> answer is the only thing that may precede a success line.</summary>
+    private string? StartService()
+    {
+        try
+        {
+            var start = Runner.Run("sc.exe", ["start", ServiceName]);
+            if (start.ExitCode != 0 && start.ExitCode != AlreadyRunningExitCode)
+            {
+                var detail = string.IsNullOrWhiteSpace(start.StandardError) ? start.StandardOutput.Trim() : start.StandardError.Trim();
+                return $"sc.exe start {ServiceName} failed: {detail} — start it with 'sc.exe start {ServiceName}'";
+            }
+        }
+        catch (Exception ex)
+        {
+            return $"sc.exe failed: {ex.Message} — start the service with 'sc.exe start {ServiceName}'";
+        }
+
+        return WaitServiceRunning()
+            ? null
+            : $"{ServiceName} did not report RUNNING after 'sc.exe start {ServiceName}' — start it with 'sc.exe start {ServiceName}'";
+    }
+
+    /// <summary>Waits (bounded) for the SCM to report STOPPED after a stop request — a running exe image cannot be
+    /// replaced or deleted. Returns false on timeout; the caller proceeds and reports the real failure.</summary>
+    private bool WaitServiceStopped()
+    {
+        var attempts = StopWaitAttempts?.Invoke() ?? 30;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (!IsServiceRunning())
+            {
+                return true;
+            }
+
+            (StopPause ?? (() => Thread.Sleep(500)))();
+        }
+
+        return !IsServiceRunning();
+    }
+
+    /// <inheritdoc />
+    public void ScrubBootstrapArgs()
+    {
+        try
+        {
+            var path = ServiceArgsPath(InstallDirectory);
+            if (!File.Exists(path))
+            {
+                return; // no artifact here (desktop run, or a machine never installed from)
+            }
+
+            var args = ServiceArgs.Load(path);
+            var index = Array.IndexOf(args, "--config");
+            if (index < 0)
+            {
+                return; // already scrubbed / never carried a join URL
+            }
+
+            var kept = new List<string>(args.Length - 2);
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (i == index || i == index + 1)
+                {
+                    continue; // flag and value leave the file together (#277)
+                }
+
+                kept.Add(args[i]);
+            }
+
+            ServiceArgs.Save(path, kept); // Save re-applies the SYSTEM + Administrators ACL (#277)
+        }
+        catch
+        {
+            // best-effort defence in depth (#277): the token is one-time with a 10-min TTL and the file is already
+            // ACL-restricted — a failed scrub is never a service-start failure.
+        }
+    }
+
+    private bool ServiceExists()
+    {
+        try
+        {
+            return Runner.Run("sc.exe", ["query", ServiceName]).ExitCode == 0; // 0 only when the service is installed
+        }
+        catch
+        {
+            return false; // no sc.exe at all: treat as a fresh install
+        }
+    }
+
+    private string? ReadInstalledVersion(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var result = Runner.Run(path, ["--version"]);
+            if (result.ExitCode != 0)
+            {
+                return null;
+            }
+
+            var token = result.StandardOutput.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            return token is { Length: > 1 } && token[0] == 'v' ? token[1..] : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The <c>wintun.dll</c> to place beside the installed exe: the source exe's sibling (local
+    /// <c>build.ps1</c> layout) or the single-file build's extracted copy; null when neither exists.</summary>
+    private string? LocateWintun(string sourceExecutable)
+    {
+        var directories = NativeSearchDirectoriesProvider?.Invoke() ?? WintunLocator.DefaultNativeSearchDirectories();
+        var sourceDirectory = Path.GetDirectoryName(sourceExecutable) ?? AppContext.BaseDirectory;
+        return WintunLocator.Candidates(sourceDirectory, directories).FirstOrDefault(File.Exists);
+    }
+
+    /// <summary>Copies the located <c>wintun.dll</c> next to the installed exe (the layout the driver loader and the
+    /// published single-file build both accept). Returns the destination, or null when no DLL was found.</summary>
+    private string? CopyWintunBeside(string sourceExecutable, string installDir)
+    {
+        var located = LocateWintun(sourceExecutable);
+        if (located is null)
+        {
+            return null;
+        }
+
+        var destination = Path.Combine(installDir, WintunLocator.FileName);
+        if (!ServiceFiles.SamePath(located, destination))
+        {
+            File.Copy(located, destination, overwrite: true);
+        }
+
+        return destination;
+    }
+
+    private string? RunSc(IReadOnlyList<string> args, bool bestEffort = false)
+    {
+        try
+        {
+            var result = Runner.Run("sc.exe", args);
+            if (result.ExitCode == 0)
+            {
+                return null;
+            }
+
+            var detail = string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput.Trim() : result.StandardError.Trim();
+            return $"sc.exe {string.Join(' ', args)} failed: {detail}";
+        }
+        catch (Exception ex)
+        {
+            return bestEffort ? $"sc.exe unavailable ({ex.Message})" : $"sc.exe failed: {ex.Message}";
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // best effort — the printed line names what remains
+        }
     }
 
     private string? RunRestartPlan(SelfRestart plan) // production path — tests replace RestartRunner/RestartRequester so nothing here ever runs in CI
@@ -443,7 +1295,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
         return (RestartRequester ?? RequestSelfRestart)(ServiceRuntime.UpdateRestartExitCode); // null = "installed; the service restarts itself through the SCM" — nothing else happens in-process
     }
 
-    /// <summary>The installer's exact SCM recovery line (scripts/install-service-windows.ps1) as sc.exe's argument
+    /// <summary>The installer's exact SCM recovery line as sc.exe's argument
     /// string — <see cref="EnsureRecoveryActions"/> runs <c>sc.exe</c> with exactly this, and the tests pin the shape
     /// off-Windows (cf. MacPlatform.KickstartCommand). <c>reset= 86400</c> clears the failure counter after a clean
     /// day; <c>restart/5000</c> ×3 = restart after 5 s, three consecutive chances.</summary>
@@ -486,16 +1338,11 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
 
     /// <summary>The redirect-and-drain sc.exe spawn (the class's existing child-process pattern, cf.
     /// <see cref="IsClientWinServiceRunning"/>): the output is drained so a full pipe can never stall us and is NOT
-    /// parsed — the command itself is the idempotent action; only the exit code says whether it took.</summary>
-    private static bool RunScCommand(string arguments)
-    {
-        var psi = new ProcessStartInfo("sc.exe", arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        using var p = Process.Start(psi)!;
-        p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — nothing is parsed, the command is the action
-        p.WaitForExit();
-        return p.ExitCode == 0;
-    }
+    /// parsed — the command itself is the idempotent action; only the exit code says whether it took. #245: bounded
+    /// by the default — a hung sc.exe throws <see cref="ProcessTimeoutException"/>, which <see cref="RunRecoveryCommand"/>
+    /// already reports as a failed (non-fatal) recovery step.</summary>
+    private static bool RunScCommand(string arguments) =>
+        CommandRunner.Run("sc.exe", ProcessRunner.SplitArguments(arguments)).ExitCode == 0;
 
     /// <summary>The production self-stop: hand the update-restart exit code to
     /// <see cref="ServiceRuntime.RequestRestart"/> — the service's own stop token is cancelled (the full graceful

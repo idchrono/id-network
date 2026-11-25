@@ -1,9 +1,6 @@
-// Plan #74 task 02 — the Connection page's flipped hierarchy, driven through the real App + fakeServer like every page test here.
-// With ≥1 profile and a connected frame: the Exit-node select line sits inside the #connect-bar container next to the toggle; Routing
-// mode and Transport live inside a COLLAPSED <details> whose summary names when they apply (closed by default, every id inside); the
-// profiles table precedes that block in #page-connection DOM order, so first paint shows the list above the fold; and the picker's
-// status/hint ids (#gateway-status, the "how it works" Hint) stay in the Connection card. With no profile at all none of the
-// machine-wide lines render — the connect bar holds just the profile label and the (disabled) toggle.
+// Plan #146: the Connection page uses the mock's hero + two-column settings composition. There is no
+// ConnectBar; the hero owns the primary action and metrics, and the Exit-node picker lives in the left
+// settings card together with the segmented Transport control.
 import { cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_PROFILES, renderAuthed, stubServer } from "./fakeServer";
@@ -14,7 +11,7 @@ afterEach(() => {
 });
 
 const GATEWAYS = [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }];
-const CONNECTED = { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [], appVersion: "1.0", gateways: GATEWAYS };
+const CONNECTED = { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: GATEWAYS };
 const IDLE = { state: "idle", status: "idle", peers: [], appVersion: "1.0" };
 
 async function renderPage(overrides: Record<string, unknown> = {}) {
@@ -23,55 +20,36 @@ async function renderPage(overrides: Record<string, unknown> = {}) {
   return view.container.querySelector<HTMLElement>("#page-connection")!;
 }
 
-describe("Connection page hierarchy (plan #74)", () => {
-  it("first paint: the connect bar carries the Exit-node select; the status + 'how it works' stay in the card", async () => {
+describe("Connection page hierarchy (plan #146)", () => {
+  it("hero owns the primary action, metrics and route; the old ConnectBar is gone", async () => {
     const page = await renderPage();
-    const bar = page.querySelector("#connect-bar")!;
-    expect(bar.querySelector("#profile-label")).not.toBeNull(); // sanity: this is the hoisted bar (plan #113 D1: the label, not a select)
-    expect(bar.querySelector("#toggle")).not.toBeNull();
-    expect(bar.querySelector("#gateway-select")).not.toBeNull(); // the pick that acts live on a connected session, next to the toggle
-    const settings = page.querySelector(".conn-settings")!;
-    const card = settings.closest(".section")!;
-    expect(card.querySelector("#import-cfg")).not.toBeNull(); // sanity: that is the Connection card
-    // plan #92 dedupe: the live auto-pick line rides the hero once — the card's #gateway-status copy is absent here
-    expect(page.querySelector("#gateway-status")).toBeNull();
-    expect(page.querySelector("#hero-exit")?.textContent).toContain("auto-selecting from 1 exit-node(s)");
-    const hint = [...card.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
-    expect(hint).not.toBeNull(); // the explanatory Hint stayed with the status lines
+    const hero = page.querySelector("#status-hero")!;
+    expect(page.querySelector("#connect-bar")).toBeNull();
+    expect(hero.querySelector("#toggle")).not.toBeNull();
+    expect(hero.querySelector(".metrics")).not.toBeNull();
+    expect(hero.querySelector("#hero-exit")).not.toBeNull();
+    expect(hero.querySelector("#hero-run-diagnostics")).not.toBeNull();
+    const settings = page.querySelector("#settings-card")!;
+    expect(settings.querySelector("#gateway-select")).not.toBeNull();
+    expect(settings.querySelector("#transport-select")).not.toBeNull();
+    // the exit-node line speaks without the retired mode name (#165): help tooltip on the row, tunnel wording in the Hint
+    expect([...settings.querySelectorAll<HTMLElement>("[title]")].map((e) => e.title)).toContain("Where unmatched traffic goes — traffic no row of the routing table claims");
+    expect(settings.textContent).toContain("One ordered table decides");
+    expect(page.querySelector("#hero-connect-error")).toBeNull();
   });
 
-  it("Routing mode + Transport sit in a closed 'Advanced · applies at the next connect' details; the profiles table precedes it", async () => {
+  it("settings sit left of the Profile dropdown, which follows the hero in DOM order", async () => {
     const page = await renderPage();
-    const bar = page.querySelector("#connect-bar")!;
-    const adv = page.querySelector("#route-mode")!.closest("details")!;
-    expect(adv).not.toBeNull();
-    expect(adv.open).toBe(false); // collapsed by default
-    expect(adv.hasAttribute("open")).toBe(false);
-    const summary = adv.querySelector("summary")!;
-    expect(summary).not.toBeNull();
-    expect(summary.textContent).toContain("Advanced");
-    expect(summary.textContent).toContain("applies at the next connect");
-    for (const id of ["#route-mode", "#route-mode-desc", "#transport-select"]) expect(adv.querySelector(id), id).not.toBeNull();
-    const table = page.querySelector("#profiles")!; // plan #74: the list comes first after the connect bar
-    expect(bar.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(table.compareDocumentPosition(adv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const settings = page.querySelector("#settings-card")!;
+    const pick = page.querySelector("#profile-select-card")!;
+    expect(settings.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(page.querySelector("#transport-select")!.classList.contains("segmented")).toBe(true);
   });
 
-  it("the pending mode line renders inside the same collapsed block", async () => {
-    // a live Full-tunnel session while Mesh only is stored → the #route-mode-pending line shows
-    const page = await renderPage({ "/api/routing": { localSubnets: [], routeMode: "mesh", exitNodes: { default: "", rules: [] } } });
-    const pending = page.querySelector("#route-mode-pending")!;
-    expect(pending).not.toBeNull();
-    const adv = pending.closest("details")!;
-    expect(adv.querySelector("#route-mode")).not.toBeNull();
-    expect(adv.querySelector("#transport-select")).not.toBeNull();
-  });
-
-  it("first run: no select in the bar, no Advanced block, one onboarding CTA", async () => {
+  it("first run: no picker/settings, one onboarding CTA", async () => {
     const page = await renderPage({ "/api/state": IDLE, "/api/profiles": NO_PROFILES });
-    expect(page.querySelector("#gateway-select")).toBeNull(); // machine-wide lines wait for the first profile, bar included
-    expect(page.querySelector(".conn-settings")).toBeNull();
-    expect(page.querySelector("details")).toBeNull();
+    expect(page.querySelector("#gateway-select")).toBeNull();
+    expect(page.querySelector("#settings-card")).toBeNull();
     const ctas = [...page.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "import config");
     expect(ctas.map((b) => b.id)).toEqual(["profiles-empty-import"]);
   });

@@ -1,5 +1,4 @@
-// The optimistic routing.json checkbox (the Routing page's observe-only capture — the "Full tunnel" box and the exit-routing
-// master switch it once also served were replaced by the route-mode selector, plan route-mode-selector): flip the store at
+// The optimistic routing.json checkbox (the Routing page's observe-only capture): flip the store at
 // once, PUT the one field, toast; on failure revert the box so it never lies about state and toast the server's reason.
 import { useClient } from "../client";
 

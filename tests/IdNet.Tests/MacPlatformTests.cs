@@ -4,6 +4,8 @@ using IdNet.Core.Net;
 using IdNet.Client.App;
 using IdNet.Client.Mac;
 using IdNet.Client.Platform;
+using IdNet.Client.Updates;
+using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
@@ -66,12 +68,186 @@ public class MacPlatformTests
         Assert.False(platform.GetProperty("apps").GetBoolean()); // not wired by ClientHost here → no inventory published yet (see the app-group tests below)
     }
 
+    // ---- per-destination /32 escape routes (plan lan-direct #178) — the direct-endpoint owner's platform side ---------
+
+    [Fact]
+    public void Direct_Route_Without_A_Session_Is_Refused_And_Removal_Is_Quiet()
+    {
+        var ex = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("192.168.50.7"))); // no captured physical gateway — the guard fires before any route call (safe off-macOS): direct endpoints only get rows inside a full-tunnel session
+        Assert.Contains("physical gateway", ex.Message);
+        Platform.RemoveDirectRoute(IPAddress.Parse("192.168.50.7")); // destination-matched delete needs no stored state — cleanup and crash recovery call it with none (RunIpcQuiet never throws)
+    }
+
+    // ---- self-update daemon probe stays bounded (#245) ----------------------------------------------------------
+
+    [Fact]
+    public async Task Self_Update_With_The_Production_Daemon_Probe_Falls_Back_To_Reexec_When_Launchd_Is_Unreachable()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            return; // on a real Mac `launchctl print` answers for the live host — the loaded/unloaded battery is the manual macOS check
+        }
+
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "idnet-mac-daemon-probe-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var exe = Path.Combine(dir, "idnet-client-mac");
+            File.WriteAllBytes(exe, new byte[] { 1 });
+            var staged = Path.Combine(dir, "staged");
+            File.WriteAllBytes(staged, new byte[] { 2 });
+
+            SelfRestart? plan = null;
+            var platform = new MacPlatform
+            {
+                ExecutablePathProvider = () => exe,
+                RestartRunner = p => { plan = p; return null; }, // recorded — CI never restarts anything
+                // DaemonActiveProbe deliberately NOT injected: the production probe runs, and off macOS its `launchctl` spawn
+                // fails (and a hung launchctl would now time out) — #245 must keep both as "not loaded", never a throw out of install.
+            };
+
+            var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+            Assert.Null(err); // the probe's failure posture is a decision, not an exception
+            Assert.NotNull(plan);
+            Assert.False(plan!.ViaService); // unreachable launchd → the re-exec branch, exactly like "no daemon loaded"
+            Assert.Equal(exe, plan.Executable);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // ---- system-DNS override on the active network service (spec #322): loopback :53 instead of a pf rdr ------------
+
+    [Fact]
+    public void Setup_Dns_Redirect_Hands_The_Override_The_Bound_Address_And_Teardown_Removes_That_Same_State_File()
+    {
+        // Spec #322 AC4 wiring: the platform is the ONE owner of the state path — install, teardown and cleanup-routing all
+        // name the same file, so a killed session is restorable by the next start (the restore/Empty sequencing itself is
+        // MacDnsOverride's, pinned in MacDnsOverrideTests).
+        var statePath = TempPath();
+        var installed = new List<(int Port, string StatePath, IPAddress? Target)>();
+        var removed = new List<string>();
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = statePath,
+            DnsOverrideInstaller = (port, path, target) => installed.Add((port, path, target)),
+            DnsOverrideRemover = path => removed.Add(path),
+        };
+        var bound = IPAddress.Parse("127.0.0.2"); // the bind ladder's pick, not always 127.0.0.1
+
+        Assert.True(platform.DnsRedirectUsesSystemResolver); // the engine's proof switch (spec #322: prove through the system resolver)
+
+        platform.SetupDnsRedirect(MacDnsOverride.OverridePort, bound);
+        var first = Assert.Single(installed);
+        Assert.Equal(MacDnsOverride.OverridePort, first.Port);   // a service's DNS list carries no port — :53 or nothing
+        Assert.Equal(statePath, first.StatePath);
+        Assert.Equal(bound, first.Target);
+
+        platform.SetupDnsRedirectWithPlainEscape(MacDnsOverride.OverridePort, bound); // no rdr is left to escape (§4): the same install
+        Assert.Equal(2, installed.Count);
+        Assert.Equal(bound, installed[1].Target);
+
+        platform.TeardownDnsRedirect();
+
+        Assert.Equal([statePath], removed); // one snapshot, one restore — by name, through the module
+    }
+
+    [Fact]
+    public void Cleanup_Routing_Restores_A_Crashed_Sessions_Override_And_Flushes_The_Legacy_Anchor()
+    {
+        // Spec #322 AC4b/AC7: the start-time drain restores a killed session's DNS snapshot (the same state file the
+        // install wrote) and still flushes an older build's com.apple/000.idnet-dns anchor — while installing no rule itself.
+        var statePath = TempPath();
+        File.WriteAllText(statePath, """{"services":[{"name":"Wi-Fi","previous":["8.8.8.8"]}]}"""); // a session killed after the install
+        var removed = new List<string>();
+        var hostCleanups = 0;
+        var flushes = 0;
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = statePath,
+            DnsOverrideRemover = path => removed.Add(path),
+            HostStateCleanup = () => hostCleanups++,  // the routing rules / pf NAT / leak guard / host routes: recorded, never run
+            LegacyDnsAnchorFlush = () => flushes++,   // the only pf touch left on the macOS DNS path
+        };
+
+        platform.CleanupRouting();
+
+        Assert.Equal(1, hostCleanups);
+        Assert.Equal(1, flushes);
+        Assert.Equal([statePath], removed); // the crashed session's snapshot is restored by name from exactly that file
+    }
+
+    [Fact]
+    public void A_Network_Change_Re_Applies_The_Override_To_The_New_Active_Service_Before_The_Host_Reacts()
+    {
+        // Spec #322 AC5: the reachability callback first moves the override to the service that now carries the default
+        // route (the module restores the previous one), then forwards to the host's own handler — and only while an override
+        // is live, so a host with none never sees a DNS write.
+        var reapplied = new List<(string StatePath, IPAddress Target)>();
+        var order = new List<string>();
+        Action? onChange = null;
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = TempPath(),
+            DnsOverrideInstaller = (_, _, _) => order.Add("install"),
+            DnsOverrideReapplier = (path, target) => { reapplied.Add((path, target)); order.Add("reapply"); return true; },
+            NetworkMonitorFactory = callback => { onChange = callback; return null; }, // no real SystemConfiguration run loop
+        };
+        platform.WatchNetworkChanges(() => order.Add("host"));
+
+        Assert.NotNull(onChange);
+        onChange!(); // nothing overridden yet: the host's event is not ours to reinterpret
+        Assert.Empty(reapplied);
+        Assert.Equal(["host"], order);
+
+        var bound = IPAddress.Parse("127.0.0.2");
+        platform.SetupDnsRedirect(MacDnsOverride.OverridePort, bound);
+        onChange(); // a handover: the new active service must point at the resolver we still hold
+
+        var call = Assert.Single(reapplied);
+        Assert.Equal(platform.DnsOverrideStatePath, call.StatePath); // the file the current snapshot lives in
+        Assert.Equal(bound, call.Target);                            // the address the resolver actually holds
+        Assert.Equal(["host", "install", "reapply", "host"], order);  // before the host's own reaction, never instead of it
+
+        platform.TeardownDnsRedirect();
+        onChange();
+        Assert.Single(reapplied); // the override is gone — nothing left to move
+    }
+
+    [Fact]
+    public void System_Dns_Detection_Substitutes_The_Recorded_Servers_While_The_Override_Is_Live()
+    {
+        // Spec #322 AC3, platform half: while the active service points at us, `scutil` can only report our own loopback —
+        // the snapshot's real servers must stand in, and after a network-change re-apply it is still those (never the
+        // override address), so the `system` provider entry cannot dial the resolver it expands into.
+        var statePath = TempPath();
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = statePath,
+            SystemDnsDetector = () => [new SystemDnsServer("8.8.4.4", "Wi-Fi"), new SystemDnsServer("127.0.0.2", "Wi-Fi")],
+        };
+
+        Assert.Equal(["8.8.4.4"], platform.DetectSystemDns().Select(s => s.Address)); // no override recorded: the live answer, our marker dropped
+
+        File.WriteAllText(statePath, """{"services":[{"name":"Wi-Fi","previous":["1.1.1.1","8.8.8.8"]}]}""");
+        var overridden = platform.DetectSystemDns();
+        Assert.Equal(["1.1.1.1", "8.8.8.8"], overridden.Select(s => s.Address)); // the REAL servers, recorded before the override
+        Assert.Equal("Wi-Fi", overridden[0].Source);                             // …attributed to the service they belong to
+        Assert.DoesNotContain(overridden, s => s.Address == "127.0.0.2");        // never the override's own address
+
+        File.WriteAllText(statePath, "{ torn "); // a crash mid-write is "nothing recorded", never a throw
+        Assert.Equal(["8.8.4.4"], platform.DetectSystemDns().Select(s => s.Address));
+    }
+
+
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1) -----------------------------------------------
 
     private const byte Tcp = 6;
     private const byte Icmp = 1;
-    private static readonly uint Overlay = LanCidr.ToUInt32(IPAddress.Parse("100.64.0.7"));
-    private static readonly uint Remote = LanCidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
+    private static readonly uint Overlay = Ipv4Cidr.ToUInt32(IPAddress.Parse("100.64.0.7"));
+    private static readonly uint Remote = Ipv4Cidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
 
     [Fact]
     public void App_Group_Capabilities_Are_Node_Pinning_And_Paths_But_Not_This_Device_Yet()
@@ -175,30 +351,30 @@ public class MacPlatformTests
     }
 
     [Fact]
-    public void Gateway_For_A_Non_Tcp_Udp_Flow_Asks_No_Owner()
+    public void App_For_A_Non_Tcp_Udp_Flow_Asks_No_Owner()
     {
         var sysctlReads = 0;
         var platform = new MacPlatform { SocketOwner = new MacSocketOwner(readSysctl: _ => { sysctlReads++; return []; }, nowMs: () => 0) };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Work", "abcd", ["com.google.Chrome"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("work", "app", "com.google.Chrome", "gateway", "abcd")]);
 
-        Assert.Null(platform.GatewayFor(new FlowKey(Icmp, Overlay, 0, Remote, 0)));
+        Assert.Null(platform.AppFor(new FlowKey(Icmp, Overlay, 0, Remote, 0)));
         Assert.Equal(0, sysctlReads);
     }
 
     [Fact]
-    public void Gateway_For_Without_App_Routes_Asks_No_Owner()
+    public void App_For_Without_App_Routes_Asks_No_Owner()
     {
         var sysctlReads = 0;
         var platform = new MacPlatform { SocketOwner = new MacSocketOwner(readSysctl: _ => { sysctlReads++; return []; }, nowMs: () => 0) };
 
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // not wired = AppRoutes.Empty
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // not wired = AppRoutes.Empty
         platform.AppRoutesProvider = () => AppRoutes.Empty;
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_124, Remote, 443)));
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_124, Remote, 443)));
         Assert.Equal(0, sysctlReads);
     }
 
     [Fact]
-    public void Gateway_For_Pins_The_Owning_Apps_Flow_To_Its_Groups_Node()
+    public void App_For_Names_The_Owning_App_The_Table_Decides_What_It_Does()
     {
         var blob = new MacSocketOwnerTests.PcbBlob().Socket(Overlay, 50_123, Remote, 443, lastPid: 812, ePid: 0, tcp: true).Build();
         var platform = new MacPlatform
@@ -209,26 +385,26 @@ public class MacPlatformTests
                 executableOf: pid => pid == 812 ? "/Applications/Google Chrome.app/Contents/Frameworks/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper" : null,
                 bundleIdOf: bundle => bundle == "/Applications/Google Chrome.app" ? "com.google.Chrome" : null),
         };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Work", "abcd", ["com.google.Chrome"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("work", "app", "com.google.Chrome", "gateway", "abcd")]);
 
-        Assert.Equal("abcd", platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // helper inside the bundle → the app's group
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_999, Remote, 443)));          // no socket → no opinion
+        Assert.Equal("com.google.Chrome", platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // helper inside the bundle → the app's id (the row on it says what it does)
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_999, Remote, 443)));                       // no socket → no identity
     }
 
     [Fact]
-    public void Gateway_For_Answers_Null_When_The_Owner_Lookup_Fails()
+    public void App_For_Answers_Null_When_The_Owner_Lookup_Fails()
     {
         var platform = new MacPlatform { SocketOwner = new MacSocketOwner(readSysctl: _ => throw new IOException("sysctlbyname failed"), nowMs: () => 0) };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Work", "abcd", ["/usr/bin/curl"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("work", "app", "/usr/bin/curl", "gateway", "abcd")]);
 
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // never throws into the packet path
+        Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // never throws into the packet path
     }
 
     [Fact]
     public void Host_Wiring_Publishes_The_Inventory_And_The_App_Group_Capabilities()
     {
         var platform = new MacPlatform();
-        var app = new DesktopApp(TempPath(), statsPath: TempPath(), accessRulesPath: TempPath(), platform: platform, updateSettingsPath: TempPath());
+        var app = new DesktopApp(TempPath(), statsPath: TempPath(), accessRulesPath: TempPath(), routingPath: TempPath(), platform: platform, updateSettingsPath: TempPath()); // a temp routing.json — the real ~/.config/idnet must stay untouched
 
         Assert.True(platform.CurrentAppRoutes().IsEmpty); // not wired yet
         ClientHost.WireAppSplitTunnel(app, platform);
@@ -240,7 +416,7 @@ public class MacPlatformTests
         Assert.True(state.GetProperty("appPaths").GetBoolean());
         Assert.False(state.GetProperty("appLocal").GetBoolean());
         Assert.Equal(MacPlatform.AppLocalPendingReason, state.GetProperty("appLocalReason").GetString());
-        Assert.Null(app.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["com.google.Chrome"])]));
+        Assert.Null(app.Routing.MergeRules([new RoutingSettings.RuleRecord("a1", "app", "com.google.Chrome", "gateway", "gw-1")], setDefault: false, defaultRaw: null));
         Assert.Equal(["com.google.Chrome"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
@@ -265,7 +441,7 @@ public class MacPlatformTests
         var platform = RelayingPlatform(starts);
 
         var mapsFlow = new FlowKey(Tcp, Overlay, 50_123, Remote, 443);
-        Assert.Null(platform.GatewayFor(mapsFlow)); // before the relay: a "this device" app has no answer
+        Assert.Equal("com.apple.Maps", platform.AppFor(mapsFlow)); // identity needs no relay: the NAME rides every query; the reflection verdict is the engine's LocalEgress wiring, not the resolver's word
         Assert.Null(platform.Relay);
 
         platform.InstallAppDirect(AppRouting);
@@ -273,7 +449,7 @@ public class MacPlatformTests
         var relay = Assert.IsType<MacLocalRelay>(platform.Relay);
         Assert.Equal(["relay on en0"], starts); // the WAN of the server escape route; no pf rule is installed — the relay terminates, nothing is redirected
         Assert.True(platform.AppDirectInstalled);
-        Assert.Equal(Gateway.Local, platform.GatewayFor(mapsFlow)); // the flow resolver now reports "this device"
+        Assert.Equal("com.apple.Maps", platform.AppFor(mapsFlow)); // identity is stable across the install — the local row + the wired sink now reflect its packets
 
         platform.InstallAppDirect(AppRouting with { OverlayIp = IPAddress.Parse("100.64.0.9") }); // overlay reassigned: re-install
 
@@ -297,7 +473,7 @@ public class MacPlatformTests
 
         Assert.Equal(1, removes);
         Assert.False(platform.AppDirectInstalled);
-        Assert.Null(platform.GatewayFor(mapsFlow)); // back to no opinion — never "local" without the relay
+        Assert.Equal("com.apple.Maps", platform.AppFor(mapsFlow)); // identity survives — packets simply leave by the tail while no sink is wired
         Assert.Null(platform.Relay);
         Assert.Equal(RelayAction.Dropped, relay.Handle(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10))); // disposed: a racing Reflect drops, never throws
         platform.Reflect(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10)); // no relay any more: dropped quietly
@@ -329,7 +505,7 @@ public class MacPlatformTests
         Assert.Contains("/dev/bpf0", ex.Message); // rethrown as is
         Assert.Null(platform.Relay); // nothing half-started behind
         Assert.False(platform.AppDirectInstalled);
-        Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443)));
+        Assert.Equal("com.apple.Maps", platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // identity is independent of the failed relay — with no sink wired, its local row simply carries no verdict
         platform.RemoveAppDirect(); // the engine's follow-up after a failed install: never throws
     }
 
@@ -451,12 +627,13 @@ public class MacPlatformTests
     {
         var platform = new MacPlatform { PfConfReader = () => StaleAppDirectConf };
 
-        var result = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
+        var result = platform.RoutingProbe(null);
 
         Assert.False(result.Ok);
         Assert.Contains("stale app-direct pf block", result.Detail);
         Assert.Contains("cleanup-routing", result.Detail);
-        Assert.True(new MacPlatform { PfConfReader = () => "" }.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh).Ok); // no block, no app mode: untouched
+        // no block: the probe adds nothing of its own — whatever it says, it never mentions app-direct
+        Assert.DoesNotContain("app-direct", new MacPlatform { PfConfReader = () => "" }.RoutingProbe(null).Detail);
     }
 
     [Fact]
@@ -466,12 +643,11 @@ public class MacPlatformTests
         var platform = RelayingPlatform([], pfConf: () => conf);
         platform.InstallAppDirect(AppRouting); // the relay runs — and installs no pf block (#19)
 
-        var clean = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
-        Assert.True(clean.Ok); // the app-mode signature is now a clean pf.conf: nothing to expect, nothing to say
-        Assert.DoesNotContain("app-direct", clean.Detail);
+        var clean = platform.RoutingProbe(null);
+        Assert.DoesNotContain("app-direct", clean.Detail); // the app-mode signature is now a clean pf.conf: nothing to expect, nothing to say
 
         conf = StaleAppDirectConf; // the same stale block an older version left, seen while an app-mode session runs
-        var stale = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
+        var stale = platform.RoutingProbe(null);
         Assert.False(stale.Ok);
         Assert.Contains("stale app-direct pf block", stale.Detail);
         Assert.Contains("cleanup-routing", stale.Detail); // the same note as outside app mode — the verdict no longer branches on it
@@ -503,7 +679,7 @@ public class MacPlatformTests
             AppDirectRemover = remove ?? (() => { }),
             PfConfReader = pfConf,
         };
-        platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["com.apple.Maps"])]);
+        platform.AppRoutesProvider = () => AppRoutes.FromRules([new RoutingSettings.RuleRecord("direct", "app", "com.apple.Maps", "local")]);
         return platform;
     }
 

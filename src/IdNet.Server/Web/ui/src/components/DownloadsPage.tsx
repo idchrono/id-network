@@ -3,21 +3,100 @@
 // refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
 // reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, CopyButton, Field, fmtBytes, Input, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http); plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
-import { getDownloadsSource, putDownloadsSource } from "../api";
+import { Badge, Button, Field, fmtBytes, Input, ModalFooter, Panel, ShaCell, Switch, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http); plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied); spec #236: the live enable switch on the endpoint row is the kit Switch
+import { getDownloadsConfig, getDownloadsSource, putDownloadsConfig, putDownloadsSource } from "../api";
+import type { DownloadsConfig } from "../api";
+import type { DownloadsResponse } from "../types";
 import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp } from "../utils";
 import { SESSION_EXPIRED_COPY, TOKEN_REJECTED_COPY, useAdmin } from "../store";
 
 const isCleartext = (url: string | null | undefined): boolean => /^http:\/\//i.test((url ?? "").trim());
 
+// Spec #236 task 02 — the LIVE endpoint switch (GET/PUT /api/downloads/config): the public /downloads/ routes and the
+// artifacts dir, applied without a restart (an enable mints the update-sign key and re-reads the catalog, a disable
+// blanks the card). IDNET_DL / IDNET_DL_DIR stay the boot-time overrides of the service unit. A 503 ("downloads are not
+// wired on this server") parks as one dim line — the rest of the panel keeps working off the catalog payload.
+function EndpointSection({ onChanged }: { onChanged: () => void }) {
+    const { api, toast } = useAdmin();
+    const [cfg, setCfg] = useState<DownloadsConfig | null>(null);
+    const [reason, setReason] = useState<string | null>(null); // load failure — no switch on this host
+    const [enabled, setEnabled] = useState(false);
+    const [dir, setDir] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [errText, setErr] = useState("");
+
+    useEffect(() => {
+        void getDownloadsConfig(api).then(
+            (d) => {
+                setCfg(d);
+                setEnabled(d.enabled);
+                setDir(d.dir);
+            },
+            (e: Error) => setReason(e.message),
+        );
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    if (reason) return <p className="dim" id="dl-endpoint-na">endpoint settings unavailable — {reason}</p>;
+    if (!cfg) return <p className="dim">…</p>;
+
+    const save = () => {
+        setErr("");
+        const body: { enabled?: boolean; dir?: string } = {};
+        if (enabled !== cfg.enabled) body.enabled = enabled;
+        if (dir.trim() !== cfg.dir) body.dir = dir.trim(); // a blanked dir reaches the server's own 400 wording, unedited
+        if (Object.keys(body).length === 0) {
+            toast("nothing to save");
+            return;
+        }
+        setSaving(true);
+        void putDownloadsConfig(api, body)
+            .then(
+                (d) => {
+                    setCfg(d);
+                    setEnabled(d.enabled);
+                    setDir(d.dir);
+                    toast(d.enabled ? "download endpoint on — clients can fetch artifacts again" : "download endpoint off — the /downloads/ routes are closed");
+                    onChanged(); // re-reads the catalog: an enable shows the dir's releases, a disable empties the card live
+                },
+                (e: Error) => setErr(e.message), // bad 'enabled' / bad 'dir' — the server's own 400 text
+            )
+            .finally(() => setSaving(false));
+    };
+
+    return (
+        <div id="dl-endpoint" data-loaded="1">
+            <Switch
+                id="dl-enabled"
+                block
+                checked={enabled}
+                disabled={saving}
+                onChange={setEnabled}
+                ariaLabel="serve the public download endpoint"
+                label="serve the public download endpoint"
+            />
+            <Field label="artifacts dir">
+                <Input id="dl-dir" placeholder="/srv/dl" value={dir} disabled={saving} onChange={(e) => setDir(e.target.value)} />
+            </Field>
+            <p className="dim" id="dl-endpoint-hint">
+                applies immediately — the switch opens or closes the public /downloads/ routes, and the catalog follows the dir; IDNET_DL / IDNET_DL_DIR
+                in the service unit stay a boot-time override.
+            </p>
+            <ModalFooter error={errText} errorId="dl-endpoint-error">
+                <Button id="dl-endpoint-save" variant="primary" disabled={saving} onClick={save}>
+                    {saving ? "saving…" : "save"}
+                </Button>
+            </ModalFooter>
+        </div>
+    );
+}
+
 // Plan #38 — the downloads root this server announces to clients as their update source (GET/PUT /api/downloads/source).
-// Rendered only while the endpoint is on (the API answers 503 otherwise). Follows ProxyPage's form conventions: field
-// seeded from the loaded value, errors in the .btns error line, a toast on success. While --public-downloads-url pins
-// the source the server would 409 any write, so the buttons are off. Plan #114 (decision 3 of #104): the effective URL is
-// copyable in exactly one place per screen — the page's #dl-public-link row, fed upward by onEffectiveUrl — so this
-// section renders only controls and hints: no "clients get" line, and while pinned the field echoes nothing either.
-function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string | null) => void }) {
+// Rendered only while the endpoint is on (the API answers 503 otherwise). Follows the standard form conventions: field
+// seeded from the loaded value, errors in the .btns error line, a toast on success. While --public-url pins
+// the source the server would 409 any write, so the buttons are off. The section renders controls and hints only:
+// the page carries no separate "public link" row — the setting itself is the single surface (by request).
+function UpdateSourceSection() {
     const { api, toast } = useAdmin();
     const [data, setData] = useState<DownloadsSource | null>(null);
     const [url, setUrl] = useState("");
@@ -33,13 +112,6 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
             (e: Error) => setErr(e.message),
         );
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // Plan #82 task 06: the page-level "public downloads link" reads this section's loaded value (pin > stored/announced,
-    // exactly what the answer carries) instead of re-fetching — one GET. null (loading, or a 503 with downloads off) keeps
-    // the page on its own origin fallback.
-    useEffect(() => {
-        onEffectiveUrl(data ? data.effectiveBaseUrl || null : null);
-    }, [data, onEffectiveUrl]);
 
     const put = (publicUrl: string | null, done: string) => {
         setErr("");
@@ -67,7 +139,7 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
     const cleartextWarn = isCleartext(shown) || (!shown.trim() && isCleartext(effective));
 
     return (
-        <div id="dl-source">
+        <div id="dl-source" data-loaded={data === null ? undefined : "1"}>
             <p>
                 Clients read this root's manifest.json for new releases. Behind a reverse proxy use its public https
                 address (e.g. https://vpn.example.com/downloads/); clear the field to fall back to this server's own mesh address.
@@ -91,7 +163,7 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
             </Field>
             {pinned && (
                 <p className="dim" id="dl-source-pinned">
-                    {"pinned by the server option --public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL — change it there and restart the server"}
+                    {"pinned by the server option --public-url / IDNET_PUBLIC_URL — change it there and restart the server"}
                     {data?.publicUrl ? ` (the stored ${data.publicUrl} is ignored meanwhile)` : ""}
                 </p>
             )}
@@ -104,18 +176,18 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
                         : "plain http: the manifest and the artifacts travel unencrypted, so clients could install binaries an attacker swapped on the way — prefer an https address."}
                 </p>
             )}
-            <div className="btns">
+            {/* plan #125 C5: ModalFooter contract — primary save LAST, error through the prop (its id kept) */}
+            <ModalFooter error={errText} errorId="dl-source-error">
                 <Button variant="ghost" disabled={off} onClick={() => setUrl(`${window.location.origin}/downloads/`)}>
                     use this page's address
-                </Button>
-                <Button variant="primary" disabled={off} onClick={() => put(url.trim() || null, url.trim() ? "update source saved" : "update source cleared")}>
-                    save
                 </Button>
                 <Button variant="ghost" disabled={off} onClick={() => put(null, "update source cleared")}>
                     clear
                 </Button>
-                <p className="error" id="dl-source-error">{errText}</p>
-            </div>
+                <Button variant="primary" disabled={off} onClick={() => put(url.trim() || null, url.trim() ? "update source saved" : "update source cleared")}>
+                    save
+                </Button>
+            </ModalFooter>
         </div>
     );
 }
@@ -182,7 +254,7 @@ function UploadSection() {
     return (
         <div>
             {/* app.js:673 explainer, verbatim */}
-            <p>Publish a staged release folder built locally: a release-&lt;stamp&gt;/ folder holding the artifacts + manifest.json, or a publish dir holding a &lt;stamp&gt;/ subdir + root manifest.json. Only the known client artifact names are uploaded; everything else is skipped.</p>
+            <p>Publish a staged release folder built locally: a release-&lt;stamp&gt;/ folder holding the artifacts + manifest.json, or a publish dir holding a &lt;stamp&gt;/ subdir + root manifest.json. Only the known client and server artifact names are uploaded; everything else is skipped.</p>
             <Field label="release folder">
                 {/* app.js:614 — file input with webkitdirectory (set via effect above); disabled only while a run flies (:653) */}
                 <Input
@@ -206,12 +278,13 @@ function UploadSection() {
                                     if (!manifestFile) manifestFile = f; // :632 first one wins, continue either way
                                     continue;
                                 }
-                                if (!ARTIFACT_NAMES.includes(base)) continue; // :633 — .stamped, idnet-server, strays: silently skipped
+                                if (!ARTIFACT_NAMES.includes(base)) continue; // :633 — .stamped, evidence files, strays: silently skipped
                                 artifacts.push(f);
                                 if (!version) version = detectReleaseStamp(segments); // :635 first artifact's folder decides
                             }
                             if (artifacts.length === 0) {
-                                setErr("no whitelisted client artifacts in that folder — pick the release folder itself"); // :637 verbatim
+                                // spec #234: the copy says what the whitelist holds now — client AND server names
+                                setErr("no whitelisted client or server artifacts in that folder — pick the release folder itself"); // :637 wording, extended with the server names
                                 return;
                             }
                             if (!version) {
@@ -255,7 +328,7 @@ function UploadSection() {
                 </div>
             )}
             {/* app.js:677 btns order — publish, err */}
-            <div className="btns">
+            <ModalFooter error={errText}>
                 <Button
                     variant="primary" // :617-618 disabled until a valid pick; one run in flight (:653)
                     disabled={review === null || running}
@@ -305,57 +378,60 @@ function UploadSection() {
                 >
                     upload &amp; publish {/* app.js:617 label */}
                 </Button>
-                <p className="error">{errText}</p>
-            </div>
+            </ModalFooter>
         </div>
     );
 }
 
-export default function DownloadsPage() {
+// Plan #155: `onState` feeds the Maintenance page's state strip without a second GET.
+export default function DownloadsPage({ onState }: { onState?: (d: DownloadsResponse | null) => void }) {
     const { api, toast, loadDownloads, store } = useAdmin();
     const ask = useConfirm();
     const data = store.downloadsData;
     // Plan #81 task 09: per-release busy flag for the fire-and-forget delete — while a DELETE flies its button is
     // disabled and reads "deleting…", so a second click can never issue a second request (which 404-toasted before).
     const [deleting, setDeleting] = useState<Record<string, boolean>>({});
-    // Plan #82 task 06: the effective update source lifted out of UpdateSourceSection (its one GET, reported upward) so the
-    // enabled tab's top carries the copyable public /downloads/ link. null until the source answers — off, failed or still
-    // loading — where the link falls back to this page's own address and stays copyable.
-    const [sourceLink, setSourceLink] = useState<string | null>(null);
 
     // Load data on mount if not already present.
     useEffect(() => {
         if (!data) void loadDownloads();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (!data) return <Card page><p className="dim">loading…</p></Card>;
+    // Plan #155: the Maintenance page's strip mirrors the loaded catalog.
+    useEffect(() => {
+        onState?.(data);
+    }, [data, onState]);
 
-    const publicLink = sourceLink || `${window.location.origin}/downloads/`; // pin > announced default > this page's own root
+    if (!data) {
+        return (
+            <Panel title="downloads" subtitle="the artifacts clients update from">
+                <p className="dim">loading…</p>
+            </Panel>
+        );
+    }
+
     const staging = data.staging ?? []; // plan #83 item 7: interrupted-upload debris reported under the versions table (absent on older answers)
+    const undeleted = data.undeleted ?? []; // spec #236: paths a best-effort delete (prune/rollback) could not remove — manual cleanup
 
     return (
-        <Card page>
+        <Panel title="downloads" subtitle={data.enabled ? `client artifacts from ${data.dir} — newest first` : "the artifact endpoint is off"}>
+            {/* spec #236: the undeleted report rides GET /api/downloads in every state — cleanup debris exists whether or not
+                the endpoint serves, so the line sits above the endpoint row itself */}
+            {undeleted.length > 0 && (
+                <p className="warn" id="dl-undeleted">
+                    {`could not delete: ${undeleted.join(" · ")} — clean these paths up by hand`}
+                </p>
+            )}
+            {/* spec #236 task 04: the live endpoint switch + dir, first in both states — off is where it gets turned on */}
+            <EndpointSection onChanged={() => void loadDownloads()} />
             {!data.enabled ? (
-                // app.js:692-703 endpoint-off state — where artifacts live and how to turn it on; no publish surface until then
-                <>
-                    <h2>downloads</h2>
-                    <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl together with --web, or set IDNET_DL=1 (+ IDNET_DL_DIR) next to the web ui's settings in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`}</p>
-                </>
+                // endpoint-off state — the switch above turns it on; no publish surface until then. Spec #236: the CLI
+                // flags are gone (the switch is the control now); the boot env stays as the service-unit override.
+                <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Flip the switch above to open the /downloads/ routes; artifacts live in ${data.dir} and are published from this ui once it is on. IDNET_DL=1 / IDNET_DL_DIR in the service unit are the boot-time override.`}</p>
             ) : (
                 <>
-                    {/* plan #84 finding 6 — enabled card order by frequency of use: intro + the shareable link, the frequent
-                        upload release first, the versions catalog next, the set-once update source for clients last */}
-                    <h2>downloads</h2>
-                    <p>{`Published client artifacts from ${data.dir} — newest first. Releases are published and rolled back right here.`}</p>
-                    {/* plan #82 t06 — the /downloads/ page itself, for sharing with end users: the pin when the server pins
-                        a source, else the announced root; while the source endpoint hasn't answered, this page's own root */}
-                    <p id="dl-public-link">
-                        public downloads link:{" "}
-                        <span className="mono">{publicLink}</span>{" "}
-                        <CopyButton id="dl-public-link-copy" title="copy the public downloads page link" text={publicLink}>
-                            copy link
-                        </CopyButton>
-                    </p>
+                    {/* plan #84 finding 6 — enabled card order by frequency of use: the frequent upload release first,
+                        the versions catalog next, the set-once update source for clients last */}
                     <h3>upload release</h3> {/* app.js:760; plan #84: the frequent action leads the page */}
                     <UploadSection />
                     {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line (the folder now sits above, not below); plan #103: the dir is named once, by the intro
@@ -411,7 +487,7 @@ export default function DownloadsPage() {
                                                     {/* plan #81 task 09 — the compact card tables (responsive.css) drop the rowSpan
                                                         span, so artifact rows 2..n carry their release version themselves; row 1's
                                                         card already shows it in its own version cell. Hidden on desktop (style.css). */}
-                                                    {i !== 0 && <span className="dl-row-version">{"release " + v.version}</span>}
+                                                    {i !== 0 && <span className="compact-only">{"release " + v.version}</span>}
                                                     {a.file}{" "}
                                                     {/* plan #27 — public /downloads/ link for this artifact; no query string or credential ever */}
                                                     <a
@@ -433,17 +509,19 @@ export default function DownloadsPage() {
                             </Table>
                         </TableWrap>
                     )}
-                    {/* plan #83 item 7 — interrupted uploads leave <dl-dir>/.staging-* dirs the catalog never shows; the
-                        server prunes ones older than a day on restart, so the line reports and explains, no delete button */}
+                    {/* plan #83 item 7 — .staging-* dirs the catalog never shows; spec #237 S4 aligned the wording with
+                        the temporary-files card below: a dir this process still holds a staged release for is awaiting its
+                        publish (not "abandoned"), and abandoned debris is what that card lists and reclaims; restart still
+                        prunes dirs older than a day. Reports and explains, no delete button here. */}
                     {staging.length > 0 && (
                         <p className="dim" id="dl-staging">
-                            {`staged leftovers: ${staging.map((s) => `${s.version} (${fmtBytes(s.sizeBytes)})`).join(" · ")} — interrupted uploads; folders older than a day are pruned automatically on restart`}
+                            {`staged uploads: ${staging.map((s) => `${s.version} (${fmtBytes(s.sizeBytes)})`).join(" · ")} — kept for a publish in progress or its retry; abandoned ones are listed on the temporary-files card below, and dirs older than a day are pruned automatically on restart`}
                         </p>
                     )}
                     <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on; plan #84: set once, so last */}
-                    <UpdateSourceSection onEffectiveUrl={setSourceLink} />
+                    <UpdateSourceSection />
                 </>
             )}
-        </Card>
+        </Panel>
     );
 }

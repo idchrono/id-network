@@ -19,8 +19,8 @@ public class DiagChecksDataPlaneTests
     private static readonly DateTime BaseStart = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>A diag peer row: online by default, liveness knobs per test (online flag / last-seen stamp).</summary>
-    private static DiagPeerPath Peer(string name, bool online = true, DateTime? lastSeenUtc = null)
-        => new($"node-{name}", name, online, lastSeenUtc);
+    private static DiagPeerPath Peer(string name, bool online = true, DateTime? lastSeenUtc = null, bool sameSubnet = false, bool directActive = false)
+        => new($"node-{name}", name, online, lastSeenUtc, sameSubnet, directActive); // lan-direct fields optional — the pre-#178 rows are plain relay peers
 
     /// <summary>A live-session stats frame carrying only the drops under observation (counters otherwise flat).</summary>
     private static StatsSnapshot SnapWithDrops(StatsDrops drops)
@@ -67,13 +67,25 @@ public class DiagChecksDataPlaneTests
         var result = await new PeerPathCheck().RunAsync(PeerCtx(peers, SnapWithDrops(drops)), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status);
-        Assert.Contains("alice: online", result.Detail);
-        Assert.Contains("bob: online", result.Detail);
+        Assert.Contains("alice: online — relay", result.Detail); // plan lan-direct #178: every peer names its path now; no lan relation → relay
+        Assert.Contains("bob: online — relay", result.Detail);
         Assert.Contains("stable", result.Detail);
-        Assert.DoesNotContain("direct", result.Detail); // relay-only data plane: no per-peer path wording left
-        Assert.DoesNotContain("relay", result.Detail);
+        Assert.DoesNotContain("lan", result.Detail); // no same-subnet peers in this fixture
         Assert.DoesNotContain("candidate", result.Detail);
         Assert.Null(result.Hint);
+    }
+
+    [Fact]
+    public async Task PeerPath_Reports_Lan_And_Direct_Per_Peer()
+    {
+        // plan lan-direct #178: a same-subnet peer says lan; once an authenticated frame pinned the direct line, it says so.
+        var peers = new[] { Peer("alice"), Peer("nas", sameSubnet: true), Peer("laptop", sameSubnet: true, directActive: true) };
+        var result = await new PeerPathCheck().RunAsync(PeerCtx(peers), CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Pass, result.Status); // the lan path is information, never a warning
+        Assert.Contains("alice: online — relay", result.Detail);
+        Assert.Contains("nas: online — lan", result.Detail);
+        Assert.Contains("laptop: online — lan, direct", result.Detail);
     }
 
     [Fact]
@@ -158,20 +170,10 @@ public class DiagChecksDataPlaneTests
     }
 
     [Fact]
-    public async Task GatewayEgress_Skip_MeshOnlySession()
-    {
-        var result = await new GatewayEgressCheck().RunAsync(
-            new DiagContext { GatewayProvider = () => new DiagGatewaySelection(null, null, MeshOnly: true) }, CancellationToken.None);
-
-        Assert.Equal(DiagStatus.Skip, result.Status);
-        Assert.Contains("mesh-only", result.Detail);
-    }
-
-    [Fact]
     public async Task GatewayEgress_Skip_NoGatewaySelected()
     {
         var result = await new GatewayEgressCheck().RunAsync(
-            new DiagContext { GatewayProvider = () => new DiagGatewaySelection(null, null, MeshOnly: false) }, CancellationToken.None);
+            new DiagContext { GatewayProvider = () => new DiagGatewaySelection(null, null) }, CancellationToken.None);
 
         Assert.Equal(DiagStatus.Skip, result.Status);
         Assert.Contains("no gateway selected", result.Detail);
@@ -182,7 +184,7 @@ public class DiagChecksDataPlaneTests
     {
         var handler = new EchoHandler(_ => Echo("93.184.216.34"));
         var result = await new GatewayEgressCheck().RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabbcc", "office-exit", MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabbcc", "office-exit"), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status);
         Assert.Contains("93.184.216.34", result.Detail); // the echoed egress IP …
@@ -198,7 +200,7 @@ public class DiagChecksDataPlaneTests
             ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("not an ip") }
             : Echo("8.8.8.8"));
         var result = await new GatewayEgressCheck().RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabb", null, MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabb", null), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status);
         Assert.Contains("8.8.8.8", result.Detail);
@@ -211,7 +213,7 @@ public class DiagChecksDataPlaneTests
     {
         var handler = new EchoHandler(_ => throw new HttpRequestException("no route to host"));
         var result = await new GatewayEgressCheck().RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabb", "office-exit", MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabb", "office-exit"), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Fail, result.Status);
         Assert.Contains("blackhol", result.Detail);
@@ -224,7 +226,7 @@ public class DiagChecksDataPlaneTests
     {
         var handler = new EchoHandler(_ => throw new TaskCanceledException("echo timeout")); // HttpClient.Timeout signature, runner token untouched
         var result = await new GatewayEgressCheck(probeBudget: TimeSpan.FromSeconds(4)).RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabb", "gw", MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabb", "gw"), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Fail, result.Status);
         Assert.Contains("timed out", result.Detail);
@@ -238,6 +240,6 @@ public class DiagChecksDataPlaneTests
         await cts.CancelAsync();
         var handler = new EchoHandler(_ => Echo("1.2.3.4")); // would pass if it ever ran — cancellation must win instead
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            new GatewayEgressCheck().RunAsync(GatewayCtx(new DiagGatewaySelection("aabb", "gw", MeshOnly: false), handler), cts.Token));
+            new GatewayEgressCheck().RunAsync(GatewayCtx(new DiagGatewaySelection("aabb", "gw"), handler), cts.Token));
     }
 }

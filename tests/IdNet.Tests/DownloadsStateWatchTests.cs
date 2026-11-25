@@ -115,4 +115,21 @@ public class DownloadsStateWatchTests
 
         Assert.True(condition(), "the debounced watch reload did not observe the external change in time");
     }
+
+    [Fact] // spec #278: a hand-edited manifest poisons the reload the FS-watcher fires on its Timer thread — must degrade, not die
+    public async Task HostileManifest_HotSwap_SurvivesTheDebouncedWatcher()
+    {
+        var dir = FreshDir();
+        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(Path.Combine(dir, V1));
+        File.WriteAllBytes(Path.Combine(dir, V1, "idnet-client-linux-x64"), new byte[] { 1 });
+        WriteManifest(dir, V1);
+        using var state = new DownloadsState(dir);
+        Assert.Equal(V1, state.Current.Latest!.Version);
+
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), "{\"latest\":null,\"versions\":[null]}");
+
+        await WaitUntil(() => state.Current.IsEmpty); // the timer-thread Reload() survived the poison and swapped in the empty catalog
+        Assert.Null(state.Current.Latest);
+    }
 }

@@ -1,9 +1,9 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
 import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
-import type { AccessRule, AppGroupDraft, CapturedDomain, ExitGroup, ExitRule, PeerInfo, PlatformInfo, RouteMode, StateFrame, WireAppGroup, WireExitRule } from "./types";
+import type { AccessRule, PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
-export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not an advertised node
+export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not a mesh node
 
 // ---- formatting ---------------------------------------------------------------------------
 // fmtBytes / fmtRate moved verbatim to @idnet/ui's format module (plan #66 P1) — call sites import them from the kit.
@@ -23,16 +23,6 @@ export const fmtTime = (iso: string | null | undefined): string => (iso ? new Da
 // Plan local-exit-node: the SPA asks, never assumes — Windows explains itself via platform.localExitReason.
 export function localExitSupported(platform?: { localExit?: boolean } | null): boolean {
   return platform?.localExit === true;
-}
-
-// What a vanilla <select> auto-shows when no option matches its value (""): the first ENABLED option. Gateway pickers
-// list the local sentinel first, so an untouched picker reads as "this device" where supported, else the first mesh
-// gateway — new rows/groups/capture-adds must default to exactly that, not to "".
-export function firstEnabledGw(
-  platform?: { localExit?: boolean } | null,
-  gateways?: { nodeId: string }[] | null,
-): string {
-  return localExitSupported(platform) ? LOCAL_EXIT : (gateways?.[0]?.nodeId ?? "");
 }
 
 // The exit-node picker's #gateway-status line (ExitNodeSetting — a Connection-card setting line since plan exit-node-picker-in-connection-card; moved here verbatim so the Connection page's status hero shows the same words): the
@@ -56,41 +46,7 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   return "";
 }
 
-// ---- route mode (plan route-mode-selector, reduced to two modes by plan full-tunnel-app-domain-rules) ----------------------
-export const ROUTE_MODES: readonly { mode: RouteMode; label: string }[] = [
-  { mode: "full", label: "Full tunnel" },
-  { mode: "mesh", label: "Mesh only" },
-];
-
-export const routeModeLabel = (mode: RouteMode): string => ROUTE_MODES.find((m) => m.mode === mode)?.label ?? mode;
-
-// GET /api/routing's routeMode; anything that isn't a known mode reads as the default, full.
-export function parseRouteMode(data: { routeMode?: string | null }): RouteMode {
-  const m = String(data.routeMode ?? "").trim().toLowerCase();
-  return ROUTE_MODES.some((x) => x.mode === m) ? (m as RouteMode) : "full";
-}
-
-// The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: on a host without per-destination
-// routing (Android: platform.localExit !== true) the "this device" target with NO tunnel app (RoutingSettings.TunnelApps: the apps of
-// app groups whose gateway is not "this device") leaves nothing for the tunnel to carry, so that connect runs mesh only; an exit-node
-// session keeps the stored mode (it ignores apps and domains either way). Plan traffic-rules-app-groups: it reads the SAVED app groups
-// (exitSaved) — the next connect uses routing.json, never an unsaved draft of the Traffic rules sub-tab. Plan traffic-rules-switches: only
-// the ACTIVE saved groups count (RoutingSettings.ActiveTunnelApps — App rules on AND the group on), so an off section or group carries no app.
-export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): RouteMode {
-  const mode = s.routeMode;
-  if (mode === "mesh" || s.st.exitNode) return mode;
-  if (s.st.platform?.localExit !== true && unmatchedTarget(s.exitDefault) === LOCAL_EXIT && tunnelApps(activeAppGroups(s.exitSaved)).length === 0) return "mesh";
-  return mode;
-}
-
-// Does the live session run a different mode than the next connect would? Compared against the EFFECTIVE next-connect mode,
-// so the Android empty-list fallback (live: mesh) never reads as "pending". Idle: never pending.
-export function routeModePending(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): boolean {
-  if (s.st.state !== "connected") return false;
-  return s.st.routeMode !== nextConnectRouteMode(s);
-}
-
-// Full tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
+// The tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
 // the persisted ExitNodes.Default — "" (missing) = auto (the first available node), "local" = this device (direct), else a node
 // id. The stored value is the truth: every pick on the Connection page persists it first, and the live session's activeGateway
 // is the auto-picked node, not the target.
@@ -108,6 +64,7 @@ export const LOCAL_OPTION_LABEL = "this device (direct)"; // the LOCAL_EXIT sent
 // The words for an unmatched-traffic target: AUTO_OPTION_LABEL, LOCAL_OPTION_LABEL for the local sentinel, else the node's label.
 export function unmatchedTargetLabel(id: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
   if (id === AUTO_TARGET) return AUTO_OPTION_LABEL;
+  if (id === "block") return "block — refuse"; // the table's Default block (plan one-routing-table #283)
   return id === LOCAL_EXIT ? LOCAL_OPTION_LABEL : gatewayLabel(id, gateways);
 }
 
@@ -125,6 +82,28 @@ export function connStateKind(st: Pick<StateFrame, "state" | "status">): ConnSta
   return String(st.status || "").startsWith("error") ? "error" : "idle";
 }
 
+// The ONE primary-action contract of the Connection toggle (#toggle) — plan #196: while Connecting the button is a live
+// "Disconnect", not a dead "Connecting…" — aborting an in-flight attempt rides the same POST /api/disconnect a connected
+// session uses (the engine tears a Connecting session down gracefully back to idle, guard lifted, nothing retries).
+// While that abort executes (the engine's "disconnecting…" status on a still-connecting frame) the button reports it and
+// locks against a second press. The connected / switch / retry / idle labels keep their established wording (the retry
+// wording is passed in by the hero only — a surface that never reads the refusal passes no error flag).
+export function primaryToggle(
+  st: Pick<StateFrame, "state" | "status">,
+  o: { busy: boolean; none: boolean; switchName?: string | null; error?: boolean },
+): { label: string; disabled: boolean; action: "disconnect" | "connect" } {
+  if (st.state === "connected")
+    return o.switchName
+      ? { label: `Connect with ${o.switchName}`, disabled: false, action: "connect" }
+      : { label: "Disconnect", disabled: false, action: "disconnect" };
+  if (st.state === "connecting")
+    return String(st.status || "").startsWith("disconnecting")
+      ? { label: "Disconnecting…", disabled: true, action: "disconnect" }
+      : { label: "Disconnect", disabled: o.busy, action: "disconnect" };
+  if (o.error) return { label: "Retry now", disabled: o.busy || o.none, action: "connect" };
+  return { label: "Connect", disabled: o.busy || o.none, action: "connect" };
+}
+
 // Client-side identity for rule groups (they have no server id — {name,gateway} only) and exit-rule rows (a new row has
 // no id until saved, and ids are not unique among unsaved rows). A plain counter, NOT crypto.randomUUID: the UI can be
 // opened over plain http on a LAN IP, which is not a secure context.
@@ -139,317 +118,124 @@ export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: 
   return g ? (g.name || String(nodeId).slice(0, 8)) : String(nodeId).slice(0, 12) + "…"; // unknown id: short form
 }
 
-// The option set of every exit-rule gateway picker (app.js's gwOptionsHtml): live mesh gateways PLUS already-saved row
-// gateways and the persisted default, so configured picks stay renderable (and selectable) even while their node is offline.
-// The "local" sentinel is NOT in this list — callers render it first, disabled with its reason where unsupported.
-export function gatewayOptionIds(
-  gateways: { nodeId: string }[] | null | undefined,
-  rules: ExitRule[],
-  exitDefault: string,
-): string[] {
-  const ids = [...(gateways || []).map((g) => g.nodeId)];
-  for (const r of rules) if (!ids.includes(r.gateway)) ids.push(r.gateway); // keep saved rows renderable offline
-  if (exitDefault && !ids.includes(exitDefault)) ids.push(exitDefault);
-  return ids.filter((id) => id !== LOCAL_EXIT);
+// ---- the routing table (plan one-routing-table #283) -----------------------------------------------------
+// One ordered table replaces app assignments, the internet filter, domain rules, the target and the LAN list.
+// The client draft mirrors the server's laws so what you edit is what the PUT will send: local rows lead the
+// flow rows (they are applied by the OS before the tunnel), an ip row never sends to a node (its actions are
+// local and block — the gateway action is not in this cut).
+
+// Where the Direct group ends: the length of the leading run of `local` rows.
+export function localEnd(rules: readonly Rule[]): number {
+  let i = 0;
+  while (i < rules.length && rules[i].action === "local") i++;
+  return i;
 }
 
-// ---- app groups (plan traffic-rules-app-groups) ----------------------------------------------------
-// An app group sends EVERY member app's internet traffic one way, ahead of the domain rules: a node id (through that exit node — an
-// offline node falls back to rules › picked target › auto), "local" (this device: direct, outside the tunnel) or "" (not chosen — the
-// group follows the Connection page target: through the tunnel, rules › picked target › auto). An app lives in at most one group.
-
-// The node options of an app group's gateway picker: the exit-rule picker's set (gatewayOptionIds — live gateways, saved rule
-// gateways, the default) plus every node an app group already names, so a configured pick stays renderable while its node is
-// offline. Neither "" (not chosen) nor "local" is in it — the picker renders those two itself, gated by the host's capabilities.
-export function appGatewayOptionIds(
-  gateways: { nodeId: string }[] | null | undefined,
-  rules: ExitRule[],
-  exitDefault: string,
-  appGroups: readonly { gateway: string }[],
-): string[] {
-  const ids = gatewayOptionIds(gateways, rules, exitDefault).filter((id) => id !== ""); // a hand-edited rule without a gateway must not collide with "not chosen"
-  for (const g of appGroups) if (g.gateway && g.gateway !== LOCAL_EXIT && !ids.includes(g.gateway)) ids.push(g.gateway);
-  return ids;
+// The store's order law as a pure function (the server 400s the same shape): local rows first, each group keeping
+// its relative order. Only called when a mutation could cross the boundary — plain edits and in-group moves stay as-is.
+export function normalizeRules(rules: readonly Rule[]): Rule[] {
+  const direct = rules.filter((r) => r.action === "local");
+  if (direct.length === 0 || direct.length === rules.length) return [...rules];
+  return [...direct, ...rules.filter((r) => r.action !== "local")];
 }
 
-// The apps that use the tunnel — RoutingSettings.TunnelApps mirrored: the members of every group whose gateway is not "this device"
-// ("not chosen" included), in group order, each once. Android connects mesh only when the target is "this device" and this is empty.
-export function tunnelApps(groups: readonly { gateway: string; apps: readonly string[] }[]): string[] {
-  const out: string[] = [];
-  for (const g of groups) if (g.gateway !== LOCAL_EXIT) for (const app of g.apps) if (!out.includes(app)) out.push(app);
-  return out;
-}
+export const RULE_KIND_LABEL: Record<Rule["kind"], string> = { app: "app", domain: "domain", ip: "ip" };
+export const RULE_ACTION_LABEL: Record<Rule["action"], string> = { gateway: "exit node", local: "this device", block: "block" };
 
-// The dim line under a switched-off Traffic rules section (#app-rules-off / #domain-rules-off, plan traffic-rules-switches): the section's
-// groups stay stored and editable, nothing of it applies until it is switched on and saved.
-export const SECTION_OFF_NOTE = "off — kept, not applied; switch on and save to apply";
-
-// The app groups that APPLY (plan traffic-rules-switches — RoutingSettings.ActiveAppGroups mirrored): the App rules section on AND the
-// group's own switch on; an off section leaves none. Takes either the draft (the Store: appGroups + appRulesEnabled) or the saved snapshot
-// (exitSaved, whose flag may be absent = on). Every "any app in any group" phrasing goes through it — the toast, the next-connect mode,
-// the Android "only the mesh" warning — and callers that need "has apps" ask tunnelApps / apps.length of the result.
-export function activeAppGroups<T extends { enabled?: boolean }>(s: { appGroups: readonly T[]; appRulesEnabled?: boolean }): T[] {
-  return s.appRulesEnabled === false ? [] : s.appGroups.filter((g) => g.enabled !== false);
-}
-
-// The app groups as the server takes them (PUT exitNodes.appGroups): names trimmed, the client uid never sent; `enabled: false` only on a
-// switched-off group (plan traffic-rules-switches — absent = on, so an on group keeps the old wire shape).
-export function wireAppGroups(groups: readonly AppGroupDraft[]): WireAppGroup[] {
-  return groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway, apps: [...g.apps], ...(g.enabled === false ? { enabled: false } : {}) }));
-}
-
-// The gateway a NEW app group starts with. A host that picks a node per app (platform.appExitNodes) starts on the live pick when it
-// is a node, else the first node option, else this device — never "not chosen", which a save would refuse there. Elsewhere (Android
-// 8–9) a group cannot name a node, so it starts on "" (follow the Connection page target): the one way to put apps INTO the tunnel there.
-// Never on "this device" while the host disables it for app groups (platform.appLocal === false — macOS phase 1): with no node to
-// offer either, it starts on "" and the modal's select shows the (disabled) "follow the target" until a node comes online.
-export function defaultAppGateway(platform: PlatformInfo | null | undefined, nodeIds: readonly string[], activeGateway?: string | null): string {
-  if (platform?.appExitNodes !== true) return "";
-  if (activeGateway && activeGateway !== LOCAL_EXIT && nodeIds.includes(activeGateway)) return activeGateway;
-  return nodeIds[0] ?? (platform.appLocal === false ? "" : LOCAL_EXIT);
-}
-
-// Canonical layout: each group's members form ONE contiguous block (groups in file order) — so the table top-to-bottom IS the
-// match priority (first matching rule wins). A hand-edited file may interleave blocks; normalize in memory on load and after
-// membership changes, and a save writes back exactly this order. Every rule belongs to a group: a row whose ref names no group
-// (a hand edit) is dropped here, so it never reaches the editor and the next save leaves it out. Returns the sorted rules + groups.
-export function canonicalizeExitRules(rules: ExitRule[], groups: ExitGroup[]): { rules: ExitRule[]; groups: ExitGroup[] } {
-  const gIndex = new Map(groups.map((g, i) => [String(g.name || "").toLowerCase(), i]));
-  const rank = (r: ExitRule): number => (r.group ? gIndex.get(String(r.group).toLowerCase()) ?? -1 : -1);
-  const out = rules.filter((r) => rank(r) >= 0).map((r) => ({ ...r })); // work on copies — the store keeps its own arrays untouched until dispatch
-  out.sort((a, b) => rank(a) - rank(b)); // stable — file order is kept within each block
-  return { rules: out, groups: groups.map((g) => ({ ...g })) };
-}
-
-// A new member lands at the END of its group's block: before any later group's first rule, so table order stays == match
-// priority even when this group has no members yet. A rule naming no group is not added. Returns a NEW array (the store dispatches it).
-export function appendRulesToGroups(existing: ExitRule[], groups: ExitGroup[], toAdd: ExitRule[]): ExitRule[] {
-  const out = existing.map((r) => ({ ...r }));
-  const groupIndex = (r: ExitRule): number => groups.findIndex((g) => String(g.name || "").toLowerCase() === String(r.group || "").toLowerCase());
-  for (const rule of toAdd) {
-    const gIdx = groupIndex(rule);
-    if (gIdx < 0) continue;
-    const posLaterGroup = out.findIndex((r) => groupIndex(r) > gIdx); // first rule of a LATER group — insert before it
-    out.splice(posLaterGroup < 0 ? out.length : posLaterGroup, 0, { ...rule });
-  }
-  return out;
-}
-
-// Whether a rule's group ref names one of the given groups (case-insensitive; trimmed on the GROUP side — same resolution as
-// wireExitNodes' name map). The single test behind both that mapping's drop and useRoutingCheck's index → uid error mapping.
-export function groupRefResolves(ref: string | null | undefined, groups: ExitGroup[]): boolean {
-  const key = String(ref ?? "").toLowerCase();
-  return groups.some((g) => g.name.trim().toLowerCase() === key);
-}
-
-// The rules as the server sees them, in table order (== match priority, see canonicalizeExitRules): patterns trimmed,
-// grouped members carrying their group's gateway (first header wins for a duplicate name — the store rejects those with
-// a message anyway), the client uid never sent. A row whose ref doesn't resolve to a group is DROPPED: membership is mandatory,
-// so the server would reject it.
-// The ONE mapping behind both the save PUT and the dry-run check (which inherits this drop). Plan traffic-rules-switches: a switched-off
-// group carries `enabled: false` (an on group keeps the old {name, gateway} shape); its members are written like any other — kept, not applied.
-export type WireExitGroup = { name: string; gateway: string; enabled?: false };
-export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups: WireExitGroup[]; rules: WireExitRule[] } {
-  const wireGroups: WireExitGroup[] = groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway, ...(g.enabled === false ? { enabled: false as const } : {}) }));
-  const nameToGw = new Map<string, WireExitGroup>();
-  for (const g of wireGroups) if (!nameToGw.has(g.name.toLowerCase())) nameToGw.set(g.name.toLowerCase(), g);
-  const wireRules: WireExitRule[] = [];
-  for (const r of rules) {
-    const ref = nameToGw.get(String(r.group || "").toLowerCase());
-    if (!ref) continue; // a row naming no group never leaves the browser — see groupRefResolves
-    wireRules.push({
-      id: r.id || "", // new rows carry no id — the store mints one on save
-      pattern: r.pattern.trim(),
-      gateway: ref.gateway, // grouped members inherit their group's pick (the row's own field is stale by design)
-      group: ref.name,
-    });
-  }
-  return { groups: wireGroups, rules: wireRules };
-}
-
-// A rule's identity as the SAVED document knows it: the pattern trimmed (a regex — case is significant, only whitespace
-// is not) plus its group ref, case-insensitive on the group side — the same resolution wireExitNodes uses. The capture
-// add-only save keys the re-fetched rules with it, so the draft rows it just persisted take their server-minted ids.
-export function exitRuleKey(r: Pick<ExitRule, "pattern" | "group">): string {
-  return `${r.pattern.trim()}\u0000${String(r.group || "").trim().toLowerCase()}`;
+// The rows as the server sees them, in table order (== match priority): match trimmed, nodeId only for gateway rows;
+// `enabled` is sent only when false (the server's shape). The client uid is never sent.
+export function wireRules(rules: readonly Rule[]): WireRule[] {
+  return rules.map((r) => ({
+    id: r.id || "",
+    kind: r.kind,
+    match: r.match.trim(),
+    action: r.action,
+    nodeId: r.action === "gateway" ? r.nodeId : null,
+    enabled: r.enabled,
+  }));
 }
 
 // ---- dry-run check (POST /api/routing/check) -------------------------------------------------
-// Plan traffic-rules-switches: each rule names its group, `groups` lists the draft's switched-off groups (the server never matches their
-// rules, still validates them), and `domainRulesEnabled: false` while the draft's Domain rules switch is off (the answer then says rulesOff).
-export interface RoutingCheckBody {
-  rules: { pattern: string; gateway: string; group: string }[];
-  groups?: { name: string; enabled: false }[];
-  domainRulesEnabled?: false;
-  default?: string;
-  domain?: string;
-}
+// The draft table + the draft Default asked about one query — the store's Save bar and the toolbar's test box
+// share the shape. default is omitted while auto; app/domain/ip compose (the editor sends domain and/or ip).
 
-export interface RoutingCheckMatch {
-  ruleIndex: number | null; // index into the request's rules; null = no rule matched
-  gateway: string | null;
-  candidates: string[];
-}
+export type { RoutingCheckReq, RoutingCheckMatch };
 
-export interface RoutingCheckResponse {
-  errors?: { index: number; message: string }[] | null;
-  match?: RoutingCheckMatch | null;
-  rulesOff?: boolean | null; // plan traffic-rules-switches: the body switched Domain rules off — the match is computed anyway, the UI says "not applied"
-}
-
-// The check body for the editor's working set: the effective {pattern, gateway, group} list in table order (the save mapping),
-// the draft's switched-off groups and Domain rules switch (plan traffic-rules-switches — only when off, so an all-on body keeps its old
-// shape plus the group names), the default the save would store (the live Connection-page pick first), and the test domain when there is one.
 export function routingCheckBody(
-  s: Pick<Store, "exitRules" | "exitGroups" | "exitDefault"> & { activeGateway?: string | null; domainRulesEnabled?: boolean },
-  domain = "",
-): RoutingCheckBody {
-  const wire = wireExitNodes(s.exitRules, s.exitGroups);
-  const body: RoutingCheckBody = { rules: wire.rules.map((r) => ({ pattern: r.pattern, gateway: r.gateway, group: r.group ?? "" })) };
-  const off = wire.groups.filter((g) => g.enabled === false).map((g) => ({ name: g.name, enabled: false as const }));
-  if (off.length) body.groups = off;
-  if (s.domainRulesEnabled === false) body.domainRulesEnabled = false;
-  const def = s.activeGateway || s.exitDefault;
-  if (def) body.default = def;
-  if (domain.trim()) body.domain = domain.trim();
+  s: Pick<Store, "rules" | "exitDefault">,
+  q: { app?: string; domain?: string; ip?: string },
+): RoutingCheckReq {
+  const body: RoutingCheckReq = { rules: wireRules(s.rules) };
+  if (s.exitDefault) body.default = s.exitDefault;
+  if (q.app?.trim()) body.app = q.app.trim();
+  if (q.domain?.trim()) body.domain = q.domain.trim();
+  if (q.ip?.trim()) body.ip = q.ip.trim();
   return body;
 }
 
-// The "test domain" result line: which rule (1-based, like the server's "rule #N" messages) wins and where it sends the
-// name, or the fallback — the default when one is set, else the engine's auto-pick. `rules` is the snapshot that was sent.
+// The test result line: which row (1-based, like the server's "row #N" messages) wins and where it sends the query,
+// or the fall-through — the Default's own label, else the engine's auto-pick.
 export function checkResultLine(
   match: RoutingCheckMatch,
-  rules: Pick<ExitRule, "group">[],
-  def: string,
+  exitDefault: string,
   gateways: { nodeId: string; name?: string | null }[] | null | undefined,
 ): string {
-  if (match.ruleIndex != null) {
-    const group = rules[match.ruleIndex]?.group;
-    return `rule #${match.ruleIndex + 1}${group ? ` (group ${group})` : ""} → ${match.gateway ? gatewayLabel(match.gateway, gateways) : "?"}`;
+  if (match.rowIndex != null) {
+    const where = match.action === "gateway" ? (match.nodeId ? gatewayLabel(match.nodeId, gateways) : "?") : match.action === "local" ? LOCAL_OPTION_LABEL : match.action === "block" ? "blocked" : match.action;
+    return `row #${match.rowIndex + 1} → ${where}`;
   }
-  return def ? `no rule → default ${gatewayLabel(def, gateways)}` : `no rule → ${AUTO_OPTION_LABEL}`;
+  return `no row → ${unmatchedTargetLabel(exitDefault, gateways)}`;
 }
 
 // ---- apply semantics -------------------------------------------------------------------------
 
-// Is the Traffic rules working set different from the last saved snapshot (plan traffic-rules-app-groups: domain groups, rules AND
-// app groups — one Save covers all three)? Client uids never count (a discard or a re-fetch mints fresh ones); groups of both kinds
-// compare by name + gateway + order, rules by id + pattern + gateway + group + order, an app group's members as a SET (the order apps
-// were added in means nothing). Plan traffic-rules-switches: a group's `enabled` counts (absent = on) and so do the two section switches.
-// Memoized on the four references plus the two switch values, so the 1 Hz stats frame (which leaves them alone) costs one comparison of
-// pointers.
-type TrafficDirtyInput = Pick<Store, "exitGroups" | "exitRules" | "appGroups" | "exitSaved" | "appRulesEnabled" | "domainRulesEnabled">;
-let dirtyMemo: { groups: ExitGroup[]; rules: ExitRule[]; appGroups: AppGroupDraft[]; saved: Store["exitSaved"]; appOn: boolean; domainOn: boolean; v: boolean } | null = null;
+// Is the table's working set different from the last saved snapshot? Client uids never count (a discard or a
+// re-fetch mints fresh ones); rows compare by id + kind + match + action + nodeId + enabled + ORDER (table order
+// IS match priority). Memoized on the two references, so the 1 Hz stats frame costs one pointer comparison.
+type TrafficDirtyInput = Pick<Store, "rules" | "exitDefault" | "exitSaved">;
+let dirtyMemo: { rules: Rule[]; def: string; saved: Store["exitSaved"]; v: boolean } | null = null;
 
-const isOn = (g: { enabled?: boolean }): boolean => g.enabled !== false;
+const sameRules = (a: readonly Rule[], b: readonly Rule[]): boolean =>
+  a.length === b.length &&
+  a.every((r, i) => r.id === b[i].id && r.kind === b[i].kind && r.match === b[i].match && r.action === b[i].action && (r.nodeId ?? "") === (b[i].nodeId ?? "") && r.enabled === b[i].enabled);
 
-const sameAppSet = (a: readonly string[], b: readonly string[]): boolean => {
-  const sb = new Set(b);
-  const sa = new Set(a);
-  return sa.size === sb.size && [...sa].every((x) => sb.has(x));
-};
-
-const sameAppGroups = (a: readonly AppGroupDraft[], b: readonly AppGroupDraft[]): boolean =>
-  a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway && isOn(g) === isOn(b[i]) && sameAppSet(g.apps, b[i].apps));
-
+// The folded Save of plan one-routing-table #283: the Default select belongs to the working set — a moved select dirties
+// the bar, Discard reverts it, and Save carries `default` only when it differs from the snapshot.
 export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   const m = dirtyMemo;
-  if (
-    m && m.groups === s.exitGroups && m.rules === s.exitRules && m.appGroups === s.appGroups && m.saved === s.exitSaved &&
-    m.appOn === s.appRulesEnabled && m.domainOn === s.domainRulesEnabled
-  ) return m.v;
-  const sameGroups = (a: ExitGroup[], b: ExitGroup[]) => a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway && isOn(g) === isOn(b[i]));
-  const sameRules = (a: ExitRule[], b: ExitRule[]) =>
-    a.length === b.length &&
-    a.every((r, i) => r.id === b[i].id && r.pattern === b[i].pattern && r.gateway === b[i].gateway && (r.group ?? null) === (b[i].group ?? null));
-  const v =
-    !sameGroups(s.exitGroups, s.exitSaved.groups) || !sameRules(s.exitRules, s.exitSaved.rules) || isAppGroupsDirty(s) ||
-    s.domainRulesEnabled !== (s.exitSaved.domainRulesEnabled !== false);
-  dirtyMemo = { groups: s.exitGroups, rules: s.exitRules, appGroups: s.appGroups, saved: s.exitSaved, appOn: s.appRulesEnabled, domainOn: s.domainRulesEnabled, v };
+  if (m && m.rules === s.rules && m.def === s.exitDefault && m.saved === s.exitSaved) return m.v;
+  const v = !sameRules(s.rules, s.exitSaved.rules) || (s.exitDefault ?? "") !== (s.exitSaved.default ?? "");
+  dirtyMemo = { rules: s.rules, def: s.exitDefault, saved: s.exitSaved, v };
   return v;
 }
 
-// The app part alone (the groups OR the App rules switch — plan traffic-rules-switches): decides whether the save's toast speaks of app
-// rules. Its groups half (appGroupsEdited) decides whether exitNodes.appGroups rides along — a domain-rules save, or a save that only
-// flips the App rules switch, never re-validates (or rewrites) app groups the user did not touch (e.g. a "not chosen" group on a
-// host that would now refuse it).
-export function isAppGroupsDirty(s: Pick<Store, "appGroups" | "exitSaved" | "appRulesEnabled">): boolean {
-  return appGroupsEdited(s) || s.appRulesEnabled !== (s.exitSaved.appRulesEnabled !== false);
-}
-
-export function appGroupsEdited(s: Pick<Store, "appGroups" | "exitSaved">): boolean {
-  return !sameAppGroups(s.appGroups, s.exitSaved.appGroups);
-}
-
-// The honest unsaved guard (plan #74): the Traffic rules working set OR any of the three card-local text drafts the
-// cards track in store.draftDirty (Local subnets / Advertised LANs / DNS) differs from the stored truth. A reload
-// silently loses all four — the nav dots and the one beforeunload registration (UnsavedDot) key off this.
+// The honest unsaved guard (plan #74): the table working set OR the one card-local text draft the DNS card tracks
+// in store.draftDirty differs from the stored truth. A reload silently loses both — the nav dots and the one
+// beforeunload registration (UnsavedDot) key off this.
 export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
-  const { localSubnets, advertisedLans, dns } = s.draftDirty;
-  return isTrafficDirty(s) || localSubnets || advertisedLans || dns;
+  return isTrafficDirty(s) || s.draftDirty.dns;
 }
 
-// Is a CIDR text draft (Local subnets / Advertised LANs) a change from the stored list? Parsed exactly as the card's
-// save parses it — same values in any spacing/order of commas is the same save body, so it is not dirty.
-export function cidrDraftDirty(draft: string, stored: readonly string[]): boolean {
-  return draft.split(",").map((x) => x.trim()).filter(Boolean).join(",") !== stored.join(",");
+// The SAVED rows the engine observes DNS names for (plan one-routing-table #283: observation is DERIVED — a live
+// session only runs the capture while an enabled domain row exists). Feeds the DNS-observation panel's count.
+export function observedRowCount(saved: { rules: readonly Rule[] }): number {
+  return saved.rules.filter((r) => r.enabled && r.kind === "domain").length;
 }
 
-// The SAVED domain rules that apply (plan traffic-rules-switches — RoutingSettings.AppliedRules mirrored): none while the saved Domain
-// rules switch is off, else the rules whose group ref resolves (case-insensitive, like groupRefResolves) to a group that is on. Feeds the
-// DNS-observation panel's "active rules" count — the engine observes for applied rules, not for kept ones.
-export function appliedRuleCount(saved: { groups: ExitGroup[]; rules: ExitRule[]; domainRulesEnabled?: boolean }): number {
-  if (saved.domainRulesEnabled === false) return 0;
-  const on = new Set(saved.groups.filter(isOn).map((g) => g.name.trim().toLowerCase()));
-  return saved.rules.filter((r) => on.has(String(r.group ?? "").toLowerCase())).length;
+// The ONE toast after a table save (plan one-routing-table #283). Rows apply to the live session at once — except
+// on a host without per-destination routing (localExit false: Android, Windows without WFP), where the table rides
+// the NEXT connect (Android bakes the apps-only tunnel at Establish).
+export function trafficSavedMessage(platform?: PlatformInfo | null): string {
+  return platform?.localExit === false ? "routing table saved — applies at the next connect" : "routing table saved — rows apply live";
 }
 
-// The ONE toast after a Traffic rules save (plan traffic-rules-app-groups; plan traffic-rules-switches: the app part speaks of "app rules",
-// the section's name). Domain rules apply to the live session at once — except on
-// a host without per-destination routing (localExit false: Android, Windows without WFP), where they are kept, not applied. The app
-// part — said only when it was sent (`sentAppGroups`) — keeps the old Apps panel's per-OS words: a per-app tunnel (apps, no per-destination
-// routing: Android) bakes which apps are inside at connect, while a group's node switch reaches new connections at once where the host
-// picks nodes per app (Android 10+), and "this device" as the target with no tunnel app left means the next connect reaches only the
-// mesh; Linux (and macOS — plan macos-app-groups: per-flow owner lookup, localExit true, so the same branch) re-reads the app groups
-// while app mode is on (any app in any group), so edits reach NEW connections within seconds and
-// only turning app mode on or off waits for the next connect. `savedAppGroups` is the snapshot BEFORE this save. Plan traffic-rules-switches:
-// both lists are the EFFECTIVE views (activeAppGroups — section on AND group on), so switching App rules or a group off reads as removing
-// its apps; `sentAppGroups` is null when the app part (groups and switch) was not touched.
-export function trafficSavedMessage(o: {
-  platform?: PlatformInfo | null;
-  exitDefault: string;
-  savedAppGroups: readonly { gateway: string; apps: readonly string[] }[];
-  sentAppGroups: readonly { gateway: string; apps: readonly string[] }[] | null;
-}): string {
-  const p = o.platform;
-  const head = p?.localExit === false ? "traffic rules saved" : "traffic rules saved — rules apply live";
-  const sent = o.sentAppGroups;
-  if (!sent) return head;
-  let apps: string;
-  if (p?.apps === true && p.localExit !== true) {
-    if (unmatchedTarget(o.exitDefault) === LOCAL_EXIT && tunnelApps(sent).length === 0) apps = "no app group uses the tunnel — the next connect reaches only the mesh, internet goes direct";
-    else apps = "app rules apply at the next connect" + (p.appExitNodes === true ? " (a group's exit-node change switches new connections live)" : "");
-  } else {
-    const before = o.savedAppGroups.some((g) => g.apps.length > 0);
-    const after = sent.some((g) => g.apps.length > 0);
-    if (before && after) apps = "app rules: new connections switch within a few seconds (open ones stay where they are)";
-    else if (after) apps = "app rules turn on at the next connect";
-    else if (before) apps = "app rules turn off at the next connect";
-    else return head; // no app in any group before or after (an empty group was added, renamed…) — nothing changes for any connection
-  }
-  return `${head}; ${apps}`;
-}
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", transport: "transport" };
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "routing mode", transport: "transport" };
-
-// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets saved mid-session) plus
-// "mode" while the live session's mode disagrees with the stored route mode (routeModePending, plan route-mode-selector) —
-// derived, so picking the live mode back clears it. Empty unless connected: an idle client applies everything at its next connect anyway.
-// The mode half reads the SAVED app groups (exitSaved) — an unsaved app edit never raises the banner (plan traffic-rules-app-groups).
-export function reconnectReasons(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault" | "pendingReconnect">): ReconnectReason[] {
+// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / transport saved mid-session).
+// Empty unless connected: an idle client applies everything at its next connect anyway.
+export function reconnectReasons(s: Pick<Store, "st" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
-  const modePending = routeModePending(s);
-  return (["dns", "subnets", "mode", "transport"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));
+  return (["dns", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
 }
 
 // ---- access rules ---------------------------------------------------------------------------
@@ -579,50 +365,15 @@ export function sortPeers(peers: PeerInfo[], onlineFirst: boolean): PeerInfo[] {
   return [...peers].sort((a, b) => Number(!!b.online) - Number(!!a.online) || peerSortName(a).localeCompare(peerSortName(b)));
 }
 
-// ---- advertised-LAN overlap warning (plan exit-node-lan-access) ------------------------------
-// Parse an advertised CIDR the way the server's LanCidr does (/8..32, host bits masked).
-export function parseAdvertised(s: string | null | undefined): { ip: number; p: number } | null {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(String(s || "").trim());
-  if (!m) return null;
-  const o = [+m[1], +m[2], +m[3], +m[4]];
-  if (o.some((x) => x > 255)) return null;
-  const p = +m[5];
-  if (p < 8 || p > 32) return null; // same policy as the server: /0../7 and bare IPs are not acceptable advertisements
-  const ip = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
-  const mask = p >= 32 ? 0xFFFFFFFF : (0xFFFFFFFF << (32 - p)) >>> 0; // JS shifts mod 32 — /32 needs the explicit branch
-  return { ip: (ip & mask) >>> 0, p };
-}
-
-// Two CIDRs overlap iff their network addresses agree at the SHORTER prefix.
-export function cidrsOverlap(a: { ip: number; p: number }, b: { ip: number; p: number }): boolean {
-  const m = Math.min(a.p, b.p);
-  const mk = m >= 32 ? 0xFFFFFFFF : (0xFFFFFFFF << (32 - m)) >>> 0;
-  return ((a.ip & mk) >>> 0) === ((b.ip & mk) >>> 0);
-}
-
-// Two gateways claiming overlapping prefixes — longest prefix wins, exact ties fall to directory order. Surface the collision instead of letting it silently pick one. Returns null when there is none.
-export function lanCollisionWarning(peers: PeerInfo[] | null | undefined): string | null {
-  const gws = (peers || [])
-    .filter((p) => p.gateway && (p.lanSubnets || []).length > 0)
-    .map((p) => ({ name: p.name || String(p.nodeId).slice(0, 8), subs: (p.lanSubnets || []).map(parseAdvertised).filter((x): x is { ip: number; p: number } => x != null) }));
-  const hits: string[] = [];
-  for (let i = 0; i < gws.length; i++)
-    for (let j = i + 1; j < gws.length; j++) {
-      let hit = false;
-      for (const a of gws[i].subs) for (const b of gws[j].subs) if (cidrsOverlap(a, b)) { hit = true; break; } // one colliding pair per duo is enough to point at it
-      if (hit) hits.push(`${gws[i].name} and ${gws[j].name}`);
-    }
-  return hits.length ? `overlapping advertised LANs: ${hits.join("; ")} — longest prefix wins, exact ties fall to directory order` : null;
-}
-
 // ---- inline CIDR / DoH draft validation (plan 72-state-to-action task 07) --------------
-// Client mirrors of the server's acceptance and its EXACT refusal wordings — RoutingSettings.SetAdvertisedSubnets
-// (LanCidr.TryParse + ValidatePolicy) and SetDns (DohProviders) — so a bad draft is flagged under the field with the
-// same text its 400 carried, and a save the server would refuse is never sent. Empty segments are skipped, like the
-// server skips them: clearing a field stays legal.
+// Client mirrors of the server's acceptance and its EXACT refusal wordings — the shared IPv4 CIDR grammar
+// (Ipv4Cidr.TryParse, quoted verbatim by the internet-filter's 400s) and SetDns (DohProviders) — so a bad draft is
+// flagged under the field with the same text its 400 carried, and a save the server would refuse is never sent.
+// Empty segments are skipped, like the server skips them: clearing a field stays legal.
 
-// One comma-separated segment through LanCidr's two gates: strict 'a.b.c.d/prefix' IPv4 with prefix ≤ 32 (parse),
-// then the /8 floor and the CGNAT overlay floor (policy, quoting the canonical masked CIDR like the server does).
+// One comma-separated segment through the parse gate: strict 'a.b.c.d/prefix' IPv4 with prefix ≤ 32 — the same
+// refusal wording the server's CIDR entries carry. No policy floors: local subnets and filter CIDRs accept any
+// well-formed IPv4 CIDR.
 function checkCidrSegment(raw: string): string | null {
   const bad = () => `'${raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'`;
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(raw);
@@ -630,19 +381,11 @@ function checkCidrSegment(raw: string): string | null {
   const o = [+m[1], +m[2], +m[3], +m[4]];
   if (o.some((x) => x > 255)) return bad();
   const p = +m[5];
-  if (p > 32) return bad(); // a prefix over 32 is a parse failure server-side, not a policy refusal
-  const ip = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
-  const mask = p >= 32 ? 0xffffffff : (0xffffffff << (32 - p)) >>> 0; // JS shifts mod 32 — /32 needs the explicit branch
-  const net = (ip & mask) >>> 0; // the canonical network address (host bits masked), quoted by the policy refusals
-  if (p < 8) return `'${net >>> 24}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${p}': prefix /${p} is too broad — advertised subnets must be at least /8`;
-  const overlayNet = 0x64400000; // 100.64.0.0 — the mesh overlay block 100.64.0.0/10…
-  const overlaySize = 1 << 22; // …and its size; interval overlap like LanCidr.OverlapsOverlay (doubles: 2^32 is exact)
-  if (net < overlayNet + overlaySize && overlayNet < net + 2 ** (32 - p))
-    return `'${net >>> 24}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${p}': overlaps the mesh overlay space 100.64.0.0/10 — that range carries peer-to-peer traffic and cannot be advertised as a LAN`;
+  if (p > 32) return bad(); // a prefix over 32 is a parse failure server-side
   return null;
 }
 
-// A comma-separated CIDR draft (both routing cards): null when every typed segment parses and passes the policy.
+// A comma-separated CIDR draft (the Local subnets card): null when every typed segment parses.
 export function validateCidrList(draft: string): string | null {
   for (const seg of draft.split(",")) {
     const raw = seg.trim();
@@ -654,79 +397,71 @@ export function validateCidrList(draft: string): string | null {
 }
 
 // The custom DoH URL draft (DnsCard): blank defers to the server (it resets to the default preset); anything else must
-// be an https URL — the refusal below is SetDns's 400 verbatim. (The server's DohProviders.Resolve also admits http://;
-// the UI deliberately holds custom endpoints to https, so an http draft is flagged with that same wording.)
-export function validateDohUrl(url: string): string | null {
-  const t = url.trim();
-  return !t || t.toLowerCase().startsWith("https://") ? null : `unknown DoH provider '${t}' — use cloudflare, google, adguard or an https URL`;
+// be an https URL — or an http one whose host is a private destination (plan #221) — and the refusal below is SetDns's
+// 400 verbatim.
+// The forwarder entry gate (plan dns-forwarding #135): mirror of the server's DnsForwarderGrammar.TryParseEntry —
+// preset name, the `system` alias (plan system-dns #167), https URL, http URL to a private host (plan #221), or
+// IPv4[:port] (strict dotted quad, not loopback/any, port 1..65535, default 53). The
+// rejection string is the server's 400 wording VERBATIM, copied from IdNet.Core/Dns/DnsForwarderGrammar.cs (task 06) —
+// if that string ever changes, this one changes with it and utils.test.ts pins both.
+const DNS_ENTRY_PRESETS = ["cloudflare", "google", "adguard", "system"];
+const PLAIN_IP_PORT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d+))?$/;
+
+function plainEntryValid(text: string): boolean {
+  // plain = a dotted IPv4 with an optional :port — same shape rules as the server grammar (no abbreviations,
+  // no loopback, no 0.0.0.0, port 1..65535, no trailing bare colon)
+  const m = PLAIN_IP_PORT.exec(text);
+  if (!m) return false;
+  for (let g = 1; g <= 4; g++) if (Number(m[g]) > 255) return false;
+  if (m[1] === "127" || text.startsWith("0.0.0.0")) return false;
+  if (m[5] !== undefined) {
+    const port = Number(m[5]);
+    if (m[5].length > 5 || port < 1 || port > 65535) return false;
+  }
+  return true;
+}
+
+// The private-destination table a plain-http URL may target — the UI mirror of Core's IpPrivacy.IsPrivateHost (plan
+// #221): loopback, RFC1918, link-local, CGNAT (the mesh overlay rides inside it), ::1 and the literal localhost.
+// Hostnames are never resolved, so no hostname is trusted over cleartext — except that one by convention.
+function privateHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[(.*)\]$/, "$1"); // a URL's IPv6 host arrives bracketed
+  if (h === "localhost") return true;
+  if (h === "::1") return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false; // any other spelling — public literal, hostname, IPv6 — is not a private destination
+  const b = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (b.some((x) => x > 255)) return false;
+  return b[0] === 127 || b[0] === 10 || (b[0] === 172 && b[1] >= 16 && b[1] <= 31) || (b[0] === 192 && b[1] === 168) || (b[0] === 169 && b[1] === 254) || (b[0] === 100 && b[1] >= 64 && b[1] <= 127);
+}
+
+function urlEntryValid(text: string): boolean {
+  try {
+    const u = new URL(text);
+    if (u.protocol === "https:") return u.hostname !== ""; // encrypted: any destination
+    return u.protocol === "http:" && u.hostname !== "" && privateHost(u.hostname); // cleartext: LAN/private only (plan #221)
+  } catch {
+    return false;
+  }
+}
+
+export function dnsEntryTransport(entry: string): "DoH" | "DNS" {
+  const t = String(entry || "").trim();
+  if (t.toLowerCase() === "system") return "DNS"; // plan system-dns #167: the alias expands to plain servers — the row chip says DNS
+  return PLAIN_IP_PORT.test(t) ? "DNS" : "DoH"; // shape-only: what the row chip shows; validity is validateDnsEntry's call
+}
+
+export function validateDnsEntry(entry: string): string | null {
+  const t = String(entry || "").trim();
+  if (!t) return null; // empty means "nothing entered" — the row itself never adds it
+  if (DNS_ENTRY_PRESETS.includes(t.toLowerCase())) return null;
+  if (plainEntryValid(t)) return null; // like the server grammar, a plain read wins before the URL read
+  if (urlEntryValid(t)) return null;
+  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`;
 }
 
 // ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------
 export const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
-
-export interface CapturedFamily {
-  key: string; // registrable domain
-  pattern: string; // the ONE parent-domain rule covering the family's whole subdomain tree
-  members: CapturedDomain[];
-}
-
-// Families: every name is bucketed by its registrable domain (server-computed from the Public Suffix List). Groups come out
-// newest-first by their most recently seen member — the server list is already last-seen desc, so first-appearance order IS that order — and members keep server order inside.
-export function capturedFamilies(domains: CapturedDomain[]): CapturedFamily[] {
-  const byKey = new Map<string, CapturedFamily>();
-  for (const d of domains) {
-    let fam = byKey.get(d.domainGroup);
-    if (!fam) byKey.set(d.domainGroup, fam = { key: d.domainGroup, pattern: d.groupSuggestedPattern, members: [] });
-    fam.members.push(d);
-  }
-  return [...byKey.values()];
-}
-
-// The filter matches a family key (→ all its members) OR any member name (→ just those), case-insensitive. `.all` keeps the WHOLE family for the header's aggregates.
-export function visibleFamilies(domains: CapturedDomain[], filter: string): { fam: CapturedFamily; shown: CapturedDomain[] }[] {
-  const f = String(filter || "").toLowerCase();
-  return capturedFamilies(domains)
-    .map((fam) => (f && !fam.key.includes(f) ? { fam, shown: fam.members.filter((d) => d.domain.includes(f)) } : { fam, shown: fam.members }))
-    .filter(({ shown }) => shown.length > 0);
-}
-
-// "ruled": an exact pattern match against the working set — exactly what the capture flow writes (fam.pattern /
-// suggestedPattern), so it is cheap and needs no regex evaluation in JS. A hand-written regex that happens to cover the
-// name does not count (regex-equivalent coverage is out of scope).
-export function rulePatternSet(rules: Pick<ExitRule, "pattern">[]): Set<string> {
-  return new Set(rules.map((r) => r.pattern.trim()).filter(Boolean));
-}
-
-export const isRuled = (pattern: string, ruled: Set<string>): boolean => !!pattern && ruled.has(pattern);
-
-// The capture table's sort (persisted client-side only): newest first (the server's order) or busiest first.
-export type CaptureSort = "last" | "count";
-export const CAPTURE_SORT_KEY = "idnet.client.captureSort";
-
-const seenMs = (iso: string): number => Date.parse(iso) || 0;
-
-export const famLastSeen = (fam: CapturedFamily): string =>
-  fam.members.reduce((m, d) => (seenMs(d.lastSeenUtc) > seenMs(m) ? d.lastSeenUtc : m), fam.members[0]?.lastSeenUtc ?? "");
-export const famCount = (fam: CapturedFamily): number => fam.members.reduce((n, d) => n + d.count, 0);
-
-// Descending comparators; Array.prototype.sort is stable, so ties keep the server's last-seen order.
-export function compareMembers(sort: CaptureSort): (a: CapturedDomain, b: CapturedDomain) => number {
-  return sort === "count" ? (a, b) => b.count - a.count : (a, b) => seenMs(b.lastSeenUtc) - seenMs(a.lastSeenUtc);
-}
-
-export function compareFamilies(sort: CaptureSort): (a: CapturedFamily, b: CapturedFamily) => number {
-  return sort === "count" ? (a, b) => famCount(b) - famCount(a) : (a, b) => seenMs(famLastSeen(b)) - seenMs(famLastSeen(a));
-}
-
-// Applied to visibleFamilies' result: families by max last-seen / summed count, and the shown members within each.
-export function sortVisibleFamilies(
-  list: { fam: CapturedFamily; shown: CapturedDomain[] }[],
-  sort: CaptureSort,
-): { fam: CapturedFamily; shown: CapturedDomain[] }[] {
-  const byMember = compareMembers(sort);
-  const byFamily = compareFamilies(sort);
-  return list.map(({ fam, shown }) => ({ fam, shown: [...shown].sort(byMember) })).sort((a, b) => byFamily(a.fam, b.fam));
-}
 
 // ---- DNS-observation views (plan exit-node-domain-rules / client-dns-modes) -------------------
 export interface DnsObsView {
@@ -759,8 +494,8 @@ export function dnsObsView(
     color = "var(--warn)"; // the plumbing half that can silently fail: forwarding up, but nothing is being sent to it
     head = "resolver forwards, but system DNS is NOT redirected through it — check the log for the IDNETDNS install step";
   } else if (d.observationInertReason) {
-    color = "var(--warn)"; // rules are active but nothing is being observed (plan windows-exit-rules-dns-observation) — the engine's own words, so this panel and the log agree
-    head = `exit-rules inert — ${d.observationInertReason}`;
+    color = "var(--warn)"; // domain rows are active but nothing is being observed (plan windows-exit-rules-dns-observation) — the engine's own words, so this panel and the log agree
+    head = `routing rules inert — ${d.observationInertReason}`;
   } else if (observeDns) {
     color = "var(--warn)"; // capture was asked for but the resolver never went forwarding — usually no readable upstreams on this machine
     head = `observe-only capture is ON, but the local resolver is not forwarding yet (zone-only :${d.port}) — check the log`;
@@ -814,4 +549,29 @@ export function rateSparkProps(hist: RateSample[]): { series: SparklineSeries[];
     ],
     ariaLabel: `rate over the last ${hist.length} s (of ${RATE_HISTORY_CAP}) — peak ${fmtRate(max)}`,
   };
+}
+
+// ---- build stamps (issue #271) ---------------------------------------------------------------
+// True only when `a` is STRICTLY older than `b`: dot-separated segments compared NUMERICALLY, prefix-wise (a stamp that
+// runs out while every shared segment matched is the OLDER one — "2026.11.16" predates "2026.11.16.001945"). A missing
+// or unparseable stamp — any non-numeric segment, the dev stamps included ("2026.10.26-9f8e7d") — is never comparable:
+// the comparison answers false every way, so the staleness flag can miss but never lie (issue #271, accepted risk).
+export function stampOlder(a: string | null | undefined, b: string | null | undefined): boolean {
+  const seg = (s: string | null | undefined): number[] | null => {
+    if (!s || !s.trim()) return null;
+    const parts = s.trim().split(".");
+    const nums: number[] = [];
+    for (const p of parts) {
+      if (!/^\d+$/.test(p)) return null;
+      nums.push(Number(p));
+    }
+    return nums;
+  };
+  const pa = seg(a);
+  const pb = seg(b);
+  if (!pa || !pb) return false;
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i];
+  }
+  return pa.length < pb.length;
 }

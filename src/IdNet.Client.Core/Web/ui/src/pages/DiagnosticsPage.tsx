@@ -1,4 +1,9 @@
-// The Diagnostics page (plan diagnostics-doctor-page task 08): one "Run diagnostics" button over the layer-ordered doctor
+// The Diagnostics page (plan diagnostics-doctor-page task 08): since plan #124 collapsed the eight tabs into four it carries
+// five sub-tabs — Checklist (the doctor), Route trace (spec #300, desktop-only: shown only while
+// /api/state.platform.routeTrace is true), Statistics, Logs and Storage (the temporary-files card, spec #237 S3) — as a
+// segmented strip (the RoutingPage NavBar pattern) over always-mounted panels, so drafts, the loaded logs pages, the
+// last trace and the report survive every switch exactly like the pages do.
+// The checklist (the default, bare "#/diagnostics"): one "Run diagnostics" button over the layer-ordered doctor
 // checklist, plus a "download report" action saving the report as shown (spec #99: bridge first, anchor in browsers). On
 // mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
 // and waits for the full report (the server bounds it at ~20 s). The Connection hero can also start one through
@@ -9,13 +14,18 @@
 // page polls GET /api/diag/last until the cached report's runId changes, which is exactly the runner's completion moment
 // (LastReport is published before the in-flight slot frees); a hard give-up keeps a lost client from spinning forever.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Badge, EmptyState, Hint, Section, SectionHead, Spinner } from "@idnet/ui";
+import { Badge, Button, EmptyState, Hint, NavBar, PageHeader, Stack, SummaryStrip, SummaryTile, Spinner } from "@idnet/ui";
 import { useClient } from "../client";
-import { useStore } from "../store";
+import { useStore, type DiagSub } from "../store";
 import { downloadBlob } from "../transport";
 import type { DiagRunReport } from "../types";
 import { fmtTime } from "../utils";
 import CheckList, { diagTone, fmtDiagDuration } from "./diagnostics/CheckList";
+import { downloadAttachment } from "./diagnostics/downloadAttachment";
+import TracePanel from "./diagnostics/TracePanel";
+import StatisticsPage from "./StatisticsPage";
+import LogsPage from "./LogsPage";
+import StoragePage from "./StoragePage";
 
 // GET /api/diag/last answers either the cached report or {"never": true} — layers' presence is what distinguishes them here.
 type LastResponse = Partial<DiagRunReport> & { never?: boolean };
@@ -24,14 +34,29 @@ const POLL_MS = 1000; // how often a foreign run re-checks GET /api/diag/last fo
 const GIVE_UP_MS = 60_000;// well past the runner's ~20 s global cap: if no new report shows up, stop polling (lost run)
 const stamp = (): string => new Date().toISOString().replace(/[:.]/g, "-"); // the kit LogManagement's download-stamp shape
 
+const SUB_TABS: { sub: DiagSub; label: string }[] = [
+  { sub: "checks", label: "Checklist" },
+  { sub: "trace", label: "Route trace" },
+  { sub: "stats", label: "Statistics" },
+  { sub: "logs", label: "Logs" },
+  { sub: "storage", label: "Storage" },
+];
+
 export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
-  const { d, api, toast } = useClient();
+  const { d, api, getState, toast } = useClient();
+  const storeSub = useStore((x) => x.diagSub); // App's hash effect mirrors it into "#/diagnostics/<sub>" — one source of truth
+  // Spec #300: Route trace exists only where the host says so (desktops); elsewhere the sub-tab is absent and a
+  // "#/diagnostics/trace" bookmark shows the checklist — and is rewritten to it once a state frame has named the platform.
+  const traceOk = useStore((x) => x.st.platform?.routeTrace === true);
+  const platformKnown = useStore((x) => x.st.platform != null);
+  const diagSub: DiagSub = storeSub === "trace" && !traceOk ? "checks" : storeSub;
   const storeRunning = useStore((x) => x.diagRunning); // any SSE progress frame sets it — this tab started the run or not
   const live = useStore((x) => x.diagLive);
   const runRequested = useStore((x) => x.diagRunRequested); // the hero's one-shot "run the doctor" hand-off (plan 72-state-to-action task 01)
   const [report, setReport] = useState<DiagRunReport | null>(null);
   const [loaded, setLoaded] = useState(false); // the first GET /api/diag/last answered (or failed) — before that show nothing but the button
   const [localRun, setLocalRun] = useState(false); // OUR POST /api/diag/run is in flight
+  const [downloadingFile, setDownloadingFile] = useState(false); // the GET /api/diag/report fetch is in flight (plan #171)
   const runIdRef = useRef<string | null>(null); // last rendered report's runId — a poll only accepts a DIFFERENT one
 
   const applyReport = useCallback((r: DiagRunReport) => {
@@ -88,6 +113,34 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     }
   }, [api, d, toast, applyReport]);
 
+  // Plan #171: THE download for the field — one GET pulls the server-rendered Markdown report (state, dns counters
+  // incl. receiveErrors, last doctor run, platform probes, warn/error log tail) as an attachment, ready to hand to a
+  // human or an AI agent with nothing else. Raw fetch like the Logs page strip: api() parses JSON, an attachment needs
+  // the Bearer header on a response the JSON wrapper would choke on. Filename comes from the server's
+  // content-disposition (the UTC stamp is the report's identity); bridge first, anchor for browsers — same shape as
+  // downloadReport below.
+  const downloadFileReport = useCallback(async () => {
+    setDownloadingFile(true);
+    try {
+      await downloadAttachment({
+        path: "/api/diag/report",
+        fallbackName: `idnet-diag-${stamp()}.md`,
+        mimeType: "text/markdown",
+        token: getState().token,
+        onUnauthorized: () => d({ type: "gate", message: "token rejected — enter a valid token" }),
+        toast,
+      });
+    } finally {
+      setDownloadingFile(false);
+    }
+  }, [d, getState, toast]);
+
+  useEffect(() => {
+    // spec #300: a "#/diagnostics/trace" bookmark on a host without route trace — once the platform is known, move the
+    // view (and so the hash) to the checklist it already shows instead of leaving a dead sub in the URL
+    if (platformKnown && !traceOk && storeSub === "trace") d({ type: "page", page: "diagnostics", diagSub: "checks" });
+  }, [platformKnown, traceOk, storeSub, d]);
+
   // "download report" (spec #99): the SAME report state the checklist renders, as pretty-printed JSON. Bridge first —
   // the Android WebView drops blob: anchor clicks — with the object-URL anchor for browsers, exactly the kit
   // LogManagement's download shape; a broken bridge toasts once, since the anchor would die in the WebView anyway.
@@ -118,56 +171,111 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     void run();
   }, [hidden, runRequested, d, run]);
 
+  const summary = report
+    ? report.layers?.flatMap((l) => l.checks).reduce((a, c) => { a[c.status] += 1; return a; }, { pass: 0, warn: 0, fail: 0, skip: 0 } as Record<string, number>)
+    : null;
+  const actions = (
+    <>
+      <Button
+        id="diag-download-file"
+        variant="ghost"
+        disabled={downloadingFile}
+        title="one Markdown file — safe to hand to a human or an AI; contains state, counters and recent warnings, never keys"
+        onClick={() => void downloadFileReport()}
+      >
+        {downloadingFile && <Spinner />} download report (.md)
+      </Button>
+      {report && (
+        <Button id="diag-download" variant="ghost" disabled={running} title="the checklist as shown, as a .json file" onClick={() => void downloadReport()}>
+          download checklist (.json)
+        </Button>
+      )}
+      <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
+        {running && <Spinner />}
+        {running ? "running…" : "Run diagnostics"}
+      </Button>
+    </>
+  );
+
   return (
     <div id="page-diagnostics" className={"single page" + (hidden ? " hidden" : "")}>
-      <Section>
-        <SectionHead
-          title="Diagnostics"
-          actions={
+      {/* the header actions belong to the checklist; the trace sub-tab carries its own Test and report download */}
+      <PageHeader title="Diagnostics" subtitle="The doctor walks the connection bottom-up; a failed gate check skips everything above it." actions={diagSub === "trace" ? undefined : actions} />
+      {/* the sub-tab strip (the RoutingPage pattern): all three panels stay mounted, an inactive one only gets .hidden —
+          the report, the stats drafts and the logs console survive every switch (plan #124) */}
+      <NavBar
+        tag="div"
+        className="subtabs"
+        role="tablist"
+        ariaLabel="diagnostics sections"
+        items={SUB_TABS.filter((t) => t.sub !== "trace" || traceOk).map((t) => ({ id: t.sub, label: t.label, attrs: { id: "subtab-" + t.sub, "data-diag-sub": t.sub } }))}
+        current={diagSub}
+        onSelect={(id) => d({ type: "page", page: "diagnostics", diagSub: id as DiagSub })} // the hash effect mirrors it into "#/diagnostics/<sub>" (bare for checks)
+      />
+
+      <div id="diag-panel-checks" role="tabpanel" data-diag-panel="checks" aria-labelledby="subtab-checks" className={diagSub === "checks" ? undefined : " hidden"}>
+        <Stack gap="md">
+          {summary && (
+            <SummaryStrip>
+              <SummaryTile label="Pass" value={summary.pass} tone="accent" />
+              <SummaryTile label="Warnings" value={summary.warn} tone="warn" />
+              <SummaryTile label="Failures" value={summary.fail} tone={summary.fail ? "err" : "neutral"} />
+              <SummaryTile label="Last run" value={fmtTime(report?.startedUtc)} detail={fmtDiagDuration(report?.durationMs)} />
+            </SummaryStrip>
+          )}
+          {!report && running && Object.keys(live).length > 0 && (
+            // first-ever run (nothing cached to overlay): list the checks exactly as their progress frames land
+            <ul id="diag-live">
+              {Object.entries(live).map(([id, status]) => (
+                <li key={id}>
+                  <Badge tone={diagTone(status)}>{status}</Badge> <span className="mono dim">{id}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {report && (
             <>
-              {report && (
-                <Button id="diag-download" variant="ghost" disabled={running} title="the report as shown, as a .json file" onClick={() => void downloadReport()}>
-                  download report
-                </Button>
-              )}
-              <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
-                {running && <Spinner />}
-                {running ? "running…" : "Run diagnostics"}
-              </Button>
+              <CheckList layers={report.layers ?? []} live={live} running={running} />
+              <p id="diag-footer" className="dim mono">
+                last run {fmtTime(report.startedUtc)} · total {fmtDiagDuration(report.durationMs)}
+              </p>
             </>
-          }
-        />
-        {!report && running && Object.keys(live).length > 0 && (
-          // first-ever run (nothing cached to overlay): list the checks exactly as their progress frames land
-          <ul id="diag-live">
-            {Object.entries(live).map(([id, status]) => (
-              <li key={id}>
-                <Badge tone={diagTone(status)}>{status}</Badge> <span className="mono dim">{id}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {report && (
-          <>
-            <CheckList layers={report.layers ?? []} live={live} running={running} />
-            <p id="diag-footer" className="dim mono">
-              last run {fmtTime(report.startedUtc)} · total {fmtDiagDuration(report.durationMs)}
-            </p>
-          </>
-        )}
-        {loaded && !report && !running && (
-          <EmptyState id="diag-empty">
-            no diagnostics have been run yet — press <b>Run diagnostics</b> to walk the connection layer by layer.
-          </EmptyState>
-        )}
-        <Hint>
-          Each run probes the connection from the bottom up — server reachability, control session, DNS, TUN/routing, peer paths,
-          gateway egress, then health heuristics — and a failed gate check skips everything above it, because an upper-layer probe
-          says nothing while its foundation is down. Every probe has its own timeout and the whole run a hard budget, so a
-          half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
-          <span className="mono"> idnet doctor</span>.
-        </Hint>
-      </Section>
+          )}
+          {loaded && !report && !running && (
+            <EmptyState id="diag-empty">
+              no diagnostics have been run yet — press <b>Run diagnostics</b> to walk the connection layer by layer.
+            </EmptyState>
+          )}
+          <Hint>
+            Each run probes the connection from the bottom up — server reachability, control session, DNS, TUN/routing, peer paths,
+            gateway egress, then health heuristics — and a failed gate check skips everything above it, because an upper-layer probe
+            says nothing while its foundation is down. Every probe has its own timeout and the whole run a hard budget, so a
+            half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
+            <span className="mono"> idnet doctor</span>. <span className="mono">download report (.md)</span> saves one Markdown file —
+            state, DNS counters, platform probes and the last 24 h of warnings — safe to hand to a human or an AI agent; it carries no keys.
+          </Hint>
+        </Stack>
+      </div>
+
+      {traceOk && (
+        <div id="diag-panel-trace" role="tabpanel" data-diag-panel="trace" aria-labelledby="subtab-trace" className={diagSub === "trace" ? undefined : " hidden"}>
+          <TracePanel />
+        </div>
+      )}
+
+      <div id="diag-panel-stats" role="tabpanel" data-diag-panel="stats" aria-labelledby="subtab-stats" className={diagSub === "stats" ? undefined : " hidden"}>
+        <StatisticsPage />
+      </div>
+
+      <div id="diag-panel-logs" role="tabpanel" data-diag-panel="logs" aria-labelledby="subtab-logs" className={diagSub === "logs" ? undefined : " hidden"}>
+        {/* the console's lazy-mount latch keys off this panel's first visibility — entering the app never fires a logs request */}
+        <LogsPage hidden={hidden || diagSub !== "logs"} />
+      </div>
+
+      <div id="diag-panel-storage" role="tabpanel" data-diag-panel="storage" aria-labelledby="subtab-storage" className={diagSub === "storage" ? undefined : " hidden"}>
+        {/* same lazy discipline as the logs console (spec #237 S3): the temp inventory loads on this sub-tab's first opening */}
+        <StoragePage hidden={hidden || diagSub !== "storage"} />
+      </div>
     </div>
   );
 }

@@ -253,6 +253,39 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Delete, "/api/clients/c-deadbe")).StatusCode);
     }
 
+    [Theory]
+    [InlineData("server")]
+    [InlineData("server-0a1b2c3d")]
+    public async Task Delete_Embedded_Server_Node_Is_409_And_Nothing_Is_Revoked(string serverName)
+    {
+        // #315: the same guard the join-link route enforces (#197) — revocation cannot be undone and would kill the mesh
+        // listener, so the API refuses before the store (and the host's eviction wiring behind it) is ever called.
+        string serverId, deviceId;
+        using (var created = await AuthAsync(HttpMethod.Post, "/api/clients", new { name = serverName }))
+        {
+            serverId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        }
+
+        using (var created = await AuthAsync(HttpMethod.Post, "/api/clients", new { name = "server-room" })) // a user device, not the node (#189)
+        {
+            deviceId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        }
+
+        using (var refused = await AuthAsync(HttpMethod.Delete, $"/api/clients/{serverId}"))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+            using var err = JsonDocument.Parse(await refused.Content.ReadAsStringAsync());
+            Assert.Equal("the server's embedded node is not a device — it cannot be revoked", err.RootElement.GetProperty("error").GetString());
+        }
+
+        Assert.Equal(0, _clients.RevokeCalls); // no store revoke → no eviction
+        Assert.False(_clients.GetClients().Single(c => c.ClientId == serverId).Revoked);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/clients/{deviceId}")).StatusCode);
+        Assert.True(_clients.GetClients().Single(c => c.ClientId == deviceId).Revoked);
+        Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Delete, "/api/clients/c-deadbe")).StatusCode);
+    }
+
     // ---- one-time join links (plan join-links; public — the URL token is the credential) ----
 
     private const string Key32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -601,7 +634,7 @@ public class WebApiTests : IAsyncLifetime
     [Fact]
     public async Task Sse_Stream_Delivers_An_Address_Event_When_The_Detector_Changes()
     {
-        var detector = PublicAddress.Create(null); // no http in tests — drive it through Observe
+        var detector = PublicAddress.Create(null); // no http in tests — drive it through the pin
         var web = new WebServer(new WebOptions(0, Token, _registry, _clients,
             new JoinLinkStore(), null, detector));
         web.Start();
@@ -614,7 +647,7 @@ public class WebApiTests : IAsyncLifetime
 
             using var stream = await res.Content.ReadAsStreamAsync();
             using var reader = new StreamReader(stream);
-            detector.Observe(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("203.0.113.21"), 40000));
+            detector.SetPin("203.0.113.21");
 
             var buf = "";
             string? line;
@@ -628,7 +661,7 @@ public class WebApiTests : IAsyncLifetime
             Assert.Contains("event: address", buf);
             using var doc = JsonDocument.Parse(buf.Split("data: ", 2)[1].Split('\n')[0]);
             Assert.Equal("203.0.113.21", doc.RootElement.GetProperty("host").GetString());
-            Assert.Equal("observed", doc.RootElement.GetProperty("source").GetString());
+            Assert.Equal("pin", doc.RootElement.GetProperty("source").GetString());
         }
         finally { await web.DisposeAsync(); }
     }
@@ -748,10 +781,14 @@ public class WebApiTests : IAsyncLifetime
             }
         }
 
+        /// <summary>Every store revoke call, found or not — the host's eviction hangs off the real store's revoke.</summary>
+        public int RevokeCalls { get; private set; }
+
         public bool RevokeClient(string clientId)
         {
             lock (_gate)
             {
+                RevokeCalls++;
                 var at = _records.FindIndex(r => r.ClientId == clientId);
                 if (at < 0)
                 {

@@ -9,11 +9,13 @@
 // replaces the dead "add the device again" hint with a regenerate join link button that posts the plan #81
 // re-issue endpoint and swaps in a fresh live link.
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { ConfirmProvider } from "@idnet/ui";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { AdminProvider } from "../store";
 import { settle, stubServer } from "./fakeServer";
+import { DeviceAddedCard } from "../components/AddDeviceFlow";
 import type { AddClientResponse } from "../types";
 
 const JOIN_LINK = "http://10.0.0.9:8787/join/Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56";
@@ -47,7 +49,7 @@ const cardTitle = (): string => document.querySelector("#modal-card h2")?.textCo
 async function openAddDeviceCard(
     extra: Record<string, unknown> = {},
 ): Promise<{ posts: { body: string }[]; resolveNext: (resp: unknown, status?: number) => void; fetch: ReturnType<typeof stubServer> }> {
-    const base = stubServer({ "/api/server/address": { host: "10.0.0.9", source: "public-ip" }, ...extra });
+    const base = stubServer({ "/api/server/address": { host: "10.0.0.9", source: "pin" }, ...extra });
     const posts: { body: string }[] = [];
     const waiting: ((v: unknown) => void)[] = [];
     vi.stubGlobal("fetch", vi.fn(async (p: string | URL, init?: RequestInit) => {
@@ -64,8 +66,8 @@ async function openAddDeviceCard(
     };
     render(createElement(AdminProvider, null, createElement(App)));
     await settle();
-    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-    if (!tab) throw new Error("the Devices tab is missing from the tab bar");
+    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Overview");
+    if (!tab) throw new Error("the Overview tab is missing from the tab bar");
     fireEvent.click(tab);
     // Plan #103: with the default zero-device table the tab's one "+ add device" CTA is the empty state's;
     // the head button appears only once the network has a device.
@@ -234,5 +236,24 @@ describe("the link card copy is honest (plan #84 finding 2)", () => {
         const copy = document.querySelector("#modal-card")?.textContent ?? "";
         expect(copy).toContain("One-time join link"); // the honest explanation of the link stays on screen…
         expect(copy.toLowerCase()).not.toContain("private key"); // …no sentence about what the ui does or does not show
+    });
+});
+
+describe("a replacement card states the consequence (plan #197)", () => {
+    it("the replaced variant names the dead previous config; the plain card does not", async () => {
+        stubServer();
+        render(createElement(AdminProvider, null, createElement(ConfirmProvider, null,
+            createElement(DeviceAddedCard, { resp: ADDED, replaced: true }))));
+        await settle();
+        expect(cardTitle()).toBe("device added — phone");
+        const replacedCopy = document.querySelector("#modal-card")?.textContent ?? "";
+        expect(replacedCopy).toContain("The previous config for phone no longer works");
+        expect(replacedCopy).toContain("offline until it imports this link");
+
+        cleanup();
+        render(createElement(AdminProvider, null, createElement(ConfirmProvider, null,
+            createElement(DeviceAddedCard, { resp: ADDED }))));
+        await settle();
+        expect(document.querySelector("#modal-card")?.textContent ?? "").not.toContain("previous config");
     });
 });

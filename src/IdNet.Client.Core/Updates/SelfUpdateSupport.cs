@@ -1,4 +1,5 @@
 using System.IO;
+using IdNet.Core.Maintenance;
 
 namespace IdNet.Client.Updates;
 
@@ -47,6 +48,45 @@ public static class SelfInstall
         {
             try { File.Delete(leftover); } catch { /* best effort: absence is the normal case */ }
         }
+    }
+
+    /// <summary>Start sweep (spec #237 S2): reclaim the OS-temp artifacts of abandoned update downloads — the file a killed
+    /// or crashed run leaves behind, and the one whose delete raced a successful install's restart. It is the shared
+    /// <see cref="TempFiles.Clean"/> path over the artifact name the owner publishes (<see cref="UpdateService.ArtifactPatterns"/>
+    /// in the effective temp dir), so sweep and the storage panel (S3) can never disagree about what is debris. The stale
+    /// window carries <see cref="UpdateService.ArtifactStaleAfter"/> as its FLOOR — a caller can widen it, never shrink it,
+    /// because an instance still streaming its download (which only ever produces files younger than the download timeout)
+    /// must never be swept out from under; the return carries what went, so each entry point logs it. Best effort by
+    /// construction: unreadable roots and undeletable entries are swallowed/reported inside <see cref="TempFiles"/>, never
+    /// thrown at start.</summary>
+    public static TempFilesCleanResult SweepUpdateArtifacts(TimeSpan? staleAfter = null, string? tempDirectory = null)
+    {
+        var window = staleAfter is { } requested && requested > UpdateService.ArtifactStaleAfter ? requested : UpdateService.ArtifactStaleAfter;
+        var root = tempDirectory ?? Path.GetTempPath();
+        return TempFiles.Clean([new TempFilesSource("update-downloads", "downloaded updates", root, UpdateService.ArtifactPatterns, Directories: false, StaleAfter: window)]);
+    }
+
+    /// <summary>The exe-dir debris source (spec #237 S3): a crashed in-place replace's `<exe>.new` (Unix write-new + rename)
+    /// and/or `<exe>.old` (Windows rename-aside) — the very files <see cref="CleanupLeftovers"/> deletes at start, declared
+    /// for the storage panel as an inventory row over the install directory's top level. Null when the host cannot name its
+    /// own executable (an exotic process without a resolvable path — no names, no root, no row). The same age floor as the
+    /// downloaded artifacts protects a replace mid-flight, and the risk list's parked image — Windows' running `<exe>.old` —
+    /// simply refuses deletion and lands in the clean's failed list instead of throwing.</summary>
+    public static TempFilesSource? ExeLeftoverTempFiles(string? executablePath)
+    {
+        if (executablePath is not { Length: > 0 } exe)
+        {
+            return null;
+        }
+
+        var root = Path.GetDirectoryName(exe);
+        var name = Path.GetFileName(exe);
+        if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(name))
+        {
+            return null; // an exe directly on a volume root has no install-directory siblings to scan
+        }
+
+        return new TempFilesSource("exe-leftovers", "crashed-update binaries", root, [name + ".new", name + ".old"], Directories: false, StaleAfter: UpdateService.ArtifactStaleAfter);
     }
 
     /// <summary>The Unix half of an in-place self-update (plan client-auto-update): copy the verified artifact next to the install path as `<target>.new`, give it 0755 and rename it over — atomic on one filesystem, so a crash never leaves a half-written binary at the install path. Returns null on success or a human-readable actionable error when the install path cannot be written (a non-root install must get an error, not a crash).</summary>

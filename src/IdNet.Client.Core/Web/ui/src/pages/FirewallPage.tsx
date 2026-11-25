@@ -1,8 +1,9 @@
-// The Firewall page (old #page-firewall): the peer table with its per-peer block toggle + copy helpers, the
-// overlapping-advertised-LAN warning (plan exit-node-lan-access) and the access-rule table with its add modal. The peer
+// The Firewall page (old #page-firewall): the peer table with its per-peer block toggle + copy helpers and
+// the access-rule table with its add modal. The peer
 // list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
-import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, Hint, IconButton, Input, Modal, Section, SectionHead, Select, ShieldOffIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
+import { PageHeader, Split, Stack } from "@idnet/ui";
+import { Badge, Button, CheckIcon, ChipGroup, CopyButton, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Switch, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { shallowEqual, useStore } from "../store";
 import type { AccessRule, PeerInfo, PortForward, PortRange } from "../types";
@@ -15,7 +16,6 @@ import {
   filterPeers,
   fmtForwardTarget,
   fmtPorts,
-  lanCollisionWarning,
   parsePeerView,
   parsePortSpecs,
   peerDefaultAction,
@@ -28,7 +28,7 @@ const PEER_CHIPS: PeerChip[] = ["all", "online", "blocked"];
 const isAllNodesRule = (nodeId: string): boolean => String(nodeId || "").trim() === ALL_NODES; // trim-tolerant, as the matcher is for hand-edited files
 
 export default function FirewallPage({ hidden }: { hidden: boolean }) {
-  const { api, toast, refreshAccessRules, refreshPortForwards, togglePeerAccess, copyText } = useClient();
+  const { api, toast, refreshAccessRules, refreshPortForwards, togglePeerAccess } = useClient();
   const ask = useConfirm();
   const s = useStore((x) => ({ peers: x.st.peers, accessRules: x.accessRules, portForwards: x.portForwards }), shallowEqual); // not stats, not logs
   const [showAddRule, setShowAddRule] = useState(false);
@@ -42,7 +42,6 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
 
   const peers = s.peers || [];
   const shownPeers = sortPeers(filterPeers(peers, s.accessRules, view), view.onlineFirst);
-  const warn = lanCollisionWarning(peers); // two gateways claiming overlapping prefixes — surface the collision instead of letting it silently pick one
 
   const peerNameFor = (nodeId: string): string | null => {
     const p = peers.find((x) => x.nodeId === nodeId);
@@ -77,11 +76,23 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-firewall" className={"single page" + (hidden ? " hidden" : "")}>
-      <Section>
-        <h2>Devices</h2>
-        <div className="peer-bar">
+      <PageHeader
+        title="Devices"
+        subtitle="Peers, access rules and port forwards on this mesh."
+        actions={
+          <>
+            <Button id="add-access-rule-page" variant="ghost" onClick={() => setShowAddRule(true)}>+ add access rule</Button>
+            <Button id="add-port-forward-page" variant="primary" onClick={() => setShowAddForward(true)}>+ add port forward</Button>
+          </>
+        }
+      />
+      <Split ratio="wide-left">
+        <Section>
+        {/* plan #125 C3: kit grid-toolbar — the search fills, the chip groups hold their own tracks */}
+        <GridToolbar className="peer-bar">
           <Input
             id="peer-search"
+            className="gt-fill"
             type="search"
             aria-label="search devices by name, overlay IP or dns name"
             placeholder="search name / ip / dns…"
@@ -102,14 +113,16 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
             onChange={() => patchView({ onlineFirst: !view.onlineFirst })}
             label="sort"
           />
-        </div>
+        </GridToolbar>
         <TableWrap>
-          {/* .wide (plan #100): the nowrap columns + the block/ip/dns+ssh actions clipped at 768 px (audit: actions off-screen) —
+          {/* .wide (plan #100): the nowrap columns clipped at 768 px (audit: actions off-screen) —
               responsive.css turns the table into cards below 840 and pins the actions column above it.
-              plan #102 dedupe: the "dns name" column is gone — the dns name rides the name cell as a dim suffix */}
-          <Table id="peers" className="wide" columns={["name", "overlay ip", "lan subnets", "status", ""]}>
+              plan #102 dedupe: the "dns name" column is gone — the dns name rides the name cell as a dim suffix.
+              plan #206: the overlay ip column fits a full IPv4 (its cell copies on click), and the row's only
+              action is block/unblock — the old ip/ssh copy buttons are gone. */}
+          <Table id="peers" className="wide" fixed widths={["minmax(0, 1fr)", "148px", "76px", "112px"]} columns={["name", "overlay ip", "status", ""]}>
             {shownPeers.map((p) => (
-              <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
+              <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
             ))}
           </Table>
         </TableWrap>
@@ -123,13 +136,8 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
             no devices match the search / filter.
           </p>
         )}
-        {warn && (
-          <p id="peers-lan-warn" className="warn-text">
-            {warn}
-          </p>
-        )}
-      </Section>
-
+        </Section>
+        <Stack gap="md">
       {/* task 08: the access rules live in their own card so at ≥1200px they form the second column beside Devices */}
       <Section>
         <SectionHead
@@ -178,7 +186,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           </EmptyState>
         )}
         <Hint>
-          Default is allow-all; an exact-node rule always outranks an all-nodes one, regardless of action. Rules apply only to traffic addressed to a mesh node (full-tunnel exit routing is unaffected). Blocked packets are
+          Default is allow-all; an exact-node rule always outranks an all-nodes one, regardless of action. Rules apply only to traffic addressed to a mesh node (traffic leaving through the tunnel is unaffected). Blocked packets are
           dropped silently and counted in Statistics as lost. Rules live on this machine (
           <code>~/.config/idnet/access-rules.json</code>) — the CLI's <code>access-rules</code> command edits the same
           file.
@@ -225,7 +233,9 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           machine (<code>~/.config/idnet/port-forwards.json</code>) — the CLI's <code>port-forwards</code> command edits
           the same file.
         </Hint>
-      </Section>
+        </Section>
+        </Stack>
+      </Split>
 
       {showAddRule && <AccessRuleModal peers={peers} onClose={() => setShowAddRule(false)} />}
       {showAddForward && <PortForwardModal onClose={() => setShowAddForward(false)} />}
@@ -237,18 +247,19 @@ function PeerRow({
   p,
   eff,
   onToggle,
-  onCopy,
 }: {
   p: PeerInfo;
   eff: "allow" | "block";
   onToggle: () => void;
-  onCopy: (text: string) => Promise<void>;
 }) {
   // plan #102 dedupe: ONE name per row — the dns name rides the name cell as a dim mono suffix (its part beyond the display
   // name; the full string when it is not a prefix of the dns name), and an unnamed peer with a dns name shows just that.
   const displayName = p.name || p.dnsName || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
   const dnsSuffix = !p.dnsName || !p.name ? "" : p.dnsName.toLowerCase().startsWith(p.name.toLowerCase()) ? p.dnsName.slice(p.name.length) : " " + p.dnsName;
-  const sshTarget = p.dnsName || p.overlayIp;
+  // plan tcp-badge #186: the badge tells what a direct path CAN do — green while both sides are UDP, grey the moment a
+  // tcp side rules it out by design (the tooltip says so); absent sameSubnet still means no badge at all (#178 unchanged).
+  const lanDirect = p.directEligible !== false;
+  const lanTooltip = lanDirect ? (p.directActive ? "same local network — direct path active" : "same local network") : "same local network — direct needs UDP on both sides";
   return (
     <Tr>
       <Td label="name" className="name">
@@ -256,6 +267,7 @@ function PeerRow({
         {dnsSuffix ? <span className="dim mono">{dnsSuffix}</span> : null}
         {p.gateway ? ' ' : null}
         {p.gateway ? <Badge tone="accent">exit</Badge> : null}
+        {p.sameSubnet ? <Badge tone={lanDirect ? "accent" : "neutral"} title={lanTooltip}>LAN</Badge> : null}
         {p.version ? (
           <span className="dim mono ver">
             {" "}
@@ -263,13 +275,10 @@ function PeerRow({
           </span>
         ) : null}
       </Td>
-      <Td label="overlay ip" className="mono">{p.overlayIp || "—"}</Td>
-      <Td
-        label="lan subnets"
-        className="mono dim"
-        title={p.gateway ? "LAN subnets this exit node advertises reaching — peers route them here (longest prefix wins)" : ""}
-      >
-        {(p.lanSubnets || []).length ? (p.lanSubnets || []).join(", ") : "—"}
+      <Td label="overlay ip" className="mono">
+        {/* plan #206: the address itself is the copy control (the Connection hero's CopyButton idiom, kit
+            .copy-plain renders it as plain text); the old "ip"/"ssh" row buttons are gone */}
+        {p.overlayIp ? <CopyButton className="copy-plain" text={p.overlayIp} title="copy overlay IP">{p.overlayIp}</CopyButton> : "—"}
       </Td>
       <Td label="status">
         {p.online ? (
@@ -286,18 +295,6 @@ function PeerRow({
           {eff === "block" ? <CheckIcon /> : <ShieldOffIcon />}
           <span className="btn-label">{eff === "block" ? "unblock" : "block"}</span>
         </Button>
-        {p.overlayIp ? (
-          <IconButton label="ip" title="copy overlay IP" onClick={() => void onCopy(p.overlayIp!)}>
-            <CopyIcon />
-            <span className="btn-label">ip</span>
-          </IconButton>
-        ) : null}
-        {sshTarget ? (
-          <IconButton label={p.dnsName ? "dns+ssh" : "ssh"} title="copy SSH command (replace 'user')" onClick={() => void onCopy("ssh user@" + sshTarget)}>
-            <CopyIcon />
-            <span className="btn-label">{p.dnsName ? "dns+ssh" : "ssh"}</span>
-          </IconButton>
-        ) : null}
       </Td>
     </Tr>
   );
@@ -308,7 +305,7 @@ function PeerRow({
 function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () => void }) {
   const { api, toast, refreshAccessRules } = useClient();
   const [nodeId, setNodeId] = useState("");
-  const [allNodes, setAllNodes] = useState(false); // checkbox — disables the id input and sends nodeId "*" (plan access-rules-all-nodes)
+  const [allNodes, setAllNodes] = useState(false); // switch — disables the id input and sends nodeId "*" (plan access-rules-all-nodes)
   const [action, setAction] = useState<"block" | "allow">("block");
   const [ports, setPorts] = useState("");
   const [err, setErr] = useState("");
@@ -339,15 +336,15 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
   return (
     <Modal title="Add access rule" onClose={onClose}>
       {/* content diet: label parentheticals became tooltips/placeholders — the visible text stays a short label.
-          plan #66 P2: the checkbox line rides the kit's Field + Input (the label names the input through htmlFor) */}
+          plan #66 P2: the line rides the kit's Field; plan #156: its control is the ui/Switch — the Field label
+          names it through htmlFor, ariaLabel carries the same wording (a <button> reads it over the label text) */}
       <Field label="all nodes — one rule for every mesh peer" htmlFor="ar-all-nodes">
-        <Input
+        <Switch
           id="ar-all-nodes"
-          variant="check"
-          type="checkbox"
+          ariaLabel="all nodes — one rule for every mesh peer"
           checked={allNodes}
           title="one rule for every mesh peer, present and future; a specific-node rule still outranks it"
-          onChange={(e) => setAllNodes(e.target.checked)}
+          onChange={(on) => setAllNodes(on)}
         />
       </Field>
       <Field label="peer node id" htmlFor="ar-node">
@@ -380,18 +377,15 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
         {/* the old label parenthetical now lives in the placeholder: format + "empty = all" */}
         <Input id="ar-ports" placeholder="optional — e.g. 22, 80-90 · empty = all ports" value={ports} onChange={(e) => setPorts(e.target.value)} />
       </Field>
-      <p className="dim hint">Applies to direct traffic from this machine to that peer{allNodes ? " — i.e. every mesh peer, now and later" : ""} only; full-tunnel exit routing is unaffected.</p>
-      <div className="btns">
-        <Button id="ar-save" variant="primary" onClick={() => void save()}>
-          add
-        </Button>
+      <p className="dim hint">Applies to direct traffic from this machine to that peer{allNodes ? " — i.e. every mesh peer, now and later" : ""} only; traffic leaving through the tunnel is unaffected.</p>
+      <ModalFooter error={err} errorId="ar-error">
         <Button id="ar-cancel" variant="ghost" onClick={onClose}>
           cancel
         </Button>
-        <p id="ar-error" className="error">
-          {err}
-        </p>
-      </div>
+        <Button id="ar-save" variant="primary" onClick={() => void save()}>
+          add
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }
@@ -436,17 +430,14 @@ function PortForwardModal({ onClose }: { onClose: () => void }) {
         <Input id="pf-target-port" placeholder="e.g. 80" spellCheck="false" value={targetPort} onChange={(e) => setTargetPort(e.target.value)} />
       </Field>
       <p className="dim hint">Peers connecting to this device's overlay IP on the listen port are relayed to the target. Mesh peers only; LAN sources are dropped.</p>
-      <div className="btns">
-        <Button id="pf-save" variant="primary" onClick={() => void save()}>
-          add
-        </Button>
+      <ModalFooter error={err} errorId="pf-error">
         <Button id="pf-cancel" variant="ghost" onClick={onClose}>
           cancel
         </Button>
-        <p id="pf-error" className="error">
-          {err}
-        </p>
-      </div>
+        <Button id="pf-save" variant="primary" onClick={() => void save()}>
+          add
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }

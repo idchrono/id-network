@@ -1,12 +1,14 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Linux;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Client.Updates;
+using IdNet.Client.Web;
 using IdNet.Core.Protocol;
 using Xunit;
 
@@ -61,8 +63,9 @@ public class AutoUpdatePathTests
         /// app's own check, which lands the offer. Returns once it stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
+            App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the gate — offers land via the signature layer on the shared test key
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
-                ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
+                ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
             App.UpdateSettings.SetSource(baseUrl);
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }
@@ -118,6 +121,46 @@ public class AutoUpdatePathTests
             try { _listener.Close(); } catch { /* already closed */ }
         }
     }
+
+    /// <summary>The client web API over one fixture's app (ephemeral port + per-run token, as in UpdateWebApiTests) — the spec #316
+    /// gate cases collide the operator's presses with the unattended run.</summary>
+    private sealed class WebSurface : IAsyncDisposable
+    {
+        private const string Token = "auto-update-path-test-token";
+        private readonly ClientWebServer _web;
+        private readonly HttpClient _http;
+
+        public WebSurface(DesktopApp app)
+        {
+            _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, app));
+            _web.Start();
+            _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
+        }
+
+        public Task<HttpResponseMessage> PostAsync(string path) => _http.SendAsync(new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+        });
+
+        public async ValueTask DisposeAsync()
+        {
+            _http.Dispose();
+            await _web.DisposeAsync();
+        }
+    }
+
+    /// <summary>Waits until no pipeline holds the apply gate — the unattended run has finished — and gives it straight back. Turn
+    /// auto-update off first: with it on, giving the gate back re-kicks the unattended run by design (spec #316).</summary>
+    private static Task WaitForIdlePipelineAsync(UpdateService updates) => ControlClient.WaitUntilAsync(() =>
+    {
+        if (!updates.TryEnterPipeline())
+        {
+            return false;
+        }
+
+        updates.ExitPipeline();
+        return true;
+    }, CancellationToken.None, 10_000);
 
     // ---- AppLog capture: snapshot before, diff after (the log is a process-wide ring buffer) ------------------------
 
@@ -214,6 +257,39 @@ public class AutoUpdatePathTests
     // ---- the update path writes no reconnect flag (plan client-desired-state-reconnect) -----------------------------
 
     [Fact]
+    public async Task Auto_Update_On_Never_Lands_A_Manifest_The_Announcement_Contradicts()
+    {
+        // Spec #210: a manifest the verification gate rejects can never feed the zero-click path. A connected server announced a
+        // different release for THIS root than the manifest now offers — strict binding rejects the check (even though the manifest
+        // is signed with the pinned key), the unattended pipeline never starts, the install seam is never called, nothing stages.
+        var payload = Payload();
+        using var server = new DownloadStub(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
+        using var fx = new Fixture();
+        fx.App.UpdateSettings.SetAutoUpdate(true); // auto ON — a landed offer would apply by itself
+        fx.App.Updates.OnAnnouncement(new UpdateAnnouncement
+        {
+            Version = "2098.01.01.000000", // the announcement (authenticated channel) speaks of another release than the fetched manifest
+            BaseUrl = server.BaseUrl,
+            Artifacts = new Dictionary<string, string> { ["linux-x64"] = "ff" },
+        });
+        fx.App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex; // the announcement binds first — the signature must not rescue it
+        fx.App.Updates.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
+
+        var baseline = LogBaseline();
+        fx.App.UpdateSettings.SetSource(server.BaseUrl); // the app's own check runs against the contradicting pair
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error, cts.Token); // Error, not silence
+
+        Assert.Contains("announced v2098.01.01.000000", fx.App.Updates.Error); // the rejection names what contradicts
+        Assert.Null(fx.App.Updates.Update);                                    // no offer stood a chance to land…
+        Assert.Null(fx.App.Updates.StagedFile);                                // …and no artifact was staged
+        Assert.Empty(fx.Restarts);                                             // the install seam was never reached
+        Assert.Equal(new byte[] { 0 }, File.ReadAllBytes(fx.ExePath));         // the installed binary is untouched
+        Assert.DoesNotContain(NewLogLines(baseline), l => l.Contains("update(auto)") && l.Contains(server.BaseUrl)); // no unattended run started for this source at all
+    }
+
+    [Fact]
     public async Task Unattended_Apply_Writes_No_Reconnect_Flag()
     {
         var payload = Payload();
@@ -251,7 +327,8 @@ public class AutoUpdatePathTests
         svc.Installer = staged => { installs.Add(staged); return Task.FromResult<string?>(null); };
 
         svc.SourceProvider = () => server.BaseUrl;
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
+        svc.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifest vouches via the shared test key
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
         await svc.CheckAsync();
         await Task.Delay(300); // OFF: the offer just stands — no unattended run started behind anyone's back
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
@@ -265,6 +342,248 @@ public class AutoUpdatePathTests
         Assert.Single(installs);                                              // exactly one unattended run reached the install seam…
         Assert.Equal(payload, File.ReadAllBytes(installs[0]));                // …with a hash-verified staged artifact…
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);        // …and no error anywhere on the way.
+
+        Directory.Delete(svc.TempDirectory!, true);
+    }
+
+    // ---- spec #237 S1: the unattended run installs what a Download press already staged — no second fetch --------
+
+    [Fact]
+    public async Task Auto_On_With_A_Staged_Artifact_Installs_It_Without_A_Second_Fetch()
+    {
+        var payload = Payload();
+        var hits = 0;
+        using var server = new DownloadStub(p =>
+        {
+            Interlocked.Increment(ref hits);
+            return p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null);
+        });
+        using var fx = new Fixture();
+        var baseline = LogBaseline();
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // auto OFF: the offer just stands — the guarantee of the preceding test…
+
+        var staged = await fx.App.Updates.DownloadAsync();     // …until the operator presses Download (the fetch half of spec #237 S1)…
+        Assert.NotNull(staged);
+        Assert.Equal(1, Volatile.Read(ref hits));
+        Assert.Empty(fx.Restarts);                             // a download alone installs nothing
+
+        fx.App.UpdateSettings.SetAutoUpdate(true);             // …then auto-update flips ON over the standing offer…
+        fx.App.Updates.TryStartAutoApply();                    // …(the POST /settings route's exact follow-up)
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await ControlClient.WaitUntilAsync(() => fx.Restarts.Count > 0, cts.Token);
+
+        Assert.Single(fx.Restarts);                            // …one unattended run…
+        Assert.Equal(payload, File.ReadAllBytes(fx.ExePath));  // …installed the ALREADY-STAGED artifact through the platform seam…
+        Assert.Equal(1, Volatile.Read(ref hits));              // …without touching the origin again (spec #237 S1)…
+        Assert.Equal(UpdateService.Status.UpdateAvailable, fx.App.Updates.State); // …and no error anywhere on the way
+
+        var lines = NewLogLines(baseline);
+        Assert.Contains(lines, l => l.Contains("already-downloaded")); // the log names which half ran: install, not download
+    }
+
+    [Fact]
+    public async Task Auto_On_With_A_Staged_Artifact_Gone_From_Disk_Refetches_And_Installs_The_Fresh_File()
+    {
+        var payload = Payload();
+        var hits = 0;
+        using var server = new DownloadStub(p =>
+        {
+            Interlocked.Increment(ref hits);
+            return p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null);
+        });
+        using var fx = new Fixture();
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // auto OFF: the offer just stands…
+
+        var staged = await fx.App.Updates.DownloadAsync();     // …the operator presses Download…
+        Assert.NotNull(staged);
+        Assert.Equal(1, Volatile.Read(ref hits));
+        File.Delete(staged);                                   // …and the staged file vanishes from disk (temp cleaner, operator)
+        Assert.Equal(staged, fx.App.Updates.StagedFile);       // the service still names it as staged
+
+        var installs = new List<(string Path, byte[] Bytes)>();
+        var installed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fx.App.Updates.Installer = path =>
+        {
+            lock (installs) { installs.Add((path, File.ReadAllBytes(path))); }
+            installed.TrySetResult();
+            return Task.FromResult<string?>(null);
+        };
+
+        fx.App.UpdateSettings.SetAutoUpdate(true);             // auto-update flips ON over the standing offer…
+        fx.App.Updates.TryStartAutoApply();                    // …(the POST /settings route's exact follow-up)
+        await installed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        fx.App.UpdateSettings.SetAutoUpdate(false);
+        await WaitForIdlePipelineAsync(fx.App.Updates);
+
+        var install = Assert.Single(installs);                 // spec #316: one unattended run…
+        Assert.NotEqual(staged, install.Path);                 // …installed a freshly downloaded file, not the vanished path…
+        Assert.Equal(payload, install.Bytes);
+        Assert.Equal(2, Volatile.Read(ref hits));              // …after exactly one more fetch…
+        Assert.Null(fx.App.Updates.Error);                     // …with no Error on the way
+        Assert.Equal(UpdateService.Status.UpdateAvailable, fx.App.Updates.State);
+    }
+
+    // ---- spec #316: one apply gate — a press and the unattended run never overlap ------------------------------
+
+    [Fact]
+    public async Task Run_Press_During_An_Unattended_Install_Is_A_Conflict_And_Installs_Nothing()
+    {
+        var payload = Payload();
+        using var server = new DownloadStub(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
+        using var fx = new Fixture();
+        await using var web = new WebSurface(fx.App);
+
+        var installs = new List<string>();
+        var installing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fx.App.Updates.Installer = async staged =>
+        {
+            lock (installs) { installs.Add(staged); }
+            installing.TrySetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30)); // the platform install is in flight until the test lets go
+            return null;
+        };
+
+        fx.App.UpdateSettings.SetAutoUpdate(true);
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload));     // the landing starts the unattended run…
+        await installing.Task.WaitAsync(TimeSpan.FromSeconds(30)); // …which is now inside the installer
+
+        var res = await web.PostAsync("/api/update/run"); // the operator presses Install at that moment
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("an update is already being applied — wait for it to finish", doc.RootElement.GetProperty("error").GetString());
+        }
+
+        release.SetResult();
+        fx.App.UpdateSettings.SetAutoUpdate(false);
+        await WaitForIdlePipelineAsync(fx.App.Updates); // the unattended run finished…
+
+        Assert.Single(installs);   // …and it was the only install: the press never reached an installer
+        Assert.Empty(fx.Restarts); // (the press's platform path was never entered)
+    }
+
+    [Fact]
+    public async Task Unattended_Run_Waits_For_A_Download_Press_Then_Installs_What_It_Staged()
+    {
+        var payload = Payload();
+        var hits = 0;
+        var serving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseBody = new ManualResetEventSlim(false);
+        using var server = new DownloadStub(p =>
+        {
+            if (p != $"/downloads/{Newer}/idnet-client-linux-x64")
+            {
+                return (404, null);
+            }
+
+            Interlocked.Increment(ref hits);
+            serving.TrySetResult();
+            releaseBody.Wait(TimeSpan.FromSeconds(30)); // the press's body is held until the test lets go (this stub's handler is synchronous)
+            return (200, payload);
+        });
+        using var fx = new Fixture();
+        await using var web = new WebSurface(fx.App);
+
+        var installs = new List<string>();
+        var installed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fx.App.Updates.Installer = staged =>
+        {
+            lock (installs) { installs.Add(staged); }
+            installed.TrySetResult();
+            return Task.FromResult<string?>(null);
+        };
+
+        var baseline = LogBaseline();
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // auto OFF while the offer lands — it just stands
+        fx.App.UpdateSettings.SetAutoUpdate(true);             // then auto-update is on
+
+        var press = web.PostAsync("/api/update/download");     // the operator presses Download: the press holds the apply gate…
+        await serving.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var check = await web.PostAsync("/api/update/check");  // …when the offer lands again with auto-update on
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+
+        Assert.Empty(installs);                                // no second pipeline while the press runs: nothing installed…
+        Assert.Equal(1, Volatile.Read(ref hits));              // …nothing else fetched…
+        Assert.DoesNotContain(NewLogLines(baseline), l => l.Contains("update(auto)") && l.Contains(server.BaseUrl)); // …and no unattended run began
+
+        releaseBody.Set();
+        var res = await press;
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);          // the press staged its file and released the gate…
+        await installed.Task.WaitAsync(TimeSpan.FromSeconds(30)); // …and the unattended run followed it
+        fx.App.UpdateSettings.SetAutoUpdate(false);
+        await WaitForIdlePipelineAsync(fx.App.Updates);
+
+        var staged = Assert.Single(Directory.GetFiles(fx.Dir, "idnet-update-*"));
+        Assert.Equal(staged, Assert.Single(installs));         // one run, installing the very file the press staged…
+        Assert.Equal(payload, File.ReadAllBytes(staged));
+        Assert.Equal(1, Volatile.Read(ref hits));              // …without a second fetch
+        Assert.Contains(NewLogLines(baseline), l => l.Contains("already-downloaded") && l.Contains(staged));
+    }
+
+    [Fact]
+    public async Task Unattended_Run_Whose_Download_Is_Discarded_For_A_Newer_Offer_Follows_Up_And_Installs_It()
+    {
+        const string v1 = "2099.01.01.000000"; // the offer the unattended run starts downloading…
+        var payload1 = Payload();
+        var payload2 = Payload();              // …and the newer one (Newer) that lands while v1's body is held
+        var hits1 = 0;
+        var hits2 = 0;
+        var serving1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseBody = new ManualResetEventSlim(false);
+        using var server = new DownloadStub(p =>
+        {
+            if (p == $"/downloads/{v1}/idnet-client-linux-x64")
+            {
+                Interlocked.Increment(ref hits1);
+                serving1.TrySetResult();
+                releaseBody.Wait(TimeSpan.FromSeconds(30)); // v1's body is held until the test lets go (this stub's handler is synchronous)
+                return (200, payload1);
+            }
+
+            if (p == $"/downloads/{Newer}/idnet-client-linux-x64")
+            {
+                Interlocked.Increment(ref hits2);
+                return (200, payload2);
+            }
+
+            return (404, null);
+        });
+
+        var installs = new List<(string Path, byte[] Bytes)>();
+        var installed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var svc = new UpdateService("2026.01.01.000000") { RidProvider = () => "linux-x64", TempDirectory = Directory.CreateTempSubdirectory("idnet-autopath-svc").FullName };
+        svc.AutoUpdateEnabled = () => true; // auto-update on throughout
+        svc.Installer = staged =>
+        {
+            lock (installs) { installs.Add((staged, File.ReadAllBytes(staged))); }
+            installed.TrySetResult();
+            return Task.FromResult<string?>(null);
+        };
+
+        var manifest = TestManifests.SignedJson(v1, ("linux-x64", "idnet-client-linux-x64", Sha(payload1)));
+        svc.SourceProvider = () => server.BaseUrl;
+        svc.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifests vouch via the shared test key
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(Volatile.Read(ref manifest));
+
+        await svc.CheckAsync();                                   // v1 lands → the unattended run starts downloading it…
+        await serving1.Task.WaitAsync(TimeSpan.FromSeconds(10));  // …and is now inside v1's held body
+
+        Volatile.Write(ref manifest, TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload2))));
+        await svc.CheckAsync();                                   // v2 lands mid-download — its own unattended run is turned away (one run at a time)
+        Assert.Equal(Newer, svc.Update?.Version);
+        Assert.Empty(installs);
+
+        releaseBody.Set();                                        // v1 finishes: verified, but its offer was replaced → discarded…
+        await installed.Task.WaitAsync(TimeSpan.FromSeconds(30)); // …and the unattended run follows up with v2 instead of waiting for the next check
+        svc.AutoUpdateEnabled = () => false;
+        await WaitForIdlePipelineAsync(svc);
+
+        var install = Assert.Single(installs);                    // one install…
+        Assert.Equal(payload2, install.Bytes);                    // …of the v2 file, never v1's
+        Assert.Equal(1, Volatile.Read(ref hits1));
+        Assert.Equal(1, Volatile.Read(ref hits2));
+        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // no error anywhere on the way
 
         Directory.Delete(svc.TempDirectory!, true);
     }

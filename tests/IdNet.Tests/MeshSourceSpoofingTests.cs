@@ -12,7 +12,7 @@ namespace IdNet.Tests;
 
 /// <summary>Anti-spoofing end to end, at both layers. The relay (plan per-client-keys): a datagram opens only under its
 /// sender's session, and the server drops it when the envelope's srcId names any node but that session's own — so no
-/// member can speak for another. The receiver (plan server-socks5-proxy, step 1): a member can encrypt any packet it
+/// member can speak for another. The receiver: a member can encrypt any packet it
 /// likes toward a peer — AEAD only proves who sent the frame — so the RECEIVER must refuse inner sources the sender may
 /// not use, before anything reaches its TUN.</summary>
 public class MeshSourceSpoofingTests

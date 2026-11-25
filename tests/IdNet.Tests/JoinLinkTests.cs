@@ -1,5 +1,8 @@
-using Xunit;
+using System.Net;
 using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Server.Web;
+using Xunit;
 
 namespace IdNet.Tests;
 
@@ -155,5 +158,101 @@ public class JoinLinkTests
         var (expired, _) = store.Create(Cfg("c-late"), ttl: TimeSpan.FromMilliseconds(10));
         Thread.Sleep(120);
         Assert.False(store.IsLive(expired)); // expired -> dead (without consuming)
+    }
+
+    [Fact]
+    public void ReplaceFor_Burns_The_Clients_Links_And_Mints_For_The_New_Config()
+    {
+        // #197: the destructive re-issue. The rotation hands the store a config for the NEW identity, so every pending
+        // link of that device must die — including a re-issued, never-redeemed one — and nobody else's link may move.
+        var store = new JoinLinkStore();
+        var oldA = store.Create(Cfg("c-phone"), ttl: TimeSpan.FromMinutes(5)).Token;
+        var oldA2 = store.Create(Cfg("c-phone"), ttl: TimeSpan.FromMinutes(5)).Token; // a re-issue left this one pending
+        var other = store.Create(Cfg("c-laptop"), ttl: TimeSpan.FromMinutes(5)).Token;
+        var rotated = Cfg("c-phone") with { NodeKeyHex = new string('b', 64) };
+
+        var (token, _) = store.ReplaceFor("c-phone", rotated, TimeSpan.FromMinutes(10));
+
+        Assert.NotEqual(oldA, token);
+        Assert.NotEqual(oldA2, token);
+        Assert.Equal((false, (string?)JoinLinkStore.ReasonReplaced), store.Status(oldA));
+        Assert.Equal((false, (string?)JoinLinkStore.ReasonReplaced), store.Status(oldA2));
+        Assert.Null(store.Redeem(oldA, AlwaysUsable).Cfg); // burned, not merely shadowed
+        Assert.Equal((true, (string?)null), store.Status(other)); // another device's link is untouched
+        Assert.Equal(2, store.Count); // the other client's link + the new one
+
+        var (cfg, error) = store.Redeem(token, AlwaysUsable);
+        Assert.Null(error);
+        Assert.Equal(rotated.NodeKeyHex, cfg!.NodeKeyHex);
+        Assert.Equal(("c-phone", "203.0.113.7", ServerPub), (cfg.ClientId, cfg.Server, cfg.ServerPubHex));
+    }
+
+    [Fact]
+    public void ReplaceFor_Answers_An_Already_Expired_Link_As_Expired()
+    {
+        var store = new JoinLinkStore();
+        var (expired, _) = store.Create(Cfg("c-phone"), ttl: TimeSpan.FromMilliseconds(20));
+        Thread.Sleep(80);
+
+        store.ReplaceFor("c-phone", Cfg("c-phone"));
+
+        Assert.Equal((false, (string?)JoinLinkStore.ReasonExpired), store.Status(expired)); // not "replaced"
+    }
+
+    // ---- the redemption endpoint stamps the update-signing key (spec #210) --------------------------------
+
+    /// <summary>A minimal real web host around a live <see cref="JoinLinkStore"/> — the same wiring Program.cs gives
+    /// <c>WebOptions.UpdateSignPublicKey</c> (null = downloads off / no key).</summary>
+    private sealed class WebHost : IAsyncDisposable
+    {
+        private readonly WebServer _web;
+        public readonly JoinLinkStore Links = new();
+        public readonly ClientStore Clients;
+        public readonly HttpClient Http;
+
+        public WebHost(Func<string?>? updateSignPublicKey)
+        {
+            Clients = new ClientStore(path: null, serverPub: KeyPair.Generate().Public);
+            _web = new WebServer(new WebOptions(0, "join-210-token", new InMemoryNetworkRegistry(), Clients, Links, UpdateSignPublicKey: updateSignPublicKey));
+            _web.Start();
+            Http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl) };
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Http.Dispose();
+            await _web.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Config_Redemption_Stamps_The_Current_Update_Sign_Key()
+    {
+        const string Hex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        await using var ex = new WebHost(() => Hex);
+        var kp = KeyPair.Generate();
+        var record = ex.Clients.EnsureClient("join-210", Identity.Display(kp.Id), kp.Public.ToHex()); // redemption checks the record against revocation
+        var (token, _) = ex.Links.Create(Cfg(record.ClientId));
+
+        using var res = await ex.Http.GetAsync($"/join/{token}/config");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var body = await res.Content.ReadAsStringAsync();
+        Assert.Contains("\"updateSignPublicHex\":\"" + Hex + "\"", body, StringComparison.Ordinal); // camelCase wire name the clients parse
+        Assert.Equal(Hex, ClientConfig.Parse(body).UpdateSignPublicHex);                            // and it survives Parse
+    }
+
+    [Fact]
+    public async Task Config_Redemption_Without_A_Key_Holder_Answers_The_v1_Shape()
+    {
+        await using var ex = new WebHost(null);
+        var kp = KeyPair.Generate();
+        var record = ex.Clients.EnsureClient("join-210", Identity.Display(kp.Id), kp.Public.ToHex());
+        var (token, _) = ex.Links.Create(Cfg(record.ClientId));
+
+        using var res = await ex.Http.GetAsync($"/join/{token}/config");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var body = await res.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("updateSignPublicHex", body, StringComparison.Ordinal); // field absent — keyless servers emit the old config shape
+        Assert.Null(ClientConfig.Parse(body).UpdateSignPublicHex);
     }
 }

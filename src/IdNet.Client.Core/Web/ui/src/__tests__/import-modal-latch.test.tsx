@@ -19,6 +19,7 @@ const backdrop = () => document.getElementById("modal");
 const linkInput = () => document.getElementById("i-link") as HTMLInputElement;
 
 async function openImport(view: { container: HTMLElement }) {
+  act(() => (view.container.querySelector<HTMLButtonElement>('[data-page="profiles"]') as HTMLButtonElement).click());
   act(() => (view.container.querySelector<HTMLButtonElement>("#import-cfg") as HTMLButtonElement).click());
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Import device");
 }

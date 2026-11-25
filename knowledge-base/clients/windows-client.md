@@ -4,8 +4,29 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:50:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:30:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 10: WinTun.Dispose joins the reader and takes both ring locks before WintunEndSession (IWintunSys seam, WinTunDisposeTests)'
+  - id: spec-320
+    resource: https://github.com/idchrono/id-network/issues/320
+    title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
+  - id: spec-319
+    resource: https://github.com/idchrono/id-network/issues/319
+    title: 'Service host-state cleanup on this platform — the start drain keys on the --service SCM entry (IsServiceProcess), cleanup-routing/uninstall also drain the LocalSystem state dir once the service is confirmed stopped, CleanupRouting never lifts the guard, and install-service applies a protected install-dir DACL before any binary write (failure fails the install)'
+  - id: spec-277
+    resource: https://github.com/idchrono/id-network/issues/277
+    title: "Full-project review 2026-11-20 A: credential files — Windows token ACL (WindowsSecretAcl after every write)"
+  - id: spec-279
+    resource: https://github.com/idchrono/id-network/issues/279
+    title: 'Audit C-chores on this platform — the instance pipe now carries an explicit DACL (creator + NT AUTHORITY\SYSTEM only; the default descriptor was connectable by any same-session user), and build.ps1 verifies the wintun zip against a pinned SHA-256 before unpacking (stable %TEMP% cache; a repeat build skips the download, never the verify)'
+  - id: issue-241
+    resource: https://github.com/idchrono/id-network/issues/241
+    title: 'Shutdown completes the route/DNS/leak-guard teardown before exit — the SCM stop waits up to ClientHost.TeardownGrace (20 s, under SCM ~30 s) for teardown completion; a wedge is logged and the stop proceeds'
+  - id: issue-177
+    resource: https://github.com/idchrono/id-network/issues/177
+    title: '#177 control-path healing on this platform (network-change monitor → debounce → re-dial → escape refresh)'
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
     title: 'Client UX 3/4: manage the running client from the terminal (token-file read-back precedence; status/connect/disconnect dispatch on every desktop binary)'
@@ -18,8 +39,8 @@ sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
-  - id: install-service-windows
-    resource: scripts/install-service-windows.ps1
+  - id: install-service
+    resource: src/IdNet.Client.Windows/WinPlatform.cs
     title: LocalSystem service installer (install/update/remove path, service-args.json + web-token.txt ACL, binPath "<exe>" --service, SCM recovery)
   - id: service-runtime
     resource: src/IdNet.Client.Windows/ServiceRuntime.cs
@@ -65,10 +86,12 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 |---|---|
 | `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely; teardown matches routes by destination and never throws |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
+| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the terminator of the notification loop its own re-carving opens); `NotifyRouteChange2(AF_INET)` watch → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)) |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-two-modes) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
-| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and DoH provider-route leftovers |
+| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + the invoking user's state dir: adapter-DNS snapshot (incl. its loopback marker alias) and the local-exit / DoH-provider / mesh-direct route mirrors — and, elevated and with the service confirmed stopped, the LocalSystem service's state dir too (where a crashed service run left those files, #319; a RUNNING service's dir is never touched — the note names the remedy for once it is down). It NEVER lifts the leak guard: the guard lift is `CleanupLeakGuardDebris()` — the manual `cleanup-routing` command's second call (skipped by its `--keep-leak-guard` flag), which also restores the profile policy from the service's snapshot under the same stopped rule |
+| `IsServiceProcess` | true when this process came through the SCM dispatcher (`--service` → `ServiceRuntime.IsServiceMode`) — the start-time routing drain keys on this rather than on `--config`, which #277 scrubs after the first boot; a plain elevated desktop run is never the service and never drains (#319) |
 
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
 `platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. `WinPlatform.SetupFullTunnel`
@@ -86,7 +109,15 @@ adapter creation the DLL installs its own `.sys` through the API. The lifecycle 
 2. `WintunStartSession(adapter, capacity)` → the **session ring buffer** is the data path: read with
    `ReceivePacket` (wait on its event), write with `AllocateSendPacket`/`SendPacket`; a full ring drops silently
    (`ERROR_BUFFER_OVERFLOW`) rather than blocking the mesh.
-3. Dispose ends the session and closes the adapter — nothing else to tear down.
+3. Dispose ends the session and closes the adapter — nothing else to tear down. It is ordered so no Wintun call can
+   touch a freed ring (spec [#321](https://github.com/idchrono/id-network/issues/321) item 10 — a freed ring is a native
+   access violation that kills the process, not an exception): `Dispose` cancels the reader, signals the read event, joins
+   the reader loop (bounded, and skipped when `Dispose` runs on the reader's own thread from inside the packet callback),
+   then takes BOTH ring locks — the write lock held across allocate → copy → send, the read lock held across receive →
+   copy → release — before `WintunEndSession`. Each side re-checks the live flag under its lock, so once `Dispose` has
+   returned no Wintun call is running and none can start; a later `Write` throws `ObjectDisposedException`. The session
+   calls go through an `IWintunSys` seam (production = the P/Invokes one-to-one), which `WinTunDisposeTests` drives with a
+   fake on any OS.
 
 **Interface identity is read off the open handle, not looked up by name**: `WintunGetAdapterLUID` gives the LUID that all
 routing rows install on. This matters because .NET 10 changed `NetworkInterface.Id` from an int to a string — there is no
@@ -103,7 +134,7 @@ wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun
 1. **LAN-bypass rows first** (from machine-local `routing.json`): each CIDR stays on the physical egress out its gateway.
 2. **The per-server escape**: a `/32` host route for the resolved server IP out the physical default gateway — idnet's own
    control/data traffic must stay on the wire, because Windows has no SO_MARK/fwmark to exempt it (same reason macOS needs
-   this). A half-installed state can never capture its own traffic: the escape exists before either /1 lands.
+   this). A half-installed state can never capture its own traffic: the escape exists before either /1 lands — the invariant #177 brought macOS in line with. At runtime a handover is healed the same way as on macOS: `NotifyRouteChange2` → debounced `Engine.ForceReconnect` → `WinNetConfig.RefreshControlEscape(serverIp)` re-carves the /32 onto the real 0.0.0.0/0's LUID+gateway (the /1 split never moves it; the `GetBestRoute4` answer under a stale escape would be the tunnel itself).
 3. **The `/1` flip** last.
 
 Teardown is a **stateless matcher**, not an undo log (`IsOurRoute`): both `/1` halves are always ours (nothing else in the
@@ -118,9 +149,9 @@ unicast row=80 (LUID@32), forward row 2=104, interface row=**168**. Two traps th
 
 Same shared Engine resolver as Linux/macOS on `127.0.0.1:15353`: it answers `*.idnet` from live mesh peers; foreign names
 are the machine-wide [DNS mode](../features/system-dns/client-dns-modes.md) — `system` (default) leaves the host's DNS
-untouched, `direct-doh` forwards them over DoH from this machine's own connection. System-DNS redirection exists on
+untouched, `dns-forwarding` forwards them through the configured forwarder list (DoH or plain, plan [#135](https://github.com/idchrono/id-network/issues/135)) from this machine's own connection. System-DNS redirection exists on
 Windows as an **adapter-DNS override**, not a packet filter
-([win-dns-override](../features/system-dns/win-dns-override.md)): a session in the `direct-doh` mode gets EVERY UP adapter
+([win-dns-override](../features/system-dns/win-dns-override.md)): a session in the `dns-forwarding` mode gets EVERY UP adapter
 that carries a DNS server list pointed at the resolver, written
 via powershell's `Set-DnsClientServerAddress` (the v1 undocumented iphlpapi export is gone — it does not exist on Windows 11
 24H2+) with exact per-adapter snapshot/restore through `dns-override.json`. Adapter DNS entries carry no port, so the
@@ -128,7 +159,7 @@ redirecting resolver binds loopback `:53` — through a fallback chain (`WinReso
 coexistence → a `127.0.0.54..58` marker alias added via netsh, never the dnscache stub's `127.0.0.53`), and the adapters point
 at whatever address the chain actually holds. Kernel-mode redirection (WFP callout) stays deliberately out of scope; a
 failed install degrades the session to `system` (log line). When ≥1 exit rule is active but observation could not come
-up, the log says so plainly (`exit-rules inert: …`) and `/api/state` + the Routing page carry the reason.
+up, the log says so plainly (`routing rules inert: …`) and `/api/state` + the Routing page carry the reason.
 
 ## Configuration storage & single instance
 
@@ -140,7 +171,12 @@ install script documents it; `-PurgeData` removes it).
 
 Single instance is behind one seam, `IInstanceChannel`: Unix binds a UDS (`~/.config/idnet/ctl.sock`, unchanged), Windows
 listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` liveness marker — the pipe alone can't distinguish
-"running" from "crashed mid-start", so the mutex is what makes double-start detection reliable. A second instance with an
+"running" from "crashed mid-start", so the mutex is what makes double-start detection reliable. Since
+[#279](https://github.com/idchrono/id-network/issues/279) the pipe is created with an **explicit DACL** — creating user +
+`NT AUTHORITY\SYSTEM`, read/write + synchronize, nothing else (`NamedPipeServerStreamAcl.Create`, the cross-TFM door to
+`PipeSecurity` on the plain `net10.0` surface): the default descriptor let a *different-user* process in the same session
+connect and push `idnet://` URLs into the running client, and an explicit ACL replaces it wholesale, so such a connect
+now fails with `ERROR_ACCESS_DENIED` (the Unix channel's 0700/0600 socket files are the model). A second instance with an
 `idnet://join?url=…` URL hands it to the running one and exits 0; without a URL it fails with a clear "already running".
 A deep link that finds **no** running instance never starts one — it exits 2 with "no running client instance — start it
 first", before any TUN/pipe/web-port work (shared `ClientHost`, plan #71; an explicit `--config` run is service mode, not a
@@ -153,14 +189,35 @@ idnet-client-win --config C:\idnet\office.json [--web off]
 idnet-client-win --config 'https://admin.example.com/join/AbC…'       # one-time join link, burned on fetch
 ```
 
-`--config` (a bare positional works too) is the whole setup — same as Linux/macOS. `scripts/install-service-windows.ps1
---Config FILE|URL` installs it: a **LocalSystem** service (`New-Service`, auto-start; LocalSystem is elevated, which Wintun
-+routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. A file `-Config` path is resolved
-to absolute before it is embedded (the service's CWD is `C:\Windows\System32`); a URL passes through unchanged. The exe
+`--config` (a bare positional works too) is the whole setup — same as Linux/macOS, bootstrap-only included
+([#205](https://github.com/idchrono/id-network/issues/205)): imported into an empty profile store on first boot; later
+starts skip the re-import and reconnect via the store's desired-state restore. `idnet-client-win.exe install-service
+[--join URL|FILE]` (or the one command from the server's `/downloads/` page) installs it: a **LocalSystem** service
+(`sc.exe create`, auto-start; LocalSystem is elevated, which Wintun + routing require), binary copied to
+`C:\Program Files\idnet\` — and before anything is copied in, the install dir gets a **protected DACL** (#319):
+SYSTEM and Administrators FullAccess, Users ReadAndExecute, inheritable, inherited ACEs stripped
+(`WindowsSecretAcl.InstallDirSddl`) — a `--prefix` on a shared folder used to inherit user-writable ACEs onto a
+LocalSystem binary (an escalation path), so the grant re-fires before every image replacement and a **failed grant
+fails the install** with the manual `icacls`. The published exe is one file with `wintun.dll` embedded and self-extracted, and the
+installer also copies a `wintun.dll` it finds (a local `build.ps1` output ships one beside the exe; a single-file run
+has the extracted copy) into the install dir, so the driver loader always finds it next to the exe — the probe checks
+the app directory **and** the single-file extraction directories. The service's arguments are written into an
+ACL-restricted `service-args.json` beside the exe, so a join URL never touches the SCM ImagePath. A re-run updates the exe and restarts the service without rewriting `service-args.json`;
+`uninstall-service [--purge-data]` removes it — after the stop it first runs the best-effort drain over the client
+STATE DIRS (#247 under #319): the invoking user's own dir always, and the LocalSystem service's dir only once the SCM
+confirmed STOPPED (the crashed guarded session ran as the service, so its DNS snapshot, route files and guard restore
+snapshot live there); a service that never reports STOPPED leaves that dir alone and one result line names
+`cleanup-routing` as the remedy for once it is down. Per drained dir the drain restores the adapter-DNS snapshot and
+the route mirrors and restores the profile firewall policy from that dir's `leak-guard.json`, clearing routing/DNS
+state including a crashed guarded run's persistent leak-guard block, before the binary goes. See [install and update](../features/client-updates/install-service.md).
+The exe
 itself is the service process: binPath is just `"<exe>" --service`, and `--service` enters the Win32 SCM dispatcher
 (`ServiceRuntime` — `StartServiceCtrlDispatcher`, an own-process service), which reports START_PENDING → RUNNING and runs
 the shared client host as the payload. SCM STOP/PRESHUTDOWN/SHUTDOWN cancel the host's stop token, so a service stop runs
-the exact existing graceful teardown (engine shutdown, stats flush, routes). `Start-Service` therefore genuinely works and
+the exact existing graceful teardown (engine shutdown, stats flush, routes) — since [#241](https://github.com/idchrono/id-network/issues/241)
+synchronously: the stop blocks up to `ClientHost.TeardownGrace` (20 s, kept under the SCM ~30 s kill window) for the teardown to
+COMPLETE before the process exits, and a teardown wedged past the grace is `Error`-logged with the stop proceeding anyway (see
+[Graceful shutdown](desktop-client.md#graceful-shutdown-spec-241)). `Start-Service` therefore genuinely works and
 auto-start survives the boot. (A powershell wrapper as binPath would never call the SCM status API, so the service would
 sit in START_PENDING until SCM error **1053** / the 30 s timeout (7009) — which is why the exe itself is the service.)
 
@@ -176,8 +233,10 @@ off, the token was user-supplied, or the web start failed — no stale token is 
 `--web-token` > env `IDNET_WEB_TOKEN` > file > generate — so a restart reuses the stored token instead of minting a new
 one; a one-shot command's own fallback still reads `<config dir>/web-token`, not this installer file, so on Windows pass
 `--web-token`/env explicitly. Both files get their inherited
-ACLs stripped after every write: full access only to SYSTEM and Administrators (raw SIDs, locale-independent;
-best-effort — on failure the installer warns and the file keeps the Program Files ACL).
+ACLs stripped after every write by `WindowsSecretAcl.Apply` (IdNet.Client.Core, #277 — restored after the C# port
+dropped the old installer's `icacls` step): protected DACL, full access only to SYSTEM (`S-1-5-18`) and Administrators
+(`S-1-5-32-544`), applied via `SetFileSecurityW` on an SDDL descriptor; best-effort — on failure the write is logged as a
+Warn and the file keeps the Program Files ACL (a token is never lost over an ACL).
 
 Re-running updates the service in place **while it is running**: the old service is stopped and deleted BEFORE any file is
 copied (a running service holds the exe image locked), and the installer polls until the SCM has actually dropped the deleted
@@ -219,7 +278,16 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
 - **wintun.dll comes from wintun.net**: the WireGuard/wintun GitHub repo carries tags but *no release assets* — official
   builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). build.sh stages it into
   `src/IdNet.Client.Windows/` before publish (cached, gitignored); build.ps1 places it next to the exe after publish. Only
-  the DLL is needed; the driver `.sys` installs itself through the API on first adapter creation.
+  the DLL is needed; the driver `.sys` installs itself through the API on first adapter creation. Since
+  [#279](https://github.com/idchrono/id-network/issues/279) build.ps1 verifies the zip against a **pinned SHA-256** before
+  unpacking (a mismatch aborts naming both hashes — the pin bumps together with the version; the same artifact is pinned
+  upstream by Tailscale and Firezone) and keeps the verified zip in a stable `%TEMP%` cache — a repeat build skips the
+  download, never the verify. Since [#320](https://github.com/idchrono/id-network/issues/320) build.sh verifies too, with
+  two pins: `WINTUN_ZIP_SHA256` (the same value as build.ps1's) is checked **before unzip**, and `WINTUN_DLL_SHA256` (the
+  extracted `bin/amd64/wintun.dll`) after the copy — a mismatch aborts naming both hashes and leaves no cached DLL. The
+  cache is reused only while it matches the DLL pin; a stale or unverified copy is deleted and re-fetched (a `note:` on
+  stderr). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. Bump both pins
+  (build.sh and build.ps1) with any wintun version change.
 
 ## Known pitfalls
 
@@ -258,7 +326,7 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
 - **Needs elevation** (creating/opening a Wintun adapter, editing routes): run from an administrator terminal or as the
   LocalSystem service. A non-elevated start fails fast with that message before any kernel call; AV/EDR driver-blocks look
   identical to access-denied and are called out in the same message.
-- Member-only: joins and full-tunnels its own traffic (the default — [mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out); it does not act as a mesh exit gateway —
+- Member-only: joins and full-tunnels its own traffic; it does not act as a mesh exit gateway —
   `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
 - The adapter-DNS override ([Client DNS](#client-dns-two-modes)) keeps narrow platform gaps — the old "one adapter only /
   static DNS only" limitations are fixed (multi-adapter override, bind-fallback chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user

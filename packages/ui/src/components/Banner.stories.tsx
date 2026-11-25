@@ -30,7 +30,7 @@ export const Busy: Story = {
   render: () => (
     <Sample>
       <Banner id="reconnect-banner" action={<Button id="reconnect-now" variant="primary" disabled>reconnecting…</Button>}>
-        settings changed — reconnect to apply (routing mode)
+        settings changed — reconnect to apply (transport)
       </Banner>
     </Sample>
   ),

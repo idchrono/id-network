@@ -4,10 +4,12 @@ using IdNet.Core.Logging;
 
 namespace IdNet.Tests;
 
-/// <summary>Level configuration (plan log-levels-serilog task 03): the desktop client's `--log-level` / IDNET_LOG_LEVEL parsing (valid,
-/// invalid, missing value, flag-beats-env precedence, default debug) through <see cref="CliOptions"/>, and the real server + client
-/// binaries: `--help` documents the flag and env (the server's has no `--verbose`), a bad level exits 2 with usage, and the server rejects
-/// the removed `--verbose` flag and `serve` alias.</summary>
+/// <summary>Level configuration (plan log-levels-serilog task 03; default flipped to warn by the spec #236 server CLI slim-down):
+/// the desktop client's `--log-level` / IDNET_LOG_LEVEL parsing (valid, invalid, missing value, flag-beats-env precedence, the shared
+/// built-in default = warn) through <see cref="CliOptions"/>, the SERVER's boot default through <see cref="StartupLogLevel"/> — unit and
+/// on the real binary: a fresh data dir with no flag/env resolves warn from source "default" and stores no debug line — and the real
+/// server + client binaries: `--help` documents the flag and env (the server's has no `--verbose`), a bad level exits 2 with usage,
+/// and the server rejects the removed `--verbose` flag and `serve` alias.</summary>
 public class LogLevelConfigTests
 {
     private const string Usage = "usage: test-binary [options]";
@@ -15,12 +17,13 @@ public class LogLevelConfigTests
     private static Func<string, string?> Env(string? logLevel) => name => name == IdNetLogging.LevelEnvVar ? logLevel : null;
 
     [Fact]
-    public void Client_Default_Is_Debug_When_Neither_Flag_Nor_Env_Is_Set()
+    public void Client_Default_Is_Warn_When_Neither_Flag_Nor_Env_Is_Set()
     {
+        // Spec #236: the built-in default is warn now (IdNetLogging.DefaultLevel), and the desktop client rides the same constant.
         var (opts, err) = CliOptions.Parse([], Usage, getEnv: Env(null));
 
         Assert.Null(err);
-        Assert.Equal(LogLevel.Debug, opts!.LogLevel);
+        Assert.Equal(LogLevel.Warn, opts!.LogLevel);
     }
 
     [Theory]
@@ -67,13 +70,72 @@ public class LogLevelConfigTests
     }
 
     [Theory]
-    [InlineData(LogLevel.Debug, LogLevel.Info)] // default debug: the console mirror stays at info (no debug on journald/stderr)…
+    [InlineData(LogLevel.Debug, LogLevel.Info)] // an explicitly debug-configured boot keeps the console mirror at info (no debug on journald/stderr)…
     [InlineData(LogLevel.Info, LogLevel.Info)]
     [InlineData(LogLevel.Warn, LogLevel.Warn)]  // …`--log-level warn` keeps info off the console as well…
     [InlineData(LogLevel.Error, LogLevel.Error)]
     public void Console_Minimum_Is_Max_Of_Info_And_The_Configured_Level(LogLevel configured, LogLevel expected)
     {
         Assert.Equal(expected, IdNetLogging.ConsoleMinimumFor(configured)); // AppLog (stderr) and ServerLog (stdout) both gate on this.
+    }
+
+    [Fact]
+    public void Server_Default_Is_Warn_From_Source_Default_When_Nothing_Is_Configured()
+    {
+        // Spec #236: a fresh server with neither flag nor env boots at warn, and the source token reports the fallback.
+        var (level, source) = StartupLogLevel.Resolve(null, null, null);
+
+        Assert.Equal(LogLevel.Warn, level);
+        Assert.Equal(StartupLogLevel.SourceDefault, source);
+        Assert.Equal(LogLevel.Warn, IdNetLogging.DefaultLevel); // the shared built-in default the slim-down flipped
+    }
+
+    [Fact]
+    public async Task Server_Boots_At_Warn_By_Default_And_Stores_No_Debug_Line()
+    {
+        var data = TempDir();
+        var path = Path.Combine(AppContext.BaseDirectory, "idnet-server.dll");
+        Assert.True(File.Exists(path), $"idnet-server.dll not found next to the tests ({path})");
+
+        var psi = StartInfo(path, ["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"]);
+        foreach (var name in new[] { "IDNET_WEB", "IDNET_WEB_PORT", "IDNET_WEB_TOKEN", "IDNET_DL", "IDNET_DL_DIR" })
+        {
+            psi.Environment.Remove(name); // fresh dir ⇒ generated token; its Warn (level ≥ the default floor) is the startup marker.
+        }
+
+        using var proc = Process.Start(psi)!;
+        var reached = new TaskCompletionSource<bool>();
+        void Mirror(object? sender, DataReceivedEventArgs e)
+        {
+            if (e.Data is not null && e.Data.Contains("generated admin code stored here"))
+            {
+                reached.TrySetResult(true);
+            }
+        }
+
+        proc.OutputDataReceived += Mirror;
+        proc.ErrorDataReceived += Mirror;
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        try
+        {
+            var completed = await Task.WhenAny(reached.Task, Task.Delay(TimeSpan.FromSeconds(60)));
+            Assert.True(ReferenceEquals(completed, reached.Task), "server did not reach the token-file Warn within 60s");
+        }
+        finally
+        {
+            try { if (!proc.HasExited) { proc.Kill(entireProcessTree: true); } } catch { /* already gone */ }
+            try { await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch { /* killed anyway */ }
+            proc.Dispose();
+        }
+
+        // The flushed store pins the boot choice: leveled lines made it through the warn floor, no Debug row ever did — debug
+        // stays out of <data>/logs (and out of GET /api/logs) unless --log-level/IDNET_LOG_LEVEL asks for it.
+        var store = new IdNet.Storage.SqliteLogStore(Path.Combine(data, "idnet.db"));
+        var entries = store.Query().ToList();
+        Assert.Contains(entries, e => e.Level == LogLevel.Warn);
+        Assert.DoesNotContain(entries, e => e.Level == LogLevel.Debug);
+        try { Directory.Delete(data, recursive: true); } catch { /* best effort */ }
     }
 
     [Theory]

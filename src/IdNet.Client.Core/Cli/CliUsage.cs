@@ -55,16 +55,27 @@ public static class CliUsage
         ]),
         (false, "status",
         [
-            "echo the running instance's state — session, profile, route mode, overlay IP,",
+            "echo the running instance's state — session, profile, overlay IP,",
             "gateway, web UI URL — a pure state echo; doctor is the active checklist suite.",
             "exits 1 when no instance is running (start the client first)",
         ]),
         (false, "connect [profile-name]", ["ask the running instance to connect now, with that profile when given"]),
         (false, "disconnect", ["stop the running instance's mesh session — the app and its web UI keep running"]),
-        (false, "cleanup-routing",
+        (false, "install-service …",
         [
-            "remove full-tunnel / proxy-mode ip rules and the DNS-redirection iptables",
-            "chain left behind (crash recovery)",
+            "install this client as a system service (systemd unit / LaunchDaemon / Windows service)",
+            "or update the installed one in place — --join, --web, --exit-node, --auto-update, --dry-run",
+        ]),
+        (false, "uninstall-service …",
+        [
+            "remove the service and binary; --purge-data also deletes this client's state",
+        ]),
+        (false, "cleanup-routing [--keep-leak-guard]",
+        [
+            "remove full-tunnel / proxy-mode ip rules, the DNS-redirection iptables",
+            "chain AND a standing leak-guard block left behind (crash recovery);",
+            "--keep-leak-guard drains the routing only and keeps the block (the",
+            "service stop hook: a wanted connection still owns it)",
         ]),
         (false, "peers [--web-port N] [--web-token T]",
         [
@@ -80,6 +91,12 @@ public static class CliUsage
             "failures; exit 0 = no failing check, 1 = any fail or unreachable;",
             "--json prints the raw report body",
         ]),
+        (false, "doctor report [file]",
+        [
+            "download the one-file AI-ready diagnostic report (Markdown: state, dns",
+            "counters incl. receiveErrors, last doctor run, platform probes, warn/error",
+            "log tail) to stdout or FILE — hand it to a human or an AI agent as-is",
+        ]),
         (false, "access-rules …", ["manage per-peer allow/block rules (~/.config/idnet/access-rules.json):"]),
         (true, "list", ["show the current rules"]),
         (true, "add <nodeId|*> allow|block [--ports 22,80-90]",
@@ -88,39 +105,36 @@ public static class CliUsage
             "(default: all ports); a running instance hot-reloads this file automatically",
         ]),
         (true, "remove <ruleId|nodeId>", ["drop one rule by id — or every rule for that node"]),
-        (false, "route-mode [full|mesh]",
-        [
-            "print or set how this machine routes while connected (applies at the next connect):",
-            "full = everything via the exit node (the app list + per-domain exit rules apply",
-            "inside it) · mesh = peers only",
-        ]),
-        (false, "exit-rules …", ["manage per-domain exit-node routing (~/.config/idnet/routing.json):"]),
+        (false, "rules …", ["manage the ONE ordered routing table (~/.config/idnet/routing.json):"]),
         (true, "list",
         [
-            "show the domain rules switch, the default, groups + rules (switched-off ones",
-            "marked \"(off)\"); a running instance hot-reloads this file automatically",
+            "show the default, the capture flag and the rows in the order they apply;",
+            "a running instance hot-reloads this file automatically",
         ]),
-        (true, "on|off",
+        (true, "add <app|domain|ip> <match> <local|block|gateway[:nodeId]> [--before ruleId]",
         [
-            "switch the domain rules on/off (off keeps every group and rule, not applied); a",
-            "running client in full tunnel applies it live — enable|disable are aliases",
+            "append (or insert before a row): first match wins; local rows must stay",
+            "first — they leave the tunnel at the kernel, before any flow row runs",
         ]),
-        (true, "add <nodeId> --pattern '…' --group <name> [--before ruleId]",
+        (true, "move <ruleId> up|down|before <targetId>", ["reorder the table — the order IS the policy"]),
+        (true, "enable|disable <ruleId>", ["disable keeps the row on file, just not applied"]),
+        (true, "remove <ruleId>", ["drop one row by id"]),
+        (true, "default <nodeId>|local|block|clear", ["where UNMATCHED traffic goes (cleared = auto-pick as before)"]),
+        (true, "test [--app id] [--domain name] [--ip addr]",
         [
-            "route matching domains through that gateway (first match wins); --group is",
-            "required — rules without a group are not applied",
+            "answer one probe against the saved table: which row wins and where that",
+            "sends the traffic (gateway id, local, block, or the ordinary exit pick)",
         ]),
-        (true, "remove <ruleId|pattern>", ["drop one rule by id — or every rule with that pattern"]),
-        (true, "default set <nodeId>|clear", ["fallback exit-node for unmatched traffic (cleared = auto-pick as before)"]),
         (true, "observe on|off",
         [
-            "capture mode: run DNS observation even with ZERO rules, so a fresh device can",
-            "start capturing; nothing is routed by it until you add rules (list cleared each connect)",
+            "capture mode: run DNS observation even with ZERO domain rows, so a fresh device",
+            "can start capturing; nothing is routed by it until you add rows (list cleared each connect)",
         ]),
-        (true, "add-from-capture <nodeId> --group <name> [--all|--domain a,b]",
+        (true, "add-from-capture <nodeId|local> [--all|--domain a,b]",
         [
-            "one rule per captured domain — pattern matches that domain + its subdomains",
-            "only; idempotent re-runs; --group is required here too",
+            "one domain row per captured domain — pattern matches that domain + its",
+            "subdomains only; idempotent re-runs; 'local' rows leave the tunnel (this",
+            "machine's own internet), any nodeId sends its match to that gateway",
         ]),
         (false, "port-forwards …",
         [
@@ -157,6 +171,11 @@ public static class CliUsage
           --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config
                              FILE (offline / old-server fallback); a bare argument works too. The link is
                              single-use: this fetch burns it on the server.
+          --allow-insecure-config-url
+                             let --config fetch a plain http:// join link from a PUBLIC address (default: refused —
+                             the config carries the device's key and must not cross a public network unencrypted;
+                             use an https:// url or a LAN/mesh-overlay address). Env
+                             IDNET_ALLOW_INSECURE_CONFIG_URL applies when the flag is absent.
           --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
           --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
           --web-token TOKEN  UI token — env IDNET_WEB_TOKEN applies when the flag is absent, then the token

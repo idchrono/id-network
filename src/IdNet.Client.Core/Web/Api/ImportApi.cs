@@ -1,8 +1,11 @@
+using IdNet.Client.Storage;
+
 namespace IdNet.Client.Web.Api;
 
 /// <summary>The OS-neutral one-time import area (plan android-web-ui-parity task 03): the web UI's "Add device" JSON (the credential)
 /// and the one-time join links (plan join-links — the link is the credential, burned by the server on this fetch), moved verbatim out
-/// of <c>ImportEndpoints</c>' lambdas.</summary>
+/// of <c>ImportEndpoints</c>' lambdas. Both routes answer 201 <c>{ profile }</c> as <see cref="ProfileView"/> (#321 item 11): the imported
+/// config carries the device's private node key, and the API never hands a stored secret back — same rule as GET /api/profiles.</summary>
 internal static class ImportApi
 {
     private sealed record ImportLinkBody(string? Url);
@@ -17,7 +20,7 @@ internal static class ImportApi
         {
             try
             {
-                var profile = app.ImportConfig(req.Body ?? "");
+                var profile = ProfileView.From(app.ImportConfig(req.Body ?? ""));
                 return Task.FromResult(ApiResponse.Ok(new { profile }, ApiStatus.Created));
             }
             catch (Exception e) { return Task.FromResult(ApiResponse.Err(e.Message, ApiStatus.BadRequest)); }
@@ -36,7 +39,7 @@ internal static class ImportApi
 
             try
             {
-                var profile = await app.ImportFromUrlAsync(body!.Url!);
+                var profile = ProfileView.From(await app.ImportFromUrlAsync(body!.Url!));
                 return ApiResponse.Ok(new { profile }, ApiStatus.Created);
             }
             catch (Exception e) { return ApiResponse.Err(e.Message, ApiStatus.BadRequest); }

@@ -1,3 +1,4 @@
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Cli;
 using IdNet.Client.Platform;
@@ -125,6 +126,86 @@ public class CliOptionsStrictTests
         Assert.True(opts.ConfigFromDeepLink);
     }
 
+    // ---- #220: --allow-insecure-config-url / IDNET_ALLOW_INSECURE_CONFIG_URL, the transport guard's escape hatch ----
+
+    [Fact]
+    public void Allow_Insecure_Flag_Sets_The_Override()
+    {
+        var (opts, error) = CliOptions.Parse(["--config", "http://h:8787/join/t", "--allow-insecure-config-url"], Usage, _ => null);
+
+        Assert.Null(error);
+        Assert.True(opts!.AllowInsecureConfigUrl);
+    }
+
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("on", true)]
+    [InlineData("0", false)]
+    [InlineData("", false)]
+    [InlineData("yes", false)] // unrecognized reads as unset — a typo must not silently open the transport
+    public void Allow_Insecure_Env_Resolves_As_A_Bool_Flag(string env, bool expected)
+    {
+        var (opts, error) = CliOptions.Parse(["--config", "http://h:8787/join/t"], Usage, name => name == "IDNET_ALLOW_INSECURE_CONFIG_URL" ? env : null);
+
+        Assert.Null(error);
+        Assert.Equal(expected, opts!.AllowInsecureConfigUrl);
+    }
+
+    [Fact]
+    public void Neither_Flag_Nor_Env_Keeps_The_Guard_Armored()
+        => Assert.False(CliOptions.Parse(["--config", "http://h:8787/join/t"], Usage, _ => null).Options!.AllowInsecureConfigUrl);
+
+    [Fact]
+    public void Flag_Wins_Over_A_Disallowing_Env()
+        => Assert.True(CliOptions.Parse(["--config", "http://h:8787/join/t", "--allow-insecure-config-url"],
+            Usage, name => name == "IDNET_ALLOW_INSECURE_CONFIG_URL" ? "0" : null).Options!.AllowInsecureConfigUrl);
+
+    [Fact]
+    public void Insecure_Fetch_Warns_Only_Where_The_Guard_Would_Have_Refused()
+    {
+        StartOptions WithHatch(bool open) => new("cfg", CliOptions.DefaultWebPort, false, "127.0.0.1", null, false, AllowInsecureConfigUrl: open);
+        const string publicUrl = "http://203.0.113.10:8787/join/AbCdef1234567890123456/config";
+
+        var warn = ClientHost.InsecureConfigFetchWarning(WithHatch(true), publicUrl);
+        Assert.NotNull(warn); // the refused shape with the hatch open: exactly the fetch that earns the Warn
+        Assert.Contains("--allow-insecure-config-url", warn);
+        Assert.DoesNotContain("AbCdef1234567890123456", warn); // #211 rule: the warn line is token-free
+
+        Assert.Null(ClientHost.InsecureConfigFetchWarning(WithHatch(false), publicUrl)); // hatch closed: the guard refuses, nothing warns
+        Assert.Null(ClientHost.InsecureConfigFetchWarning(WithHatch(true), "https://203.0.113.10/join/t"));
+        Assert.Null(ClientHost.InsecureConfigFetchWarning(WithHatch(true), "http://100.64.0.1:8787/join/t")); // overlay: allowed, nothing to warn about
+        Assert.Null(ClientHost.InsecureConfigFetchWarning(WithHatch(true), "/etc/idnet/config.json")); // the file door never fetches
+    }
+
+    [Fact]
+    public async Task Public_Plain_Http_Config_Url_Exits_Two_With_The_Rejection_And_Never_Talks()
+    {
+        // AC1, the CLI door: --config http://<public> exits non-zero with the rejection sentence — and the sentence IS
+        // the zero-request proof: a attempted request (or DNS lookup) can only fail as a connect/resolver error.
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-220-{Guid.NewGuid():N}");
+        var prevOverride = ConfigPaths.OverrideDirectory; // ConfigPathsTests save/restore pattern: the real config dir stays untouched
+        var prevInstances = InstanceChannels.Enabled;
+        ConfigPaths.OverrideDirectory = dir; // empty profile store — the --config bootstrap branch reaches the fetch
+        InstanceChannels.Enabled = false;    // documented host opt-in: this run IS the instance, binds no control channel
+        try
+        {
+            var (output, error, code) = await RunHostAsync(new GuardStubPlatform(), "--config", "http://203.0.113.10:8787/join/tok/config");
+
+            Assert.Equal(2, code);
+            Assert.Contains("bad --config", error);
+            Assert.Contains("insecure config url:", error); // the stable prefix reaches stderr…
+            Assert.Contains("https://", error);              // …with the fix…
+            Assert.Contains("--allow-insecure-config-url", error); // …and the escape hatch named
+            Assert.DoesNotContain("web ui", output); // exited before the web plane starts (and upstream of any TUN/port bind)
+        }
+        finally
+        {
+            ConfigPaths.OverrideDirectory = prevOverride;
+            InstanceChannels.Enabled = prevInstances;
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { } // the settings/profile stores this run may have seeded in the temp dir
+        }
+    }
+
     // ---- the real entry point for the exit-code proofs -------------------------------------------------------------
 
     private static async Task<(string Out, string Error, int Code)> RunHostAsync(params string[] args)
@@ -169,10 +250,58 @@ public class CliOptionsStrictTests
         public void RemoveGlobalTunnelDefault() => throw new PlatformNotSupportedException();
         public void AddDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void RemoveTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
-        public void RemoveTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
+    }
+
+    /// <summary>#220: the start-flow stand-in — reaches the <c>--config</c> fetch without touching the kernel: the
+    /// start's <c>CleanupRouting</c> is a no-op and teardown calls stay quiet, while anything that would build a
+    /// session or a tunnel refuses by name (reaching one means the run got further than the rejection exit).</summary>
+    private sealed class GuardStubPlatform : IClientPlatform
+    {
+        public string Name => "test";
+        public void CleanupRouting() { }
+        public bool RoutingLeftoversPresent() => false;
+
+        public ITun CreateTun() => throw new PlatformNotSupportedException("a guard test must not open a TUN");
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) { }
+        public string? ExitNodeUnsupported => "test platform";
+        public void SetupExitNodeNat() => throw new PlatformNotSupportedException();
+        public void SetupDnsRedirect(int localPort, System.Net.IPAddress? serverAddress = null) => throw new PlatformNotSupportedException();
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => "test platform";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new PlatformNotSupportedException();
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void RemoveDirectRoute(System.Net.IPAddress destination) { }
+        public void RemoveTunnelRoute(System.Net.IPAddress destination) { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
+    }
+
+    /// <summary>The same in-process host harness as <see cref="RunHostAsync(string[])"/> but over a caller's platform
+    /// stub — the #220 start-flow proof needs one that survives the start sequence up to the fetch.</summary>
+    private static async Task<(string Out, string Error, int Code)> RunHostAsync(IClientPlatform platform, params string[] args)
+    {
+        var @out = new StringWriter();
+        var err = new StringWriter();
+        var prevOut = Console.Out;
+        var prevErr = Console.Error;
+        try
+        {
+            Console.SetOut(@out);
+            Console.SetError(err);
+            var code = await ClientHost.RunAsync(args, new ClientHostOptions(Binary, Usage, platform));
+            return (@out.ToString(), err.ToString(), code);
+        }
+        finally
+        {
+            Console.SetOut(prevOut);
+            Console.SetError(prevErr);
+        }
     }
 }

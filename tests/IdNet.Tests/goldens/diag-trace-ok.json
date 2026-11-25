@@ -1,0 +1,108 @@
+{
+  "method": "POST",
+  "path": "/api/diag/trace",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "traceId": "@id@",
+    "startedUtc": "@iso@",
+    "durationMs": -1,
+    "target": {
+      "scheme": "https",
+      "host": "example.com",
+      "port": 443,
+      "path": "/",
+      "display": "https://example.com:443/"
+    },
+    "session": {
+      "dnsMode": "dns-forwarding",
+      "transport": "udp",
+      "policyFingerprintBefore": "0123456789abcdef",
+      "policyFingerprintAfter": "0123456789abcdef"
+    },
+    "dns": {
+      "resolver": "forwarder",
+      "answeredBy": "https://dns.example/dns-query",
+      "fromCache": false,
+      "durationMs": -1,
+      "addresses": [
+        "203.0.113.10"
+      ],
+      "probedAddress": "203.0.113.10",
+      "observedDomains": [
+        "www.example.com"
+      ],
+      "mappedBefore": true
+    },
+    "predicted": {
+      "layer": "tunnel",
+      "action": "gateway",
+      "source": "row",
+      "rowIndex": 0,
+      "nodeId": "@id@",
+      "nodeName": "frankfurt",
+      "steps": [
+        {
+          "rowIndex": 0,
+          "what": "gateway @id@",
+          "outcome": "gateway @id@ chosen"
+        }
+      ]
+    },
+    "observed": {
+      "seenByEngine": true,
+      "verdict": "peer",
+      "nodeId": "@id@",
+      "packetsOut": 12,
+      "packetsIn": 10,
+      "nodeName": "frankfurt"
+    },
+    "probe": {
+      "connectMs": 12,
+      "tlsMs": 30,
+      "httpStatus": 200,
+      "totalMs": 80
+    },
+    "hops": [
+      {
+        "kind": "device",
+        "label": "this device",
+        "status": "pass",
+        "detail": "udp transport · dns dns-forwarding"
+      },
+      {
+        "kind": "dns",
+        "label": "forwarder https://dns.example/dns-query",
+        "status": "pass",
+        "detail": "example.com → 203.0.113.10"
+      },
+      {
+        "kind": "layer",
+        "label": "tunnel",
+        "status": "pass",
+        "detail": "engine saw 12 out / 10 in"
+      },
+      {
+        "kind": "rule",
+        "label": "row #1 → frankfurt",
+        "status": "pass"
+      },
+      {
+        "kind": "exit",
+        "label": "frankfurt",
+        "status": "pass",
+        "detail": "frankfurt (row #1)"
+      },
+      {
+        "kind": "destination",
+        "label": "example.com:443",
+        "status": "pass",
+        "detail": "HTTP 200 in 80 ms"
+      }
+    ],
+    "verdict": {
+      "status": "ok",
+      "problems": []
+    }
+  }
+}
