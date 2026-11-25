@@ -57,9 +57,11 @@ const string Usage = """
         IDNET_DL_PORT is ignored (downloads use the web port).
 
         The server always joins its own mesh as its own node (device `server`) — a full mesh node with its own
-        TUN, the overlay host of the web ui and the proxies. It is NOT an internet exit: the gateway role and NAT are
-        never enabled here; the mesh's internet exits are external `idnet-client-linux --exit-node` hosts.
-        No flag changes this.
+        TUN and the overlay host of the web ui. It is the mesh's built-in internet exit, always on: the gateway claim
+        is advertised on every registration and this host forwards + MASQUERADEs the mesh's internet traffic, but the
+        role is only effective after the operator approves the `server` device as a gateway in the web ui (Devices).
+        Forwarding persistence (net.ipv4.ip_forward=1) is written by `install-service` and removed by
+        `uninstall-service`. No flag changes this.
     """;
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
@@ -474,12 +476,13 @@ int Serve(string[] a)
             ServerLog.Info($"update key : {usk.PublicHex}   ({(updateSignKeyMinted ? "minted now" : "loaded")} — {IdNet.Core.Updates.UpdateSigningKeyStore.FileName}; clients pin this to verify the signed manifest.json)");
         }
         ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with IDNET_PUBLIC_IP)")}   (source: {publicAddress.Source})");
-        ServerLog.Info("server node : embedded, always on — this server joins as 'server' (mesh address of the web ui; not an internet exit)");
+        ServerLog.Info("server node : embedded, always on — this server joins as 'server' (mesh address of the web ui); gateway claim active — approve it in Devices to make it the mesh exit");
         ServerLog.Info("sessions   : every client, its own embedded node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys");
 
         // The server's own embedded mesh node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate —
-        // (plan single-server-mesh-identity) its overlay IP hosts the web UI's mesh listener, and it is NOT the mesh's
-        // internet exit: no gateway role, no NAT here (external --exit-node members are the exits).
+        // (plan single-server-mesh-identity) its overlay IP hosts the web UI's mesh listener, and it is the mesh's
+        // built-in internet exit: the gateway claim is always advertised and its NAT is installed for the process lifetime
+        // (spec #334), effective only once the operator approves the `server` device record (#213).
         // Lifecycle lines always visible ([server-node] bootstrap +
         // up/unavailable), MeshNode's diag at the debug level. NEVER fatal: a failed launch logs its disabled state and
         // coordination keeps running (graceful-degradation AC).
@@ -619,6 +622,9 @@ int Serve(string[] a)
                     ServerNode: serverNode?.State, Security: security, TrustProxy: trustState, Settings: settings,
                     // The embedded node's id (loaded asynchronously) — the clients area never rotates that identity (#197).
                     ServerNodeId: () => serverNode?.NodeIdHex,
+                    // The approval half of the built-in exit role (spec #334): the `server` device record's ApprovedGateway, read per
+                    // request — a live approve/revoke in Devices shows on /api/server/mesh without a restart.
+                    ServerNodeGatewayApproved: () => serverNode?.NodeIdHex is { } id && clients.FindByNodeId(id)?.ApprovedGateway == true,
                     // Dashboard feed sources (plan sqlite-storage-and-server-dashboard task 09): the SAME store instances the persister loops
                     // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
                     Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir),

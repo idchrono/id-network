@@ -14,9 +14,10 @@ namespace IdNet.Tests;
 
 /// <summary>The server's embedded mesh node (plan server-embedded-exit-node step 2.2) against a real CoordinationServer on ephemeral
 /// ports, production store shape. Up path: the identity bootstrap (a real device record, 0600 key file) and directory
-/// advertisement WITHOUT the gateway role (the node is not the mesh's exit). Degradation: missing tun / refused join / registration
-/// timeout land Disabled + reason while coordination keeps serving. Root-free throughout: every case passes the
-/// tun-factory override, which is by design also the "no host routing" switch.</summary>
+/// advertisement WITH the gateway claim — a claim only, so the unapproved record stays a plain member (#213). The exit NAT
+/// rides the same up path behind its seam (success + failure are both non-fatal). Degradation: missing tun / refused join /
+/// registration timeout land Disabled + reason while coordination keeps serving. Root-free throughout: every case passes the
+/// tun-factory override, which is by design also the "no host state" switch (no net config, no iptables).</summary>
 public class EmbeddedServerNodeTests : IDisposable
 {
     private static readonly KeyPair ServerKey = KeyPair.Generate(); // the server static key (production: server-key.json) — one per run, so a restart test reuses it like a data dir would
@@ -56,6 +57,12 @@ public class EmbeddedServerNodeTests : IDisposable
         return a;
     }
 
+    /// <summary>The kernel read-back a healthy Linux host answers: forwarding on, both chains present. Injected so the
+    /// NAT outcome tests never spawn iptables — the probe seam is the point of #334's fix.</summary>
+    private static ExitNatEvidence PassingNatProbe() =>
+        new(IpForwardOn: true, NatChainPresent: true, FilterChainPresent: true,
+            Detail: "ip_forward=1; nat chain IDNET present; filter chain IDFWD present");
+
     /// <summary>A silent viewer of the directory broadcasts: registered first, then every PeerJoined it hears (Gateway bit
     /// per frame) — the wire-level directory members ride.</summary>
     private static async Task<(RawControlConn Conn, Func<Task<PeerEntry?>> NextPeerJoined)> WatchDirectoryAsync(CoordinationServer server, ClientStore clients, CancellationToken ct, Action<string>? log = null)
@@ -83,7 +90,7 @@ public class EmbeddedServerNodeTests : IDisposable
 
     [Fact]
     [UnsupportedOSPlatform("windows")] // the key-file 0600 assertion below is Unix-only (CA1416 context) — xunit runs this on Linux/macOS runners, where it executes normally
-    public async Task Up_Path_Registers_The_Node_Without_The_Gateway_Role()
+    public async Task Up_Path_Registers_The_Node_With_The_Gateway_Claim()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var lines = new List<string>();
@@ -101,13 +108,15 @@ public class EmbeddedServerNodeTests : IDisposable
         var ip = runner.State.OverlayIp;
         Assert.NotNull(ip); // Up always carries the assigned IP
 
-        // The directory (management plane): a device named server, online, NOT flagging the gateway role…
+        // The directory (management plane): a device named server, online, CLAIMING the gateway role — but the record is
+        // unapproved, so the effective role stays false (#213: claim && approval).
         var row = server.GetDevices().FirstOrDefault(d => d.Name == "server" && d.Online);
         Assert.NotNull(row);
-        Assert.False(row!.Gateway, "the embedded node must not advertise the gateway role — it is not the mesh's exit");
+        Assert.True(row!.GatewayClaimed, "the embedded node must always advertise the gateway claim — it is the mesh's built-in exit");
+        Assert.False(row.Gateway, "an unapproved claim is not a role — the node stays a plain member until the operator approves it");
         Assert.Equal(ip!.ToString(), row.OverlayIp);
 
-        // …and the wire directory (what clients see): a PeerEntry WITHOUT the gateway bit.
+        // …and the wire directory (what clients see): a PeerEntry WITHOUT the gateway bit — the effective role.
         var entry = await nextPeer().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.True(entry is { Gateway: false }, $"expected a PeerEntry with no gateway flag, got {entry?.ToString() ?? "null"}");
 
@@ -116,7 +125,8 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.True(File.Exists(keyPath), "the server-node key file was not created by the launch");
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyPath));
         Assert.Contains(lines, l => l == $"[server-node] server node up at {ip}");
-        Assert.DoesNotContain(lines, l => l.Contains("nat on:")); // the NAT step is gone — nothing to set up, nothing to log
+        Assert.DoesNotContain(lines, l => l.Contains("nat on:")); // the tun override is also the "no host state" switch — no NAT seam, no NAT step
+        Assert.Null(runner.State.ExitNat); // …and the status surface says so: the step never ran
 
         using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(keyPath));
         var rec = server.GetDevices().Single(d => d.Name == "server").NodeIdHex; // the registered node id…
@@ -124,6 +134,152 @@ public class EmbeddedServerNodeTests : IDisposable
             Convert.FromHexString(doc.RootElement.GetProperty("nodeKeyHex").GetString()!)).Id));
 
         watcher.Dispose();
+    }
+
+    [Fact]
+    public async Task Nat_Setup_Runs_Once_On_The_Up_Path_And_Dispose_Tears_It_Down_Once()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var lines = new List<string>();
+        var networks = Networks();
+        var clients = Clients();
+        await using var server = MakeServer(networks, clients);
+
+        var setups = 0;
+        var teardowns = 0;
+        await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
+            log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun,
+            natSetupOverride: () => setups++, natTeardownOverride: () => teardowns++,
+            natProbeOverride: PassingNatProbe); // the outcome is the kernel read-back, not the absence of a throw (#334)
+        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+
+        Assert.Equal(ServerNodeStatus.Up, runner.State.Status);
+        Assert.Equal(1, setups);   // exactly once on the up path
+        Assert.Equal(0, teardowns); // teardown belongs to shutdown, never to the up path
+        Assert.Contains(lines, l => l == "[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled");
+        Assert.Equal(new ServerNodeState.ExitNatOutcome(true, null), runner.State.ExitNat); // the status surface carries the outcome
+
+        await runner.DisposeAsync();
+        Assert.Equal(1, teardowns);  // exactly once when the node goes down
+        await runner.DisposeAsync(); // idempotent: a second dispose never tears down twice
+        Assert.Equal(1, teardowns);
+    }
+
+    [Fact]
+    public async Task A_Probe_Reporting_Failure_Records_Degraded_Nat_And_Leaves_The_Node_Up()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var lines = new List<string>();
+        var leveled = new List<(LogLevel Level, string Message)>();
+        var setups = 0;
+        var teardowns = 0;
+        var networks = Networks();
+        var clients = Clients();
+        await using var server = MakeServer(networks, clients);
+
+        // The #334 shape this guards: SetupNat returns without a throw (every spawn is best-effort) while the kernel says
+        // egress is broken — forwarding off, both chains present. The read-back must win over the no-throw.
+        const string detail = "ip_forward=0; nat chain IDNET present; filter chain IDFWD present";
+        await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
+            log: (l, m) => { lines.Add(m); leveled.Add((l, m)); }, tunFactoryOverride: FakeTun,
+            natSetupOverride: () => setups++,
+            natTeardownOverride: () => teardowns++,
+            natProbeOverride: () => new ExitNatEvidence(IpForwardOn: false, NatChainPresent: true, FilterChainPresent: true, detail));
+        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+
+        // Broken egress is never a broken node: still Up on its overlay IP, still registered — only the outcome degrades.
+        Assert.Equal(ServerNodeStatus.Up, runner.State.Status);
+        Assert.NotNull(runner.State.OverlayIp);
+        Assert.Contains(server.GetDevices(), d => d.Name == "server" && d.Online);
+        Assert.Equal(1, setups); // the setup still ran; it is the probe that found the host broken
+
+        var exitNat = runner.State.ExitNat;
+        Assert.NotNull(exitNat);
+        Assert.False(exitNat!.Ok);
+        Assert.Equal(detail, exitNat.Reason);
+        Assert.Contains(leveled, e => e.Level == LogLevel.Error && e.Message.Contains("nat off:") && e.Message.Contains("ip_forward=0"));
+        Assert.DoesNotContain(lines, l => l.Contains("nat on:")); // never claimed enabled on a broken host
+
+        await runner.DisposeAsync();
+        Assert.Equal(1, teardowns); // the attempted setup still gets its one best-effort teardown
+    }
+
+    [Fact]
+    public async Task A_Throwing_Nat_Teardown_Does_Not_Escape_Dispose()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var networks = Networks();
+        var clients = Clients();
+        await using var server = MakeServer(networks, clients);
+
+        var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
+            tunFactoryOverride: FakeTun,
+            natSetupOverride: () => { },
+            natTeardownOverride: () => throw new InvalidOperationException("iptables: permission denied"),
+            natProbeOverride: PassingNatProbe);
+        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+        Assert.Equal(ServerNodeStatus.Up, runner.State.Status);
+
+        await runner.DisposeAsync(); // shutdown is best-effort all the way down: the throw is swallowed
+        await runner.DisposeAsync(); // …and stays idempotent
+    }
+
+    [Fact]
+    public async Task A_Node_That_Never_Reached_The_Nat_Step_Is_Not_Torn_Down()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var networks = Networks();
+        var clients = Clients();
+        await using var server = MakeServer(networks, clients);
+
+        var setups = 0;
+        var teardowns = 0;
+        // Disabled before the NAT step (the tun factory throws) — the seams exist, but nothing was ever attempted on the host.
+        await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
+            tunFactoryOverride: () => throw new TunException(2, "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)"),
+            natSetupOverride: () => setups++,
+            natTeardownOverride: () => teardowns++,
+            natProbeOverride: PassingNatProbe);
+        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+
+        Assert.Equal(ServerNodeStatus.Disabled, runner.State.Status);
+        Assert.Null(runner.State.ExitNat); // the step never ran, so there is no outcome to report
+        await runner.DisposeAsync();
+        Assert.Equal(0, setups);
+        Assert.Equal(0, teardowns); // #334 F2: no setup, no drain
+    }
+
+    [Fact]
+    public async Task A_Throwing_Nat_Setup_Logs_Error_And_Leaves_The_Node_Up()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var lines = new List<string>();
+        var leveled = new List<(LogLevel Level, string Message)>();
+        var teardowns = 0;
+        var networks = Networks();
+        var clients = Clients();
+        await using var server = MakeServer(networks, clients);
+
+        await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
+            log: (l, m) => { lines.Add(m); leveled.Add((l, m)); }, tunFactoryOverride: FakeTun,
+            natSetupOverride: () => throw new InvalidOperationException("iptables: permission denied"),
+            natTeardownOverride: () => teardowns++);
+        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+
+        // Broken egress is never a broken node: still Up on its overlay IP, still registered in the directory.
+        Assert.Equal(ServerNodeStatus.Up, runner.State.Status);
+        Assert.NotNull(runner.State.OverlayIp);
+        Assert.Contains(server.GetDevices(), d => d.Name == "server" && d.Online);
+
+        var exitNat = runner.State.ExitNat;
+        Assert.NotNull(exitNat);
+        Assert.False(exitNat!.Ok);
+        Assert.Contains("permission denied", exitNat.Reason);
+        Assert.Contains(leveled, e => e.Level == LogLevel.Error && e.Message.Contains("nat off:") && e.Message.Contains("permission denied"));
+        Assert.DoesNotContain(lines, l => l.Contains("nat on:"));
+
+        await runner.DisposeAsync();
+        Assert.Equal(1, teardowns); // a failed setup still gets its one best-effort teardown (partial chains drain)
     }
 
     [Fact]

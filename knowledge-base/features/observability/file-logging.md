@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — the `[server-node] nat on` Info line (and the non-fatal Error/Warn on a failed or non-Linux setup) joins the server log vocabulary'
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — item 4: an unreadable settings.json starts from defaults; item 17: LogConsole request generations (a late poll/older page from a superseded search is dropped); item 18: the client Logs follow poll keeps the committed search'
@@ -170,6 +173,12 @@ lowercase name. What lands where:
 
 * **No `[diag]` prefix, no `ERROR:` text** — severity is the level. Component prefixes stay (`[dns]`, `[server-node]`,
   `port-forward:`, `udp:`).
+* **The built-in exit's NAT lines** ([#334](https://github.com/idchrono/id-network/issues/334), `[server-node]`):
+  success is one Info line — `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`; a failed
+  setup is an Error — `[server-node] nat off: <reason> — egress is broken, the node stays up`; a host without Linux
+  iptables logs the Warn `[server-node] nat off: exit-role NAT needs a Linux host — running as a plain mesh member`.
+  The node stays up and registered in every case, and the same outcome rides
+  `GET /api/server/mesh.exitNat` ([web-api-contract](../../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)).
 * **Effective level precedence** (identical resolver on both sides, `StartupLogLevel.Resolve`): an explicit
   **`--log-level LEVEL` flag** beats env **`IDNET_LOG_LEVEL`**, both beat **settings.json** (`"logLevel"` key), which
   beats the built-in default — **`warn` on the server** (`IdNetLogging.DefaultLevel`, raised from debug by

@@ -183,17 +183,23 @@ public sealed record ServerNodeIdentity(string NodeKeyHex, string ClientId, stri
 public enum ServerNodeStatus { Disabled, Starting, Up }
 
 /// <summary>The small thread-safe state holder step 2.3 renders — the embedded node's own state holder: status,
-/// the assigned overlay IP once <see cref="ServerNodeStatus.Up"/>, and why a disabled node is disabled. Every transition
-/// swaps all three fields under one gate; readers take an immutable snapshot via <see cref="Current"/>.</summary>
+/// the assigned overlay IP once <see cref="ServerNodeStatus.Up"/>, why a disabled node is disabled, and the outcome of the
+/// exit-NAT setup (null until that step ran). Every transition swaps the fields under one gate; readers take an immutable
+/// snapshot via <see cref="Current"/>.</summary>
 public sealed class ServerNodeState
 {
+    /// <summary>The exit-NAT setup outcome: <c>Ok</c> with no reason on success; <c>Ok = false</c> plus the failure reason
+    /// when forwarding/MASQUERADE could not be installed. The node stays Up either way — broken egress, never a broken node.</summary>
+    public sealed record ExitNatOutcome(bool Ok, string? Reason);
+
     /// <summary>An immutable view of the holder — what step 2.3 serializes into its status surface.</summary>
-    public sealed record View(ServerNodeStatus Status, IPAddress? OverlayIp, string? Reason);
+    public sealed record View(ServerNodeStatus Status, IPAddress? OverlayIp, string? Reason, ExitNatOutcome? ExitNat = null);
 
     private readonly object _gate = new();
     private ServerNodeStatus _status = ServerNodeStatus.Disabled;
     private IPAddress? _overlayIp;
     private string? _reason;
+    private ExitNatOutcome? _exitNat;
 
     /// <summary>Current status (Disabled / Starting / Up).</summary>
     public ServerNodeStatus Status => Current.Status;
@@ -204,21 +210,43 @@ public sealed class ServerNodeState
     /// <summary>Why the node is disabled (null unless <see cref="ServerNodeStatus.Disabled"/>).</summary>
     public string? Reason => Current.Reason;
 
-    /// <summary>All three fields as one consistent snapshot — readers never see a torn transition.</summary>
-    public View Current { get { lock (_gate) { return new(_status, _overlayIp, _reason); } } }
+    /// <summary>The exit-NAT setup outcome — null until the step ran (still starting, a failed earlier step, a disabled node,
+    /// a non-Linux host, or a test that supplied a tun override and therefore no NAT seam).</summary>
+    public ExitNatOutcome? ExitNat => Current.ExitNat;
 
-    internal void SetStarting() { lock (_gate) { _status = ServerNodeStatus.Starting; _overlayIp = null; _reason = null; } }
+    /// <summary>All fields as one consistent snapshot — readers never see a torn transition.</summary>
+    public View Current { get { lock (_gate) { return new(_status, _overlayIp, _reason, _exitNat); } } }
+
+    internal void SetStarting() { lock (_gate) { _status = ServerNodeStatus.Starting; _overlayIp = null; _reason = null; _exitNat = null; } }
     internal void SetUp(IPAddress ip) { lock (_gate) { _status = ServerNodeStatus.Up; _overlayIp = ip; _reason = null; } }
-    internal void SetDisabled(string reason) { lock (_gate) { _status = ServerNodeStatus.Disabled; _overlayIp = null; _reason = reason; } }
+    internal void SetDisabled(string reason) { lock (_gate) { _status = ServerNodeStatus.Disabled; _overlayIp = null; _reason = reason; _exitNat = null; } }
+    internal void SetExitNat(bool ok, string? reason) { lock (_gate) { _exitNat = new(ok, reason); } }
+}
+
+/// <summary>The KERNEL's answer on the exit-NAT setup (#334): whether forwarding is really on and whether
+/// <see cref="ExitNode.SetupNat"/>'s two chains are really present, with the probe's verdict sentence as
+/// <see cref="Detail"/>. Read back AFTER the setup call because the setup itself never reports a host failure — every
+/// sysctl/iptables spawn it makes is best-effort (<c>RunQuiet</c> swallows a lost CAP_NET_ADMIN, a missing iptables or a
+/// wedged xtables lock) — so this evidence, not the absence of a throw, is what backs
+/// <see cref="ServerNodeState.ExitNatOutcome"/>.</summary>
+public sealed record ExitNatEvidence(bool IpForwardOn, bool NatChainPresent, bool FilterChainPresent, string Detail)
+{
+    /// <summary>Forwarding on AND both chains installed — the only state in which egress works.</summary>
+    public bool Ok => IpForwardOn && NatChainPresent && FilterChainPresent;
 }
 
 /// <summary>The server's own mesh member running INSIDE the coordination process (plan server-embedded-exit-node step 2.2):
 /// a real <see cref="MeshNode"/> — device <c>server</c> with its own keypair and TUN — that registers against the
 /// process's own <see cref="CoordinationServer"/> over loopback on the relay-only tcp data-link. Its overlay IP is the
-/// address the web ui's mesh listener and the proxies bind. It is NOT the mesh's internet exit: the gateway role is never
-/// advertised and no NAT is ever applied here — external <c>--exit-node</c> members are the mesh's exits. Launched
-/// unconditionally from Program.cs Serve() — there is NO enable/disable path by plan decision. NEVER fatal: any failure
-/// (no /dev/net/tun, refused join, registration timeout) degrades to a logged
+/// address the web ui's mesh listener binds. It is the mesh's built-in internet exit: the gateway claim is ALWAYS advertised
+/// (<see cref="MeshNode.Options.AdvertiseGateway"/>), and the effective role is claim &amp;&amp; approval (#213) — the operator
+/// approves the <c>server</c> device record, and the node therefore stays a plain member until then. It never routes its own
+/// host's traffic (<see cref="MeshNode.Options.FullTunnel"/> stays false); it forwards full-tunnel members' packets and the
+/// exit NAT (<see cref="ExitNode.SetupNat"/>: forwarding + MASQUERADE for the overlay space) is installed for the process's
+/// lifetime and torn down on dispose. That host plumbing is process-scoped, never gated on approval, and its failure is
+/// NON-FATAL: the node stays registered and Up with a recorded, logged reason (egress is broken, the node is not). Launched
+/// unconditionally from Program.cs Serve() — there is NO enable/disable path by plan decision (revoking the approval is the
+/// runtime control). NEVER fatal: any failure (no /dev/net/tun, refused join, registration timeout) degrades to a logged
 /// <c>[server-node]</c> state and coordination keeps running untouched.</summary>
 public sealed class EmbeddedServerNode : IAsyncDisposable
 {
@@ -254,6 +282,9 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     private readonly Action<string>? _nodeDiag;     // MeshNode's own event diag (the caller routes it to the debug level, like every other diag sink)
     private readonly Func<ITun> _createTun;
     private readonly bool _applyHostShape;          // false when the tun factory was overridden (tests): host routing is never touched then
+    private readonly Action? _setupNat;             // exit-role forwarding + MASQUERADE; null = the step does not run (non-Linux, or a tun-override test)
+    private readonly Action? _teardownNat;          // best-effort counterpart, run once on dispose when the setup was attempted
+    private readonly Func<ExitNatEvidence>? _probeNat; // kernel read-back AFTER the setup (#334); null = no way to verify (non-Linux host)
     private readonly TimeSpan _registrationTimeout;
     private readonly CancellationTokenSource _cts = new();
 
@@ -262,33 +293,55 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     private volatile MeshNode? _node;               // set once constructed, disposed in DisposeAsync (MeshNode does not dispose the tun)
     private ITun? _tun;                             // owned from creation on: our device to close alongside the node
     private int _disposed;                          // 0/1 via Interlocked — Serve()'s finally and test teardown can both reach DisposeAsync
+    private bool _natAttempted;                     // set before the setup runs (success or throw): only then does dispose drain its chains
 
-    private EmbeddedServerNode(Action<LogLevel, string>? log, Action<string>? nodeDiag, Func<ITun> createTun, bool applyHostShape, TimeSpan registrationTimeout)
+    private EmbeddedServerNode(Action<LogLevel, string>? log, Action<string>? nodeDiag, Func<ITun> createTun, bool applyHostShape,
+        Action? setupNat, Action? teardownNat, Func<ExitNatEvidence>? probeNat, TimeSpan registrationTimeout)
     {
         _log = log; _nodeDiag = nodeDiag; _createTun = createTun; _applyHostShape = applyHostShape;
+        _setupNat = setupNat; _teardownNat = teardownNat; _probeNat = probeNat;
         _registrationTimeout = registrationTimeout;
     }
 
     /// <summary>Launches the server's own mesh node and returns immediately (bootstrap + registration run in background):
     /// load-or-create the identity through <see cref="ServerNodeIdentity.TryLoadOrCreate"/>, join our own server over loopback with <see cref="DataTransport.Tcp"/> — through the same
     /// Noise IK control session as every client (its own record + <paramref name="serverPub"/>, plan per-client-keys), then apply
-    /// host shape once the overlay IP is up. Never throws: expected failures land as Disabled + a
+    /// host shape and the exit NAT once the overlay IP is up. Never throws: expected failures land as Disabled + a
     /// logged reason.</summary>
     /// <param name="serverPub">The server's static public key (server-key.json): the handshake key the node dials, exactly like a
     /// client config's <c>serverPubHex</c>.</param>
-    /// <param name="log">Leveled lifecycle lines ([server-node]) — always on in production: up/IP reassigned Info, degradations Warn.
-    /// The identity bootstrap's diag lines ride it at <see cref="LogLevel.Debug"/>.</param>
+    /// <param name="log">Leveled lifecycle lines ([server-node]) — always on in production: up/IP reassigned/NAT on Info,
+    /// degradations Warn, a failed NAT setup Error. The identity bootstrap's diag lines ride it at <see cref="LogLevel.Debug"/>.</param>
     /// <param name="nodeDiag">MeshNode's own event diag — the caller routes it to the debug level, like every other diag sink.</param>
     /// <param name="tunFactoryOverride">Test seam: supplies the tun instead of <c>LinuxTun("idnetE%d")</c> AND skips host
-    /// shape entirely, so CI never touches host routing. Production passes null.</param>
+    /// shape + NAT entirely, so CI never touches host routing or iptables. Production passes null.</param>
+    /// <param name="natSetupOverride">Test seam: replaces <c>ExitNode.SetupNat()</c> (record instead of spawning iptables).
+    /// Effective value: the override when given; otherwise the production setup on Linux with the host shape applied;
+    /// otherwise null — the step does not run.</param>
+    /// <param name="natTeardownOverride">Test seam: replaces <c>ExitNode.TeardownNat()</c>, same effective-value rule as
+    /// <paramref name="natSetupOverride"/>. Run once on dispose, best-effort, and only when the setup was attempted.</param>
+    /// <param name="natProbeOverride">Test seam: replaces the kernel read-back that decides the recorded exit-NAT outcome
+    /// (<c>ip_forward</c> + the <c>IDNET</c>/<c>IDFWD</c> chains). Effective value: the override when given; otherwise the
+    /// production probe on Linux; otherwise null — no evidence is read and the setup's own no-throw result stands (the
+    /// non-Linux host has no NAT step at all).</param>
     /// <param name="registrationTimeout">Test seam: shrinks the 15 s overlay-IP budget so refused/timeout cases settle
     /// fast; null = the engine's budget.</param>
     public static EmbeddedServerNode Launch(ClientStore clients, string dataDir, byte[] serverPub, int serverTcpPort, int serverUdpPort,
         Action<LogLevel, string>? log = null, Action<string>? nodeDiag = null,
-        Func<ITun>? tunFactoryOverride = null, TimeSpan? registrationTimeout = null)
+        Func<ITun>? tunFactoryOverride = null, Action? natSetupOverride = null, Action? natTeardownOverride = null,
+        Func<ExitNatEvidence>? natProbeOverride = null, TimeSpan? registrationTimeout = null)
     {
-        var applyHostShape = tunFactoryOverride is null;
-        var runner = new EmbeddedServerNode(log, nodeDiag, tunFactoryOverride ?? DefaultTun, applyHostShape,
+        var applyHostShape = tunFactoryOverride is null; // the tun override is also the "no host state" switch (tests): no net config, no NAT
+        var hostNat = applyHostShape && OperatingSystem.IsLinux(); // production is Linux-only; elsewhere the node is a plain member
+        var setupNat = natSetupOverride ?? (hostNat ? () => ExitNode.SetupNat() : null);
+        var teardownNat = natTeardownOverride ?? (hostNat ? () => ExitNode.TeardownNat() : null);
+        var probeNat = natProbeOverride ?? (hostNat ? ProbeExitNat : null);
+        if (setupNat is null && applyHostShape)
+        {
+            log?.Invoke(LogLevel.Warn, "[server-node] nat off: exit-role NAT needs a Linux host — running as a plain mesh member");
+        }
+
+        var runner = new EmbeddedServerNode(log, nodeDiag, tunFactoryOverride ?? DefaultTun, applyHostShape, setupNat, teardownNat, probeNat,
             registrationTimeout ?? DefaultRegistrationTimeout);
         runner._startup = Task.Run(() => runner.RunAsync(clients, dataDir, serverPub, serverTcpPort, serverUdpPort)); // RunAsync catches everything — no unobserved fault path
         return runner;
@@ -296,9 +349,48 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
 
     private static ITun DefaultTun() => new LinuxTun(TunPattern); // throws TunException without /dev/net/tun or CAP_NET_ADMIN → the disabled path below (AC: graceful degradation)
 
-    /// <summary>The whole startup sequence — identity, tun, registration, host shape, then the
-    /// overlay-IP watch. Any failure before "up" ends in <see cref="Disable"/>; this method never propagates anything
-    /// to <see cref="_startup"/>.</summary>
+    /// <summary>Where <see cref="ProbeExitNat"/> reads the kernel's forwarding switch.</summary>
+    private const string IpForwardPath = "/proc/sys/net/ipv4/ip_forward";
+
+    /// <summary>The shared bounded runner for the read-back (#245 house rule): the two chain dumps answer in
+    /// milliseconds; the bound is for a wedged xtables-lock holder.</summary>
+    private static readonly ProcessRunner NatProbeRunner = new();
+
+    private static readonly TimeSpan NatProbeTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>The production read-back (#334 F1): <c>ip_forward</c> straight from procfs and the two chain dumps through
+    /// the bounded <see cref="ProcessRunner"/> (the same spawn seam every host command uses), parsed by the pure
+    /// <see cref="LinuxProbe.AssessExitNat"/> the client doctor already relies on. Read-only; never throws.</summary>
+    private static ExitNatEvidence ProbeExitNat()
+    {
+        string? forward = null;
+        try { forward = File.ReadAllText(IpForwardPath); } catch { forward = null; } // unreadable = unknown, Assess phrases it
+        var (natOut, natReason) = TryProbe("iptables", $"-t nat -S {LinuxProbe.ExitNatChain}");
+        var (fwdOut, fwdReason) = TryProbe("iptables", $"-S {LinuxProbe.ExitFwdChain}");
+        var (forwardOn, natPresent, fwdPresent, detail) = LinuxProbe.AssessExitNat(forward, natOut, natReason, fwdOut, fwdReason);
+        return new ExitNatEvidence(forwardOn, natPresent, fwdPresent, detail);
+    }
+
+    /// <summary>Read-only probe capture keeping the failure side too: (stdout, null) on success, (null, reason) otherwise —
+    /// a nonzero exit quotes the command and its stderr, a timeout the runner's own message.</summary>
+    private static (string? Out, string? Reason) TryProbe(string fileName, string arguments)
+    {
+        try
+        {
+            var result = NatProbeRunner.Run(fileName, ProcessRunner.SplitArguments(arguments), NatProbeTimeout);
+            return result.ExitCode == 0
+                ? (result.StandardOutput, null)
+                : (null, $"`{fileName} {arguments}` exited {result.ExitCode}: {result.StandardError.Trim()}");
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>The whole startup sequence — identity, tun, registration, host shape, exit NAT, then the
+    /// overlay-IP watch. Any failure before "up" ends in <see cref="Disable"/>, except the NAT setup whose failure is only
+    /// recorded (the node stays Up); this method never propagates anything to <see cref="_startup"/>.</summary>
     private async Task RunAsync(ClientStore clients, string dataDir, byte[] serverPub, int tcpPort, int udpPort)
     {
         State.SetStarting(); // observable while bootstrap + registration are in flight; a failure flips it back to Disabled with the reason
@@ -320,7 +412,8 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
                 ServerControlTcp: new IPEndPoint(IPAddress.Loopback, tcpPort), // our own CoordinationServer over loopback — the same sealed IK control session as every client (there is no plain control mode)
                 ServerUdp: new IPEndPoint(IPAddress.Loopback, udpPort),        // unused while the tcp data-link holds; WhoAmI probing stays silent on this transport (MeshNode.WhoAmILoopAsync skips it under Tcp)
                 Transport: DataTransport.Tcp,                                  // frames ride the data-link to our own server, which relays them like every other member's (the data plane is relay-only) — no UDP presence on loopback
-                FullTunnel: false,                                             // never a default route from here: this node hosts the mesh-bound surfaces, it never routes the host's own traffic through the tunnel
+                AdvertiseGateway: true,                                        // the built-in exit: the claim is ALWAYS advertised; the effective role is claim && approval (#213) — inactive until the operator approves the `server` record
+                FullTunnel: false,                                             // never a default route from here: this node forwards members' packets, it never routes the host's own traffic through the tunnel
                 NetworkId: NetworkInfo.DefaultNetworkId, Name: identity.Name, Diag: _nodeDiag));
             _node = node;
 
@@ -342,12 +435,42 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
             if (ip is null) { Disable($"no overlay IP within {(int)_registrationTimeout.TotalSeconds} s — our own server refused the join or did not answer on loopback"); return; }
 
             // Host shape: address + aggregate overlay-subnet route ONLY (ServerNodeIface.Configure → NetConfig.ConfigureInterface):
-            // no default route, no DNS, no iptables anywhere near it. Skipped entirely when the tun factory was overridden so
-            // tests never touch host routing; production is Linux-only anyway. This is the whole host side effect — the node
-            // is NOT an internet exit: no gateway advertisement, no NAT (external --exit-node members are the mesh's exits).
+            // no default route, no DNS. Skipped entirely when the tun factory was overridden so tests never touch host routing;
+            // production is Linux-only anyway.
             if (_applyHostShape && OperatingSystem.IsLinux())
             {
                 ServerNodeIface.Configure(tun.Name, ip, node.OverlaySubnet);
+            }
+
+            // Exit NAT: forwarding + MASQUERADE for the overlay space, the node's built-in-exit half. Process-scoped and never
+            // gated on #213 approval (approval gates discovery/routing, not host plumbing). The setup itself never reports a
+            // host failure (each sysctl/iptables spawn is best-effort on the shared runner), so the outcome is the KERNEL's
+            // read-back — forwarding on AND both chains present. NON-FATAL either way: a broken setup is recorded and logged at
+            // Error, and the node still registers and turns Up — egress is broken, the node is not.
+            if (_setupNat is { } setupNat)
+            {
+                _natAttempted = true; // dispose drains the chains from here on — a setup that throws may have installed some
+                try
+                {
+                    setupNat();
+                    var evidence = _probeNat?.Invoke(); // null only when there is no way to verify (non-Linux host — no setup either)
+                    if (evidence is { Ok: false } failed)
+                    {
+                        State.SetExitNat(false, failed.Detail);
+                        _log?.Invoke(LogLevel.Error, $"[server-node] nat off: {failed.Detail} — egress is broken, the node stays up");
+                    }
+                    else
+                    {
+                        State.SetExitNat(true, null);
+                        _log?.Invoke(LogLevel.Info, $"[server-node] nat on: forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    var reason = ex.Message.Length > 0 ? ex.Message : ex.GetType().Name;
+                    State.SetExitNat(false, reason);
+                    _log?.Invoke(LogLevel.Error, $"[server-node] nat off: {reason} — egress is broken, the node stays up");
+                }
             }
 
             // Client Engine's IP-reassignment discipline: a server restart resets its IP allocator, so a later registration
@@ -448,7 +571,10 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
 
     /// <summary>Stops the server node with the process (Program.cs Serve()'s shutdown path, alongside web/server):
     /// cancel the watch + registration loops, wait for startup to settle, close control + data-link sockets and close
-    /// our tun device. Idempotent; best-effort all the way down.</summary>
+    /// our tun device, then drain the exit-NAT rules it installed (one best-effort teardown, only when the setup was
+    /// actually attempted — a node that failed before that step, or a non-Linux host, never touches iptables; the setup
+    /// is idempotent, so a crash that leaves chains re-converges on the next start). Idempotent; best-effort all the way
+    /// down, never throws.</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -467,6 +593,13 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
 
         var tun = _tun;     // ours, never MeshNode's: close it here or the kernel device leaks until process exit
         try { tun?.Dispose(); } catch { /* best effort */ }
+
+        var teardownNat = _teardownNat; // after the node/tun are closed: undo forwarding + MASQUERADE once, best-effort (never a throw on shutdown)
+        if (_natAttempted)             // …and only when the setup actually ran: a node that failed earlier (or a non-Linux host) installed nothing
+        {
+            try { teardownNat?.Invoke(); } catch { /* the setup is idempotent — the next start re-converges */ }
+        }
+
         _cts.Dispose();
     }
 }

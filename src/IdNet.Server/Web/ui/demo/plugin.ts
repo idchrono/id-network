@@ -24,6 +24,9 @@
 //   IDNET_UI_DEMO_TRUST=env         trust-proxy pinned by IDNET_WEB_TRUST_PROXY — the list and its editor are locked
 //   IDNET_UI_DEMO_DOWNLOADS=off     the download endpoint starts off — empty card, 503 source, switch demoable
 //   IDNET_UI_DEMO_TEMP=none         the Maintenance temporary-files card starts clean — nothing listed, nothing to clean
+// Spec #334 adds the built-in exit role's card states:
+//   IDNET_UI_DEMO_EXIT=pending      the `server` record is not approved yet — the card asks for the Devices approval
+//   IDNET_UI_DEMO_EXIT=degraded     approved, but the NAT setup failed — the card folds the reason in (default: on)
 // All three route groups are LIVE in the demo: PUTs mutate the state (bind re-computes restartRequired, a public-IP pin
 // swaps /api/server/address, the downloads switch empties and restores the catalog) so every save path is clickable.
 // The PUBLIC pages are served here too: /join/{token} (+ /status), /downloads/ (rewritten to downloads.html, the browser
@@ -355,6 +358,7 @@ export default function demoPlugin(): Plugin {
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
         downloads: envSwitch("IDNET_UI_DEMO_DOWNLOADS", ["on", "off"] as const, "on"),
         temp: envSwitch("IDNET_UI_DEMO_TEMP", ["full", "none"] as const, "full"),
+        exit: envSwitch("IDNET_UI_DEMO_EXIT", ["on", "pending", "degraded"] as const, "on"),
     };
     const s = createDemoState(options);
 

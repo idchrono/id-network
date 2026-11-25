@@ -34,3 +34,39 @@ describe("mesh URL rows are rows-grid groups (plan #125 C2)", () => {
     expect(container.textContent).toContain("sign in with the same token as loopback"); // the trimmed #189 reminder still renders below the grid
   });
 });
+
+// Spec #334: the embedded node is the mesh's built-in internet exit again — the up state carries one exit line whose
+// three shapes are the whole operator story (approved+on / approval outstanding / approved but NAT broken).
+describe("the Mesh access card's exit line (spec #334)", () => {
+  const up = { state: "up" as const, overlayIp: "100.64.0.1", port: 8787 };
+
+  it("an approved node with NAT installed reads on", () => {
+    const { container } = render(<MeshStatusView status={{ ...up, gateway: true, exitNat: { ok: true } }} />);
+    const line = container.querySelector("#mesh-exit")!;
+    expect(line.textContent).toBe("exit node — on (this host NATs the mesh's internet)");
+    expect(line.classList.contains("warn")).toBe(false);
+  });
+
+  it("an up but unapproved node asks for the Devices approval", () => {
+    const { container } = render(<MeshStatusView status={{ ...up, gateway: false, exitNat: { ok: true } }} />);
+    expect(container.querySelector("#mesh-exit")!.textContent).toBe("exit node — awaiting gateway approval in Devices");
+  });
+
+  it("a failed NAT setup folds its reason into a warn line, even when approved", () => {
+    const { container } = render(<MeshStatusView status={{ ...up, gateway: true, exitNat: { ok: false, reason: "iptables: permission denied" } }} />);
+    const line = container.querySelector("#mesh-exit")!;
+    expect(line.textContent).toBe("exit node — degraded: iptables: permission denied");
+    expect(line.classList.contains("warn")).toBe(true);
+  });
+
+  it("a starting or disabled node renders no exit line", () => {
+    const { container } = render(<MeshStatusView status={{ state: "starting" }} />);
+    expect(container.querySelector("#mesh-exit")).toBeNull();
+  });
+
+  it("a payload without the gateway field (pre-#334 or non-Linux host) renders no exit line", () => {
+    const { container } = render(<MeshStatusView status={{ ...up }} />);
+    expect(container.querySelector("#mesh-exit")).toBeNull();
+    expect(container.textContent).not.toContain("exit node");
+  });
+});

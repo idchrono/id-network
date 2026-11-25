@@ -45,6 +45,14 @@ public sealed class ServerUsageTextTests
         // The old impossible token-retrieval advice stays gone (plan server-ux-silent-state-traps task 01).
         Assert.DoesNotContain("BEFORE any logging consumer exists", stdout);
         Assert.DoesNotContain("process environment", stdout);
+
+        // Spec #334: the embedded node is the mesh's built-in internet exit again — always on, approval-gated, its
+        // forwarding persistence owned by the installer. The pre-#189 "NOT an internet exit" claim must not survive.
+        Assert.Contains("built-in internet exit", stdout);
+        Assert.Contains("gateway claim", stdout);
+        Assert.Contains("approves the `server` device", stdout);
+        Assert.Contains("install-service", stdout);
+        Assert.DoesNotContain("NOT an internet exit", stdout);
     }
 
     [Fact]

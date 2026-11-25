@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T15:00:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: "Server: restore the always-on embedded exit node — the server is the mesh's built-in internet exit once its `server` record is approved; install-service persists forwarding in /etc/sysctl.d/90-idnet-server.conf and uninstall-service reverts it"
   - id: spec-319
     resource: https://github.com/idchrono/id-network/issues/319
     title: 'Service host-state cleanup — the routing/DNS drain runs on EVERY service start (--config, Windows --service, or a Unix parent PID 1), the Linux stop hook becomes ExecStopPost="<target>" cleanup-routing --keep-leak-guard and installed legacy units are migrated at service start'
@@ -106,7 +109,8 @@ secret.
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record minted by the server; a config without a node key is refused. The deployed server
 > gives you coordination, relay and the admin UI in one SSH trip; the web UI also answers on the mesh
-> via its own `server` node. It is NOT an internet exit (#189) — egress needs an external `desktop --exit-node` host.
+> via its own `server` node, and that node is the mesh's built-in internet exit — always claiming the gateway
+> role, effective once you approve its device in the web UI (Devices).
 
 ## 0. Build (any dev machine)
 
@@ -202,18 +206,26 @@ never reads.
 
 On the target itself `./idnet-server install-service` re-runs the same install/update path (`--dry-run` previews). The unit runs as a dedicated **`idnet`** system user
 (non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded mesh node (the
-server's one mesh member — device `server`). The server always joins its own mesh but as a **plain member** (#189):
-no gateway role, no NAT, no `ip_forward` change; the web UI answers on its overlay IP. An internet exit
-is a deliberate, external choice — an exit-role client on another
-host ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
+server's one mesh member — device `server`). The server always joins its own mesh as the mesh's **built-in internet
+exit** ([#334](https://github.com/idchrono/id-network/issues/334)): the gateway claim is advertised on every
+registration and the host forwards + MASQUERADEs the mesh's internet traffic, but the role is effective only after
+the operator approves the `server` device in the web UI (Devices) — the same #213 toggle that later revokes it (the
+coordination-only control). The web UI answers on its overlay IP either way. External exit-role clients remain a
+supported alternative or addition
+([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
 
-- **Exit boot persistence belongs to exit hosts only**: `install-service --exit-node` writes
-  `net.ipv4.ip_forward=1` to `/etc/sysctl.d/90-idnet.conf` ONLY for a `desktop --exit-node` install (since #189 the
-  server role never touches it; a file left by a pre-#189 server install is inert — remove it to disable forwarding).
-- **VPS sizing**: relay traffic crosses the server once per hop like any relay design; with no embedded exit the server
-  does no per-frame decrypt/NAT work of its own. The per-minute stats counters
-  (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
-  show whether the node is up.
+- **Forwarding persistence.** `install-service` writes the server's own `/etc/sysctl.d/90-idnet-server.conf`
+  (`net.ipv4.ip_forward=1`, 0644, idempotent) and applies the runtime value best-effort; `uninstall-service` removes
+  that drop-in, reverts `net.ipv4.ip_forward=0` only when it existed (its presence is the ownership proof) and then
+  drains the `IDNET`/`IDFWD` chains — all after `systemctl disable --now`. The file is deliberately not the client's
+  `/etc/sysctl.d/90-idnet.conf`, so a client uninstall on the same host cannot remove the server's persistence.
+  `install-service --exit-node` remains the CLIENT role's separate drop-in (below).
+- **VPS sizing**: relay traffic crosses the server once per hop like any relay design, and once the built-in exit is
+  approved its full-tunnel traffic is decrypted and NATed here as well (one extra decrypt/NAT per frame for those
+  flows). The per-minute stats counters
+  (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`), the
+  `[server-node] nat on: …` startup line and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)
+  show whether the node is up and its NAT installed.
 
 - The **server address** stamped into new configs (their `server` field) is auto-detected by an IP-echo probe only —
   client traffic is never a source ([#315](https://github.com/idchrono/id-network/issues/315)); pin it on the Web UI
@@ -743,9 +755,10 @@ Notes:
 
 ### External exit gateway & full tunnel via services
 
-The deployed server is NOT an exit (#189) — the exit role is exactly what these services add: an external gateway
-(e.g. a VPS you trust with egress) and consumers that use it. Both are the same `install-service` verb with or without
-`--exit-node`:
+The deployed server already carries the **built-in exit** ([#334](https://github.com/idchrono/id-network/issues/334) —
+approve its `server` device in Devices). These services add an external gateway where you want one (e.g. a separate
+VPS you trust with egress), or consumers that use whichever approved gateway they select. Both are the same
+`install-service` verb with or without `--exit-node`:
 
 ```bash
 # egress host (e.g. a spare VPS): advertises as the mesh's exit + enables forwarding/NAT automatically
@@ -767,4 +780,6 @@ The role is part of the service arguments (`--exit-node`); changing it means re-
 editing the unit), because an update deliberately never rewrites the service definition. `--exit-node` writes
 `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself installs idempotent
 MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext — only run it on hosts
-you trust. See [node-agent.md](../core/node-agent.md#exit-node--full-tunnel) for how routing and loop-avoidance work.
+you trust, and do **not** put an exit-role client on the server host: the built-in exit and a client exit own the same
+`IDNET`/`IDFWD` chains, so either teardown removes the other's rules. See
+[node-agent.md](../core/node-agent.md#exit-node--full-tunnel) for how routing and loop-avoidance work.

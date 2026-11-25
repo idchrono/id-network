@@ -4,8 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T02:24:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — the embedded `server` node is the mesh''s built-in internet exit once approved, and the pre-#189 cleanup note no longer tells operators to flush its chains'
   - id: issue-322
     resource: https://github.com/idchrono/id-network/issues/322
     title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the troubleshooting check reads the active service''s DNS list instead of a pf anchor'
@@ -65,18 +68,24 @@ cannot be fooled by a member claiming another's address.
 
 The **server is itself a member** of its base network — via its always-on embedded mesh node (device `server`, no
 flag to disable it; plan single-server-mesh-identity made it the server's ONE mesh member; [#189](https://github.com/idchrono/id-network/issues/189)
-renamed it from `exit-node` and stripped the exit role — it is a plain member, never a gateway). It holds an overlay IP and
+renamed it from `exit-node`, and [#334](https://github.com/idchrono/id-network/issues/334) restored the exit role on
+that same identity — it always advertises the gateway claim and is the mesh's **built-in internet exit** once
+approved in Devices). It holds an overlay IP and
 serves the **full admin UI there**: any connected member can open `http://<server-ip>:8787` (the same web port as on
 loopback). The token gate is identical to loopback: being inside the network buys reachability,
 not authorization; every request still needs the admin code ([server.md](../server/server.md)). Revoking that device
 in the UI removes this access path while the server's own loopback UI keeps
 working either way.
 
-> **Upgrading past #189 — operator cleanup.** An updated server simply starts registering as `server` and ignores the
-> old identity file. What the update does NOT do is clean up: revoke the now-stale `exit-node` device record in the
-> web UI, remove `<data>/exit-node-key.json` if present, and — if the host ever ran the embedded exit — flush the
-> leftover `IDNET`/`IDFWD` iptables chains and remove `/etc/sysctl.d/90-idnet.conf` to disable IP forwarding again.
-> All of it is inert for traffic, but it is dead config worth removing.
+> **Upgrading past #189 — operator cleanup, with the #334 reversal.** An updated server simply starts registering as
+> `server` and ignores the old identity file. What the update does NOT do is clean up: revoke the now-stale
+> `exit-node` device record in the web UI and remove `<data>/exit-node-key.json` if present. Since
+> [#334](https://github.com/idchrono/id-network/issues/334) the server is the built-in exit again, so **do not** flush
+> the `IDNET`/`IDFWD` chains as cleanup — the current node's setup converges on those same chains at every start (and
+> a running server would simply rebuild them) — and forwarding is wanted again: the installer owns
+> `/etc/sysctl.d/90-idnet-server.conf`. A leftover client-style `/etc/sysctl.d/90-idnet.conf` from the exit era is
+> inert and may be removed. Approve the `server` device in Devices to make the exit effective; leave it unapproved
+> for a coordination-only server.
 
 ## Split vs full tunnel
 

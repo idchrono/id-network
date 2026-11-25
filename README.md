@@ -29,9 +29,10 @@ Android.
   covers networks that block UDP.
 - **Per-device identity and revocation.** Devices are added in the web admin UI through a one-time join link (QR code
   for phones) and can be revoked individually.
-- **Internet exit on a host you choose.** Any Linux or macOS member can opt in as the network's exit node
-  (`--exit-node`), so a laptop on hotel Wi-Fi sends its traffic through your own host. The server itself is not an
-  exit: it never forwards or NATs, and with no exit advertised, full-tunnel members keep their traffic inside the mesh.
+- **Internet exit on a host you choose.** The server hosts a built-in exit: its embedded node always claims the
+  gateway role and, once you approve it in the web UI, NATs the mesh's internet traffic out the server — no third
+  host needed. Any Linux or macOS member can also opt in (`--exit-node`), so a laptop on hotel Wi-Fi sends its
+  traffic through your own host. Review the trust note: an exit — the server included — sees the traffic it NATs.
 - **Traffic rules.** One ordered rules table — `app`, `domain` and `ip` rows sending matching traffic to an exit node,
   straight out this device's own connection, or refusing it; first match wins, and the **Default** catches the rest.
 - **Reach the LAN behind a member.** A gateway can advertise its physical subnets, so the rest of the network reaches
@@ -56,7 +57,7 @@ Android.
   destination by its id.
 - **Sessions.** An XK-like authenticated key exchange with forward secrecy; transport frames carry an explicit counter
   bound into the AEAD plus a sliding-window replay guard.
-- **Exit.** Exits are explicit opt-in members (`idnet-client-linux --exit-node`, NAT out that host); the server's own embedded member (`server`) carries the admin UI and proxies on the mesh, never the gateway role.
+- **Exit.** The server's embedded member (`server`) is the built-in exit — it always claims the gateway role and NATs out the server once you approve its device record in Devices. Exits can equally run as explicit opt-in members (`idnet-client-linux --exit-node`, NAT out that host); with no approved gateway, full-tunnel members keep their traffic inside the mesh.
 
 Details: [architecture](knowledge-base/core/architecture.md), [crypto and handshake](knowledge-base/core/crypto-and-handshake.md),
 [wire protocol](knowledge-base/core/wire-protocol.md).
@@ -66,7 +67,7 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | project | role |
 |---|---|
 | `src/IdNet.Core` | protocol, crypto, the `MeshNode` engine, coordination server, DNS, OS networking (TUN, routing, NAT, DNS redirection) |
-| `src/IdNet.Server` | **`idnet-server`** — coordination + relay, embedded web admin UI, embedded mesh node (not an internet exit), dashboard, backups, release downloads (Linux, systemd) |
+| `src/IdNet.Server` | **`idnet-server`** — coordination + relay, embedded web admin UI, embedded mesh node as the built-in internet exit (effective once approved in Devices), dashboard, backups, release downloads (Linux, systemd) |
 | `src/IdNet.Storage` | SQLite persistence for logs and metrics (server and desktop clients) |
 | `src/IdNet.Client.Core` | the OS-neutral client: profiles, tunnel `Engine`, traffic rules, CLI, local web UI; every OS difference sits behind `IClientPlatform` |
 | `src/IdNet.Client.Linux` | **`idnet-client-linux`** — `/dev/net/tun`, `ip` policy routing, iptables, per-app routing (cgroup v2), exit-node role |
@@ -197,9 +198,8 @@ idnet-client-linux peers        # every member's name, IP and status
   catches everything else. Every connection is a full tunnel. See
   [full tunnel](knowledge-base/features/exit-routing/full-tunnel.md) and
   [routing settings](knowledge-base/features/exit-routing/routing-settings.md).
-- **Exit nodes**: gateways carry what the table leaves unmatched (the server itself is not an exit); add more with
-  `idnet-client-linux --config <link> --exit-node` on a Linux (or macOS) host you trust, and steer apps or domains to
-  them. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md).
+- **Exit nodes**: gateways carry what the table leaves unmatched — the server's built-in exit once approved in Devices, plus any external `idnet-client-linux --config <link> --exit-node` host you trust. Steer apps or domains to
+  a specific one. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md).
 - **DNS**: `system` (default) touches nothing — reach peers by IP; `dns-forwarding` makes `*.idnet` names resolve
   system-wide and sends other lookups over DoH (and plain DNS, per your ordered forwarder list) from this machine. See
   [client DNS modes](knowledge-base/features/system-dns/client-dns-modes.md).
@@ -214,7 +214,7 @@ idnet-client-linux peers        # every member's name, IP and status
   [security and limitations](knowledge-base/core/security-and-limitations.md).
 - There are no server-enforced ACLs between members yet — every member can reach every other (per-peer rules are the
   sender's own policy).
-- An exit node sees the plaintext of the internet traffic it NATs — use exits you control.
+- An exit node — the server's built-in exit included — sees the plaintext of the internet traffic it NATs; use exits you control, and revoke the server's gateway approval for a coordination-only deployment.
 - IPv4 only; hole punching is best-effort, symmetric NATs rely on the relay.
 - The handshake is custom and unit-tested but has not had an external security audit.
 

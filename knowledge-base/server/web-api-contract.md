@@ -1,12 +1,15 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded server-node status and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — GET /api/server/mesh gains gateway (up && approved) and exitNat {ok, reason?} additively; gateway on GET /api/clients can now be the embedded `server` row once approved'
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — item 16: the admin SPA reopens a CLOSED /api/events stream after a backoff step and one authenticated probe'
@@ -135,7 +138,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
-    title: GET /api/server/mesh (merged single-node shape)
+    title: GET /api/server/mesh (merged single-node shape; #334 adds gateway = up && ServerNodeGatewayApproved and exitNat {ok, reason?} from ServerNodeState)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: WebServer.MeshPortSnapshot — the mesh listener's bound port; the forwarded-headers trust check atop MapRoutes (ProxyTrustState since #236 — live per-request snapshot, boot list from env IDNET_WEB_TRUST_PROXY / settings.json trustProxy); DashboardEndpoint mapped after MeshStatusEndpoint
@@ -442,24 +445,49 @@ first refresh pass at startup ends with no pin and no http result, the server lo
 later passes log no further Warn. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
 event on `GET /api/events`.
 
-### GET /api/server/mesh — the embedded node's status (admin)
+### GET /api/server/mesh — the embedded node's status and exit (admin)
 
 Source: the `ServerNodeState` holder of the server's ONE embedded mesh node — device `server`, the admin UI's
-overlay host, NOT an internet exit (#189; plan single-server-mesh-identity had merged
-the retired self-node's view into it, so the former `exit` sub-object had been gone long before) — plus this host's
-live mesh bind (`WebServer.MeshPortSnapshot`):
+overlay host and, since [#334](https://github.com/idchrono/id-network/issues/334), the mesh's built-in internet exit
+— plus this host's live mesh bind (`WebServer.MeshPortSnapshot`) and the node record's approval
+(`WebOptions.ServerNodeGatewayApproved`, read per request; plan single-server-mesh-identity had merged
+the retired self-node's view into it, so there is no separate `exit` sub-object):
 
 ```json
-{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787 }
+{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787, "gateway": true, "exitNat": { "ok": true } }
 ```
 
 `state` is `up` | `starting` | `disabled`; `overlayIp` is present **only while up** (null-omission convention) — a
 starting/disabled node has no serving address. `port` is the mesh admin listener's bound port and appears **only
 while that listener is bound** (it binds once the node is up — an overlay-IP reassignment rebinds it — and is omitted
 while nothing is bound, whatever the node's state). `reason` appears only while disabled (why the node is unavailable
-— no `/dev/net/tun`, refused join, registration timeout, …). There is no `exit` sub-object and never was another
-node: one plain member, one view. Read-only — no control surface exists. The UI's "Mesh access" card (since plan #84
-on the **Dashboard** tab, moved off Devices) renders the node's admin-URL line from this same object, and since plan
+— no `/dev/net/tun`, refused join, registration timeout, …).
+
+`gateway` ([#334](https://github.com/idchrono/id-network/issues/334)) is `true` only while the node is **up AND its
+`server` device record is approved** as a gateway — the same `claim && approval` rule every gateway follows
+([#213](https://github.com/idchrono/id-network/issues/213)). The claim itself is always advertised (no flag, no
+setting); an unapproved node answers `gateway: false` and every client treats it as a plain member. The approval is
+read from the live store per request, so approving or revoking the `server` row in Devices shows here on the next
+poll (30 s in the SPA) without a restart.
+
+`exitNat` ([#334](https://github.com/idchrono/id-network/issues/334)) is the outcome of this host's forwarding +
+MASQUERADE setup: `{ "ok": true }` on success; `{ "ok": false, "reason": "…" }` when it failed (egress is broken, the
+node stays up and approved — the field is how the degradation surfaces). The whole object is **omitted until the
+setup ran** (still starting, a failed earlier step, a non-Linux host, or a test that supplied a TUN override instead
+of a NAT seam), and `reason` is omitted when `ok` is true (null-omission). Both fields are additive: a server that
+predates #334 lacks them and the rest of the shape is unchanged.
+
+A fresh install before the approval:
+
+```json
+{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787, "gateway": false, "exitNat": { "ok": true } }
+```
+
+There is no second node and no `exit` sub-object: one embedded member — the built-in exit — one view. Read-only — no
+control surface exists here; the Devices table's gateway approval is the runtime control of the role. The UI's "Mesh access" card (since plan #84
+on the **Dashboard** tab, moved off Devices) renders the node's admin-URL line from this same object plus one exit
+line — `exit node — on (this host NATs the mesh's internet)` / `exit node — awaiting gateway approval in Devices` /
+`exit node — degraded: <reason>` (a NAT failure wins over the approval state), and since plan
 #83 so does the dashboard's **mesh** summary tile
 (`#dash-mesh`, same mount + 30 s poll cadence: state word `up` / `joining` / `disabled`, `reason` while disabled; a
 failed fetch leaves the tile on its `…` placeholder — the card stays the full mesh-access story, and since #84 the tile
@@ -553,9 +581,11 @@ fingerprint, is always present). `everConnected` (plan
 [#197](https://github.com/idchrono/id-network/issues/197)) is the durable joined proof: a registration persisted the
 record's overlay IP, so the identity has been used at least once — true even while the device is offline (which is
 exactly what a join-link replacement leaves behind). The SPA keys the waiting badge and the destructive replacement
-gate on it; a server too old to send it falls back to presence. `gateway: true` marks an advertised exit node — external
-gateway members (`idnet-client-linux --exit-node` hosts); since [#189](https://github.com/idchrono/id-network/issues/189)
-the embedded `server` row never carries the bit. Since
+gate on it; a server too old to send it falls back to presence. `gateway: true` marks an effective exit node — any
+gateway member whose device record the operator approved: external gateway members
+(`idnet-client-linux --exit-node` hosts) and, since [#334](https://github.com/idchrono/id-network/issues/334), the
+embedded `server` row too, once its own record is approved (the node always claims; unapproved it reads as a plain
+member). Since
 [#213](https://github.com/idchrono/id-network/issues/213) `gateway` is the **effective** role — the live session's claim
 AND the record's approval; `approvedGateway` (from the stored record, false on pre-#213 stores) is the operator's
 toggle ("this device may relay traffic whose source is outside the mesh"), and `gatewayClaimed` (live presence, false
@@ -641,6 +671,14 @@ revoke) behind a confirm naming the security meaning, and a claimed-but-unapprov
 pending** badge. `GET /api/clients` row and the record's projections gained `ApprovedGateway` (record) and
 `GatewayClaimed` (presence); `ClientRecord`/`clients.json` gained `ApprovedGateway` (old rows load as `false` —
 migration (a): after the upgrade every external exit-node runs as a plain member until approved).
+
+Since [#334](https://github.com/idchrono/id-network/issues/334) this same toggle is the **runtime control of the
+server's built-in exit**: its embedded `server` node always advertises the claim, so approving that row promotes it
+into the mesh's internet exit and revoking it demotes the node to a plain member — traffic goes inert at once while
+the host's forwarding/NAT stays installed (approval gates discovery/routing, not host plumbing). A server upgraded
+from a pre-#334 install arrives with the `server` row **unapproved** (the role is never auto-approved), so approving
+it is the one step that turns the built-in exit on; until then the registration logs the #213 "gateway claim without
+approval" Warn.
 
 ### POST /api/clients/{clientId}/join-link — re-issue or replace a join link (#81, #197, IClientAdmin.RotateClientIdentity)
 
@@ -1161,7 +1199,7 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session); `IsEmbeddedServerNode` refuses the server node on DELETE (#315) and on the join-link route (#197) with `409` |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source (#315); `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
-| GET /api/server/mesh | `ServerNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
+| GET /api/server/mesh | `ServerNodeState.Current` (`state`/`overlayIp`/`reason`/`exitNat`) + the mesh host's bound port (`WebServer.MeshPortSnapshot`) + `WebOptions.ServerNodeGatewayApproved` (up && approved → `gateway`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node); #334 adds `gateway` + `exitNat` |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rules via `DirectoryOverlap.CheckBackupDir` against `BackupService.DownloadsDirectory` (`() => dlRuntime?.Dir`) — `UpdateConfig` throws `ArgumentException` (→ 400), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` (→ 409 on create; any other run failure, `InvalidDataException` from a corrupt interval/keep or an archive write included, stays a 500) |
 | GET /api/downloads | live `DownloadsRuntime` (`WebOptions.Downloads`) for `enabled`/`dir`/catalog `Current` per request (falls back to the boot snapshot fields without one) + static `ReleasePublisher.EnumerateStaging(dir)` for the `staging` array (works with no publisher wired) + `ReleasePublisher.Undeleted` for the `undeleted` array (#236) |

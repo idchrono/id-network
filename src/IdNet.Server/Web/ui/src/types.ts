@@ -48,14 +48,17 @@ export interface ServerAddress {
 }
 
 // GET /api/server/mesh (plan single-server-mesh-identity task 01) — the server's ONE embedded mesh node (device
-// `server`): the admin UI's overlay host and the proxies' bind address — not an internet exit (#189).
-// overlayIp is absent (null-omission) unless state is "up"; port only while the mesh listener is bound; reason
-// only while disabled.
+// `server`): the admin UI's overlay host and the mesh's built-in internet exit (spec #334). overlayIp is absent
+// (null-omission) unless state is "up"; port only while the mesh listener is bound; reason only while disabled;
+// gateway true only while up AND the `server` record is approved in Devices (#213); exitNat only once the
+// forwarding/MASQUERADE setup ran ({ ok: false, reason } on failure).
 export interface MeshStatus {
     state: "up" | "starting" | "disabled";
     overlayIp?: string | null;
     port?: number | null;
     reason?: string | null;
+    gateway?: boolean;
+    exitNat?: { ok: boolean; reason?: string | null } | null;
 }
 
 // SSE payloads on GET /api/events (the three data events the admin SPA handles + the address change).
