@@ -5,9 +5,12 @@ devices of a home lab — servers, NAS boxes, workstations, laptops, phones — 
 `default` network, `100.64.0.0/16`) with end-to-end encryption, every frame relayed through a small coordination + relay
 server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows and Android. The
 server hosts exactly one network, runs an embedded web admin UI (where devices are added and revoked) and an
-always-on **embedded mesh node** (device `server`) — a plain member holding the overlay address the admin UI
-answers on. It is **not** an internet exit (#189): the server never advertises the gateway role and never NATs;
-exits are external `idnet-client-linux --exit-node` hosts. DNS is client-side: every
+always-on **embedded mesh node** (device `server`) — the admin UI's overlay host and, since
+[#334](https://github.com/idchrono/id-network/issues/334), the mesh's **built-in internet exit**: it advertises the
+gateway claim on every registration and, once the operator approves its device record ([#213](https://github.com/idchrono/id-network/issues/213)),
+forwards and MASQUERADEs full-tunnel members' traffic out the server host. External `idnet-client-linux --exit-node`
+hosts remain supported exits; a coordination-only server is an unapproved `server` record (the role goes inert, the
+host plumbing stays). DNS is client-side: every
 device resolves the `<name>.default.idnet` zone itself and chooses how foreign names leave ([client DNS
 modes](features/system-dns/client-dns-modes.md)).
 
@@ -41,7 +44,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam
   Security/      Totp.cs            # RFC 6238 TOTP for the server admin second factor
   Settings/      SettingsStore.cs   # versioned JSON settings document (<data|config>/settings.json), atomic tmp+move
-src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded mesh node (plain member, not an exit) (Linux, loopback-by-default web)
+src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded mesh node (the built-in internet exit; effective once approved in Devices) (Linux, loopback-by-default web)
   Program.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
   Backup/        BackupService.cs TarGz.cs
@@ -94,7 +97,7 @@ dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-e
 
 # server on a VPS (standalone binary under systemd; no shared secret — it mints its own key, clients are added in the web UI):
 ./scripts/build.sh --release --out release && scp -r release/. vps:/opt/idnet/   # then on the VPS: ./idnet-server install-service && ./idnet-server publish-release /opt/idnet
-# the server is NOT an internet exit (#189) — it joins its own mesh as the `server` device (web UI on the overlay); exits are external `--exit-node` hosts; DNS is per-client
+# the server joins its own mesh as the `server` device (web UI on the overlay) and is the mesh's built-in exit — approve that device in Devices to make it effective; external `--exit-node` hosts also work; DNS is per-client
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 
 # node (Linux, needs CAP_NET_ADMIN):

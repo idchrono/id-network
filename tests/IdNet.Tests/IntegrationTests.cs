@@ -999,11 +999,17 @@ public class IntegrationTests
         Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
-    // ---- the embedded server node (plan server-embedded-exit-node step 2.3; exit role stripped — #189) ----------
+    // ---- the embedded server node as the built-in exit (spec #334; plan server-embedded-exit-node step 2.3) ----------
+    // The node ALWAYS advertises the gateway claim, but the effective role is claim && approval (#213): the operator
+    // approves the `server` device record in Devices, and until then the node stays a plain member. The two tests below
+    // are the two halves of that gate — before the approval there is no exit to reach, and the live approval (no
+    // reconnect) turns the very same traffic into egress through the node's TUN.
 
     /// <summary>The data dir + stores + server fixture the embedded server node runs against — production shape (a real
     /// clients.json inside the dir, so the node's identity + IP lease persist), everything on ephemeral loopback ports.
-    /// The caller deletes the dir in its finally.</summary>
+    /// The caller deletes the dir in its finally. <see cref="MeshServerFixture"/> already carries the production approval
+    /// wiring (<c>clients.ClientGatewayApprovalChanged → server.UpdateGatewayApproval</c>, exactly Program.cs), so
+    /// <see cref="ClientStore.SetApprovedGateway"/> flips the live directory entry without a reconnect.</summary>
     private static (MeshServerFixture Fx, NetworkStore Networks, ClientStore Clients, string DataDir) StartExitFixture()
     {
         var dataDir = Path.Combine(Path.GetTempPath(), $"idnet-int-exit-{Guid.NewGuid():N}");
@@ -1016,11 +1022,12 @@ public class IntegrationTests
     }
 
     [Fact]
-    public async Task Full_Tunnel_Client_Finds_No_Exit_In_The_Embedded_Node()
+    public async Task Full_Tunnel_Client_Gets_No_Egress_From_The_Unapproved_Embedded_Node()
     {
-        // #189: the embedded node is a plain member — no gateway role advertised, no egress offered. This inverts the
-        // removed Full_Tunnel_Client_Egresses_Through_The_Embedded_Exit_Node proof: the directory entry reaches the
-        // client WITHOUT the gateway bit, and non-mesh traffic never arrives at (let alone egresses) the node's TUN.
+        // #334/#213: the embedded node advertises the gateway CLAIM, but its effective role is claim && approval and this
+        // device record is not approved yet. The directory entry reaches the client WITHOUT the gateway bit, and non-mesh
+        // traffic never arrives at (let alone egresses) the node's TUN. The claim itself is proven by the partner test
+        // below, where approving the same node turns this same traffic into egress.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var (fx, networks, clients, dataDir) = StartExitFixture();
         try
@@ -1039,11 +1046,51 @@ public class IntegrationTests
             await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
             await client.StartAsync(cts.Token);
             await ControlClient.WaitUntilAsync(() => client.GetPeers().Any(p => p.OverlayIp == exit.State.OverlayIp?.ToString()), cts.Token, 8_000); // the node's directory entry reached the client…
-            Assert.False(client.HasGateway); // …with no gateway role on it — the embedded node is not an exit (#189)
+            Assert.False(client.HasGateway); // …with no effective gateway role on it — the claim is not approved (#213)
 
             obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "no-embedded-egress", src: client.OverlayIp)); // non-mesh traffic: nowhere to go
-            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); // grace window — the positive-era egress landed well under this
+            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); // grace window — the approved egress lands well under this (partner test)
             Assert.Equal(0, Volatile.Read(ref arrivedEgress)); // nothing reached the node's TUN
+        }
+        finally
+        {
+            try { Directory.Delete(dataDir, recursive: true); } catch (IOException) { /* temp dir is ours; best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Full_Tunnel_Client_Egresses_Through_The_Embedded_Node_After_Live_Approval()
+    {
+        // #334: same node, same traffic as the test above, but the operator approves the `server` record on the LIVE session
+        // — SetApprovedGateway → the store's ClientGatewayApprovalChanged → server.UpdateGatewayApproval → directory
+        // re-broadcast, exactly the Program.cs wiring. No reconnect: the client's directory view gains the gateway and its
+        // non-mesh packet then surfaces on the embedded node's TUN (in production NAT/MASQUERADE would send it out the NIC).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (fx, networks, clients, dataDir) = StartExitFixture();
+        try
+        {
+            await using var _fx = fx;
+            var (tunEx, obsEx) = LoopbackTun.CreatePair();
+            await using var exit = EmbeddedServerNode.Launch(clients, dataDir, fx.ServerKey.Public, fx.Server.TcpPort, fx.Server.UdpPort,
+                tunFactoryOverride: () => tunEx);
+            await exit.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+            Assert.True(exit.State.Status == ServerNodeStatus.Up, $"server node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
+
+            var gotEgress = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = obsEx.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token); // the FakeIpv4 payload marker
+
+            var (tunC, obsC) = LoopbackTun.CreatePair();
+            await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
+            await client.StartAsync(cts.Token);
+            await ControlClient.WaitUntilAsync(() => client.GetPeers().Any(p => p.OverlayIp == exit.State.OverlayIp?.ToString()), cts.Token, 8_000);
+            Assert.False(client.HasGateway); // unapproved so far: the claim alone grants nothing
+
+            var clientId = clients.FindByNodeId(exit.NodeIdHex!)!.ClientId;
+            clients.SetApprovedGateway(clientId, true); // the operator's live approve — the session is not restarted
+            await ControlClient.WaitUntilAsync(() => client.HasGateway, cts.Token, 10_000); // the re-broadcast reached the client's directory
+
+            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "approved-egress", src: client.OverlayIp));
+            Assert.Equal("approved-egress", await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token)); // sealed handshake + relayed egress — ceiling only; the payload equality is the assertion
         }
         finally
         {

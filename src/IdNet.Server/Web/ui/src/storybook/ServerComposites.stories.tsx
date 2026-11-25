@@ -63,6 +63,17 @@ export const MaintenanceTempNone: Story = {
     name: "Maintenance · clean machine (no debris)",
     render: () => <AdminSurface demo={{ temp: "none" }}><MaintenancePage /></AdminSurface>,
 };
+// Spec #334 — the built-in exit role on the dashboard's Mesh access card. The default story is the approved, NAT-installed
+// "on" state; these two are the fresh install (claim advertised, `server` record unapproved) and the approved-but-broken
+// NAT setup whose reason the card folds in.
+export const OverviewExitPending: Story = {
+    name: "Overview · exit awaiting gateway approval",
+    render: () => <AdminSurface demo={{ exit: "pending" }}><OverviewPage /></AdminSurface>,
+};
+export const OverviewExitDegraded: Story = {
+    name: "Overview · exit NAT degraded",
+    render: () => <AdminSurface demo={{ exit: "degraded" }}><OverviewPage /></AdminSurface>,
+};
 
 export const TokenGateStory: Story = {
     name: "Token gate",

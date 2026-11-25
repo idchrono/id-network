@@ -21,7 +21,7 @@ Both SPAs (and the server's public join/downloads pages) have a **dev-only fixtu
 | app | command | sign-in | state switches |
 |---|---|---|---|
 | client | `npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort` → <http://localhost:5201/> | `?token=demo` | `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`, `IDNET_UI_DEMO_EXITNODE=1|degraded`, `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable` |
-| server | `npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort` → <http://localhost:5202/> | type the token `demo` into the gate (no `?token=` boot path) | `IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off\|pending\|on`, `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_RELEASES=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_PINNED=1`, `IDNET_UI_DEMO_BIND=restart`, `IDNET_UI_DEMO_TRUST=env`, `IDNET_UI_DEMO_DOWNLOADS=off`, `IDNET_UI_DEMO_TEMP=none` |
+| server | `npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort` → <http://localhost:5202/> | type the token `demo` into the gate (no `?token=` boot path) | `IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off\|pending\|on`, `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_RELEASES=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_PINNED=1`, `IDNET_UI_DEMO_BIND=restart`, `IDNET_UI_DEMO_TRUST=env`, `IDNET_UI_DEMO_DOWNLOADS=off`, `IDNET_UI_DEMO_EXIT=on\|pending\|degraded`, `IDNET_UI_DEMO_TEMP=none` |
 
 Rules for an agent doing UI work:
 

@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — the server installer writes and owns /etc/sysctl.d/90-idnet-server.conf (net.ipv4.ip_forward=1) and uninstall removes the drop-in, reverts ip_forward when it existed, then drains the exit NAT'
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep (21 items) — item 12: the macOS install hint names <config dir>/web-token; item 13: the Linux client reads its own /etc/idnet-client/web.env and --purge-data leaves the server''s /etc/idnet'
@@ -263,7 +266,7 @@ downloads dir (default `/var/lib/idnet-downloads`), writes `/etc/idnet/web.env` 
 supplied — `--web-token-stdin` (the deploy procedure pipes it, so it never reaches argv, #211) or `--web-token-file` —
 renders the `idnet-server.service` unit (hardening, `CAP_NET_ADMIN`, `/dev/net/tun`, `Environment=IDNET_DL`/`IDNET_DL_DIR`,
 `DOTNET_BUNDLE_EXTRACT_BASE_DIR`, `EnvironmentFile=-/etc/idnet/web.env`), then `daemon-reload`, `enable --now` and a
-bounded `is-active` wait. `bundle-extract/` is a regenerable single-file payload cache, not state: the runtime
+bounded `is-active` wait. Since [#334](https://github.com/idchrono/id-network/issues/334) it also persists `net.ipv4.ip_forward=1` in its OWN `/etc/sysctl.d/90-idnet-server.conf` (0644, exact content, written only when it differs so a re-run is a no-op) and applies the runtime value best-effort before the restart — the built-in exit's forwarding must survive reboots, and the file is deliberately not the client's `/etc/sysctl.d/90-idnet.conf`, whose uninstall removes it. `bundle-extract/` is a regenerable single-file payload cache, not state: the runtime
 re-extracts it on the next start, so `BackupService` excludes it from every data-dir archive
 ([#248](https://github.com/idchrono/id-network/issues/248)). `--trust-proxy` entries are never per-entry `ExecStart` arguments — since
 [#236](https://github.com/idchrono/id-network/issues/236) they land in one `Environment=IDNET_WEB_TRUST_PROXY=<comma-list>` line (the
@@ -277,7 +280,10 @@ longer accepts). The one-command wrapper
 **prunes the release artifacts** — on the host only the top-level files it staged, deleted by explicit name (`idnet-server`, `idnet-server.prev` and `.release-stamp` stay; nothing else in the target dir is touched, #320), and the local `artifacts/release-<version>/` —
 keeping the server's downloads dir the single copy of the bytes (#236; `--keep-stage` opts out); its forwarding flags read `--web-port`
 (the old `--web` / `--web-host` pair is gone).
-`uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. `publish-release` writes into the dir the unit
+`uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. A plain uninstall also removes the server's
+forwarding drop-in (`/etc/sysctl.d/90-idnet-server.conf`) and reverts `net.ipv4.ip_forward=0` only when that file
+existed — its presence is the ownership proof (#247) — then best-effort drains the built-in exit's `IDNET`/`IDFWD`
+chains (`ExitNode.TeardownNat`), all after `systemctl disable --now`; `--dry-run` prints every step. `publish-release` writes into the dir the unit
 serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the installed unit, so a publish run from
 `/opt/idnet` cannot silently land in `/opt/idnet/idnet-downloads` while the server serves `/var/lib/idnet-downloads`.
 `restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths

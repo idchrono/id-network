@@ -4,8 +4,11 @@ title: Server web UI Control Center
 description: 'The server admin SPA and the two public pages after #155: every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — the Mesh access card gains one exit line (on / awaiting gateway approval / NAT degraded) and the demo gains IDNET_UI_DEMO_EXIT'
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — item 15: the kept-mounted TokenGate drops the typed token and code once hidden, so logout reveals an empty gate'
@@ -68,7 +71,7 @@ credential to one click on "Sign in" (a rejected submit keeps the gate visible, 
 
 | Tab | Composition |
 |---|---|
-| Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy) → **server access** `Panel` (#236, below the mesh card: bind-address field with a `restart required` notice, trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
+| Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy, plus the #334 exit line: `exit node — on (this host NATs the mesh's internet)` / `awaiting gateway approval in Devices` / `degraded: <reason>`) → **server access** `Panel` (#236, below the mesh card: bind-address field with a `restart required` notice, trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
 | Logs | `PageHeader` → one full-width `Panel` holding the kit `LogConsole` with `compactTime`, `showCount` and `toolbarActions={<LogManagement mode="toolbar">}` (one toolbar row: search, level chips, line count, a `Switch` for follow, download, `.gz`, clean 7 d) → a second `Panel` with the log-level control (`GET/PUT /api/logs/level`) outside that row |
 | Access | `PageHeader` → `SummaryStrip` of live states (2FA only; the child reports its loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) |
 | Maintenance | `PageHeader` → `SummaryStrip` (releases · latest · archives · download endpoint) → downloads `Panel` (live enable switch + dir field (#236) first in both states, `#dl-undeleted` warn line above it when the prune reported undeletable paths, upload, versions table, staging leftovers, update source — the separate public-link row was removed by request after the mock approval) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) |
@@ -98,6 +101,7 @@ IDNET_UI_DEMO_LOGS=none         # empty log file
 IDNET_UI_DEMO_RELEASES=none     # nothing published (admin + public downloads)
 IDNET_UI_DEMO_BACKUPS=none      # no archive
 IDNET_UI_DEMO_PINNED=1          # the pinned update source
+IDNET_UI_DEMO_EXIT=pending      # built-in exit line: pending (claim advertised, unapproved) | degraded (NAT failed); default on
 ```
 
 `demo/` is in the workspace tsconfig, so fixtures are type-checked against `src/types.ts`; `demo-fixtures.test.ts`

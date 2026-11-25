@@ -4,8 +4,11 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T18:00:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
 sources:
+  - id: spec-334
+    resource: https://github.com/idchrono/id-network/issues/334
+    title: 'Server: restore the always-on embedded exit node — the server''s embedded node always claims the gateway role and is the mesh''s built-in exit once its `server` record is approved'
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — item 9: the outage cache (mesh-cache.json) is written once per snapshot or restore, not once per member'
@@ -255,14 +258,17 @@ Each `MeshPresence` carries the peer's device hostname as `Name`. The desktop cl
 
 The gateway advertises itself with `Register.Gateway=true` — a CLAIM since [#213](https://github.com/idchrono/id-network/issues/213): the server only marks a member a gateway when its device record is also operator-approved, and the directory entry (`PeerEntry.Gateway`) carries that effective conjunction — an unapproved claim shows up as a plain member everywhere (and the claimant's own `MeshNode.GatewayApproved` property reads `false`, refreshed per registration; `Engine.GatewayApproved` surfaces it for the web/doctor, and the `gateway-approval` check warns). A promoted record flips the live directory entry without a reconnect, so `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`) as soon as the approval lands.
 
-An exit node is **a mesh member in the gateway role**, and the mesh has exactly as many as its operator opts in:
-since [#189](https://github.com/idchrono/id-network/issues/189) the coordination server embeds **no** exit — its own
-embedded mesh node (device `server`, [server.md](../server/server.md#embedded-mesh-node-embeddedservernode))
-registers as a plain member with `AdvertiseGateway: false`. An exit is an external host that opts in:
-`idnet-client-linux --exit-node` advertises the gateway over the control channel like any
-other client (its config keypair + TUN). Remote members reach an external gateway through the server relay, like any peer; at
-startup its host enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using idempotent iptables
-chains. With no exit advertised, full-tunnel members find no gateway and drop their non-mesh traffic
+An exit node is **a mesh member in the gateway role**, and the mesh has as many as its operator makes effective: the
+server supplies a **built-in exit** — its own embedded mesh node (device `server`,
+[server.md](../server/server.md#embedded-mesh-node-embeddedservernode)) always advertises the gateway claim
+(`AdvertiseGateway: true`, since [#334](https://github.com/idchrono/id-network/issues/334)), and becomes effective
+the moment the operator approves the `server` record in Devices (claim && approval, #213; until then it is a plain
+member). An external host can opt in the same way: `idnet-client-linux --exit-node` advertises the gateway over the
+control channel like any other client (its config keypair + TUN). Remote members reach either gateway through the
+server relay, like any peer — the built-in one is simply already on the server host, so its exit traffic does not
+cross the relay twice; at startup an external gateway's host enables forwarding + MASQUERADE for the overlay space
+(`100.64.0.0/10`) using idempotent iptables chains (the server's own host state is set up by its embedded node, not
+by `--exit-node`). With no gateway approved and up, full-tunnel members find none and drop their non-mesh traffic
 ([leak guard](../features/exit-routing/leak-guard.md)) — never silently past the tunnel.
 
 A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection (the exit-node role is excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
@@ -279,7 +285,8 @@ against every NAT/firewall combination.
 
 ## Multiple exit nodes & selection
 
-A mesh has as many exit nodes as its operator runs — all of them external devices in the client's gateway role (the server embeds none, #189), each just another host:
+A mesh has as many exit nodes as its operator makes effective — the server's built-in exit (its embedded `server`
+node, once approved) plus any external devices in the client's gateway role ([#334](https://github.com/idchrono/id-network/issues/334)), each just another host:
 
 ```bash
 sudo idnet-client-linux --config gw-ru.json --exit-node        # on VPS "gw-ru" — an internet exit for the mesh
@@ -292,7 +299,9 @@ MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-address
 counterpart `ExitNode.TeardownNat()` deletes the two jump rules and flushes + deletes both chains — best effort and
 idempotent, run at every exit-role session's end (`Engine.TeardownAsync` → `platform.TeardownExitNodeNat`, #247) and
 by the Linux uninstaller; it deliberately does not revert `ip_forward` (the runtime value has no owner — the sysctl
-drop-in and its uninstaller own persistence).
+drop-in and its uninstaller own persistence). The server's built-in exit is not a client session and has no
+`--exit-node` flag: `EmbeddedServerNode` runs the same `SetupNat`/`TeardownNat` pair around the node's lifetime, with
+the installer owning `90-idnet-server.conf` ([server.md](../server/server.md#embedded-mesh-node-embeddedservernode)).
 
 An exit-node does **not** install full-tunnel policy routing for its own host: the Engine skips `SetupFullTunnel`
 for `ExitNode` sessions and passes `FullTunnel=false` to MeshNode (basic TUN addressing — overlay /16 in the main

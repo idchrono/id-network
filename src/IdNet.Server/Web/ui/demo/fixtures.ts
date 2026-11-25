@@ -258,6 +258,7 @@ export interface DemoOptions {
     trustProxy?: "settings" | "env"; // spec #236: "env" seeds IDNET_WEB_TRUST_PROXY pinning (the card disables its controls)
     downloads?: "on" | "off"; // spec #236: "off" starts with the endpoint switch off — empty card, 503 source route
     temp?: "full" | "none"; // spec #237 S4: "none" starts the clean machine — the Maintenance temp card has nothing to clean
+    exit?: "on" | "pending" | "degraded"; // spec #334: the card's exit line — "on" approved + NAT installed (default); "pending" claim advertised, `server` record unapproved; "degraded" approved but the NAT setup failed
 }
 
 // What clearing the public-IP pin falls back to — the auto-detected address the demo starts with (source token from
@@ -323,7 +324,15 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
             undeleted: DEMO_UNDELETED, // spec #236: the manual-cleanup report renders in both states — cleanup debris is not served-only
         },
         downloadsSource: opts.pinnedSource ? downloadsSourcePinnedDemo : downloadsSourceDemo,
-        mesh: { state: "up", overlayIp: "10.77.0.1", port: 51821 },
+        // spec #334: the embedded node's exit role. Default "on" = the shipped posture once the `server` record is
+        // approved in Devices; "pending" is the fresh install (claim advertised, approval outstanding — the card says
+        // what to do); "degraded" keeps the approval and folds the NAT setup failure reason into the line.
+        mesh:
+            opts.exit === "pending"
+                ? { state: "up", overlayIp: "10.77.0.1", port: 51821, gateway: false, exitNat: { ok: true } }
+                : opts.exit === "degraded"
+                  ? { state: "up", overlayIp: "10.77.0.1", port: 51821, gateway: true, exitNat: { ok: false, reason: "iptables not found — forwarding + MASQUERADE could not be installed" } }
+                  : { state: "up", overlayIp: "10.77.0.1", port: 51821, gateway: true, exitNat: { ok: true } },
         address: { ...DEMO_AUTO_ADDRESS }, // the effective public address; PUT /api/settings/public-ip swaps it live
         // spec #236 task 04: the server-access card's three sections. Defaults: loopback bind already in effect, a
         // settings-saved trust list, no pin. IDNET_UI_DEMO_BIND=restart seeds the "0.0.0.0 saved, still on 127.0.0.1"
