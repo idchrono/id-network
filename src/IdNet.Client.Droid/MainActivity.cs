@@ -108,7 +108,11 @@ public sealed class MainActivity : Activity
         base.OnCreate(savedInstanceState);
         AppHost.Init(this); // shared stores + THE DesktopApp on the shared AndroidPlatform (task 06/07 host bootstrap)
         var startupToast = Intent?.GetStringExtra(ExtraStartupToast);
-        if (startupToast is not null) Intent?.PutExtra(ExtraStartupToast, (string?)null); // one-shot: an activity recreation must not replay the toast
+        if (startupToast is not null)
+        {
+            Intent?.PutExtra(ExtraStartupToast, (string?)null); // one-shot: an activity recreation must not replay the toast
+        }
+
         ApiDispatcher.Init(AppHost.App, this, RequestVpnConsentAsync);
         ApiDispatcher.SetStartupToast(startupToast);
         // #99: the blob bridge's commit hands the assembled bytes here on a Task.Run thread → SAF save dialog. Set once
@@ -165,12 +169,17 @@ public sealed class MainActivity : Activity
             {
                 Android.Util.Log.Info(ApiDispatcher.LogTag, $"~ restore: native state unreadable ({ex.GetType().Name}) — falling back to the url");
             }
-            if (!stateOk) _web.LoadUrl(string.IsNullOrEmpty(lastUrl) ? ApiDispatcher.Origin : lastUrl!);
+            if (!stateOk)
+            {
+                _web.LoadUrl(string.IsNullOrEmpty(lastUrl) ? ApiDispatcher.Origin : lastUrl!);
+            }
         }
         Android.Util.Log.Info(ApiDispatcher.LogTag, $"shell opened app v{AppVersion.Current} origin={ApiDispatcher.Origin} fresh={fresh}");
 
         if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && (int)CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
+        {
             RequestPermissions(["android.permission.POST_NOTIFICATIONS"], 0);
+        }
 
         // #105 A-6: the predictive-back leg (manifest enableOnBackInvokedCallback). Priority 0 (the system
         // default) REPLACES the stock back behaviour, so the guarded HandleBack answers the gesture on 33+.
@@ -188,7 +197,11 @@ public sealed class MainActivity : Activity
         base.OnNewIntent(intent);
         Intent = intent;
         var toast = intent?.GetStringExtra(ExtraStartupToast);
-        if (toast is null) return;
+        if (toast is null)
+        {
+            return;
+        }
+
         intent.PutExtra(ExtraStartupToast, (string?)null);
         RunOnUiThread(() => _web.EvaluateJavascript(ShellMessageScript(toast), null));
     }
@@ -265,7 +278,11 @@ public sealed class MainActivity : Activity
         var answered = 0; // first answer wins — JS round-trip or timeout
         void Answer(string jsResult)
         {
-            if (Interlocked.Exchange(ref answered, 1) != 0) return;
+            if (Interlocked.Exchange(ref answered, 1) != 0)
+            {
+                return;
+            }
+
             RunOnUiThread(() => LeaveOrAsk(jsResult));
         }
         try
@@ -289,7 +306,11 @@ public sealed class MainActivity : Activity
     /// never swallowed — the dialog answers the exit the gesture started).</summary>
     private void LeaveOrAsk(string dirtyJson)
     {
-        if (IsFinishing || IsDestroyed) return;
+        if (IsFinishing || IsDestroyed)
+        {
+            return;
+        }
+
         if (dirtyJson != "true")
         {
             Finish();
@@ -334,7 +355,10 @@ public sealed class MainActivity : Activity
     {
         Android.Util.Log.Info(ApiDispatcher.LogTag, "shell destroy: closing bridge sessions, tearing down the webview");
         if (_backCallback is not null && OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
             OnBackInvokedDispatcher?.UnregisterOnBackInvokedCallback(_backCallback); // paired with the OnCreate registration
+        }
+
         EventBridge.CloseAll(_web);
         Complete(Volatile.Read(ref _consentTcs), granted: false, "shell destroyed before an answer");
         // #99: a save waiting on its SAF dialog can never be answered from here (no activity to receive the result) —
@@ -493,7 +517,11 @@ public sealed class MainActivity : Activity
     {
         lock (ConsentGate)
         {
-            if (_consentTcs is not null) return false;   // one consent at a time; the page serialises connects anyway
+            if (_consentTcs is not null)
+            {
+                return false;   // one consent at a time; the page serialises connects anyway
+            }
+
             _consentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _consentDeadline?.Cancel();
             _consentDeadline = new CancellationTokenSource(AnswerMeMillis);
@@ -508,7 +536,11 @@ public sealed class MainActivity : Activity
     private void RunConsentDialog()
     {
         var pending = Volatile.Read(ref _consentTcs);
-        if (pending is null) return;
+        if (pending is null)
+        {
+            return;
+        }
+
         try
         {
             var prepare = Android.Net.VpnService.Prepare(this);
@@ -542,10 +574,18 @@ public sealed class MainActivity : Activity
     /// <summary>Closes the in-flight consent exactly once (first answer wins — dialog, denial or deadline).</summary>
     private void Complete(TaskCompletionSource<bool>? tcs, bool granted, string outcome)
     {
-        if (tcs is null) return;
+        if (tcs is null)
+        {
+            return;
+        }
+
         lock (ConsentGate)
         {
-            if (!ReferenceEquals(_consentTcs, tcs)) return; // a stale answer for an already-finished request
+            if (!ReferenceEquals(_consentTcs, tcs))
+            {
+                return; // a stale answer for an already-finished request
+            }
+
             _consentTcs = null;
             _consentDeadline?.Cancel();
             _consentDeadline = null;
@@ -716,7 +756,11 @@ public sealed class MainActivity : Activity
         {
             try
             {
-                if (request?.IsForMainFrame != true) return;
+                if (request?.IsForMainFrame != true)
+                {
+                    return;
+                }
+
                 Android.Util.Log.Info(ApiDispatcher.LogTag, $"!! load error {error?.ErrorCode} {error?.Description} — {request.Url}");
                 owner.ShowLoadFallback("the page failed to load\ncheck the connection and retry");
             }
@@ -796,7 +840,10 @@ public sealed class MainActivity : Activity
         public override bool OnConsoleMessage(ConsoleMessage? consoleMessage)
         {
             if (consoleMessage is not null)
+            {
                 Android.Util.Log.Info(ApiDispatcher.LogTag, $"[page] {consoleMessage.Message()}");
+            }
+
             return true;
         }
     }

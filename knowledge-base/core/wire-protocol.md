@@ -4,8 +4,11 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T02:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T23:40:00+05:00 }
 sources:
+  - id: spec-329
+    resource: https://github.com/idchrono/id-network/issues/329
+    title: "Whole-project review 2026-11-25: minor findings sweep"
   - id: spec-313
     resource: https://github.com/idchrono/id-network/issues/313
     title: "Coordination admission: refuse replayed in-window m1s, keep out-of-order control frames non-fatal, cap the data-link trial-open"
@@ -75,7 +78,7 @@ offset  size  field
 37      ..    body        — type-specific payload
 ```
 
-`Wire.TryParse` rejects anything shorter than the header or with a bad magic (returns `false`, caller ignores). The body is copied out so receive buffers can be reused.
+`Wire.TryParse` rejects anything shorter than the header, with a bad magic, or with a **type byte that is not a defined `UdpType` value** — an undefined byte (including the retired `4`/`5`) returns `false` and the caller ignores the datagram, so no code downstream ever switches on a bogus enum value (#329). The body is copied out so receive buffers can be reused.
 
 ### Message types (`UdpType`)
 
@@ -84,7 +87,7 @@ offset  size  field
 | 1 | `HsInit` | initiator → responder | Noise message **m1** (80 bytes) | yes — runs the handshake as responder; an unanswered attempt is re-initiated after ~8 s |
 | 2 | `HsReply` | responder → initiator | Noise message **m2** (48 bytes) | yes — completes the pending initiator |
 | 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness, is **answered in kind** with the receiver's own empty-payload `Data` frame (throttled — see [Keepalive](#keepalive--stale-session-recovery)), and is never written to the TUN |
-| 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong` (plan #15); **never reuse** — an old peer may still send them, and receivers keep dropping them as unknown types |
+| 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong` (plan #15); **never reuse** — an old peer may still send them, and `Wire.TryParse` fails their type byte as undefined (#329), so they are dropped before any handler sees them |
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
 | 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | ignored by the node (informational) |
 
@@ -120,6 +123,8 @@ Used in `WhoAmIResp` bodies:
 ```
 [ family : u8 (0 = IPv4, 1 = IPv6) ][ address (4 or 16 bytes) ][ port : u16 big-endian ]
 ```
+
+`Wire.DecodeEndpoint` returns `null` for a truncated body and for any **family byte other than 0 or 1** — those two are the only ones `EncodeEndpoint` ever writes, so anything else is malformed input, not a v4/v6 choice (#329).
 
 ---
 

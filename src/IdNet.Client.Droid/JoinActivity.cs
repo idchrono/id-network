@@ -90,7 +90,11 @@ public sealed class JoinActivity : Activity
                 _done = true;
                 RunOnUiThread(() =>
                 {
-                    if (_cancelled || IsFinishing || IsDestroyed) return; // the user already left with their own toast
+                    if (_cancelled || IsFinishing || IsDestroyed)
+                    {
+                        return; // the user already left with their own toast
+                    }
+
                     CloseOverlay();
                     AppLog.Info($"deep link: imported '{profile.Name}'");
                     // The shell IS the main screen now — land there on Connection with the success shown by the SPA itself
@@ -104,7 +108,11 @@ public sealed class JoinActivity : Activity
                 AppLog.Error($"deep link import failed: {ex.GetType().Name}: {ex.Message}"); // full detail stays in the log…
                 RunOnUiThread(() =>
                 {
-                    if (_cancelled) return; // CancelImport already said "cancelled — the link was not used"
+                    if (_cancelled)
+                    {
+                        return; // CancelImport already said "cancelled — the link was not used"
+                    }
+
                     FinishWithError(JoinErrors.Explain(ex)); // the toast + log get the mapped, human line (#106)
                 });
             }
@@ -160,7 +168,11 @@ public sealed class JoinActivity : Activity
 
     private void CancelImport()
     {
-        if (_cancelled || _done) return; // after the outcome exists, Back is plain navigation — and never claims the link survived
+        if (_cancelled || _done)
+        {
+            return; // after the outcome exists, Back is plain navigation — and never claims the link survived
+        }
+
         _cancelled = true;
         _cts.Cancel();
         Toast.MakeText(this, "import cancelled — the join link was not used, tap it again to retry", ToastLength.Long)?.Show();
@@ -184,17 +196,32 @@ public sealed class JoinActivity : Activity
 
     private static string? ConfigUrlFrom(Android.Net.Uri? data)
     {
-        if (data is null) return null;
-        if (data.Scheme is "http" or "https") return data.ToString();
+        if (data is null)
+        {
+            return null;
+        }
+
+        if (data.Scheme is "http" or "https")
+        {
+            return data.ToString();
+        }
+
         if (data.Scheme == "idnet")
+        {
             return string.IsNullOrWhiteSpace(data.GetQueryParameter("url")) ? null : data.GetQueryParameter("url");
+        }
+
         return null;
     }
 
     private void FinishWithMain(string? toast = null)
     {
         var intent = new Intent(this, typeof(MainActivity)); // fresh shell instance → loads the SPA at #/connection (the store default)
-        if (toast is not null) intent.PutExtra(MainActivity.ExtraStartupToast, toast); // injected into the page's document-start script
+        if (toast is not null)
+        {
+            intent.PutExtra(MainActivity.ExtraStartupToast, toast); // injected into the page's document-start script
+        }
+
         StartActivity(intent);
         Finish();
     }

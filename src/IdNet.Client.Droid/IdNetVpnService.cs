@@ -64,7 +64,11 @@ public sealed class IdNetVpnService : VpnService
                 ? "reconnect drop requested — tearing down tunnel, leak guard stands (service stays)"
                 : "stop requested — tearing down tunnel");
             app.RequestDisconnect(keepGuard); // user intent wins, synchronously: desire cleared + reconnect loop disarmed before the async teardown starts
-            if (!keepGuard) StopSelf();       // OnDestroy detaches + best-effort finishes the teardown
+            if (!keepGuard)
+            {
+                StopSelf();       // OnDestroy detaches + best-effort finishes the teardown
+            }
+
             return StartCommandResult.NotSticky;
         }
 
@@ -92,7 +96,11 @@ public sealed class IdNetVpnService : VpnService
         }
 
         // A synchronous validation refusal never reaches Engine.Status, so it would otherwise surface nowhere.
-        if (err is not null) PostNotification($"idnet: failed — {err}", LogLevel.Error);
+        if (err is not null)
+        {
+            PostNotification($"idnet: failed — {err}", LogLevel.Error);
+        }
+
         return StartCommandResult.NotSticky;
     }
 
@@ -144,7 +152,11 @@ public sealed class IdNetVpnService : VpnService
     /// never drops a healthy link.</summary>
     private void WatchNetworkChanges()
     {
-        if (_netCb is not null) return;
+        if (_netCb is not null)
+        {
+            return;
+        }
+
         _cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
         _netCb = new NetworkCallback(
             net =>
@@ -166,16 +178,24 @@ public sealed class IdNetVpnService : VpnService
             },
             net =>
             {
-                if (IsVpn(net)) return;
+                if (IsVpn(net))
+                {
+                    return;
+                }
+
                 AppLog.Info($"network change ({DescribeNetwork()}) — forcing reconnect");
-                try { if (AppHost.IsStarted) AppHost.App.Engine.ForceReconnect(); } catch (Exception ex) { AppLog.Warn($"force reconnect failed: {ex.Message}"); }
+                try { if (AppHost.IsStarted) { AppHost.App.Engine.ForceReconnect(); } } catch (Exception ex) { AppLog.Warn($"force reconnect failed: {ex.Message}"); }
             });
         try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { }
     }
 
     private bool IsVpn(Network? net)
     {
-        if (net is null) return false;
+        if (net is null)
+        {
+            return false;
+        }
+
         try
         {
             var cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
@@ -191,7 +211,11 @@ public sealed class IdNetVpnService : VpnService
         {
             var cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
             var net = cm?.ActiveNetwork;
-            if (net is null) return "none";
+            if (net is null)
+            {
+                return "none";
+            }
+
             var caps = cm!.GetNetworkCapabilities(net)!;
             var kind = caps switch
             {
@@ -210,13 +234,20 @@ public sealed class IdNetVpnService : VpnService
     {
         AppLog.Info("service destroyed");
         if (_subscribed && AppHost.IsStarted) { try { AppHost.App.StateChanged -= OnEngineState; } catch { } _subscribed = false; }
-        if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
+        if (_netCb is not null)
+        {
+            try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
+        }
+
         _netCb = null;
         // A live session cannot survive this service anyway — the interface dies with our credentials. Finish its teardown
         // best-effort so the server sees PeerLeft and the platform watchdog/responder stop touching a dead fd (the desire,
         // if any, stays on disk for the next start).
         if (AppHost.IsStarted)
+        {
             try { AppHost.App.Engine.DisconnectAsync().GetAwaiter().GetResult(); } catch (Exception ex) { AppLog.Warn($"teardown on destroy: {ex.Message}"); }
+        }
+
         AppHost.Platform.Detach(this);
         base.OnDestroy();
     }
@@ -229,7 +260,7 @@ public sealed class IdNetVpnService : VpnService
     public override void OnRevoke()
     {
         AppLog.Warn("system revoked the tunnel — clearing the desired connection (reconnecting takes a fresh Connect + consent)");
-        try { if (AppHost.IsStarted) AppHost.App.RequestDisconnect(); } catch (Exception ex) { AppLog.Warn($"revoke teardown: {ex.Message}"); }
+        try { if (AppHost.IsStarted) { AppHost.App.RequestDisconnect(); } } catch (Exception ex) { AppLog.Warn($"revoke teardown: {ex.Message}"); }
         StopSelf();
         base.OnRevoke();
     }
@@ -240,7 +271,9 @@ public sealed class IdNetVpnService : VpnService
         var nm = NotificationManager.FromContext(this)!;
         const string ChannelId = "idnet-vpn";
         if (nm.GetNotificationChannel(ChannelId) is null)
+        {
             nm.CreateNotificationChannel(new NotificationChannel(ChannelId, "idnet tunnel", NotificationImportance.Low));
+        }
 
         var tap = PackageManager!.GetLaunchIntentForPackage(PackageName!);
         var pending = PendingIntent.GetActivity(this, 0, tap, PendingIntentFlags.Immutable)!;

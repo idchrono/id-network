@@ -47,10 +47,14 @@ public sealed class AndroidTun : ITun
                 int n;
                 try { n = _input.Read(buf, 0, buf.Length); }
                 catch (Exception e) when (e is IOException or Java.IO.IOException or ObjectDisposedException || e is OperationCanceledException) { return; } // fd closed on teardown
-                if (n <= 0) return;                                        // EOF: the tunnel went away
+                if (n <= 0)
+                {
+                    return;                                        // EOF: the tunnel went away
+                }
+
                 if (_consume is not null)
                 {
-                    try { if (_consume(buf, n)) continue; } catch { /* a broken consumer must not kill the tunnel — treat as mesh traffic */ }
+                    try { if (_consume(buf, n)) { continue; } } catch { /* a broken consumer must not kill the tunnel — treat as mesh traffic */ }
                 }
                 try { onPacket(buf, n, ct).AsTask().GetAwaiter().GetResult(); } catch (OperationCanceledException) { return; }
             }

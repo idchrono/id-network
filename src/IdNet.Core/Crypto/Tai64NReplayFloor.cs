@@ -46,7 +46,9 @@ internal sealed class Tai64NReplayFloor
                 _seen.RemoveAll(s => Tai64N.TryDecode(s, out var utc) && floorUtc - utc >= window); // only proven out-of-window stamps go
             }
 
-            if (_seen.Count >= MaxSeen)
+            // Room is made before the new floor is added: the cap check runs at the mutation itself, so the table
+            // never exceeds MaxSeen at any point, not even transiently between the window prune and the add.
+            while (_seen.Count >= MaxSeen)
             {
                 _seen.Remove(Oldest()); // the cap holds; the in-window path stays closed until the window prunes the rest, and the evicted stamp leaves the window first
             }

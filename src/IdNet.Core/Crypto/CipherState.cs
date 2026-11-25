@@ -5,6 +5,11 @@ namespace IdNet.Core.Crypto;
 /// <summary>One-direction transport cipher: ChaCha20-Poly1305 with an explicit big-endian counter in
 /// every frame (bound into the AEAD) plus a sliding-window replay guard. UDP reordering is tolerated
 /// up to 63 frames behind the highest accepted counter; duplicates and too-old frames are dropped.</summary>
+/// <remarks>Thread-safety (#329): <see cref="Seal"/> may be called concurrently — it reserves its counter
+/// atomically — but the replay check-and-mark in <see cref="Open"/> is not atomic: two concurrent calls can
+/// both pass <see cref="IsFresh"/> before either <see cref="MarkAccepted"/> lands and admit a replay. One
+/// instance carries one peer's receive direction, so callers must serialize access per peer — that is what the
+/// <c>lock (peer)</c> around <c>MeshNode.OnData</c> provides; nothing inside this class makes sharing safe.</remarks>
 public sealed class CipherState(byte[] key)
 {
     private readonly byte[] _key = key;

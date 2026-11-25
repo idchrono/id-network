@@ -89,10 +89,25 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     }
 
     /// <summary>Binds the currently running foreground service (its Protect + Builder back every OS touch).</summary>
-    public void Attach(VpnService service) { lock (_gate) _service = service ?? throw new ArgumentNullException(nameof(service)); }
+    public void Attach(VpnService service)
+    {
+        lock (_gate)
+        {
+            _service = service ?? throw new ArgumentNullException(nameof(service));
+        }
+    }
 
     /// <summary>Unbinds only the instance that still owns the binding — a replacement service that already attached must not be detached by the old one's OnDestroy.</summary>
-    public void Detach(VpnService service) { lock (_gate) if (ReferenceEquals(_service, service)) _service = null; }
+    public void Detach(VpnService service)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_service, service))
+            {
+                _service = null;
+            }
+        }
+    }
 
 
     /// <summary>The session's tunnel membership (plan traffic-rules-app-groups, <c>AppVpnMembership.For</c> over the routing.json app
@@ -151,8 +166,16 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
     private bool ProtectSocket(Socket s)
     {
-        VpnService? svc; lock (_gate) svc = _service;
-        if (svc is null) return false; // no live service instance to ask — a session that reached this was established through one anyway
+        VpnService? svc; lock (_gate)
+        {
+            svc = _service;
+        }
+
+        if (svc is null)
+        {
+            return false; // no live service instance to ask — a session that reached this was established through one anyway
+        }
+
         try { return svc.Protect((int)s.Handle); } catch { return false; } // same posture as the pre-Engine service's lambda
     }
 
@@ -222,10 +245,22 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     {
         lock (_gate)
         {
-            if (_deferred is not { } deferred) throw new InvalidOperationException("CreateTun was never called for this session");
-            if (_establishedIp is not null && _establishedIp.Equals(ip)) return; // idempotent re-configure of the same address
+            if (_deferred is not { } deferred)
+            {
+                throw new InvalidOperationException("CreateTun was never called for this session");
+            }
+
+            if (_establishedIp is not null && _establishedIp.Equals(ip))
+            {
+                return; // idempotent re-configure of the same address
+            }
+
             bool reattach = _establishedIp is not null;
-            if (reattach) AppLog.Info($"overlay IP reassigned {_establishedIp} -> {ip}: re-establishing the tunnel interface (the only way Android changes it in place)");
+            if (reattach)
+            {
+                AppLog.Info($"overlay IP reassigned {_establishedIp} -> {ip}: re-establishing the tunnel interface (the only way Android changes it in place)");
+            }
+
             Establish(deferred, ip, subnet, reattach);
         }
     }
@@ -244,11 +279,19 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         // The fd is non-blocking by default on Android and every connect died instantly before task-04 found this:
         // AndroidTun's reader assumes blocking reads (IdNetVpnService comment "netd wiring race was never a race").
         builder.SetBlocking(true);
-        if (defaultRoute) builder.AddRoute("0.0.0.0", 0); // capture everything else too
+        if (defaultRoute)
+        {
+            builder.AddRoute("0.0.0.0", 0); // capture everything else too
+        }
+
         if (defaultRoute && p.LocalSubnets is { Count: > 0 })
+        {
             foreach (var cidr in p.LocalSubnets)
+            {
                 try { builder.ExcludeRoute(new IpPrefix(Java.Net.InetAddress.GetByAddress(IPAddress.Parse(cidr.Split('/')[0]).GetAddressBytes()), (short)(cidr.Contains('/') ? int.Parse(cidr.Split('/')[1]) : 32))); }
                 catch (Exception ex) { AppLog.Warn($"skipping local subnet {cidr}: {ex.Message}"); }
+            }
+        }
 
         // dns-forwarding (plan dns-two-mode-unification, mirrored from IdNetVpnService.ConnectAsync): the phone's resolver is
         // pointed at a resolver answered ON THE TUNNEL FD; foreign names go over DoH from protected sockets with the
@@ -304,8 +347,14 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
                     // queries are then ordinary routed packets that land on the fd. Our OWN interface address does NOT work —
                     // the kernel's local table delivers those in-kernel and they never reach tun (verified on this device).
                     var carrierIp = CarrierAddress(ip, prefix);
-                    if (Try($"resolver {carrierIp} (unowned overlay IP carries the resolver)", () => builder.AddDnsServer($"{carrierIp}"))) carrier = carrierIp;
-                    else AppLog.Error("dns carrier: no usable DNS pointing on this device — dns-forwarding session will have no system resolver");
+                    if (Try($"resolver {carrierIp} (unowned overlay IP carries the resolver)", () => builder.AddDnsServer($"{carrierIp}")))
+                    {
+                        carrier = carrierIp;
+                    }
+                    else
+                    {
+                        AppLog.Error("dns carrier: no usable DNS pointing on this device — dns-forwarding session will have no system resolver");
+                    }
                 }
 
                 // The shared forwarder (plan dns-doh-failover-cache): the whole ordered provider list, each provider's egress
@@ -320,7 +369,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
                 dns = new TunDnsResponder(
                     DeviceDirectoryFactory?.Invoke() ?? new MeshDeviceDirectory(() => []),
                     forwarder,
-                    pkt => { var t = _tun; if (t is not null) try { t.Write(pkt); } catch { /* tunnel gone */ } }, // reads THIS field live so a Swap keeps working
+                    pkt => { var t = _tun; if (t is not null) { try { t.Write(pkt); } catch { /* tunnel gone */ } } }, // reads THIS field live so a Swap keeps working
                     providerPins: hostPins, m => AppLog.Debug($"[dns] {m}"), carrierAddress: carrier,
                     onForwardedAnswer: _announcedAnswer); // plan android-dns-observation #160: forwarded answers reach the session's IP→domain map through the engine's sink (the sink itself gates on the live observation wish — a session with no wish records nothing)
             }
@@ -330,7 +379,10 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         if (allowedApps is { Count: > 0 })
         {
             foreach (var pkg in allowedApps)
+            {
                 try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Warn($"skipping app {pkg}: {ex.Message}"); }
+            }
+
             AppLog.Info($"app allowlist baked: only these {allowedApps.Count} apps enter the tunnel ({string.Join(", ", allowedApps)}) — everything else keeps direct egress");
         }
         else if (disallowedApps is { Count: > 0 }) // never both: the builder throws on a mix of allowed and disallowed apps
@@ -368,9 +420,25 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         var oldDns = _dns;
         var replacedStub = _guardPfd; _guardPfd = null; // this session's blocking interface IS the guard now — the stub it replaced is retired below
         _pfd = pfd; _tun = tun; _probe = probe; _establishedIp = ip; _dns = dns; _dnsCarrier = carrier ?? IPAddress.Loopback; // commit BEFORE attach so every closure sees the live device
-        if (replacedStub is not null) try { replacedStub.Close(); } catch { /* the framework replaced it with this Establish already */ }
-        if (reattach) deferred.Swap(probe); else deferred.Attach(probe);
-        if (oldDns is not null && !ReferenceEquals(oldDns, dns)) DisposeDns(oldDns, "interface re-established");
+        if (replacedStub is not null)
+        {
+            try { replacedStub.Close(); } catch { /* the framework replaced it with this Establish already */ }
+        }
+
+        if (reattach)
+        {
+            deferred.Swap(probe);
+        }
+        else
+        {
+            deferred.Attach(probe);
+        }
+
+        if (oldDns is not null && !ReferenceEquals(oldDns, dns))
+        {
+            DisposeDns(oldDns, "interface re-established");
+        }
+
         RestartSelfTestLocked();
     }
 
@@ -402,7 +470,10 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     {
         // Every engine teardown path lands here once per session. The interface itself dies with the pfd when the engine
         // disposes the tun right after; stop OUR long-lived helpers now so nothing probes or answers onto a dead device.
-        lock (_gate) StopSelfTest();
+        lock (_gate)
+        {
+            StopSelfTest();
+        }
     }
 
     public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException(LocalExitUnsupported);
@@ -422,14 +493,22 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     /// responder we were promised is missing — e.g. establish ran in system mode). Never needs the loopback port.</summary>
     public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null)
     {
-        if (_dns is null) throw new InvalidOperationException("no on-fd DNS responder exists — this session's interface was established without dns-forwarding");
+        if (_dns is null)
+        {
+            throw new InvalidOperationException("no on-fd DNS responder exists — this session's interface was established without dns-forwarding");
+        }
+
         _dnsRedirectInstalled = true;
         AppLog.Info($"dns redirect installed: the phone's resolver points at {_dnsCarrier} and TunDnsResponder answers it on the tunnel fd (engine resolver on :{localPort} stays unpointed)");
     }
 
     public void TeardownDnsRedirect()
     {
-        if (!_dnsRedirectInstalled && _dns is null) return; // never installed on this interface generation — nothing to remove
+        if (!_dnsRedirectInstalled && _dns is null)
+        {
+            return; // never installed on this interface generation — nothing to remove
+        }
+
         _dnsRedirectInstalled = false;
         DisposeDns(_dns, "system DNS redirection removed"); // stop answering; the next Establish/CreateTun bakes a fresh one
         _dns = null;
@@ -437,7 +516,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
     private void DisposeDns(TunDnsResponder? dns, string why)
     {
-        if (dns is null) return;
+        if (dns is null)
+        {
+            return;
+        }
+
         try { dns.Dispose(); } catch (Exception ex) { AppLog.Warn($"dns responder dispose failed ({why}): {ex.Message}"); }
     }
 
@@ -528,8 +611,15 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         try
         {
             var caps = cm.GetNetworkCapabilities(network);
-            if (caps?.HasTransport(TransportType.Wifi) == true) return "Wi-Fi";
-            if (caps?.HasTransport(TransportType.Cellular) == true) return "Cellular";
+            if (caps?.HasTransport(TransportType.Wifi) == true)
+            {
+                return "Wi-Fi";
+            }
+
+            if (caps?.HasTransport(TransportType.Cellular) == true)
+            {
+                return "Cellular";
+            }
         }
         catch
         {
@@ -560,7 +650,10 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         lock (_gate)
         {
             if (_service is null)
+            {
                 throw new InvalidOperationException("no live VpnService instance attached — the Android leak guard can only arm while the foreground service runs");
+            }
+
             _guardArmed = true;
             _guardPolicy = policy;
             EnsureGuardStubLocked(policy);
@@ -575,9 +668,16 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     {
         lock (_gate)
         {
-            if (!_guardArmed) return;
+            if (!_guardArmed)
+            {
+                return;
+            }
+
             _guardPolicy = policy;
-            if (_guardPfd is not null) EnsureGuardStubLocked(policy); // re-bake the stub only; a session interface is self-converged
+            if (_guardPfd is not null)
+            {
+                EnsureGuardStubLocked(policy); // re-bake the stub only; a session interface is self-converged
+            }
         }
     }
 
@@ -592,7 +692,10 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
             _guardPolicy = null;
             var stub = _guardPfd;
             _guardPfd = null;
-            if (stub is not null) try { stub.Close(); } catch { /* already gone */ }
+            if (stub is not null)
+            {
+                try { stub.Close(); } catch { /* already gone */ }
+            }
         }
     }
 
@@ -600,7 +703,13 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     /// session interface, or the stub while the block stands between sessions. Mutates nothing.</summary>
     public bool GuardInstalled
     {
-        get { lock (_gate) return _guardPfd is not null || _pfd is not null; }
+        get
+        {
+            lock (_gate)
+            {
+                return _guardPfd is not null || _pfd is not null;
+            }
+        }
     }
 
     /// <summary>The gone-hook (fired by the dying session tun's reader, off-thread): the interface behind this exact
@@ -614,8 +723,16 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         lock (_gate)
         {
             if (ReferenceEquals(_tun, gone)) { _tun = null; _probe = null; _pfd = null; } // THIS generation ended; a superseded one (reattach swap) changes nothing
-            if (_tun is not null) return;             // a newer generation took over — its blocking interface IS the block
-            if (!_guardArmed) return;                 // plain Disconnect / target switch / guard-less session: the interface is honestly gone
+            if (_tun is not null)
+            {
+                return;             // a newer generation took over — its blocking interface IS the block
+            }
+
+            if (!_guardArmed)
+            {
+                return;                 // plain Disconnect / target switch / guard-less session: the interface is honestly gone
+            }
+
             try { EnsureGuardStubLocked(_guardPolicy ?? EmptyPolicy); }
             catch (Exception ex) { AppLog.Error($"leak guard: stub re-bake failed ({ex.Message}) — the host may have a plain route until the next session establishes"); }
         }
@@ -631,20 +748,35 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     private void EnsureGuardStubLocked(GuardPolicy policy)
     {
         var service = _service;
-        if (service is null) return;      // Install checked its own; the gone-hook racing a detach cannot establish anyway
-        if (_pfd is not null) return;     // a live session interface already IS the block
+        if (service is null)
+        {
+            return;      // Install checked its own; the gone-hook racing a detach cannot establish anyway
+        }
+
+        if (_pfd is not null)
+        {
+            return;     // a live session interface already IS the block
+        }
+
         var builder = new VpnService.Builder(service)!;
         builder.SetSession("idnet leak guard")
             .SetBlocking(true)
             .AddAddress($"{_establishedIp ?? GuardStubAddress}", 32) // last session's overlay IP keeps the stub consistent with the mesh route; else the link-local placeholder
             .AddRoute("0.0.0.0", 0);
         foreach (var cidr in policy.LanCidrs)
+        {
             try { builder.ExcludeRoute(new IpPrefix(Java.Net.InetAddress.GetByAddress(IPAddress.Parse(cidr.Split('/')[0]).GetAddressBytes()), (short)(cidr.Contains('/') ? int.Parse(cidr.Split('/')[1]) : 32))); }
             catch (Exception ex) { AppLog.Warn($"leak guard stub: skipping LAN {cidr}: {ex.Message}"); }
+        }
+
         var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another tunnel app holds the slot?");
         var old = _guardPfd; // a re-bake replaces it: close the retired handle only with the new block standing
         _guardPfd = pfd;
-        if (old is not null) try { old.Close(); } catch { /* the framework replaced it with the Establish above, or it was already dead */ }
+        if (old is not null)
+        {
+            try { old.Close(); } catch { /* the framework replaced it with the Establish above, or it was already dead */ }
+        }
+
         AppLog.Info("leak guard stub up: internet blocked, LAN stays reachable — no plain route exists until the tunnel returns or Disconnect");
     }
 
@@ -662,7 +794,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
             try { _pfd?.Close(); } catch { /* already closed */ }
             var stub = _guardPfd;
             _guardPfd = null;
-            if (stub is not null) try { stub.Close(); } catch { /* already closed */ }
+            if (stub is not null)
+            {
+                try { stub.Close(); } catch { /* already closed */ }
+            }
+
             _pfd = null; _tun = null; _probe = null; _establishedIp = null;
         }
     }
@@ -676,7 +812,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     private void RestartSelfTestLocked()
     {
         StopSelfTest();
-        if (VpnMembershipNow().Allowed is { Count: > 0 }) return; // with an app allowlist the kernel does not divert our own probe's reply into the tunnel — it could never answer (service lesson); a "this device" deny list never holds idnet itself, so the probe keeps working there
+        if (VpnMembershipNow().Allowed is { Count: > 0 })
+        {
+            return; // with an app allowlist the kernel does not divert our own probe's reply into the tunnel — it could never answer (service lesson); a "this device" deny list never holds idnet itself, so the probe keeps working there
+        }
+
         var cts = new CancellationTokenSource();
         _selfTestCts = cts;
         _ = Task.Run(async () =>
@@ -686,7 +826,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
             {
                 try { await Task.Delay(TimeSpan.FromSeconds(30), cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
                 var probe = _probe; var ip = _establishedIp;
-                if (probe is null || ip is null) continue; // racing teardown — its cancellation ends us next tick anyway
+                if (probe is null || ip is null)
+                {
+                    continue; // racing teardown — its cancellation ends us next tick anyway
+                }
+
                 bool ok;
                 try { ok = await probe.ProbeAsync(ip, TimeSpan.FromSeconds(3), cts.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
@@ -710,7 +854,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     {
         var cts = _selfTestCts;
         _selfTestCts = null;
-        if (cts is null) return;
+        if (cts is null)
+        {
+            return;
+        }
+
         try { cts.Cancel(); cts.Dispose(); } catch { /* already gone */ }
     }
 }

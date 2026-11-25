@@ -206,11 +206,12 @@ public class MeshConnectivityTests
     }
 
     [Fact]
-    public async Task Reserved_Udp_Types_4_And_5_Are_Dropped_And_The_Node_Keeps_Working()
+    public async Task Reserved_Udp_Types_4_And_5_Are_Dropped_At_The_Server_And_The_Network_Keeps_Working()
     {
-        // Types 4/5 were the retired plaintext peer-to-peer Ping/Pong; an old peer may still emit them. The server
-        // relays them (re-sealed under the recipient's session), the receiving node must drop them as unknown types and
-        // its data plane must stay intact.
+        // Types 4/5 were the retired plaintext peer-to-peer Ping/Pong; an old peer may still emit them. Spec #329:
+        // the server's Wire.TryParse rejects type bytes it does not define, so the relay drops such datagrams at the
+        // session plane (counted in dropped=) and never re-seals or forwards them; the member's data plane and the
+        // server UDP loop must stay intact.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create();
 
@@ -235,9 +236,11 @@ public class MeshConnectivityTests
         using var sock = new UdpClient();
         var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
         var before = fx.Server.UdpRelayedCount;
+        var droppedBefore = fx.Server.UdpDroppedCount;
         await sock.SendAsync(c.SealDatagram((UdpType)4, cKp.Id, bId, [1, 2, 3]), serverEp, cts.Token);
         await sock.SendAsync(c.SealDatagram((UdpType)5, cKp.Id, bId, []), serverEp, cts.Token);
-        await WaitUntilAsync(() => fx.Server.UdpRelayedCount >= before + 2); // both reached b's socket
+        await WaitUntilAsync(() => fx.Server.UdpDroppedCount >= droppedBefore + 2, 5000); // both reached the server and were dropped at the parse — not relayed
+        Assert.Equal(before, fx.Server.UdpRelayedCount); // neither was relayed to b
 
         obsA.Write(FakeIpv4(b.OverlayIp!, "after-reserved", src: a.OverlayIp));
         await WaitUntilAsync(() => receivedByB.Contains("after-reserved"));
