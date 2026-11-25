@@ -4,8 +4,11 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:35:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T02:40:00+05:00 }
 sources:
+  - id: spec-313
+    resource: https://github.com/idchrono/id-network/issues/313
+    title: "Coordination admission: refuse replayed in-window m1s, keep out-of-order control frames non-fatal, cap the data-link trial-open"
   - id: spec-213
     resource: https://github.com/idchrono/id-network/issues/213
     title: "Server admission hardening: pre-auth rate limits (flood guard) and a server-approved gateway role (claim && approval, registration echo)"
@@ -148,8 +151,11 @@ serialized (it has no wire discriminator).
 
 The same never-fatal discipline covers a **known type whose body this build cannot decode** (#249): a frame whose
 deserialize throws `JsonException` / `InvalidOperationException` (a missing `required` member, a wrong field type —
-mixed-version senders evolve message fields) is also skipped as `ControlUnknown(type)` on both readers, never thrown
-— one malformed frame from an authenticated member must not tear the session down into a reconnect loop. The skip is
+mixed-version senders evolve message fields) or `NotSupportedException` (a `"t"` that is not the first property, #313 —
+out-of-order metadata stays off, so there is one canonical form) is also skipped as `ControlUnknown(type)` on both readers,
+never thrown — one malformed frame from an authenticated member must not tear the session down into a reconnect loop.
+`ControlFraming.Deserialize` (the m1-payload and opening-frame decoder) returns null for the same shapes, so a pre-auth
+m1 whose `register` has `"t"` out of order is refused silently like any other non-`register` payload. The skip is
 visible, not silent: a one-in-N throttled diagnostic (N = 64: first occurrence + every 64th skip, static counter)
 rides the reader's diag sink. Skipping cannot desync the stream — the sealed session decrypts and sequence-checks
 the frame before any JSON decode. The deserializer *itself* still throws on required-member shapes (pinned by
@@ -174,7 +180,11 @@ with zero bytes written, the same silent-refusal shape as a wrong key ([server.m
 proves its static key (the server-minted node key) to the server key it dialled; the server then requires, in order:
 a parseable `register` naming that key, `Network` = `default`, a `clients.json` record for fingerprint(key) that exists,
 is not revoked and stores that pubkey, and a TAI64N stamp newer than the last one accepted for that node (replay
-protection; in memory; #269 admits a stamp strictly inside its 5-minute past window without ever rewinding the floor).
+protection; in memory; #269 admits an **unseen** stamp strictly inside its 5-minute past window without ever rewinding
+the floor — any stamp already accepted for that node, at registration or rekey, is a replay and is refused (#313); the
+remaining residuals are the one after a server restart, when the in-memory table starts empty, and an m1 the server
+never received (lost in transit), which an observer who recorded it can replay once inside the window —
+[security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
 Any failure closes the connection without writing a byte — a prober learns nothing, not even
 that the port speaks idnet. The client maps "EOF right after m1" to one clear error ("the server did not accept the
 connection — the device may be revoked, or the config is outdated / the server key changed; import a new config").
