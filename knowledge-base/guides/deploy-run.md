@@ -12,6 +12,9 @@ sources:
   - id: spec-315
     resource: https://github.com/idchrono/id-network/issues/315
     title: 'Server safety — the server address is auto-detected by the IP-echo probe only (no client-traffic source); one startup Warn when nothing is known'
+  - id: issue-322
+    resource: https://github.com/idchrono/id-network/issues/322
+    title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the DNS-redirection sentence names the active-service override instead of a pf block'
   - id: spec-254
     resource: https://github.com/idchrono/id-network/issues/254
     title: "macOS leak guard, DNS redirect and exit NAT load runtime pf anchors under com.apple/* — cleanup-routing flushes them and only strips a pre-#254 /etc/pf.conf marker block"
@@ -365,7 +368,8 @@ wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made
   applications (peers stay reachable by overlay IP). Full-tunnel exit egress carries :53 like any other traffic.
 - **`dns-forwarding`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
   device-name conventions below still hold) plus DoH forwarding for foreign names from the client's own connection,
-  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS pf block, Windows adapter
+  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS active-service DNS override with the
+  resolver on loopback:53, Windows adapter
   DNS override; Android points the tunnel's resolver at the in-tunnel responder). Failures degrade to `system`
   automatically.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a

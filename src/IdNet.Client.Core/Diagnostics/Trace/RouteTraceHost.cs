@@ -11,9 +11,17 @@ using IdNet.Core.Mesh;
 namespace IdNet.Client.Diagnostics.Trace;
 
 /// <summary>The session facts a trace starts from (spec #300): whether it is an exit-node session, the EFFECTIVE DNS mode and
-/// the live forwarder chain, the data-plane transport, the runtime preferred gateway and the table's <c>Default</c>.</summary>
+/// the live forwarder chain, the data-plane transport, the runtime preferred gateway and the table's <c>Default</c>. Spec
+/// #312 adds whether ordinary traffic's names are actually observed (<see cref="ObservationActive"/>) with the reason when
+/// they are not, plus the observation ring as it stood when the trace STARTED — the evidence a domain row may be matched by
+/// ordinary traffic rather than by the trace's own lookup.</summary>
 public sealed record TraceSessionFacts(bool ExitNode, string DnsMode, IReadOnlyList<string> DnsChain, string Transport,
-    string? PreferredGateway, string? Default);
+    string? PreferredGateway, string? Default,
+    // Spec #312: the live DnsObservationStatus facts. Not the DNS mode: on macOS a dns-forwarding session whose redirect is
+    // inert reports `system` as its effective mode either way, so only the observation flag says whether domain rows can work.
+    bool ObservationActive = false, string? ObservationInertReason = null,
+    // Spec #312: the observation ring (name → first IP → when) captured before the trace's own resolution fed the same map.
+    IReadOnlyList<IpDomainMap.Observation>? ObservationBefore = null);
 
 /// <summary>One row of the routing table as the report lists it (0-based <see cref="Index"/>, wire kind/action words).</summary>
 public sealed record TraceTableRow(int Index, bool Enabled, string Kind, string Match, string Action, string? NodeId);
@@ -78,7 +86,9 @@ internal sealed class AppRouteTraceHost(DesktopApp app) : IRouteTraceHost
 
         var dns = e.DnsStatus;
         return new TraceSessionFacts(e.ExitNode, dns?.DnsMode ?? ClientDnsModes.System, dns?.DnsProviders ?? [],
-            e.ActiveTransport ?? "udp", e.PreferredGatewayNodeId, app.Routing.Default);
+            e.ActiveTransport ?? "udp", e.PreferredGatewayNodeId, app.Routing.Default,
+            ObservationActive: dns?.ObservationActive ?? false, ObservationInertReason: dns?.ObservationInertReason,
+            ObservationBefore: dns?.Recent); // read now, before any trace lookup can feed the map it is evidence about
     }
 
     public string PolicyFingerprint() => Fingerprint(app.Routing.Rules, app.Routing.Default);

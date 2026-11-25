@@ -122,6 +122,14 @@ public interface IClientPlatform
     /// <see cref="CleanupRouting"/>.</summary>
     void TeardownDnsRedirect();
 
+    /// <summary>Whether <see cref="SetupDnsRedirect"/> points THIS MACHINE'S OWN resolver at the loopback resolver — the
+    /// active network service's DNS list on macOS (spec #322) — instead of translating packets in the kernel. A service's
+    /// DNS list carries no port, so such a platform needs the resolver on loopback <c>:53</c>, and the only honest proof
+    /// is a query through the OS's own resolver (<see cref="IdNet.Client.Tunnel.Engine"/>'s system-path probe), not #312's
+    /// loopback-stub dial. Default false: Windows' adapter override, Linux's nft redirect and Android's responder answer
+    /// on the tunnel fd keep their own proofs (the install itself).</summary>
+    bool DnsRedirectUsesSystemResolver => false;
+
     /// <summary>The DNS servers this machine's operating system currently uses (plan system-dns #167) — the
     /// <c>system</c> forwarder entry expands into these at connect, and the DNS page shows them. Default empty = the
     /// platform cannot know (refuse-by-name convention, said by absence). NEVER throws: "could not detect" is the empty

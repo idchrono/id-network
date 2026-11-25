@@ -136,11 +136,42 @@ public sealed class RouteTraceReportTests
     }
 
     [Fact]
+    public async Task The_Report_Says_Whether_The_Mapping_Predates_The_Trace_And_States_An_Observation_Problem()
+    {
+        var host = TraceFakeHost.DomainRowToX();
+        host.Facts = host.Facts! with { ObservationActive = false, ObservationInertReason = "pf disabled", ObservationBefore = [] };
+        var (trace, snapshot) = await RunAsync(host, new TraceFakeProbe(), "https://example.com/account?token=SECRET-Q&page=2");
+
+        var md = Render(trace, snapshot);
+
+        Assert.Contains("mappedBefore: no", md);                       // spec #312: the trace's own lookup made the mapping
+        Assert.Contains("observedDomains: www.example.com", md);
+        Assert.Contains("- DNS observation is not running", md);       // the problem flows into the verdict block (reason included)
+        Assert.Contains("(pf disabled)", md);
+        Assert.Contains("url: https://example.com:443/account?token=…&page=…", md); // query elision unchanged
+        Assert.DoesNotContain("SECRET-Q", md);
+        var at = Sections.Select(s => md.IndexOf("\n" + s + "\n", StringComparison.Ordinal)).ToList();
+        Assert.All(at, i => Assert.True(i >= 0, md));
+        Assert.Equal(at.OrderBy(i => i), at);                          // every existing section, still in order
+    }
+
+    [Fact]
+    public async Task A_Mapped_Before_Trace_Reports_MappedBefore_As_Yes()
+    {
+        var (trace, snapshot) = await RunAsync(TraceFakeHost.DomainRowToX(), new TraceFakeProbe(), "https://example.com/");
+
+        var md = Render(trace, snapshot);
+
+        Assert.True(trace.Dns.MappedBefore);
+        Assert.Contains("mappedBefore: yes", md);
+    }
+
+    [Fact]
     public void The_Report_Renders_Without_A_Snapshot()
     {
         var trace = new RouteTrace("t", TraceFakeClock.Start.UtcDateTime, 5, new RouteTraceTarget("https", "example.com", 443, "/"),
             new TraceSession("system", "udp", null, null, "a", "a"),
-            new TraceDns("os", null, false, 1, [], null, [], "boom"),
+            new TraceDns("os", null, false, 1, [], null, [], false, "boom"),
             new TracePrediction("none", "none", "none", null, null, null, []),
             new TraceObservation(false, null, null, 0, 0), TraceProbe.NotRun("not attempted"), [], new TraceVerdict("problem", ["DNS failure: boom"]));
 

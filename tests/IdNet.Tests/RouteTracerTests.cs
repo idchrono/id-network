@@ -1,5 +1,6 @@
 using System.Net;
 using IdNet.Client.Diagnostics.Trace;
+using IdNet.Client.Tunnel;
 using IdNet.Core.Dns;
 using IdNet.Core.Logging;
 using IdNet.Core.Mesh;
@@ -50,6 +51,7 @@ public sealed class RouteTracerTests
         Assert.Equal(200, trace.Probe.HttpStatus);
         Assert.Equal(TraceVerdict.Ok, trace.Verdict.Status);
         Assert.Empty(trace.Verdict.Problems);
+        Assert.True(trace.Dns.MappedBefore); // spec #312: the address was observed before the trace, so the ok is earned
         Assert.Equal(TraceFakeProbe.SourcePort, host.Tap!.BoundPort); // the probe's socket port keyed the tap before it connected
         Assert.True(host.Tap.Disposed);                               // the tap lives only for the trace
         Assert.Equal(["device", "dns", "layer", "rule", "exit", "destination"], trace.Hops.Select(h => h.Kind));
@@ -90,6 +92,75 @@ public sealed class RouteTracerTests
         Assert.Contains("predicted frankfurt (row #1)", problem);
         Assert.Contains("engine sent via amsterdam (tail: anchor or first available)", problem);
         Assert.Equal("fail", trace.Hops.Single(h => h.Kind == "exit").Status);
+    }
+
+    // ---- spec #312: observation honesty ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_Domain_Row_With_Observation_Not_Proven_Is_A_Problem_Naming_Dns_Observation()
+    {
+        var host = TraceFakeHost.DomainRowToX(); // an enabled domain → gateway row to an online gateway
+        host.Facts = host.Facts! with { ObservationActive = false, ObservationInertReason = "loopback redirect inert (self-test not seen)" };
+        var progress = new List<(string, string)>();
+
+        var trace = await TraceAsync(host, new TraceFakeProbe(), progress: progress);
+
+        Assert.Equal(TraceVerdict.Problem, trace.Verdict.Status);
+        var problem = Assert.Single(trace.Verdict.Problems);
+        Assert.Contains("DNS observation", problem);
+        Assert.Contains("loopback redirect inert (self-test not seen)", problem); // the layer that failed, from the live status
+        Assert.DoesNotContain(RouteTracer.DomainRowsInert, problem);              // the mode wording is the OS-resolver step's, not the problem
+        Assert.Equal("fail", progress.Last(p => p.Item1 == "route").Item2);
+        Assert.Equal("warn", trace.Hops.Single(h => h.Kind == "rule").Status);
+        Assert.Equal("warn", trace.Hops.Single(h => h.Kind == "exit").Status);
+        Assert.Contains("DNS observation is not proven", trace.Hops.Single(h => h.Kind == "rule").Detail);
+    }
+
+    [Fact]
+    public async Task A_Domain_Row_Matched_Only_By_The_Traces_Own_Lookup_Warns_The_Rule_And_Exit_Hops()
+    {
+        var host = TraceFakeHost.DomainRowToX();
+        host.Facts = host.Facts! with { ObservationBefore = [] }; // the address was never observed before this trace
+
+        var trace = await TraceAsync(host, new TraceFakeProbe());
+
+        Assert.False(trace.Dns.MappedBefore);
+        Assert.Equal(TraceVerdict.Ok, trace.Verdict.Status); // proven observation still earns the verdict; only the hops say how it matched
+        var rule = trace.Hops.Single(h => h.Kind == "rule");
+        var exit = trace.Hops.Single(h => h.Kind == "exit");
+        Assert.Equal("warn", rule.Status);
+        Assert.Contains(RouteTracer.MappingUnproven, rule.Detail);
+        Assert.Equal("warn", exit.Status);
+        Assert.Contains(RouteTracer.MappingUnproven, exit.Detail);
+        Assert.Equal("pass", trace.Hops.Single(h => h.Kind == "layer").Status); // the flow itself was fine
+    }
+
+    [Fact]
+    public async Task An_Observation_Older_Than_The_Map_Ttl_Is_Not_Evidence_Of_A_Map_Before_The_Trace()
+    {
+        var host = TraceFakeHost.DomainRowToX();
+        host.Facts = host.Facts! with
+        {
+            ObservationBefore = [new IpDomainMap.Observation("www.example.com", "203.0.113.10",
+                TraceFakeClock.Start.UtcDateTime.AddSeconds(-IpDomainMap.DefaultMaxTtlSeconds - 60))], // expired long before the trace
+        };
+
+        var trace = await TraceAsync(host, new TraceFakeProbe());
+
+        Assert.False(trace.Dns.MappedBefore); // a mapping older than the TTL cap cannot still be steering, so it proves nothing
+        Assert.Equal("warn", trace.Hops.Single(h => h.Kind == "rule").Status);
+    }
+
+    [Fact]
+    public async Task Without_A_Domain_Row_Observation_Not_Being_Proven_Is_Not_A_Problem()
+    {
+        var host = TraceFakeHost.LocalIpRow();
+        host.Facts = host.Facts! with { ObservationActive = false }; // an ip→local row never needs DNS observation
+
+        var trace = await TraceAsync(host, new TraceFakeProbe());
+
+        Assert.Equal(TraceVerdict.Ok, trace.Verdict.Status);
+        Assert.Empty(trace.Verdict.Problems);
     }
 
     // ---- kernel layer -----------------------------------------------------------------------------------------------
@@ -553,7 +624,10 @@ internal sealed class TraceFakeHost : IRouteTraceHost
 
     public TraceFakeClock Clock { get; } = new();
     public string? Unsupported { get; set; }
-    public TraceSessionFacts? Facts { get; set; } = new(false, "dns-forwarding", ["https://dns.example/dns-query"], "udp", null, null);
+    public TraceSessionFacts? Facts { get; set; } = new(false, "dns-forwarding", ["https://dns.example/dns-query"], "udp", null, null,
+        ObservationActive: true,
+        // spec #312: the default host observed this address BEFORE the trace, so a matched domain row is earned, not self-made
+        ObservationBefore: [new IpDomainMap.Observation("www.example.com", "203.0.113.10", TraceFakeClock.Start.UtcDateTime.AddSeconds(-30))]);
     public List<TraceTableRow> Rows { get; set; } = [new(0, true, "domain", @"example\.com$", "gateway", X)];
     public List<TraceGateway> GatewayList { get; set; } =
     [

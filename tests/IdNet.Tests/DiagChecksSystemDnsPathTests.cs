@@ -83,10 +83,20 @@ public class DiagChecksSystemDnsPathTests
             => LastProbeResult = observed;
     }
 
-    private static Engine.DnsObservationStatus Frame(int port, long receiveErrors = 0) =>
+    private static Engine.DnsObservationStatus Frame(int port, long receiveErrors = 0,
+        bool observation = false, string? observationReason = null) =>
         new(Port: port, Mode: "doh", RedirectInstalled: true, ForwardedQueries: 42, FailedForwards: 2, AnsweredLocal: 7, MappedNames: 1, Recent: [], CapturedDomainCount: 3,
             DnsMode: ClientDnsModes.DnsForwarding, DnsProviders: ["https://cloudflare.example/dns-query"], DnsPinned: [["203.0.113.53"]],
-            DoH: new DohStats(DateTime.UnixEpoch, 4, "upstream timeout"), ReceiveErrors: receiveErrors, BindAddress: "127.0.0.1");
+            DoH: new DohStats(DateTime.UnixEpoch, 4, "upstream timeout"), ReceiveErrors: receiveErrors, BindAddress: "127.0.0.1",
+            ObservationActive: observation, ObservationInertReason: observationReason);
+
+    /// <summary>An exit-node session's frame (spec #322): the engine forces its DNS mode to system, its resolver to
+    /// zone-only and its observation off, and records NO inert reason — no routing rule applies to its own traffic, so
+    /// there is no fault to name.</summary>
+    private static Engine.DnsObservationStatus ExitNodeFrame(int port) =>
+        new(Port: port, Mode: "zone-only", RedirectInstalled: false, ForwardedQueries: 0, FailedForwards: 0, AnsweredLocal: 0, MappedNames: 0, Recent: [], CapturedDomainCount: 0,
+            DnsMode: ClientDnsModes.System, ReceiveErrors: 0, BindAddress: "127.0.0.1",
+            ObservationActive: false, ObservationInertReason: null);
 
     private static StatsSnapshot Stats(Engine.DnsObservationStatus? frame) => new(0, 0, null, null!, [], [], Dns: frame);
 
@@ -208,11 +218,74 @@ public class DiagChecksSystemDnsPathTests
     }
 
     [Fact]
-    public async Task macOS_Posture_Passes_With_An_Honest_Unknown()
+    public async Task Fail_When_The_System_Path_Proof_Missed_Naming_The_Layer()
     {
-        var result = await WithRedirectAsync(null); // platform implements no probe — unknown must never read as broken
+        // Spec #322: macOS has no in-process redirect capture — the frame's own proof (a fresh name resolved through the
+        // system resolver, counted by us) and the failing layer's word decide, and a missed proof is a FAIL, not an unknown.
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var frame = Frame(responder.Endpoint.Port, observation: false,
+            observationReason: "the system DNS redirection is not proven: system DNS does not reach the session resolver — a fresh idnet-probe-0123456789abcdef.invalid resolved through the system resolver did not reach 53's resolver (the session resolver never counted the query within 2 s)");
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, stats: Stats(frame), platform: new StubPlatform(null)),
+            CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Contains("system DNS does not reach the session resolver", result.Detail); // the engine's own layer, verbatim
+        Assert.Contains("the engine's own word", result.Detail);
+        Assert.DoesNotContain("not probeable", result.Detail);
+        Assert.DoesNotContain("anchor", result.Detail); // the pf/anchor story is gone from the macOS verdict
+        Assert.DoesNotContain("127.0.0.53", result.Detail);
+        Assert.True(Logged("system DNS does not reach the resolver")); // machine evidence survives into the report's log tail
+    }
+
+    [Fact]
+    public async Task macOS_System_Path_Proof_Passes()
+    {
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, stats: Stats(Frame(responder.Endpoint.Port, observation: true)), platform: new StubPlatform(null)),
+            CancellationToken.None);
+
         Assert.Equal(DiagStatus.Pass, result.Status);
-        Assert.Contains("not probeable", result.Detail);
+        Assert.Contains("system DNS reaches the session resolver", result.Detail);
+        Assert.Contains("system resolver", result.Detail); // the path the proof went through, named
+        Assert.Contains("127.0.0.1", result.Detail); // the frame's bound address:port, not a pf stub
+        Assert.DoesNotContain("127.0.0.53", result.Detail);
+        Assert.DoesNotContain("anchor", result.Detail);
+        Assert.DoesNotContain("rdr", result.Detail);
+        Assert.DoesNotContain("not probeable", result.Detail);
+    }
+
+    [Fact]
+    public async Task ExitNode_Session_Skips_Instead_Of_Failing_On_Inactive_Observation()
+    {
+        // Spec #322 AC6: an exit-node session (Params.RulesApply == false) applies no routing rule to its own traffic, so
+        // the engine records ObservationActive == false with NO inert reason and keeps its resolver zone-only. Production
+        // also forces its effective DNS mode to system (the mode gate above skips it there); this is the same session read
+        // where the egress projection still says dns-forwarding — and the check must still answer Skip, never fail on the
+        // inactive observation alone.
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, stats: Stats(ExitNodeFrame(responder.Endpoint.Port)), platform: new StubPlatform(null)),
+            CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Skip, result.Status);
+        Assert.Contains("the routing rules do not apply in an exit-node session", result.Detail);
+    }
+
+    [Fact]
+    public async Task macOS_Without_A_Stats_Frame_Warns_Instead_Of_Claiming_Health()
+    {
+        // No frame ⇒ no record of any fresh name being resolved through the system resolver: a warn naming the unknown,
+        // never a pass.
+        await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
+        var result = await new SystemDnsPathCheck().RunAsync(
+            Ctx(resolver: responder.Endpoint, platform: new StubPlatform(null)),
+            CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Warn, result.Status);
+        Assert.Contains("no live stats frame carries the system-path proof", result.Detail);
+        Assert.DoesNotContain("not probeable", result.Detail);
     }
 
     [Fact]

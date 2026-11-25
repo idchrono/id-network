@@ -478,9 +478,11 @@ exit-node one. The exit-node data path is not touched.
   Only app-row refusals need that memory — ip/domain rows and the `Default` answer every fragment identically. Only a hooked
   node (or one with a `LocalEgress` sink) allocates the table.
 - **DNS observation.** The observation wish, observe-only capture, the `onForwardedAnswer` recording hook and
-  `DnsStatus.ObservationActive` require `RulesApply` ([domain capture mode](domain-capture-mode.md)). The RECORD gate
-  reads the COMBINED wish live — an enabled domain row OR the observe flag (`RoutePolicy.ObservesDns`, #160) — and since #160 the
-  Android on-fd responder feeds the same map through the `AnnounceConnect` sink, not only the desktop loopback resolver.
+  `DnsStatus.ObservationActive` require `RulesApply` ([domain capture mode](domain-capture-mode.md)) and a **proven**
+  redirection — the flag is `DnsRedirectInstalled && DnsRedirectProven`, so a redirect the install-time self-test never
+  saw counts as none (#312). The RECORD gate reads the COMBINED wish live — an enabled domain row OR the observe flag
+  (`RoutePolicy.ObservesDns`, #160) — and since #160 the Android on-fd responder feeds the same map through the
+  `AnnounceConnect` sink, not only the desktop loopback resolver.
 - **Hot reload.** `OnExitRoutingChanged` returns early for sessions without `RulesApply` (exit-node sessions). App edits do not go
   through it (the policy fingerprint ignores them): the Linux scope watcher and the Android / macOS owner lookups read the session's
   app routes live, and the Android tunnel membership waits for the next connect.
