@@ -26,7 +26,9 @@ internal sealed class InterceptedStream : Stream
     public void Push(byte[] bytes)
     {
         if (_abandoned || _completed)
+        {
             throw new IOException("intercepted stream closed");
+        }
 
         try
         {
@@ -58,7 +60,9 @@ internal sealed class InterceptedStream : Stream
     public override int Read(byte[] buffer, int offset, int count)
     {
         if (count == 0)
+        {
             return 0;
+        }
 
         while (true)
         {

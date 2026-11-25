@@ -49,13 +49,25 @@ internal static class EventBridge
         List<Session> doomed;
         lock (Gate)
         {
-            if (!ByOwner.TryGetValue(owner, out var ids)) return;
+            if (!ByOwner.TryGetValue(owner, out var ids))
+            {
+                return;
+            }
+
             doomed = [];
             foreach (var id in ids)
-                if (Sessions.TryGetValue((owner, id), out var s)) doomed.Add(s);
+            {
+                if (Sessions.TryGetValue((owner, id), out var s))
+                {
+                    doomed.Add(s);
+                }
+            }
         }
         foreach (var s in doomed)
+        {
             CloseSession(s, "shell-teardown");
+        }
+
         lock (Gate)
         {
             ApiDispatcher.Log($"* bridge close-all drained={doomed.Count} remaining-sessions={Sessions.Count}");
@@ -74,10 +86,18 @@ internal static class EventBridge
         {
             Sessions.TryGetValue((owner, id), out replaced);
             Sessions[(owner, id)] = session;
-            if (!ByOwner.TryGetValue(owner, out var ids)) ByOwner[owner] = ids = [];
+            if (!ByOwner.TryGetValue(owner, out var ids))
+            {
+                ByOwner[owner] = ids = [];
+            }
+
             ids.Add(id);
         }
-        if (replaced is not null) CloseSession(replaced, "replaced");
+        if (replaced is not null)
+        {
+            CloseSession(replaced, "replaced");
+        }
+
         ApiDispatcher.Log($"* bridge session open id={id} url={url}");
         _ = Task.Run(() => PumpAsync(session));
     }
@@ -86,8 +106,15 @@ internal static class EventBridge
     public static void Close(WebView owner, int id)
     {
         Session? s;
-        lock (Gate) Sessions.TryGetValue((owner, id), out s);
-        if (s is not null) CloseSession(s, "page");
+        lock (Gate)
+        {
+            Sessions.TryGetValue((owner, id), out s);
+        }
+
+        if (s is not null)
+        {
+            CloseSession(s, "page");
+        }
     }
 
     private static async Task PumpAsync(Session s)
@@ -99,7 +126,9 @@ internal static class EventBridge
             Deliver(s, "__open", "");
             subscription = EventStreams.Subscribe(AppHost.App, (name, data) => Deliver(s, name, data));
             foreach (var (name, data) in EventStreams.InitialFrames(AppHost.App)) // state, peers, stats — same order as desktop
+            {
                 Deliver(s, name, data);
+            }
 
             await Task.Delay(Timeout.Infinite, s.Cts.Token); // live until es-close / shell teardown / dead-view cancel; frames arrive via the subscription
         }
@@ -121,7 +150,11 @@ internal static class EventBridge
     {
         // Session winding down (es-close / CloseAll / earlier failure): stop touching what may be a destroyed view and
         // stop logging frames — this is what keeps a closing session's stream provably quiet from here on.
-        if (s.Cts.IsCancellationRequested) return;
+        if (s.Cts.IsCancellationRequested)
+        {
+            return;
+        }
+
         Push(s, name, data);
     }
 
@@ -152,23 +185,39 @@ internal static class EventBridge
         }
 
         if (name is not ("__open" or "__closed"))
+        {
             ApiDispatcher.Log($"+ bridge frame id={s.Id} event={name} ({data.Length}B)"); // per-frame evidence — NEVER via AppLog (that would fan out as a log frame and feed itself)
+        }
     }
 
     /// <summary>Winds down exactly one session: deregister under Gate by identity (never evicting a newer session that
     /// reused the key), then cancel its pump. Idempotent — the first caller wins the reason in the close log line.</summary>
     private static void CloseSession(Session s, string reason)
     {
-        if (!s.TrySetReason(reason)) return;
+        if (!s.TrySetReason(reason))
+        {
+            return;
+        }
+
         lock (Gate)
         {
             var key = (s.Owner, s.Id);
-            if (Sessions.TryGetValue(key, out var cur) && ReferenceEquals(cur, s)) Sessions.Remove(key);
-            else if (cur is not null) return; // a newer session owns this key now — leave both structures alone for it
+            if (Sessions.TryGetValue(key, out var cur) && ReferenceEquals(cur, s))
+            {
+                Sessions.Remove(key);
+            }
+            else if (cur is not null)
+            {
+                return; // a newer session owns this key now — leave both structures alone for it
+            }
+
             if (ByOwner.TryGetValue(s.Owner, out var ids))
             {
                 ids.Remove(s.Id);
-                if (ids.Count == 0) ByOwner.Remove(s.Owner);
+                if (ids.Count == 0)
+                {
+                    ByOwner.Remove(s.Owner);
+                }
             }
         }
         try { s.Cts.Cancel(); }

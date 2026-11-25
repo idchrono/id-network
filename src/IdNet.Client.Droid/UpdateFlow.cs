@@ -376,7 +376,7 @@ public static class UpdateFlow
         }
         catch (Exception ex) // network/IO fault mid-download: visible error, offer kept for retry — never an unobserved task fault
         {
-            try { if (File.Exists(path)) File.Delete(path); } catch { /* not created yet */ }
+            try { if (File.Exists(path)) { File.Delete(path); } } catch { /* not created yet */ }
             Fail($"download failed: {ex.GetBaseException().Message}"); // the inner socket error ("Connection refused", "timed out") is what tells a closed port from a routing problem
         }
         finally

@@ -71,8 +71,14 @@ public sealed class ApkUpdateHost : IClientUpdateHost
         void OnChanged()
         {
             var s = UpdateFlow.Current();
-            if (s.StagedApkPath is { } p && File.Exists(p)) tcs.TrySetResult(p);
-            else if (!s.Downloading && s.Error is not null) tcs.TrySetResult(null); // a settled failed run — waiting longer changes nothing
+            if (s.StagedApkPath is { } p && File.Exists(p))
+            {
+                tcs.TrySetResult(p);
+            }
+            else if (!s.Downloading && s.Error is not null)
+            {
+                tcs.TrySetResult(null); // a settled failed run — waiting longer changes nothing
+            }
         }
 
         UpdateFlow.Changed += OnChanged;

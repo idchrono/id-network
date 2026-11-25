@@ -16,8 +16,12 @@ public sealed class PackageManagerAppInventory(Context context) : IAppInventory
         var pm = _context.PackageManager!;
         var byPackage = new Dictionary<string, string>(); // package -> label (a package may expose several launch aliases)
         foreach (var ri in pm.QueryIntentActivities(new Intent(Intent.ActionMain).AddCategory(Intent.CategoryLauncher), 0L) ?? [])
+        {
             if (ri.ActivityInfo?.PackageName is { Length: > 0 } pkg)
+            {
                 byPackage[pkg] = ri.LoadLabel(pm)?.ToString() ?? pkg;
+            }
+        }
 
         return [.. byPackage.Select(kv => new LaunchableApp(kv.Value, kv.Key))
                             .OrderBy(a => a.Label, StringComparer.OrdinalIgnoreCase)

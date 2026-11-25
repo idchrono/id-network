@@ -20,17 +20,29 @@ public static class AppHost
     /// <summary>The single hosted app. Throws when <see cref="Init"/> has not run yet — callers own their startup order.</summary>
     public static DesktopApp App
     {
-        get { lock (Gate) return _app ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet"); }
+        get
+        {
+            lock (Gate)
+            {
+                return _app ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet");
+            }
+        }
     }
 
     /// <summary>The one OS layer the engine drives — created with the app, re-bound to whichever VpnService instance hosts the tunnel (<see cref="AndroidPlatform.Attach"/>).</summary>
     public static AndroidPlatform Platform
     {
-        get { lock (Gate) return _platform ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet"); }
+        get
+        {
+            lock (Gate)
+            {
+                return _platform ?? throw new InvalidOperationException("AppHost.Init(context) has not run yet");
+            }
+        }
     }
 
     /// <summary>True once the host exists (a component that may arrive before startup can probe instead of forcing it).</summary>
-    public static bool IsStarted { get { lock (Gate) return _app is not null; } }
+    public static bool IsStarted { get { lock (Gate) { return _app is not null; } } }
 
     /// <summary>Create-once: root the config dir, construct the DesktopApp on THE shared
     /// <see cref="AndroidPlatform"/> (late-attaching service), and wire the Droid-side glue. Repeat calls return the
@@ -39,7 +51,10 @@ public static class AppHost
     {
         lock (Gate)
         {
-            if (_app is not null) return _app;
+            if (_app is not null)
+            {
+                return _app;
+            }
 
             var root = context.FilesDir?.Path ?? throw new InvalidOperationException("Context.FilesDir is unavailable"); // Java.IO.File.Path — the app-private files dir
             ConfigPaths.OverrideDirectory = root; // set ONCE before any store resolves a default path (task-01 seam)
