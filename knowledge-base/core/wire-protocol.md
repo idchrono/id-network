@@ -83,7 +83,7 @@ offset  size  field
 |---|---|---|---|---|
 | 1 | `HsInit` | initiator → responder | Noise message **m1** (80 bytes) | yes — runs the handshake as responder; an unanswered attempt is re-initiated after ~8 s |
 | 2 | `HsReply` | responder → initiator | Noise message **m2** (48 bytes) | yes — completes the pending initiator |
-| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness but is **not answered** (an echo is itself a probe — two answering nodes would bounce empty frames at line rate forever), and never written to the TUN |
+| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness, is **answered in kind** with the receiver's own empty-payload `Data` frame (throttled — see [Keepalive](#keepalive--stale-session-recovery)), and is never written to the TUN |
 | 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong` (plan #15); **never reuse** — an old peer may still send them, and receivers keep dropping them as unknown types |
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
 | 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | ignored by the node (informational) |
@@ -92,7 +92,9 @@ offset  size  field
 
 A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idle sessions (and the node's NAT binding toward the server) warm and heals dead sessions:
 
-- **Session-ready peer, link idle** → an *encrypted* empty-payload `Data` probe. The receiver does **not** answer in kind — a probe is itself an empty-payload frame, so mutual echoing would bounce at line rate forever (regression-tested). Each node probes on its own sweep instead: on a live link both sides' sweeps keep both liveness clocks fresh; on a broken one, the sender's clock simply goes stale and the 3×-interval teardown below does its job.
+- **Session-ready peer, rx silent** → an *encrypted* empty-payload `Data` probe, sent when nothing authenticated has been received from the peer for ¾ × the interval — whatever our own tx activity (a steady one-way flow keeps the sender's tx busy while the receiver writes nothing; probing only idle links let such a session go stale). At most one probe per peer per sweep; two-way traffic keeps the rx clock fresh and needs none.
+- **Probe answer** → the receiver answers a probe in kind with its own empty-payload `Data` frame, which refreshes the prober's liveness clock. The answer is throttled to one per ½ × the interval per peer (measured from the answerer's own last keepalive tx), so there is no ping-pong: when the answer lands, the prober's own throttle stamp is only an RTT old, so it does not answer the answer. ½ (not a full interval) keeps every probe of an out-of-phase sweep answered. The answer is an ordinary empty-payload `Data` frame, like the probe — there is no dedicated keepalive type.
+- **Probes count as sent data** — every sealed `Data` frame, probes and answers included, refreshes the sender's tx clock, so an idle session to a vanished peer is still torn down within ~3× the interval by its own unanswered probes.
 - **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + any pending handshake), and the next packet re-handshakes through the relay — which already delivers to the restarted peer's fresh observed endpoint. Buffered traffic is queued drop-oldest (256 packets) meanwhile.
 
 ### Relay semantics

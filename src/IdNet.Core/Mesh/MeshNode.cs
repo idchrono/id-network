@@ -268,6 +268,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// re-initiations without waiting real seconds; set before StartAsync.</summary>
     internal TimeSpan HandshakeRetryWindow { get => _handshakeRetryAfter; set => _handshakeRetryAfter = value; }
 
+    /// <summary>Test hook (spec #318) — the control link's clock: wall time (event stamps, heartbeat RTT) reads its
+    /// <see cref="TimeProvider.GetUtcNow"/>, the ping deadline and the dead-link check its monotonic timestamps. A test
+    /// swaps in a provider whose wall clock it can step; set before StartAsync.</summary>
+    internal TimeProvider Clock { get => _ctx.Clock; set => _ctx.Clock = value; }
+
     /// <summary>IP packets buffered per peer while its handshake is in flight; oldest are dropped when full.</summary>
     private const int MaxQueuedPackets = 256;
 
@@ -466,8 +471,8 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>True while a control session object is installed. The supervisor nulls it the moment a reconnect cycle
     /// begins (<c>Interlocked.Exchange</c> before the dial), so "not up" means: the link dropped or never came up — the
-    /// outage window the LAN handshake responder listens in (plan lan-direct #178).</summary>
-    private bool ControlUp => _control.IsUp;
+    /// outage window the LAN handshake responder listens in (plan lan-direct #178). Internal for the spec #318 wake tests.</summary>
+    internal bool ControlUp => _control.IsUp;
 
     // #294 slice 3: the directory cluster moved to PeerDirectory — WriteCache lives there (directory-internal now);
     // these one-line forwarders keep the transport/routing cluster and the test hooks on the façade compiling unchanged.
@@ -892,7 +897,7 @@ public sealed class MeshNode : IAsyncDisposable
         var envelope = Wire.Encode(type, _ctx.Keys.Id, Identity.FromDisplay(dstNodeIdHex), body);
         if (type == UdpType.Data && peer is not null && body.Length > 0)
         {
-            peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
+            peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector: every Data frame, keepalive probes included (a sealed probe is never empty), counts as sent — so unanswered probes stale an idle session to a vanished peer
         }
 
         if (ActiveTransport == DataTransport.Tcp)
@@ -1233,9 +1238,11 @@ public sealed class MeshNode : IAsyncDisposable
             // A keepalive probe from the peer's sweep: it already refreshed the liveness clock above.
             // Answer with our own keepalive so the sender knows we're alive (otherwise their stale-session
             // detector fires after 60s of one-way probes). Throttle: only reply if we haven't sent a
-            // keepalive ourselves in the last interval — this prevents runaway ping-pong while still
-            // confirming the session is live.
-            if (peer.SessionReady && peer.Send is not null && DateTime.UtcNow - peer.LastKeepaliveTxUtc >= _keepaliveInterval)
+            // keepalive ourselves in the last half interval — this prevents runaway ping-pong (the prober's own
+            // stamp is only an RTT old when our reply lands, so it never answers the answer) while still
+            // answering every sweep probe: out-of-phase sweeps can deliver probes slightly less than one
+            // interval apart, and a full-interval throttle would swallow every other reply (spec #318).
+            if (peer.SessionReady && peer.Send is not null && DateTime.UtcNow - peer.LastKeepaliveTxUtc >= TimeSpan.FromTicks(_keepaliveInterval.Ticks / 2))
             {
                 _ = SendFrameAsync(UdpType.Data, nodeIdHex, peer.Send.Seal(KeepaliveProbe), peer, CancellationToken.None);
                 peer.LastKeepaliveTxUtc = DateTime.UtcNow;
@@ -1273,7 +1280,8 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>Periodic data-plane sweep: tear down sessions that stopped answering with authenticated frames (the peer
-    /// restarted — its counters/keys reset, so our traffic now fails AEAD silently forever) and probe idle peers.
+    /// restarted — its counters/keys reset, so our traffic now fails AEAD silently forever) and probe every peer we have not
+    /// heard from for ¾ of a keepalive interval.
     /// Session-ready peers get an encrypted empty-Data keepalive; not-yet-sessioned ones are left to the handshake.</summary>
     private async Task KeepaliveSweepAsync(CancellationToken ct)
     {
@@ -1303,9 +1311,14 @@ public sealed class MeshNode : IAsyncDisposable
                 {
                     if (peer.SessionReady)
                     {
-                        var send = peer.Send; // only probe when the link is idle — recent traffic already keeps NAT bindings warm
-                        var lastActivity = peer.LastEncryptedRxUtc > peer.LastDataTxUtc ? peer.LastEncryptedRxUtc : peer.LastDataTxUtc;
-                        if (send is not null && DateTime.UtcNow - lastActivity >= _keepaliveInterval)
+                        // Probe on RX silence, whatever we send (spec #318): a steady one-way flow keeps our tx busy while the
+                        // peer answers nothing, so only a probe it answers (OnData) keeps SessionLooksStale from firing. Two-way
+                        // traffic refreshes the rx clock and needs no probe; one sweep sends at most one probe per peer. The
+                        // threshold is ¾ of the interval, not the full interval: the sweep itself runs once per interval, so a
+                        // full-interval threshold lets a peer that went quiet just after one sweep wait two sweeps for its probe
+                        // (rx age up to 2×interval + reply RTT); at ¾ the next sweep always catches it.
+                        var send = peer.Send;
+                        if (send is not null && DateTime.UtcNow - peer.LastEncryptedRxUtc >= TimeSpan.FromTicks(_keepaliveInterval.Ticks * 3 / 4))
                         {
                             await SendFrameAsync(UdpType.Data, peer.NodeIdHex, send.Seal(KeepaliveProbe), peer, ct).ConfigureAwait(false);
                             peer.LastKeepaliveTxUtc = DateTime.UtcNow;
@@ -1386,6 +1399,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// reports a network change (Wi-Fi -> LTE) instead of waiting out the dead-link deadline on the old path.
     /// #294: the control link disposes its own socket.</summary>
     public void ForceReconnect() => _control.ForceReconnect();
+
+    /// <summary>Skips the reconnect backoff while the control link is down so the supervisor redials now — used when the
+    /// platform reports a new network (Android OnAvailable). No-op on a healthy link, unlike <see cref="ForceReconnect"/>
+    /// (spec #318).</summary>
+    public void WakeReconnect() => _control.WakeReconnect();
+
     /// <summary>Periodically ask the server for our observed public endpoint, keeping its relay target and our NAT binding fresh. On the tcp
     /// transport no probe is sent (the node has no UDP presence) — the loop only keeps the stats heartbeat; it resumes
     /// probing if a later registration falls back to UDP.</summary>

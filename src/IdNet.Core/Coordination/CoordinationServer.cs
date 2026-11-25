@@ -907,12 +907,14 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         var shortId = member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)];
         // Plan server-admission-hardening #213 AC 3: the per-session rekey budget, taken BEFORE the expensive work (a fresh IK
         // responder pass + three new AEAD instances). A member rekeys on a 5-min cadence; the budget is generous (2/min default)
-        // so only genuine spam trips it. Over budget → refuse WITHOUT tearing the session down: the member keeps working on the
-        // current keys (return true, no frame written), unlike the integrity refusals below which close the connection.
+        // so only genuine spam trips it. Over budget → refuse WITHOUT tearing the session down: the server keeps the session on
+        // the current keys (return true, no frame written), unlike the integrity refusals below which close the connection. The
+        // client is not left there: a MeshNode that hears no rekey-ok within RekeyTimeout (30 s) fails with rekey-timeout and
+        // its supervisor reconnects with a full handshake (spec #318).
         if (!_flood.TryAdmitRekey(member.NodeIdHex))
         {
             LogThrottled(LogLevel.Info, $"k|{member.NodeIdHex}", $"tcp: {remote} node={shortId} rekey attempts over budget — ignored, session kept on current keys");
-            return true; // session stays live on its current keys; the client simply hears no rekey-ok (and retries on its own cadence)
+            return true; // the server keeps the session and sends no rekey-ok; a MeshNode client gives up after RekeyTimeout (rekey-timeout) and reconnects with a full handshake
         }
 
         ControlSession.RekeyResponder? responder = null;

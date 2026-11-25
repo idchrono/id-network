@@ -121,4 +121,166 @@ public class MeshNodeReconnectTests
         await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > secondSample, cts.Token, 15_000);
         Assert.Equal(2, Volatile.Read(ref restored)); // no stale loss timestamp left behind to double-raise a restore
     }
+
+    /// <summary>Spec #318: a network change during an outage used to cost the rest of the backoff (up to 30 s) — the
+    /// redial loop sat in an unwakeable delay and <see cref="MeshNode.ForceReconnect"/> only disposed a socket that a failed
+    /// redial had already nulled. Now the call wakes the backoff: with the supervisor parked in a 4 s wait after two refused
+    /// redials, a forced reconnect against a healthy server restores the link at once.</summary>
+    [Fact]
+    public async Task ForceReconnect_Interrupts_The_Backoff()
+    {
+        await using var fx = MeshServerFixture.Create();
+        using var gate = AcceptGate.Install(fx);
+        var (tun, _) = LoopbackTun.CreatePair();
+        var diag = new ConcurrentQueue<string>();
+        await using var node = fx.Node(tun, with: o => o with { Diag = m => diag.Enqueue(m) });
+        var restored = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.LinkRestored += _ => restored.TrySetResult(true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await node.StartAsync(cts.Token);
+
+        await ParkInBackoffAsync(node, gate, diag, cts.Token); // two refused redials: the next wait is 4 s
+
+        gate.Mode = AcceptGate.Pass; // the "new network": the server answers again
+        node.ForceReconnect();
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(1.5), cts.Token); // pre-#318 this waited out the 4 s backoff
+    }
+
+    /// <summary>Spec #318: a redial hung on a server that accepted but never answers m1 used to block the supervisor for
+    /// the whole 10 s register timeout — <see cref="MeshNode.ForceReconnect"/> could not reach the in-flight socket. Now the
+    /// call aborts the attempt: it is narrated as a failed attempt, the next one starts at once and restores.</summary>
+    [Fact]
+    public async Task ForceReconnect_Aborts_A_Hung_Dial()
+    {
+        await using var fx = MeshServerFixture.Create();
+        using var gate = AcceptGate.Install(fx);
+        var (tun, _) = LoopbackTun.CreatePair();
+        var diag = new ConcurrentQueue<string>();
+        await using var node = fx.Node(tun, with: o => o with { Diag = m => diag.Enqueue(m) });
+        var restored = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.LinkRestored += _ => restored.TrySetResult(true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await node.StartAsync(cts.Token);
+
+        gate.Mode = AcceptGate.Hang;
+        node.ForceReconnect(); // drop the healthy link: redial #1 lands on the hanging accept
+        await ControlClient.WaitUntilAsync(() => gate.Held >= 1 && diag.Any(m => m.Contains("reconnect attempt #1 to")), cts.Token, 10_000);
+
+        gate.Mode = AcceptGate.Pass;
+        node.ForceReconnect(); // the hung dial is aborted — the next attempt starts now, not after the 10 s register timeout
+        await ControlClient.WaitUntilAsync(() => diag.Any(m => m.Contains("reconnect attempt #2 to")), cts.Token, 1_000);
+        Assert.Contains(diag, m => m.Contains("reconnect attempt #1 failed")); // the aborted attempt counts as a failure — it never ended the loop
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // …and the supervisor kept running to restore
+    }
+
+    /// <summary>Spec #318: Android calls <see cref="MeshNode.WakeReconnect"/> on every OnAvailable — including the one at
+    /// callback registration and for non-default networks — so on an up link it must be a no-op, never a dropped link.</summary>
+    [Fact]
+    public async Task WakeReconnect_Leaves_A_Healthy_Link_Alone()
+    {
+        await using var fx = MeshServerFixture.Create();
+        var (tun, _) = LoopbackTun.CreatePair();
+        await using var node = fx.Node(tun, with: o => o with { PingInterval = TimeSpan.FromMilliseconds(500) });
+        var lost = 0;
+        node.LinkLost += _ => Interlocked.Increment(ref lost);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await node.StartAsync(cts.Token);
+        Assert.True(node.ControlUp);
+
+        node.WakeReconnect();
+        node.WakeReconnect();
+        var woke = DateTime.UtcNow;
+        await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > woke, cts.Token, 5_000); // heartbeats still round-trip on the same link
+
+        Assert.Equal(0, Volatile.Read(ref lost));
+        Assert.True(node.ControlUp);
+    }
+
+    /// <summary>Spec #318: a new network during an outage (Android OnAvailable) skips the rest of the backoff — with the
+    /// supervisor parked in a 4 s wait, the wake restores the link at once.</summary>
+    [Fact]
+    public async Task WakeReconnect_Skips_The_Backoff_When_Down()
+    {
+        await using var fx = MeshServerFixture.Create();
+        using var gate = AcceptGate.Install(fx);
+        var (tun, _) = LoopbackTun.CreatePair();
+        var diag = new ConcurrentQueue<string>();
+        await using var node = fx.Node(tun, with: o => o with { Diag = m => diag.Enqueue(m) });
+        var restored = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.LinkRestored += _ => restored.TrySetResult(true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await node.StartAsync(cts.Token);
+
+        await ParkInBackoffAsync(node, gate, diag, cts.Token);
+        Assert.False(node.ControlUp);
+
+        gate.Mode = AcceptGate.Pass;
+        node.WakeReconnect();
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(1.5), cts.Token);
+    }
+
+    /// <summary>Drops the healthy link onto a refusing server and returns once two redials failed — the supervisor then
+    /// sits in its 4 s backoff (1 → 2 → 4 s), with no control socket left for a disposal to interrupt.</summary>
+    private static async Task ParkInBackoffAsync(MeshNode node, AcceptGate gate, ConcurrentQueue<string> diag, CancellationToken ct)
+    {
+        gate.Mode = AcceptGate.Refuse;
+        node.ForceReconnect();
+        await ControlClient.WaitUntilAsync(() => diag.Any(m => m.Contains("reconnect attempt #2 failed")), ct, 15_000);
+        Assert.True(gate.Refused >= 2);
+    }
+
+    /// <summary>Wraps the server's accept seam (<see cref="IdNet.Core.Coordination.CoordinationServer.AcceptCall"/>):
+    /// <see cref="Pass"/> hands connections to the server, <see cref="Refuse"/> accepts and closes at once (the redial
+    /// fails fast), <see cref="Hang"/> accepts and holds the socket without a byte (the redial waits for an m2 that never
+    /// comes). Installed before the node starts — the accept already in flight is the real one, so the first registration
+    /// passes and every later connection goes through the gate.</summary>
+    private sealed class AcceptGate : IDisposable
+    {
+        public const int Pass = 0, Refuse = 1, Hang = 2;
+        private readonly ConcurrentBag<System.Net.Sockets.TcpClient> _held = [];
+        private int _mode;
+        private int _refused;
+
+        public int Mode { get => Volatile.Read(ref _mode); set => Volatile.Write(ref _mode, value); }
+        public int Refused => Volatile.Read(ref _refused);
+        public int Held => _held.Count;
+
+        public static AcceptGate Install(MeshServerFixture fx)
+        {
+            var gate = new AcceptGate();
+            var real = fx.Server.AcceptCall;
+            fx.Server.AcceptCall = async token =>
+            {
+                while (true)
+                {
+                    var client = await real(token);
+                    switch (gate.Mode)
+                    {
+                        case Refuse:
+                            Interlocked.Increment(ref gate._refused);
+                            client.Dispose();
+                            break;
+                        case Hang:
+                            gate._held.Add(client);
+                            break;
+                        default:
+                            return client;
+                    }
+                }
+            };
+            return gate;
+        }
+
+        public void Dispose()
+        {
+            foreach (var c in _held)
+            {
+                c.Dispose();
+            }
+        }
+    }
 }
