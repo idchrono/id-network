@@ -119,7 +119,7 @@ public sealed class RoutePolicy
     /// domain regex, the app id, or the masked CIDR.</summary>
     private readonly record struct Compiled(Regex? Pattern, string? App, uint Network, int PrefixLen);
 
-    private sealed record Snapshot(RouteRule[] Rules, Compiled[] Compiled, string? Default, bool ObservesDns, RoutingPlan Plan, string Fingerprint);
+    private sealed record Snapshot(RouteRule[] Rules, Compiled[] Compiled, string? Default, bool ObservesDns, RoutingPlan Plan, bool HasEnabledBlockRows, string Fingerprint);
 
     private Snapshot _snapshot;
 
@@ -146,6 +146,11 @@ public sealed class RoutePolicy
 
     /// <summary>The connect-time facts, memoized at compile (decision 14).</summary>
     public RoutingPlan Plan() { var s = Volatile.Read(ref _snapshot); return s.Plan; }
+
+    /// <summary>Whether any ENABLED row refuses its traffic (<see cref="RouteActionKind.Block"/>), memoized at compile
+    /// (#317): the refusal rides the tunnel, so a live "this device" pick over such a table is refused — under the
+    /// local default the block rows would go silently inert. A disabled block row does not count.</summary>
+    public bool HasEnabledBlockRows { get { var s = Volatile.Read(ref _snapshot); return s.HasEnabledBlockRows; } }
 
     /// <summary>Every enabled row matching <paramref name="query"/>, in file order, each carrying its
     /// file <see cref="RouteDecision.RowIndex"/>; the <see cref="Default"/> is NOT appended — walking
@@ -392,7 +397,7 @@ public sealed class RoutePolicy
 
         var fp = (observeDns ? "1" : "0") + "\u0001" + (def ?? "") + "\u0001" +
             string.Join("\u0002", rows.Select(r => r.Id + "\u0003" + (r.Enabled ? "e" : "-") + "\u0003" + r.Kind + "\u0003" + r.Match + "\u0003" + r.Action + "\u0003" + (r.NodeId ?? "")));
-        return new Snapshot([.. rows], [.. compiled], def, plan.ObservesDns, plan, fp);
+        return new Snapshot([.. rows], [.. compiled], def, plan.ObservesDns, plan, enabled.Any(r => r.Action == RouteActionKind.Block), fp);
     }
 
     /// <summary>User-local ReDoS guard for domain patterns (the store validated against the same cap

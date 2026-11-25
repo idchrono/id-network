@@ -25,6 +25,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     private readonly string _accessRulesPath;
     private readonly string _portForwardsPath;
     private readonly string _routingPath;
+    private readonly string _statsPath;
     private readonly DesktopApp _app;
     private ClientWebServer _web = null!;
     private HttpClient _http = null!;
@@ -38,7 +39,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         _accessRulesPath = tmp + "-rules.json"; // temp rule file — keep the test off ~/.config/idnet
         _portForwardsPath = tmp + "-forwards.json"; // same for port forwards: API writes must never touch the real user's file
         _routingPath = tmp + "-routing.json";   // same for routing: /api/routing writes must never touch the real user's file
-        _app = new DesktopApp(_profilesPath, accessRulesPath: _accessRulesPath, routingPath: _routingPath, portForwardsPath: _portForwardsPath, updateSettingsPath: tmp + "-update-settings.json");
+        _statsPath = tmp + "-stats.json";       // same for stats: the idle-shape test must not read (nor flush into) an installed client's counters
+        _app = new DesktopApp(_profilesPath, statsPath: _statsPath, accessRulesPath: _accessRulesPath, routingPath: _routingPath, portForwardsPath: _portForwardsPath, updateSettingsPath: tmp + "-update-settings.json");
     }
 
     public Task InitializeAsync()
@@ -58,6 +60,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         try { File.Delete(_accessRulesPath); } catch { /* temp cleanup */ }
         try { File.Delete(_portForwardsPath); } catch { /* temp cleanup */ }
         try { File.Delete(_routingPath); } catch { /* temp cleanup */ }
+        try { File.Delete(_statsPath); } catch { /* temp cleanup */ }
     }
 
     private Task<HttpResponseMessage> SendAsync(HttpMethod m, string path, object? body = null, string? rawBody = null)
@@ -967,6 +970,57 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(routing.TryGetProperty("default", out _)); // the default slot was not half-written either
     }
 
+    [Fact]
+    public async Task Routing_Put_Is_200_And_Live_When_The_File_Cannot_Be_Written()
+    {
+        // #317: routing.json is a mirror — a disk failure never turns an applied change into a 400. A DIRECTORY squatting
+        // on the atomic writer's temp name makes every save fail on every OS.
+        var squat = _routingPath + ".tmp";
+        Directory.CreateDirectory(squat);
+        try
+        {
+            var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp"}""");
+            Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+            Assert.Equal("tcp", (await GetJsonAsync("/api/routing")).GetProperty("transport").GetString()); // memory is authoritative
+        }
+        finally { Directory.Delete(squat, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("Local", "local")]
+    [InlineData("BLOCK", "block")]
+    [InlineData("AUTO", null)] // auto is the absence of the key
+    [InlineData("ABCDEF0123456789ABCDEF0123456789", "abcdef0123456789abcdef0123456789")] // node ids are lowercase hex
+    public async Task Routing_Put_Stores_The_Default_In_Canonical_Case(string sent, string? stored)
+    {
+        // #317: the policy and the router compare the gateway words ordinally and the peer directory looks node ids up as
+        // given — a "Local" or an uppercase id stored verbatim would never match.
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: $$"""{"default":"{{sent}}"}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+
+        var routing = await GetJsonAsync("/api/routing");
+        Assert.Equal(stored, routing.TryGetProperty("default", out var def) ? def.GetString() : null);
+    }
+
+    [Fact]
+    public async Task Routing_Put_Folds_A_Row_Node_Id_And_Refuses_LOCAL_Over_A_Block_Row_Like_local()
+    {
+        // #317: an uppercase hex node id pasted into a row is stored lowercase…
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"rules":[{"id":"g1","kind":"domain","match":"^mail\\.","action":"gateway","nodeId":"ABCDEF0123456789ABCDEF0123456789"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block"}]}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var rows = (await GetJsonAsync("/api/routing")).GetProperty("rules").EnumerateArray().ToList();
+        Assert.Equal("abcdef0123456789abcdef0123456789", rows[0].GetProperty("nodeId").GetString());
+
+        // …and "LOCAL" IS the local default: over the block row it answers the very 400 "local" does, and stores nothing.
+        var lower = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"default":"local"}""");
+        var upper = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"default":"LOCAL"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, lower.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, upper.StatusCode);
+        Assert.Equal(RoutingSettings.BlockNeedsTunnel, await ErrorAsync(lower));
+        Assert.Equal(RoutingSettings.BlockNeedsTunnel, await ErrorAsync(upper));
+        Assert.False((await GetJsonAsync("/api/routing")).TryGetProperty("default", out _));
+    }
+
     [Theory]
     [InlineData("""{"rules":[{"kind":"ip","match":"1.2.3.0/24","action":"gateway","nodeId":"gw-1"}]}""", "cannot send traffic to a gateway")] // an ip row never steers to a gateway
     [InlineData("""{"rules":[{"kind":"domain","match":"^a\\.","action":"gateway"}]}""", "must name a node id")] // gateway without a node
@@ -1409,6 +1463,30 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(-1, bad.GetProperty("index").GetInt32());
         Assert.Contains("'not-an-ip' is not an IP address", bad.GetProperty("message").GetString());
         Assert.False(badIp.TryGetProperty("match", out _));
+    }
+
+    [Fact]
+    public async Task Routing_Check_Reads_The_Draft_Default_As_The_Save_Stores_It()
+    {
+        // #317: "LOCAL" is the local default in the dry run too — the block-row error the save would answer, and an
+        // unmatched probe falls to "this device", never to a gateway named "LOCAL".
+        var root = await CheckAsync("""{"rules":[{"id":"b1","kind":"domain","match":"^bad\\.","action":"block"}],"default":"LOCAL","domain":"x"}""");
+        var err = Assert.Single(root.GetProperty("errors").EnumerateArray());
+        Assert.Equal(0, err.GetProperty("index").GetInt32());
+        Assert.Equal(RoutingSettings.BlockNeedsTunnel, err.GetProperty("message").GetString());
+
+        var match = root.GetProperty("match");
+        Assert.Equal("local", match.GetProperty("action").GetString());
+        Assert.Equal(JsonValueKind.Null, match.GetProperty("nodeId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, match.GetProperty("rowIndex").ValueKind);
+
+        // …and a draft gateway row's uppercase-hex node id answers in the lowercase the save stores it as.
+        var hex = await CheckAsync("""{"rules":[{"id":"g1","kind":"domain","match":"^x$","action":"gateway","nodeId":"ABCDEF0123"}],"domain":"x"}""");
+        Assert.Empty(hex.GetProperty("errors").EnumerateArray());
+        var hexMatch = hex.GetProperty("match");
+        Assert.Equal("gateway", hexMatch.GetProperty("action").GetString());
+        Assert.Equal(0, hexMatch.GetProperty("rowIndex").GetInt32());
+        Assert.Equal("abcdef0123", hexMatch.GetProperty("nodeId").GetString());
     }
 
     [Fact]

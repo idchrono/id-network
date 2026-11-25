@@ -1,5 +1,6 @@
 using System.Net;
 using IdNet.Client.Platform;
+using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
@@ -111,6 +112,23 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls); // mail.example.com's IP enters the tunnel via its rule
         Assert.DoesNotContain("add-direct", string.Join("\n", p.Calls));
         Assert.Equal(0, p.Count("remove-global-default"));   // no global default exists in local mode — nothing to remove twice
+    }
+
+    [Fact]
+    public void A_Hand_Edited_Local_Default_In_Any_Case_Switches_To_Local_Default_Mode()
+    {
+        // #317: the router compares the default against "local" ordinally — the store must hand it the canonical word,
+        // or a hand-typed "Local" would leave the session in full-tunnel mode while the UI reads "this device".
+        var routingPath = Path.Combine(_dir, "routing.json");
+        File.WriteAllText(routingPath, """{"Rules":[],"Default":"Local"}""");
+        using var settings = new RoutingSettings(routingPath);
+        var p = new FakePlatform();
+
+        using var r = new LocalExitRouter(p, () => settings.Policy, null, () => null, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply();
+
+        Assert.True(r.IsLocalDefault);
+        Assert.Equal(1, p.Count("remove-global-default")); // TUN → LOCAL: the catch-all came down
     }
 
     [Fact]

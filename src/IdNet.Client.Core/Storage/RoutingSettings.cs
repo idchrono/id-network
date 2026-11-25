@@ -372,8 +372,19 @@ public sealed class RoutingSettings : IDisposable
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
-            return (ReadRules(shape?.Rules),
-                CleanDefault(shape?.Default),
+            var rules = ReadRules(shape?.Rules);
+            var def = CleanDefault(shape?.Default);
+            var inert = rules.Where(r => r.IsEnabled && r.Action == "block").Select(r => $"“{r.Id}”").ToList();
+            if (def == Gateway.Local && inert.Count > 0)
+            {
+                // Lenient like the local-after-flow-row warning: the file loads as stored, but with the tunnel gone under
+                // the local default nothing could refuse the traffic — the block rows are inert until one side moves.
+                // ONE line per load, naming the inert rows (like every other load warning names its rule).
+                AppLog.Warn($"routing.json: a “block” row is not applied while the default is “local” — the refusal rides the tunnel; move the default off “local” or the block row out ({(inert.Count == 1 ? "rule" : "rules")} {string.Join(", ", inert)})");
+            }
+
+            return (rules,
+                def,
                 shape?.ObserveDns,
                 ClientDnsModes.TryParse(shape?.DnsMode)?.ToWire(),
                 shape?.DnsProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
@@ -418,7 +429,7 @@ public sealed class RoutingSettings : IDisposable
             var kind = (raw?.Kind ?? "").Trim().ToLowerInvariant();
             var match = (raw?.Match ?? "").Trim();
             var action = (raw?.Action ?? "").Trim().ToLowerInvariant();
-            var nodeId = (raw?.NodeId ?? "").Trim();
+            var nodeId = FoldHexId((raw?.NodeId ?? "").Trim()); // node ids are lowercase hex — an uppercase hand edit would never match a peer
 
             if (ParseKind(kind) is null || match.Length == 0 || ParseAction(action) is null)
             {
@@ -539,7 +550,7 @@ public sealed class RoutingSettings : IDisposable
         var kind = (raw?.Kind ?? "").Trim().ToLowerInvariant();
         var action = (raw?.Action ?? "").Trim().ToLowerInvariant();
         var match = (raw?.Match ?? "").Trim();
-        var nodeId = (raw?.NodeId ?? "").Trim();
+        var nodeId = FoldHexId((raw?.NodeId ?? "").Trim()); // node ids are lowercase hex — fold an uppercase paste
         if (ParseKind(kind) == RouteMatchKind.Ip && Ipv4Cidr.TryParse(match, out var parsed))
         {
             match = parsed.Cidr;
@@ -556,8 +567,18 @@ public sealed class RoutingSettings : IDisposable
 
     private void PersistLocked() // caller holds _gate
     {
-        WriteFile(_path, new FileShape([.. _rules], _default, _observeDns == true ? true : null,
-            _dnsMode, _dnsProviders, _transport, _direct));
+        try
+        {
+            WriteFile(_path, new FileShape([.. _rules], _default, _observeDns == true ? true : null,
+                _dnsMode, _dnsProviders, _transport, _direct));
+        }
+        catch (Exception e)
+        {
+            // Disk problem (#317): never throw half-way through a mutation — the slots are already assigned, and the
+            // caller still has to swap the policy. The file is a mirror; the next successful save rewrites it whole.
+            AppLog.Warn($"routing.json: could not save ({e.Message}) — the change is live in memory, the next save retries");
+        }
+
         // Memory is authoritative: the event fires even when the disk write failed above (the file is a mirror).
         Changed?.Invoke();
     }
@@ -570,6 +591,10 @@ public sealed class RoutingSettings : IDisposable
         ServiceFiles.EnsureDirectory(Path.GetDirectoryName(path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(shape));
     }
+
+    /// <summary>The refusal for a <c>local</c> default (or live "this device" pick) over an enabled <c>block</c> row —
+    /// one wording for every door (the save, the live pick).</summary>
+    internal const string BlockNeedsTunnel = "a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out";
 
     /// <summary>Save-time validation of the MERGED table (file order is the policy): per-row kind/action/matrix/compile
     /// checks (the error names the rule index the caller sent), unique ids, one row per app, every <c>local</c> row
@@ -663,9 +688,9 @@ public sealed class RoutingSettings : IDisposable
             }
         }
 
-        if (@default == Gateway.Local && rows.Any(r => r is not null && r.IsEnabled && (r.Action ?? "").Trim().ToLowerInvariant() == "block"))
+        if (CanonicalGatewayWord(@default) == Gateway.Local && rows.Any(r => r is not null && r.IsEnabled && (r.Action ?? "").Trim().ToLowerInvariant() == "block"))
         {
-            return "a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out";
+            return BlockNeedsTunnel;
         }
 
         return null;
@@ -723,13 +748,30 @@ public sealed class RoutingSettings : IDisposable
         _ => "block",
     };
 
-    /// <summary>A stored/incoming default in its canonical form: trimmed; empty / the <c>auto</c> spelling / explicit
-    /// null → null (auto writes no key).</summary>
-    private static string? CleanDefault(string? raw)
+    /// <summary>A stored/incoming default in its canonical form (see <see cref="CanonicalGatewayWord"/>); auto writes no key.</summary>
+    private static string? CleanDefault(string? raw) => CanonicalGatewayWord(raw);
+
+    /// <summary>A gateway word in canonical case (#317): trimmed; empty / <c>auto</c> (any case) → null; <c>local</c> /
+    /// <c>block</c> (any case) → lowercase — the policy and the router compare them ordinally; an all-hex node id →
+    /// lowercase (node ids are lowercase hex, the peer directory looks them up as given); anything else trimmed as is.</summary>
+    internal static string? CanonicalGatewayWord(string? raw)
     {
         var v = (raw ?? "").Trim();
-        return v.Length == 0 || v.Equals("auto", StringComparison.OrdinalIgnoreCase) ? null : v;
+        if (v.Length == 0 || v.Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (v.Equals(Gateway.Local, StringComparison.OrdinalIgnoreCase) || v.Equals("block", StringComparison.OrdinalIgnoreCase))
+        {
+            return v.ToLowerInvariant();
+        }
+
+        return FoldHexId(v);
     }
+
+    /// <summary>An all-hex id folded to lowercase (the form <c>NodeIdHex</c> takes); anything else unchanged.</summary>
+    private static string FoldHexId(string v) => v.Length > 0 && v.All(char.IsAsciiHexDigit) ? v.ToLowerInvariant() : v;
 
     private void StartWatcher()
     {
