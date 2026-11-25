@@ -18,6 +18,7 @@ internal sealed class MeshNodeContext
     internal UdpClient Udp = new(System.Net.Sockets.AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
     internal TrafficCounters Stats = new();             // Traffic accounting lives in its own type (TrafficCounters) — the hot paths increment, hosts sample a snapshot.
     internal DiagThrottle DiagThrottle = new();         // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
+    internal TimeProvider Clock = TimeProvider.System;  // spec #318: the control link's clock seam — wall time via GetUtcNow, elapsed time via GetTimestamp/GetElapsedTime; tests swap it through MeshNode.Clock before StartAsync
 
     // ---- Formerly-shared mutable state (MeshNode #294) keeping their exact volatile discipline ------------------
     // NOTE (#294 slice 2): the two datagram-plane fields stay on the MeshNode façade — MeshNodeConnectLeakTests

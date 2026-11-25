@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/api/gateway/select",
+  "status": 400,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out"
+  }
+}

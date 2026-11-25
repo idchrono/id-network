@@ -4,8 +4,11 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:35:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T02:40:00+05:00 }
 sources:
+  - id: spec-313
+    resource: https://github.com/idchrono/id-network/issues/313
+    title: "Coordination admission: refuse replayed in-window m1s, keep out-of-order control frames non-fatal, cap the data-link trial-open"
   - id: spec-213
     resource: https://github.com/idchrono/id-network/issues/213
     title: "Server admission hardening: pre-auth rate limits (flood guard) and a server-approved gateway role (claim && approval, registration echo)"
@@ -80,7 +83,7 @@ offset  size  field
 |---|---|---|---|---|
 | 1 | `HsInit` | initiator → responder | Noise message **m1** (80 bytes) | yes — runs the handshake as responder; an unanswered attempt is re-initiated after ~8 s |
 | 2 | `HsReply` | responder → initiator | Noise message **m2** (48 bytes) | yes — completes the pending initiator |
-| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness but is **not answered** (an echo is itself a probe — two answering nodes would bounce empty frames at line rate forever), and never written to the TUN |
+| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness, is **answered in kind** with the receiver's own empty-payload `Data` frame (throttled — see [Keepalive](#keepalive--stale-session-recovery)), and is never written to the TUN |
 | 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong` (plan #15); **never reuse** — an old peer may still send them, and receivers keep dropping them as unknown types |
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
 | 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | ignored by the node (informational) |
@@ -89,7 +92,9 @@ offset  size  field
 
 A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idle sessions (and the node's NAT binding toward the server) warm and heals dead sessions:
 
-- **Session-ready peer, link idle** → an *encrypted* empty-payload `Data` probe. The receiver does **not** answer in kind — a probe is itself an empty-payload frame, so mutual echoing would bounce at line rate forever (regression-tested). Each node probes on its own sweep instead: on a live link both sides' sweeps keep both liveness clocks fresh; on a broken one, the sender's clock simply goes stale and the 3×-interval teardown below does its job.
+- **Session-ready peer, rx silent** → an *encrypted* empty-payload `Data` probe, sent when nothing authenticated has been received from the peer for ¾ × the interval — whatever our own tx activity (a steady one-way flow keeps the sender's tx busy while the receiver writes nothing; probing only idle links let such a session go stale). At most one probe per peer per sweep; two-way traffic keeps the rx clock fresh and needs none.
+- **Probe answer** → the receiver answers a probe in kind with its own empty-payload `Data` frame, which refreshes the prober's liveness clock. The answer is throttled to one per ½ × the interval per peer (measured from the answerer's own last keepalive tx), so there is no ping-pong: when the answer lands, the prober's own throttle stamp is only an RTT old, so it does not answer the answer. ½ (not a full interval) keeps every probe of an out-of-phase sweep answered. The answer is an ordinary empty-payload `Data` frame, like the probe — there is no dedicated keepalive type.
+- **Probes count as sent data** — every sealed `Data` frame, probes and answers included, refreshes the sender's tx clock, so an idle session to a vanished peer is still torn down within ~3× the interval by its own unanswered probes.
 - **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + any pending handshake), and the next packet re-handshakes through the relay — which already delivers to the restarted peer's fresh observed endpoint. Buffered traffic is queued drop-oldest (256 packets) meanwhile.
 
 ### Relay semantics
@@ -148,8 +153,11 @@ serialized (it has no wire discriminator).
 
 The same never-fatal discipline covers a **known type whose body this build cannot decode** (#249): a frame whose
 deserialize throws `JsonException` / `InvalidOperationException` (a missing `required` member, a wrong field type —
-mixed-version senders evolve message fields) is also skipped as `ControlUnknown(type)` on both readers, never thrown
-— one malformed frame from an authenticated member must not tear the session down into a reconnect loop. The skip is
+mixed-version senders evolve message fields) or `NotSupportedException` (a `"t"` that is not the first property, #313 —
+out-of-order metadata stays off, so there is one canonical form) is also skipped as `ControlUnknown(type)` on both readers,
+never thrown — one malformed frame from an authenticated member must not tear the session down into a reconnect loop.
+`ControlFraming.Deserialize` (the m1-payload and opening-frame decoder) returns null for the same shapes, so a pre-auth
+m1 whose `register` has `"t"` out of order is refused silently like any other non-`register` payload. The skip is
 visible, not silent: a one-in-N throttled diagnostic (N = 64: first occurrence + every 64th skip, static counter)
 rides the reader's diag sink. Skipping cannot desync the stream — the sealed session decrypts and sequence-checks
 the frame before any JSON decode. The deserializer *itself* still throws on required-member shapes (pinned by
@@ -174,7 +182,11 @@ with zero bytes written, the same silent-refusal shape as a wrong key ([server.m
 proves its static key (the server-minted node key) to the server key it dialled; the server then requires, in order:
 a parseable `register` naming that key, `Network` = `default`, a `clients.json` record for fingerprint(key) that exists,
 is not revoked and stores that pubkey, and a TAI64N stamp newer than the last one accepted for that node (replay
-protection; in memory; #269 admits a stamp strictly inside its 5-minute past window without ever rewinding the floor).
+protection; in memory; #269 admits an **unseen** stamp strictly inside its 5-minute past window without ever rewinding
+the floor — any stamp already accepted for that node, at registration or rekey, is a replay and is refused (#313); the
+remaining residuals are the one after a server restart, when the in-memory table starts empty, and an m1 the server
+never received (lost in transit), which an observer who recorded it can replay once inside the window —
+[security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
 Any failure closes the connection without writing a byte — a prober learns nothing, not even
 that the port speaks idnet. The client maps "EOF right after m1" to one clear error ("the server did not accept the
 connection — the device may be revoked, or the config is outdated / the server key changed; import a new config").

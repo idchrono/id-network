@@ -41,6 +41,21 @@ public sealed class DownloadsCatalog
         }
     }
 
+    /// <summary><see cref="Load"/> without the Warn — the public artifact route's per-request fallback (spec #315). That path
+    /// runs on every unlisted anonymous request, so a scan failure (e.g. an unreadable manifest.json) must not write a log
+    /// line per request; the watcher-driven <see cref="Load"/> still reports it. Never throws.</summary>
+    internal static DownloadsCatalog LoadQuiet(string downloadsDir)
+    {
+        try
+        {
+            return LoadCore(downloadsDir);
+        }
+        catch (Exception)
+        {
+            return Empty;
+        }
+    }
+
     private static DownloadsCatalog LoadCore(string downloadsDir)
     {
         var manifest = TryReadManifest(downloadsDir);

@@ -5,8 +5,17 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-20T21:35:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
 sources:
+  - id: spec-315
+    resource: https://github.com/idchrono/id-network/issues/315
+    title: 'Server safety — GET /api/server/address sources pin | http | none (no address from client traffic); public /downloads/{version}/{file} serves only catalog-listed artifacts; backup/downloads/data directory rules (PATCH /api/backups/config 400, POST /api/backups 409, PUT /api/downloads/config 400); DELETE /api/clients/{id} refuses the embedded server node (409)'
+  - id: directory-overlap
+    resource: src/IdNet.Server/Maintenance/DirectoryOverlap.cs
+    title: DirectoryOverlap — the #315 directory rules between the data, downloads and backup dirs (CheckBackupDir / CheckDownloadsDir / Describe)
+  - id: spec-314
+    resource: https://github.com/idchrono/id-network/issues/314
+    title: 'Close the web-admin 2FA gaps: pre-2FA sessions, TOTP brute force and replay, unbounded login body'
   - id: spec-279
     resource: https://github.com/idchrono/id-network/issues/279
     title: 'Baseline security headers — every response of both embedded web servers (server surface incl. the mesh host and the client web UI) carries X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy: same-origin; deliberately no CSP (single-file SPA bundles), edge hardening stays the reverse proxy'
@@ -138,7 +147,10 @@ sources:
     title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp); /api/auth/status also answers version + uptimeSeconds (plan #83)
   - id: security-service
     resource: src/IdNet.Server/SecurityService.cs
-    title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), per-source login lockout
+    title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), atomic per-source login lockout (TryBeginLogin/EndLogin), TOTP replay guard + server-wide code budget (TryAcceptLoginCode, #314)
+  - id: totp
+    resource: src/IdNet.Core/Security/Totp.cs
+    title: Totp.Verify / TryVerify — ±1-step window, constant-time scan; TryVerify reports the matched step (#314)
   - id: proxy-trust
     resource: src/IdNet.Server/Web/ProxyTrust.cs
     title: ProxyTrust IP-or-CIDR trust list + ProxyTrustState live snapshot (plan admin-public-exposure-hardening task 04; the flag was removed in #236 — sources are env IDNET_WEB_TRUST_PROXY hard-override / settings.json trustProxy via PUT /api/settings/trust-proxy)
@@ -180,7 +192,7 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - **Behind a reverse proxy** (trust list in [GET/PUT /api/settings/trust-proxy](#get--put-apisettingstrust-proxy--forwarded-headers-trust-list-236)
   or the env `IDNET_WEB_TRUST_PROXY` hard-override; plan admin-public-exposure-hardening task 04, made live by #236):
   `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
-  from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their forwarded headers dropped entirely. Then login lockout keys on the real client address and join links use the
+  from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their forwarded headers dropped entirely. Then login lockout keys on the real client address (an IPv6 client on its `/64`) and join links use the
   forwarded scheme on the proxy's public host (`https://<domain>/join/…`). Unset ⇒ forwarded headers are never trusted (direct-connect behavior unchanged). The check reads a per-request snapshot, so a settings write is
   effective on the very next request without a restart.
   Setup guide: [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
@@ -209,7 +221,10 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - **Public downloads are public** (issue #40): `GET /downloads/` (index page),
   `GET /downloads/manifest.json` and `GET /downloads/{version}/{file}` are mapped on both hosts (loopback and mesh) and
   take **no** credential in either 2FA state — they never match the gated `/api/` prefix. Read-only, served from
-  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. While downloads are off the routes stay
+  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. An artifact is served only when the
+  catalog lists that exact `(version, file)` pair ([#315](https://github.com/idchrono/id-network/issues/315)):
+  `.staging-<version>/` uploads, any other subfolder of `<dl-dir>` and an unlisted file in a published version folder
+  answer `404` even though the file exists. While downloads are off the routes stay
   mapped and answer `404` (the live toggle of #236 — enabling is a per-request gate flip, not a re-map).
   Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
@@ -219,7 +234,8 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 ### Auth & two-factor (plan server-web-2fa-totp)
 
 One security service (`SecurityService`; state persisted in `<data>/security.json`, created 0600, atomic tmp+move
-rewrite) owns the TOTP secret lifecycle, the in-memory session store and per-source login lockout. The two auth routes
+rewrite) owns the TOTP secret lifecycle, the in-memory session store, the per-source login lockout, the TOTP replay
+guard and the server-wide code budget (the last three RAM-only, [#314](https://github.com/idchrono/id-network/issues/314)). The two auth routes
 are the only `/api/` paths the central session gate exempts; the four `/api/security/*` routes sit behind it like
 every other API path (with 2FA off they take the bare admin token — exactly what the enable flow needs to run before
 there are any sessions). Login and the four security routes answer `503` "the security service is not wired on this
@@ -241,7 +257,7 @@ unauthenticated visitor could use).
 #### POST /api/auth/login — obtain a session `{ token, code }`
 
 The **only** place the raw admin token travels when 2FA is on. `code` may be absent while 2FA is off (token alone logs
-in; sessions stay inert until the gate goes up). Success → `200`:
+in; sessions stay inert until the gate goes up, and confirming 2FA drops every one of them — #314). Success → `200`:
 
 ```json
 { "session": "<base64url of 32 CSPRNG bytes>", "expiresAt": "2026-10-29T15:34:00Z" }
@@ -262,12 +278,37 @@ are shared with the Downloads/Logs tabs' raw-fetch bounces).
 Failure semantics are deliberately indistinguishable: wrong-token and wrong-code answers run both checks, cost the same
 uniform 1 s delay, and carry the same body `401 { "error": "invalid credentials" }` (a malformed JSON body or a
 missing/uninferable Content-Type reads as bad credentials — counted toward lockout like any failure, never a raw 500;
-plan admin-public-exposure-hardening task 03). While a source address is locked out, login is answered `429` without comparing anything. Lockout: 5 failures
-within 60 s from one source IP (IPv4-mapped IPv6 collapsed) lock it for 60 s; any successful login clears its history.
+plan admin-public-exposure-hardening task 03). The body is capped at **4 KiB** (#314): the per-request
+`MaxRequestBodySize` is lowered before the read, so a larger body — streamed, or advertised by `Content-Length`, which is
+refused without reading it — answers the same uniform `401` and counts as a failed login. A request aborted mid-handler
+counts as a failure too.
+
+**Per-source lockout** (atomic since #314). Admission runs before the body is read: a source that is locked, or whose
+failures inside the 60 s window **plus its logins still in flight** already reach 5, is answered `429` ("too many failed
+logins from this address — wait before trying again") without reading or comparing anything — so a burst of concurrent
+requests gets at most 5 evaluated. 5 failures within 60 s from one source lock it for 60 s (one `[security]` Warn per
+lockout); any successful login clears its history. The source key is the peer address after trusted-proxy rewriting:
+IPv4 as is (IPv4-mapped IPv6 collapsed to it), **IPv6 grouped by its `/64`** (`2001:db8:0:1::/64`), because one
+subscriber usually holds a whole /64 — neighbours sharing a prefix share its bucket.
+
+**Server-wide code budget** (#314). With 2FA on, 10 logins with the **correct** token but a wrong or replayed code within
+a sliding 15 min suspend every code check for 15 min: each login during the suspension — even with the correct token and
+code — answers the uniform `401`, and exactly one `[security]` Warn names the likely token compromise ("… the admin
+token is likely compromised: rotate it (<data>/web-token or IDNET_WEB_TOKEN) and restart"; no secret, code or token is
+logged). A wrong token never counts, so anonymous floods cannot lock the operator out; only a token holder can spend
+the budget, which caps a leaked token at about 960 guesses a day.
+
+**Replay guard** (#314, RFC 6238 §5.2). The server remembers the newest TOTP step a login used (disable must present a
+newer one and resets it, as confirm does); a login whose code belongs to that step or an older one is rejected like a
+wrong code (with the correct token it spends a budget unit), so an observed code cannot be reused within its ±1-step
+(~90 s) acceptance window — the next step's code works. A wrong-token login never marks a step used, so guessing cannot burn the operator's live code. The confirm code
+is the exception: it is not marked used, so it logs in once more right after enabling. The used step is RAM-only — a
+restart forgets it, leaving a replay window only if the server restarts within ~90 s of a sniffed code.
 
 The **session** itself: 30-min **sliding** TTL — every validated request extends it, 30 idle minutes are fatal; RAM-only
 (only its SHA-256 hash is stored), capped at 1000 concurrent sessions (at cap the soonest-expiring one is evicted);
-dropped by server restart and by disabling 2FA — all deliberate.
+dropped by server restart, by confirming 2FA (#314: a session minted on the token alone while 2FA was off must not
+outlive the gate going up) and by disabling it — all deliberate.
 
 #### POST /api/security/totp/setup — mint a pending secret
 
@@ -280,7 +321,11 @@ call, so a stale/failed scan regenerates in place — no cancel back to Enable f
 #### POST /api/security/totp/confirm `{ code }`
 
 Validates the authenticator's current code ONCE against the pending secret; success promotes it, flips enabled and
-writes security.json — this instant is when 2FA turns on for subsequent logins. Response `200 { "enabled": true }`.
+writes security.json — this instant is when 2FA turns on for subsequent logins. Since #314 it also **drops every
+session** (one minted on the bare token while 2FA was off would otherwise survive the gate going up) and resets the
+replay guard; the confirm code's step is not marked used, so the operator's first login right after enabling may
+reuse it once (the confirm request already carries the admin token, so replaying its code gives an observer nothing
+new). Response `200 { "enabled": true }`.
 Wrong/absent code → `400` with no state change (retry within the window stays possible; the message names clock drift).
 On a failed confirm with the setup panel open, the Security tab adds a warn line **under the QR** (plan #82): codes
 from an older QR or a re-paired app never match this secret — press **Generate new QR** and scan again before typing
@@ -294,8 +339,9 @@ A failed GET used to leave the tab at a bare error line with no way back; since 
 
 #### POST /api/security/totp/disable `{ code }`
 
-Requires a **currently-valid** code (proves the operator still holds the device), then clears flag + secret from RAM
-and file and drops every session — including the caller's, so the next API call bounces to the login gate. Response
+Requires a **currently-valid** code (proves the operator still holds the device) from a step newer than any a login
+already used (#314 replay guard: re-sending the code that signed this session in → `400`, the next step's code works;
+outside the code budget — the caller already holds a session), then clears flag + secret from RAM and file and drops every session — including the caller's, so the next API call bounces to the login gate. Response
 `200 { "enabled": false }`; wrong/absent code → `400`, nothing changes. Since plan #81 the Security tab states the
 consequence **before** the button is pressed (`#security-disable-warning`: "disabling two-factor authentication signs
 out every session, including this one"), so the gate bounce is expected, not a surprise.
@@ -371,23 +417,26 @@ surfaces the endpoint's 409 explanation as the error toast).
 
 The server's best-known public IPv4 — the address stamped into new client configs (their `server` field; join links
 follow the request origin instead) (plan
-auto-server-address), so the operator never types the server's public address. Resolution order:
+auto-server-address), so the operator never types the server's public address. Two sources, by priority:
 1. **pin** — `IDNET_PUBLIC_IP` (env) or the Web UI pin (`PUT /api/settings/public-ip`, persisted as the `publicIpPin` settings key — a runtime PUT even overrides an env pin for the running process; the env re-seeds at the next boot); always wins (the escape hatch for tunneled egress / CGNAT / multiple-egress
-   setups, where auto-detection cannot work — a pin may be any IPv4, including a CGNAT one);
+   setups and hosts without egress internet, where auto-detection cannot work — a pin may be any IPv4, including a
+   CGNAT one);
 2. **http** — an IP-echo probe (`https://ifconfig.me/ip`, fallback `https://api.ipify.org`) at startup, refreshed
-   ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value);
-3. **observed** — the UDP source of a client datagram as seen by the server (by definition the endpoint clients
-   dial), accepted only as a public IPv4 (LAN / Docker-bridge / loopback / link-local / CGNAT are filtered) and only
-   while nothing better is known. A source is observed strictly **after authentication** (#212): only a datagram that
-   opened under some member's live session reveals its source, so unauthenticated traffic never feeds this tier.
+   ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value).
+
+Client traffic is never a source ([#315](https://github.com/idchrono/id-network/issues/315)): the source address of a
+client datagram is the client's address, not the server's.
 
 ```json
 { "host": "203.0.113.7", "source": "http" }
 ```
 
-`source` is `pin` | `http` | `observed`; when nothing is detected, `host` is **absent** (null-omission convention)
+`source` is `pin` | `http` | `none`. When nothing is detected, `host` is **absent** (null-omission convention)
 and `source` is `none` — the POST above then falls back to the request's `Host` header and the UI shows a yellow
-warning. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
+warning. A server with no pin and no egress internet stays at `none` until the operator sets the pin. When the
+first refresh pass at startup ends with no pin and no http result, the server logs exactly one Warn:
+`public address: unknown — set the public IP on the Server access card (or IDNET_PUBLIC_IP); new join links fall back to the address you browse from`;
+later passes log no further Warn. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
 event on `GET /api/events`.
 
 ### GET /api/server/mesh — the embedded node's status (admin)
@@ -543,6 +592,13 @@ Marks the record revoked and evicts the live session (the server closes the cont
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
 
+The server's **embedded server node** cannot be revoked ([#315](https://github.com/idchrono/id-network/issues/315)).
+The route uses the same match as the join-link route's #197 guard: record name `server`, the collision self-name
+`server-<8 hex>`, or the node id behind `WebOptions.ServerNodeId`. A match → `409` "the server's embedded node is not
+a device — it cannot be revoked". The check runs before `RevokeClient`, so the record stays unrevoked and no session
+is evicted. Revocation cannot be undone, and revoking that node would stop the mesh listener and the mesh downloads
+address for good.
+
 ### PATCH /api/clients/{clientId} — rename / gateway approval (IClientAdmin.RenameClient + SetApprovedGateway; plan #83, #213)
 
 Rename a device's **label** — control-plane metadata only. Request `{ "name": "laptop-2" }` (the only field, trimmed
@@ -675,7 +731,21 @@ out from under the manifest drops out of the list.
 Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"? }`.
 Out of range → `400` (`intervalHours` 1..8760, `keep` 1..100, `directory` must be absolute when non-empty) with the
 reason as `error`; a missing/malformed body (absent Content-Type included) → `400 "a JSON body with the backup
-settings is required"` instead of a raw 500 (plan admin-public-exposure-hardening task 03). The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
+settings is required"` instead of a raw 500 (plan admin-public-exposure-hardening task 03).
+
+The `directory` also has to follow the directory rules of
+[#315](https://github.com/idchrono/id-network/issues/315) (`DirectoryOverlap.CheckBackupDir`). The resulting backup
+dir (an empty value means `<data>/backups`) may not be the data dir or one of its parents, and may not overlap the
+downloads dir: it may not be that dir, a dir inside it or a parent of it. A violation → `400` with
+`'directory' rejected: <reason>`, for example
+`'directory' rejected: the backup dir '<path>' is the data dir or one of its parents — every archive would be empty` or
+`'directory' rejected: the backup dir '<path>' overlaps the downloads dir '<path>' — archives would sit under the public /downloads route, or the release artifacts would be archived`.
+The downloads dir is the runtime's configured dir, whether downloads are enabled or not; without a web host there is
+no downloads dir and only the data-dir rule applies. A backup dir **inside** the data dir (such as `<data>/mybackups`)
+stays allowed. Every check runs before anything is applied, so a rejection leaves `backups.json` unchanged. Paths are
+compared as full paths (case-insensitive on Windows); symlinks are not resolved.
+
+The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
 change up on its next pass. The admin SPA pre-validates the same bounds inline before sending (whole 1..8760 / whole
 1..100 / directory empty or absolute — the number inputs' min/max don't fire outside a `<form>`), so the 400 text
 stays the server's last resort rather than the operator's first message (plan #82); since plan #84 its body is a
@@ -687,6 +757,13 @@ server's value) — and an unchanged form toasts **nothing to save** without a r
 Runs a snapshot synchronously (single-flight): `201 { "backup": { …the list row… } }` when it finishes, `409`
 "a backup is already running" while one is in flight (scheduled or manual). A large data dir can take a while —
 the request stays open until the archive is written and recorded.
+
+A backup dir that breaks the [#315](https://github.com/idchrono/id-network/issues/315) directory rules (see
+`PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it, or the
+downloads dir was moved onto it later. The run then fails before any archive or `.part` file is written, and the
+route answers `409` with the reason: `backup dir rejected: <reason>` (the same reason texts as the PATCH `400`). The
+failed run is logged at Error (`[backup] backup failed: …`) and the SSE `backup` event reports `failed`. A scheduled
+run fails the same way and also logs `[backup] scheduled run failed: …` at Warn.
 
 ### GET /api/backups/{fileName} — download the archive
 
@@ -851,7 +928,7 @@ The Downloads card's switch + dir field. `GET` → `{ "enabled": true, "dir": "/
 `"downloads are not wired on this server"` when no `DownloadsRuntime` exists (a host without `--web-port` — there is
 no card to serve). `PUT { "enabled": <bool>, "dir": <string> }` — at least one field (`400` `"a JSON body with
 \"enabled\" (bool) and/or \"dir\" (string) is required"`; `bad 'enabled' — expected true|false`, `bad 'dir' —
-expected a non-empty path string`; a path-invalid string (a NUL riding in the JSON) is caught before anything moves — `400 "bad 'dir' — not a valid path"`, store and live dir untouched). **LIVE effects, no restart** — dir applies BEFORE the toggle, so a two-field body
+expected a non-empty path string`; a path-invalid string (a NUL riding in the JSON) is caught before anything moves — `400 "bad 'dir' — not a valid path"`, store and live dir untouched). A `dir` that breaks the directory rules of [#315](https://github.com/idchrono/id-network/issues/315) is refused the same way, before `SetDir` or any settings write (`DownloadsRuntime.CheckDir` → `DirectoryOverlap.CheckDownloadsDir`): the downloads dir may not overlap the data dir (it may not be the data dir, a dir inside it such as `<data>/dl`, or a parent of it), and may not overlap the effective backup dir (`BackupService.EffectiveDirectoryPath`). A violation → `400 "bad 'dir' — <reason>"`, for example `bad 'dir' — the downloads dir '<path>' overlaps the data dir '<path>' — artifacts would be archived into every backup, or data would sit under the public /downloads route`, or `bad 'dir' — the backup dir '<path>' overlaps the downloads dir '<path>' — …`. The whole body is refused, an `enabled` field in it included; `settings.json` and the live dir stay untouched. The rule applies even when the body repeats the current dir. **LIVE effects, no restart** — dir applies BEFORE the toggle, so a two-field body
 starts the NEW dir's catalog: enabling loads the catalog holder + publisher and mints `<data>/update-sign-key.json`
 **if absent — never overwriting** an existing key (a corrupt key file answers `500 "cannot enable downloads: …"` and
 downloads stay off); disabling flips the gate (public `/downloads/*` → `404`, write routes → `503`, the registration
@@ -1070,19 +1147,19 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 
 | endpoint | method behind it |
 |---|---|
-| GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
-| POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
+| GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: atomic admission `SecurityService.TryBeginLogin` (refused → `429`), 4 KiB body cap, constant-time admin-token compare + `TryAcceptLoginCode(code, tokenOk, out epoch)` (replay guard + code budget) → epoch-checked `TryCreateSession(source, epoch)`; every admitted attempt ends in `EndLogin` / `EndLoginFailedAsync` (public status flag) |
+| POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp; `Confirm` clears every session, `Disable` honors the replay guard — #314) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
-| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session) |
+| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session); `IsEmbeddedServerNode` refuses the server node on DELETE (#315) and on the join-link route (#197) with `409` |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
-| GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → observed UDP source; `SetPin` raises `Changed` → SSE `address`) |
+| GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source (#315); `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
 | GET /api/server/mesh | `ServerNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
-| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rules via `DirectoryOverlap.CheckBackupDir` against `BackupService.DownloadsDirectory` (`() => dlRuntime?.Dir`) — `UpdateConfig` throws `ArgumentException` (→ 400), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` (→ 409 on create; any other run failure, `InvalidDataException` from a corrupt interval/keep or an archive write included, stays a 500) |
 | GET /api/downloads | live `DownloadsRuntime` (`WebOptions.Downloads`) for `enabled`/`dir`/catalog `Current` per request (falls back to the boot snapshot fields without one) + static `ReleasePublisher.EnumerateStaging(dir)` for the `staging` array (works with no publisher wired) + `ReleasePublisher.Undeleted` for the `undeleted` array (#236) |
-| GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
+| GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards; `/downloads/{version}/{file}` additionally requires the `(version, file)` pair in the live catalog (`DownloadsState.Current`), else in a fresh `DownloadsCatalog.LoadQuiet(dir)` (silent: no Warn per anonymous request) — unlisted → `404` (#315) |
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.Downloads?.Source` — exists whenever the web host runs; 503 follows the runtime's LIVE enable flag): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
-| GET/PUT /api/downloads/config | `DownloadsRuntime` (`WebOptions.Downloads`, #236): `Enabled`/`Dir` + `Enable` (publisher + `UpdateSigningKeyStore.LoadOrMint`, never overwrite) / `Disable` / `SetDir` (`DownloadsState.Migrate`); persists `downloadsEnabled`/`downloadsDir` to `SettingsStore` |
+| GET/PUT /api/downloads/config | `DownloadsRuntime` (`WebOptions.Downloads`, #236): `Enabled`/`Dir` + `Enable` (publisher + `UpdateSigningKeyStore.LoadOrMint`, never overwrite) / `Disable` / `SetDir` (`DownloadsState.Migrate`); persists `downloadsEnabled`/`downloadsDir` to `SettingsStore`; `CheckDir` (the #315 directory rules against the data dir and `backups.EffectiveDirectoryPath`) runs before `SetDir` |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
  `ReleasePublisher` (stage → atomic move + per-platform retention + manifest merge trimmed to surviving files → rollback; `409` nothing-changed / stale-stamp rejects since plan #132; reloads `DownloadsState` on success; plan release-upload-web-ui) |

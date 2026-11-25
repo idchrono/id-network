@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Http;
 namespace IdNet.Server.Web;
 
 /// <summary>The /api/server/address endpoint (plan auto-server-address): the WAN host the server stamps into new
-/// client configs and join links — pin &gt; http echo &gt; observed UDP source. Host absent = nothing detected yet:
+/// client configs and join links — pin &gt; http echo. Host absent = nothing detected yet:
 /// POSTs fall back to the request's Host header (warned in the UI).</summary>
 internal static class ServerAddressEndpoint
 {

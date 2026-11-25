@@ -39,18 +39,25 @@ internal sealed class ControlPlaneLink(
 
     private TcpClient? _control;  // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
     private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
-    private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
+    private long _lastControlActivityTs = ctx.Clock.GetTimestamp(); // monotonic (spec #318): refreshed by every received frame incl. Pong — a wall-clock step must never fake or hide a dead link
 
     // The supervisor's pings are writers on _controlStream; interleaved
     // length-prefixed frames would corrupt the stream, so every write takes this gate (the server side mirrors it
     // with Member.SendGate).
     private readonly SemaphoreSlim _sendGate = new(1, 1);
 
+    // Spec #318: the reconnect backoff is wakeable. One slot, so any number of wake calls before the supervisor next
+    // waits merge into one immediate redial; _attemptCts is the in-flight dial's own token, so ForceReconnect can abort a
+    // dial hung on a server that accepted but never answers.
+    private readonly SemaphoreSlim _wake = new(0, 1);
+    private CancellationTokenSource? _attemptCts;
+    private volatile bool _readPhaseLive; // the supervisor is reading a live link — WakeReconnect's "link is up" test (a dead _control may linger through the first backoff)
+
     /// <summary>The node's diagnostics sink (event-based lines only — never per-packet).</summary>
     private Action<string>? Diag => _ctx.Opt.Diag;
 
     private int _reconnects;                           // supervisor reconnect count for log lines
-    private DateTime _linkUpAtUtc = DateTime.UtcNow;   // last (re)registration — the clock for link-uptime on drop
+    private DateTime _linkUpAtUtc = ctx.Clock.GetUtcNow().UtcDateTime;   // last (re)registration — the clock for link-uptime on drop
     private DateTime? _linkLostAtUtc;                  // pending downtime for the next LinkRestored
 
     /// <summary>Raised when the control link drops (the MeshNode façade forwards its public event onto this).</summary>
@@ -67,7 +74,7 @@ internal sealed class ControlPlaneLink(
     {
         Volatile.Write(ref _pingSentTicks, 0); // an outstanding stamp belongs to the dying link — it must never attribute to (or outlive) a reconnect
         _onLinkLost(); // …same for an outstanding exit probe: its replies died with the link (plan #190)
-        var now = DateTime.UtcNow;
+        var now = _ctx.Clock.GetUtcNow().UtcDateTime;
         _linkLostAtUtc = now;
         SafeInvoke(() => LinkLost?.Invoke(new ControlLinkLost(now, reason, detail, now - _linkUpAtUtc, _reconnects + 1)), "LinkLost"); // #244: raised from the supervisor's link-loss paths — a throwing host handler must never take the loop with it
     }
@@ -106,7 +113,7 @@ internal sealed class ControlPlaneLink(
     // ping/pong paths below — the stamp is taken after a successful heartbeat write, the Pong arm turns its age into
     // the round trip, and link loss clears the stamp so a stale timestamp can never produce a bogus sample after a
     // reconnect. Intervals, backoff and the dead-link check stay untouched.
-    private long _pingSentTicks;                    // UtcNow ticks of the last successful ControlPing write; 0 = none outstanding
+    private long _pingSentTicks;                    // wall-clock ticks (the seam's GetUtcNow) of the last successful ControlPing write; 0 = none outstanding
     private readonly object _rttGate = new();       // protects the sample ring and the last-sample state below
     private readonly List<double> _rttSamples = []; // last 12 heartbeat RTTs in ms, oldest first
     private DateTime? _rttLastAtUtc;
@@ -268,8 +275,15 @@ internal sealed class ControlPlaneLink(
                 throw new HandshakeRejectedException(e);
             }
 
+            // Spec #318: the dial commits here — a wake from before this point (a WakeReconnect during the dial, or a
+            // ForceReconnect whose cancel the redial's forced-drop check sees and re-arms) is spent, so it cannot skip the
+            // backoff of a later outage. Draining here, before the socket is published (and, on a redial, before _attemptCts
+            // is cleared), keeps the wake of a ForceReconnect that lands afterwards: it disposes the published socket and
+            // its wake survives to skip the backoff that follows. A WakeReconnect racing in between this drain and the read
+            // phase going live leaves one stale wake behind — it skips at most one later ≤ 1 s backoff, accepted.
+            _wake.Wait(0);
             _control = control; // the attempt's only success exit: ownership of the socket moves onto the link with the session (#294)
-            Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
+            Volatile.Write(ref _lastControlActivityTs, _ctx.Clock.GetTimestamp());
             _controlStream = session;
         }
         catch (Exception)
@@ -311,11 +325,42 @@ internal sealed class ControlPlaneLink(
     }
 
     /// <summary>Drops the current control connection so the supervisor reconnects immediately — used when the platform
-    /// reports a network change (Wi-Fi -> LTE) instead of waiting out the dead-link deadline on the old path.</summary>
-    internal void ForceReconnect() { Diag?.Invoke("network change reported — dropping control socket for immediate reconnect"); try { _control?.Dispose(); } catch { /* already gone; supervisor will notice */ } }
+    /// reports a network change (Wi-Fi -> LTE) instead of waiting out the dead-link deadline on the old path. Spec #318: it
+    /// also aborts a redial in flight (its socket may be stuck on the old path) and wakes a pending backoff, so a change
+    /// during an outage redials now instead of after up to 30 s.</summary>
+    internal void ForceReconnect()
+    {
+        Diag?.Invoke("network change reported — dropping control socket for immediate reconnect");
+        // Cancel the dial before reading _control: a dial that succeeded before seeing this cancel has already installed its
+        // socket, so the dispose below reaches it — and one that installs it later sees the cancel and drops it itself.
+        try { Volatile.Read(ref _attemptCts)?.Cancel(); } catch (ObjectDisposedException) { /* the attempt just finished */ }
+        try { Volatile.Read(ref _control)?.Dispose(); } catch { /* already gone; supervisor will notice */ }
+        SignalWake();
+    }
+
+    /// <summary>Spec #318: skips the reconnect backoff while the link is down — used when the platform reports a new
+    /// network (Android OnAvailable). A healthy link is left alone: the callback also fires at registration and for
+    /// non-default networks, and dropping a live link on those would cost a needless reconnect. "Up" means the supervisor is
+    /// reading a live link — not <see cref="IsUp"/>, which still reads true on a dead socket until the first backoff ends.</summary>
+    internal void WakeReconnect()
+    {
+        if (_readPhaseLive)
+        {
+            return;
+        }
+
+        Diag?.Invoke("network available — skipping the reconnect backoff");
+        SignalWake();
+    }
+
+    /// <summary>Fills the single wake slot; a full slot means a wake is already pending, and this one merges into it.</summary>
+    private void SignalWake()
+    {
+        try { _wake.Release(); } catch (SemaphoreFullException) { /* already signalled */ }
+    }
 
     /// <summary>Owns the control channel for our lifetime: reads directory updates until the link dies, then reconnects
-    /// with capped exponential backoff. It pings on a fixed <see cref="_pingInterval"/> cadence — independent of inbound
+    /// with capped exponential backoff (wakeable by ForceReconnect / WakeReconnect, spec #318). It pings on a fixed <see cref="_pingInterval"/> cadence — independent of inbound
     /// frames, #306 — to refresh NAT state and watches for silence: a half-open TCP (blackholed by NAT) never errors on
     /// its own; only missed Pong replies reveal that it is gone.</summary>
     internal async Task RunAsync(CancellationToken ct)
@@ -327,8 +372,9 @@ internal sealed class ControlPlaneLink(
             // stream disposed — a read there would just fabricate a bogus link-loss event on every backoff round.
             if (_controlStream is { } liveStream)
             {
-                Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-                _linkUpAtUtc = DateTime.UtcNow; // top of the outer loop = (re)registered: the link-uptime clock starts
+                _readPhaseLive = true; // from here WakeReconnect leaves the link alone (stale wakes were drained where the dial committed, in ConnectAndRegisterAsync — not here, where the drain would swallow the wake of a ForceReconnect that dropped this very link)
+                Volatile.Write(ref _lastControlActivityTs, _ctx.Clock.GetTimestamp());
+                _linkUpAtUtc = _ctx.Clock.GetUtcNow().UtcDateTime; // top of the outer loop = (re)registered: the link-uptime clock starts
 
                 // Session rekey (plan per-client-keys): a timer per live session; its failure (no rekey-ok in time) ends this read phase.
                 using var rekeyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -341,16 +387,18 @@ internal sealed class ControlPlaneLink(
 
                 // Exactly one read is ever in flight per stream: starting a second would corrupt the length-prefixed framing.
                 var pendingRead = StartPendingRead(liveStream, ct);
-                // #306: the heartbeat cadence is a wall clock, NOT an idle timer restarted by every received frame. The
+                // #306: the heartbeat runs on a fixed cadence, NOT an idle timer restarted by every received frame. The
                 // server refreshes our LastSeenUtc only on INBOUND frames, so a received frame is no liveness evidence
                 // toward it: gating the ping on "one interval with no inbound frame at all" let any peer flapping faster
                 // than PingInterval keep us silent through its PeerJoined/PeerLeft storm — the presence reaper then
                 // evicted and closed us, and the rejoin fed the next round (the lab's self-sustaining ~60 s cycle).
-                var nextPingAt = DateTime.UtcNow + _pingInterval;
+                // Spec #318: the cadence counts on the monotonic clock — a wall-clock deadline let a backward step (NTP, a manual
+                // change) push the next ping hours out the moment any frame re-read it, and the server reaped us as silent.
+                var lastPingTs = _ctx.Clock.GetTimestamp();
                 while (!ct.IsCancellationRequested)
                 {
                     Task? woke = null; // null: the ping deadline elapsed while we were handling the previous frame
-                    var untilPing = nextPingAt - DateTime.UtcNow;
+                    var untilPing = _pingInterval - _ctx.Clock.GetElapsedTime(lastPingTs);
                     if (untilPing > TimeSpan.Zero)
                     {
                         woke = await Task.WhenAny(pendingRead, Task.Delay(untilPing), rekeyFailed.Task).ConfigureAwait(false);
@@ -366,16 +414,16 @@ internal sealed class ControlPlaneLink(
                     if (woke != pendingRead)
                     {
                         // Ping interval elapsed: heartbeat out, and check whether replies have stopped coming back.
-                        nextPingAt = DateTime.UtcNow + _pingInterval; // the next tick counts from THIS ping — inbound frames must never push the cadence out again (#306)
+                        lastPingTs = _ctx.Clock.GetTimestamp(); // the next tick counts from THIS ping — inbound frames must never push the cadence out again (#306)
                         bool pingFailed = false;
                         using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         pingCts.CancelAfter(PingWriteTimeout); // a stalled write must not starve the liveness check below — see PingWriteTimeout
-                        try { await WriteAsync(new ControlPing(), pingCts.Token).ConfigureAwait(false); Volatile.Write(ref _pingSentTicks, DateTime.UtcNow.Ticks); } // stamp only after the write succeeded — a failed heartbeat must not start the clock
+                        try { await WriteAsync(new ControlPing(), pingCts.Token).ConfigureAwait(false); Volatile.Write(ref _pingSentTicks, _ctx.Clock.GetUtcNow().UtcDateTime.Ticks); } // stamp only after the write succeeded — a failed heartbeat must not start the clock
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
                         catch (Exception e) { pingFailed = true; SafeDiag($"control: ping write failed ({e.GetType().Name}: {e.Message})"); }
 
                         if (pingFailed) { NoteLinkLost("link-dead", "ping write failed — the socket is gone or stalled"); SafeDiag("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
-                        if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { NoteLinkLost("no-reply", $"no control reply for {(int)DeadLinkTimeout.TotalSeconds}s (half-open link)"); SafeDiag($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
+                        if (_ctx.Clock.GetElapsedTime(Volatile.Read(ref _lastControlActivityTs)) >= DeadLinkTimeout) { NoteLinkLost("no-reply", $"no control reply for {(int)DeadLinkTimeout.TotalSeconds}s (half-open link)"); SafeDiag($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
                         continue; // pendingRead stays in flight across the ping
                     }
 
@@ -385,7 +433,7 @@ internal sealed class ControlPlaneLink(
                     catch (Exception e) { NoteLinkLost("read-error", $"{e.GetType().Name}: {e.Message}"); SafeDiag($"control: read error — {e.GetType().Name}: {e.Message}"); break; } // link dropped -> reconnect below
                     if (msg is null) { NoteLinkLost("server-closed", "server closed the control connection (clean EOF)"); SafeDiag("control: server closed the connection (clean EOF), reconnecting"); break; }
 
-                    Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
+                    Volatile.Write(ref _lastControlActivityTs, _ctx.Clock.GetTimestamp());
                     try // this task is fire-and-forget: an unhandled fault here would kill ALL of control-plane liveness silently — no more pings, so the server reaps us as "silent" and nothing ever reconnects. A bad frame or a throwing handler must cost one clean reconnect, never the loop itself.
                     {
                         switch (msg)
@@ -411,7 +459,7 @@ internal sealed class ControlPlaneLink(
                                 if (pingSent != 0)
                                 {
                                     Volatile.Write(ref _pingSentTicks, 0); // one pong consumes one stamp — it must never attribute to the next heartbeat
-                                    RecordHeartbeatRtt(pingSent, DateTime.UtcNow);
+                                    RecordHeartbeatRtt(pingSent, _ctx.Clock.GetUtcNow().UtcDateTime);
                                 }
 
                                 break;
@@ -423,6 +471,7 @@ internal sealed class ControlPlaneLink(
                     pendingRead = StartPendingRead(liveStream, ct); // next frame only after consuming this one
                 }
 
+                _readPhaseLive = false; // the link is lost: a WakeReconnect now skips the backoff below
                 rekeyCts.Cancel(); // this session is over: its rekey timer stops (a reconnect starts a fresh one)
                 Interlocked.Exchange(ref _pendingRekey, null);
                 if (ct.IsCancellationRequested)
@@ -431,10 +480,17 @@ internal sealed class ControlPlaneLink(
                 }
             }
 
-            try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+            // Spec #318: the backoff is wakeable (ForceReconnect / WakeReconnect). The timeout overload of the slot wait is
+            // atomic — a Task.Delay race would leave an orphaned waiter behind to swallow the next wake.
+            bool woken;
+            try { woken = await _wake.WaitAsync(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
             if (_ctx.Disposed)
             {
                 return; // a disposed node never re-registers: its session would displace a live incarnation of the same identity (plan per-client-keys: the newest registration owns the node's datagram keys)
+            }
+            if (woken)
+            {
+                backoff = TimeSpan.FromSeconds(1); // a network change starts a fresh series: if this redial fails too, the next waits 2 s
             }
             backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2)); // server may be briefly down or restarting
 
@@ -453,21 +509,44 @@ internal sealed class ControlPlaneLink(
             }
 
             SafeDiag($"tcp: reconnect attempt #{++_reconnects} to {_ctx.Opt.ServerControlTcp}…");
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct); // this dial's own token: ForceReconnect aborts it (spec #318)
+            Volatile.Write(ref _attemptCts, attemptCts);
             try
             {
-                await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // ...only after the new session is live (the link rebinds its own socket + stream on the success exit)
+                await ConnectAndRegisterAsync(attemptCts.Token).ConfigureAwait(false); // ...only after the new session is live (the link rebinds its own socket + stream on the success exit)
+                Interlocked.CompareExchange(ref _attemptCts, null, attemptCts); // the dial is over: a later ForceReconnect drops the live socket instead
+                if (attemptCts.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    // A ForceReconnect landed after the handshake finished but before the socket was installed: nothing
+                    // disposed the fresh link, so drop it here and fail the attempt like an aborted dial — and re-arm its
+                    // wake (the commit-point drain may have spent it), so the next round redials at once.
+                    var forced = Interlocked.Exchange(ref _control, null);
+                    try { forced?.Dispose(); } catch { /* best effort */ }
+                    _controlStream = null;
+                    SignalWake();
+                    throw new OperationCanceledException(attemptCts.Token);
+                }
+
                 Volatile.Write(ref _pingSentTicks, 0); // fresh link — a stamp that somehow survived must not attribute to it (mirrors the NoteLinkLost clear)
                 backoff = TimeSpan.FromSeconds(1);
                 _ = _onDataLink(ct); // tcp transport: a fresh link bound to this registration's token (no-op on udp)
                 if (_linkLostAtUtc is { } lostAt) // the first loop pass is a fresh start, not a restore
                 {
-                    var now = DateTime.UtcNow;
+                    var now = _ctx.Clock.GetUtcNow().UtcDateTime;
                     SafeInvoke(() => LinkRestored?.Invoke(new ControlLinkRestored(now, now - lostAt)), "LinkRestored"); // #244: same contract as LinkLost — the loop is already past the reconnect, it must not die on the victory lap
                     _linkLostAtUtc = null;
                 }
             }
-            catch (OperationCanceledException) { return; } // shutting down mid-reconnect
-            catch (Exception e) when (!ct.IsCancellationRequested) { SafeDiag($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / dropped handshake */ }
+            catch (Exception) when (ct.IsCancellationRequested) { return; } // shutting down mid-reconnect
+            catch (Exception e) // spec #318: an attempt aborted by ForceReconnect is a failed attempt like any other — it never ends the loop
+            {
+                var why = attemptCts.IsCancellationRequested ? "aborted by a forced reconnect" : e.Message;
+                SafeDiag($"tcp: reconnect attempt #{_reconnects} failed — {why}; retrying with backoff"); /* unreachable server / dropped handshake / aborted dial */
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _attemptCts, null, attemptCts);
+            }
         }
     }
 

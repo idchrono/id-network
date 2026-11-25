@@ -35,7 +35,7 @@ public class UpdateWebApiTests
         public readonly string ExePath;                    // the fake installed binary ExecutablePathProvider aims at
         public readonly string UpdateSettingsPath;         // isolated update-settings.json — POST /api/update/settings writes here, never into ~/.config
         public readonly List<SelfRestart> Restarts = [];   // captured by the RestartRunner seam — nothing is ever restarted in CI
-        public Func<SelfRestart, string?>? RestartHook;    // per-test hook into the install seam — a blocking hook pins an "install in flight" so the shared run gate can be collided with (spec #237 S1)
+        public Func<SelfRestart, string?>? RestartHook;    // per-test hook into the install seam — a blocking hook pins an "install in flight" so the shared apply gate can be collided with (spec #237 S1, #316)
         public readonly DesktopApp App;
         private readonly ClientWebServer _web;
         public readonly HttpClient Http;
@@ -434,7 +434,7 @@ public class UpdateWebApiTests
         var first = fx.SendAsync(HttpMethod.Post, "/api/update/download"); // the Download press: in flight inside the fetch…
         await serving.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        var second = await fx.SendAsync(HttpMethod.Post, "/api/update/run"); // …so an early Install press gets the clear in-progress answer immediately (spec #237 S1: RunGates covers both routes)
+        var second = await fx.SendAsync(HttpMethod.Post, "/api/update/run"); // …so an early Install press gets the clear in-progress answer immediately (spec #316: UpdateService's apply gate covers both routes)
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
         Assert.Contains("already being applied", await second.Content.ReadAsStringAsync());
 
@@ -469,13 +469,93 @@ public class UpdateWebApiTests
         var run = fx.SendAsync(HttpMethod.Post, "/api/update/run");
         await enterInstall.Task.WaitAsync(TimeSpan.FromSeconds(10)); // the install is mid-flight…
 
-        var res = await fx.SendAsync(HttpMethod.Post, "/api/update/download"); // spec #237 S1: the shared run gate answers the Download press with the in-progress 409
+        var res = await fx.SendAsync(HttpMethod.Post, "/api/update/download"); // spec #237 S1 + #316: the shared apply gate answers the Download press with the in-progress 409
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
         Assert.Contains("already being applied", await res.Content.ReadAsStringAsync());
 
         release.SetResult(); // let the install finish — it completes normally and frees the gate
         var runRes = await run;
         Assert.Equal(HttpStatusCode.OK, runRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task Post_Run_After_A_Recheck_Of_The_Same_Offer_Installs_The_Downloaded_Artifact()
+    {
+        // Spec #316: every reconnect / 6-hourly / "check now" check re-lands the offer — the same artifact must not lose the file the
+        // operator downloaded, or Install answers "press Download first" right after a Download.
+        var payload = Payload();
+        var hits = 0;
+        using var server = new DownloadStub(async p => { Interlocked.Increment(ref hits); return p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null); });
+        await using var fx = new Fixture();
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload));
+
+        var stagedRes = await fx.SendAsync(HttpMethod.Post, "/api/update/download"); // the Download press…
+        Assert.Equal(HttpStatusCode.OK, stagedRes.StatusCode);
+        var downloaded = Assert.Single(Directory.GetFiles(fx.Dir, "idnet-update-*"));
+
+        var seeded = fx.App.Updates.ManifestFetcher!;
+        var checks = 0;
+        fx.App.Updates.ManifestFetcher = url => { Interlocked.Increment(ref checks); return seeded(url); }; // the SAME manifest, counted
+        var checkRes = await fx.SendAsync(HttpMethod.Post, "/api/update/check"); // …then a re-check lands the unchanged offer again…
+        Assert.Equal(HttpStatusCode.OK, checkRes.StatusCode);
+        Assert.Equal(1, Volatile.Read(ref checks)); // (it really ran — not skipped behind another check)
+        using (var doc = JsonDocument.Parse(await checkRes.Content.ReadAsStringAsync()))
+        {
+            Assert.True(doc.RootElement.GetProperty("staged").GetBoolean()); // …and the card still offers Install
+        }
+
+        var res = await fx.SendAsync(HttpMethod.Post, "/api/update/run"); // …which installs the file the press downloaded
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        Assert.Single(fx.Restarts);                           // one install through the platform seam…
+        Assert.Equal(payload, File.ReadAllBytes(fx.ExePath)); // …of the downloaded bytes…
+        Assert.False(File.Exists(downloaded));                // …consumed from the path the press staged (the install deletes it on success)…
+        Assert.Equal(1, Volatile.Read(ref hits));             // …with no second fetch
+    }
+
+    [Fact]
+    public async Task Post_Download_Whose_Offer_Was_Reset_Mid_Flight_Is_A_Conflict_And_Stages_Nothing()
+    {
+        // Spec #316: the update source changed (Reset) while the artifact streamed — the verified file belongs to no offer any more.
+        var payload = Payload();
+        var serving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new DownloadStub(async p =>
+        {
+            if (p != $"/downloads/{Newer}/idnet-client-linux-x64")
+            {
+                return (404, null);
+            }
+
+            serving.TrySetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(15)); // hold the body until the reset happened
+            return (200, payload);
+        });
+        await using var fx = new Fixture();
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload));
+
+        var press = fx.SendAsync(HttpMethod.Post, "/api/update/download");
+        await serving.Task.WaitAsync(TimeSpan.FromSeconds(10)); // the download is in flight…
+        fx.App.Updates.Reset();                                  // …when the source changes underneath it
+        release.SetResult();
+
+        var res = await press;
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("the update offer was withdrawn or replaced during the download — nothing was staged", doc.RootElement.GetProperty("error").GetString());
+        }
+
+        var root = await fx.GetUpdateAsync(); // the state is what the reset left — no offer, no error, nothing staged
+        Assert.Equal("up-to-date", root.GetProperty("state").GetString());
+        Assert.False(root.TryGetProperty("error", out _));
+        Assert.False(root.GetProperty("staged").GetBoolean());
+        Assert.False(root.GetProperty("downloading").GetBoolean());
+        Assert.Empty(Directory.GetFiles(fx.Dir, "idnet-update-*")); // and the discarded file is gone from disk
     }
 
     [Fact]

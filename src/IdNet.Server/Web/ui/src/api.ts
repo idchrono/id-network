@@ -173,7 +173,7 @@ export interface PublicIpSettings {
 export const getPublicIp = (api: ApiFn): Promise<PublicIpSettings> => api<PublicIpSettings>("/api/settings/public-ip");
 
 // PUT /api/settings/public-ip {ip} — an IPv4 literal pins immediately; null/blank clears and auto-detection resumes.
-// Answers the GET shape. The effective address + its source (pin|http|observed|none) ride GET /api/server/address.
+// Answers the GET shape. The effective address + its source (pin|http|none) ride GET /api/server/address.
 export const putPublicIp = (api: ApiFn, ip: string | null): Promise<PublicIpSettings> =>
     api<PublicIpSettings>("/api/settings/public-ip", { method: "PUT", body: JSON.stringify({ ip }) });
 

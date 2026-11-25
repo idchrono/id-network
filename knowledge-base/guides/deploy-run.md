@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T02:24:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
 sources:
+  - id: spec-315
+    resource: https://github.com/idchrono/id-network/issues/315
+    title: 'Server safety — the server address is auto-detected by the IP-echo probe only (no client-traffic source); one startup Warn when nothing is known'
   - id: issue-322
     resource: https://github.com/idchrono/id-network/issues/322
     title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the DNS-redirection sentence names the active-service override instead of a pf block'
@@ -204,10 +207,12 @@ host ([External exit gateway & full tunnel via services](#external-exit-gateway-
   (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
   show whether the node is up.
 
-- The **server address** stamped into new configs (their `server` field) is auto-detected (IP-echo, then the observed
-  client UDP source); pin it on the Web UI `server access` card (`PUT /api/settings/public-ip`, live) or with env
-  `IDNET_PUBLIC_IP` when auto-detection cannot work
-  (CGNAT, no egress).
+- The **server address** stamped into new configs (their `server` field) is auto-detected by an IP-echo probe only —
+  client traffic is never a source ([#315](https://github.com/idchrono/id-network/issues/315)); pin it on the Web UI
+  `server access` card (`PUT /api/settings/public-ip`, live) or with env `IDNET_PUBLIC_IP` when auto-detection cannot
+  work (CGNAT, no egress). Without egress and without a pin the address stays unknown: the server logs one startup Warn
+  (`public address: unknown — set the public IP on the Server access card (or IDNET_PUBLIC_IP); …`) and new configs
+  fall back to the address you browse the admin UI from.
 - The web UI **binds the host's loopback by default** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
   (deliberately never public by default). Moving the bind off loopback is a **Web UI setting** since
   [#236](https://github.com/idchrono/id-network/issues/236) (the `server access` card bind section writes `webHost` into

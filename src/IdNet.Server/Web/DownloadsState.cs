@@ -3,6 +3,7 @@ namespace IdNet.Server.Web;
 using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
 using IdNet.Server.Logging;
+using IdNet.Server.Maintenance;
 
 /// <summary>Mutable catalog holder (plan release-upload-web-ui task 03): the ONE instance Program.cs resolves when
 /// downloads are enabled, shared by the public endpoint, the admin card AND the registration announcement — so the
@@ -171,18 +172,28 @@ public sealed class DownloadsRuntime : IDisposable
 {
     private readonly object _gate = new();
     private readonly string _signKeyPath;
+    private readonly string _dataDir;
+    private readonly Func<string?>? _backupDirectory;
     private UpdateSigningKeyStore? _signKey; // stays loaded across a disable — re-enable never re-reads a file it already trusted
     private ReleasePublisher? _publisher;
     private volatile bool _enabled;
 
     /// <param name="dir">The boot-resolved downloads dir (env &gt; settings &gt; the sibling of the data dir).</param>
-    /// <param name="dataDir">The server data dir — home of <c>update-sign-key.json</c>.</param>
-    public DownloadsRuntime(string dir, string dataDir)
+    /// <param name="dataDir">The server data dir — home of <c>update-sign-key.json</c>, and the dir a downloads dir may not overlap.</param>
+    /// <param name="backupDirectory">The effective backup dir, read per <see cref="CheckDir"/> (Program.cs passes
+    /// <c>() =&gt; backups.EffectiveDirectoryPath</c>); null = no backup-vs-downloads rule.</param>
+    public DownloadsRuntime(string dir, string dataDir, Func<string?>? backupDirectory = null)
     {
         State = new DownloadsState(dir);
         State.Changed += () => Changed?.Invoke(); // catalog reloads ride the same event as toggles/dir switches
         _signKeyPath = Path.Combine(dataDir, UpdateSigningKeyStore.FileName);
+        _dataDir = dataDir;
+        _backupDirectory = backupDirectory;
     }
+
+    /// <summary>Why <paramref name="dir"/> cannot become the downloads dir (spec #315: it overlaps the data dir or the
+    /// effective backup dir), or null when it may — <c>PUT /api/downloads/config</c> asks before anything moves.</summary>
+    public string? CheckDir(string dir) => DirectoryOverlap.CheckDownloadsDir(_dataDir, dir, _backupDirectory?.Invoke());
 
     /// <summary>The one catalog holder — created eagerly (Load never throws) and re-pointed with
     /// <see cref="DownloadsState.Migrate"/>, so subscribers wired once at startup survive every switch.</summary>

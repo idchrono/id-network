@@ -32,7 +32,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly ConcurrentDictionary<IPEndPoint, UdpSession> _udpByEndpoint = new();
     private UdpSession[] _activeUdp = [];                   // copy-on-write under _gate, newest first — the trial order
     private readonly KeyPair _serverKey;                    // the server's static X25519 key (server-key.json): the Noise IK responder key every control session authenticates against (plan per-client-keys)
-    private readonly Dictionary<string, byte[]> _lastHandshakeTs = new(); // nodeIdHex -> TAI64N of the last ACCEPTED m1 (in memory, guarded by _gate, advances only forward): an m1 not newer is dropped silently unless its stamp lies inside the 5-min past window (#269)
+    private readonly Dictionary<string, Tai64NReplayFloor> _lastHandshakeTs = new(); // nodeIdHex -> replay table of ACCEPTED m1 stamps (in memory, guarded by _gate): the floor (newest, advances only forward) plus the stamps accepted inside its 5-min past window — an m1 not newer is dropped silently unless its stamp lies inside that window (#269) and was never accepted before (#313)
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
@@ -766,15 +766,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     refuse = "handshake timestamp too far in the future (client clock more than 5 min ahead)"; // #212: refusing keeps the floor honest — a future stamp must never lock the node out of every later handshake
                 }
-                else if (_lastHandshakeTs.TryGetValue(keyNodeId, out var last) && !Tai64N.IsAfterWithWindow(incoming.Timestamp, last, Tai64N.MaxFutureSkew))
+                else if (_lastHandshakeTs.TryGetValue(keyNodeId, out var floor) && !floor.TryAdmit(incoming.Timestamp, Tai64N.MaxFutureSkew))
                 {
                     refuse = "replayed or stale handshake (timestamp not newer than the last accepted one)";
                 }
                 else
                 {
-                    if (last is null || Tai64N.IsAfter(incoming.Timestamp, last))
+                    if (floor is null)
                     {
-                        _lastHandshakeTs[keyNodeId] = incoming.Timestamp; // #269: the floor only advances — a stamp admitted inside the past window never rewinds it
+                        _lastHandshakeTs[keyNodeId] = new Tai64NReplayFloor(incoming.Timestamp); // the node's first accepted stamp; TryAdmit advanced an existing table (#269: the floor never rewinds; #313: an accepted stamp is never admitted again)
                     }
 
                     recordApproved = _clientLookup(keyNodeId)!.ApprovedGateway; // #213: read the approval in the SAME lock that just validated the record
@@ -907,12 +907,14 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         var shortId = member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)];
         // Plan server-admission-hardening #213 AC 3: the per-session rekey budget, taken BEFORE the expensive work (a fresh IK
         // responder pass + three new AEAD instances). A member rekeys on a 5-min cadence; the budget is generous (2/min default)
-        // so only genuine spam trips it. Over budget → refuse WITHOUT tearing the session down: the member keeps working on the
-        // current keys (return true, no frame written), unlike the integrity refusals below which close the connection.
+        // so only genuine spam trips it. Over budget → refuse WITHOUT tearing the session down: the server keeps the session on
+        // the current keys (return true, no frame written), unlike the integrity refusals below which close the connection. The
+        // client is not left there: a MeshNode that hears no rekey-ok within RekeyTimeout (30 s) fails with rekey-timeout and
+        // its supervisor reconnects with a full handshake (spec #318).
         if (!_flood.TryAdmitRekey(member.NodeIdHex))
         {
             LogThrottled(LogLevel.Info, $"k|{member.NodeIdHex}", $"tcp: {remote} node={shortId} rekey attempts over budget — ignored, session kept on current keys");
-            return true; // session stays live on its current keys; the client simply hears no rekey-ok (and retries on its own cadence)
+            return true; // the server keeps the session and sends no rekey-ok; a MeshNode client gives up after RekeyTimeout (rekey-timeout) and reconnects with a full handshake
         }
 
         ControlSession.RekeyResponder? responder = null;
@@ -938,15 +940,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     refuse = "rekey timestamp too far in the future (client clock more than 5 min ahead)"; // #212: same bound as the connection handshake; nothing is installed and the floor never advances
                 }
-                else if (_lastHandshakeTs.TryGetValue(member.NodeIdHex, out var last) && !Tai64N.IsAfterWithWindow(responder!.Timestamp, last, Tai64N.MaxFutureSkew))
+                else if (_lastHandshakeTs.TryGetValue(member.NodeIdHex, out var floor) && !floor.TryAdmit(responder!.Timestamp, Tai64N.MaxFutureSkew))
                 {
                     refuse = "replayed or stale rekey (timestamp not newer than the last accepted one)";
                 }
                 else
                 {
-                    if (last is null || Tai64N.IsAfter(responder!.Timestamp, last))
+                    if (floor is null)
                     {
-                        _lastHandshakeTs[member.NodeIdHex] = responder!.Timestamp; // #269: the floor only advances — a stamp admitted inside the past window never rewinds it
+                        _lastHandshakeTs[member.NodeIdHex] = new Tai64NReplayFloor(responder!.Timestamp); // the node's first accepted stamp; TryAdmit advanced an existing table (#269: the floor never rewinds; #313: an accepted stamp is never admitted again)
                     }
 
                     udp = current;

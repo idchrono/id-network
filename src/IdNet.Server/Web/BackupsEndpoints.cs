@@ -1,4 +1,5 @@
 using System.Text.Json;
+using IdNet.Server.Backup;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -56,7 +57,7 @@ internal static class BackupsEndpoints
         });
 
         // Create now: blocks until the snapshot is done (201 with the row) or 409 while one is already running
-        // (the single-flight gate). Large data dirs take a while — the UI keeps its button disabled for the round trip.
+        // (the single-flight gate) or when the persisted backup dir breaks the directory rules (spec #315). Large data dirs take a while — the UI keeps its button disabled for the round trip.
         app.MapPost("/api/backups", async (HttpContext ctx) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
@@ -76,6 +77,7 @@ internal static class BackupsEndpoints
 
             try { return ApiResults.Ok(ctx, new { backup = await b.CreateAsync(ctx.RequestAborted) }, StatusCodes.Status201Created); }
             catch (InvalidOperationException) { return ApiResults.Err(ctx, "a backup is already running", StatusCodes.Status409Conflict); }
+            catch (BackupDirectoryRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // spec #315: a persisted backup dir the directory rules forbid — nothing was written; any other failure stays a 500
             catch (OperationCanceledException) { throw; } // client went away — ASP.NET handles the abort
         });
 
