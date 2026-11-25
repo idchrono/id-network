@@ -118,6 +118,130 @@ public class MacPlatformTests
         }
     }
 
+    // ---- system-DNS override on the active network service (spec #322): loopback :53 instead of a pf rdr ------------
+
+    [Fact]
+    public void Setup_Dns_Redirect_Hands_The_Override_The_Bound_Address_And_Teardown_Removes_That_Same_State_File()
+    {
+        // Spec #322 AC4 wiring: the platform is the ONE owner of the state path — install, teardown and cleanup-routing all
+        // name the same file, so a killed session is restorable by the next start (the restore/Empty sequencing itself is
+        // MacDnsOverride's, pinned in MacDnsOverrideTests).
+        var statePath = TempPath();
+        var installed = new List<(int Port, string StatePath, IPAddress? Target)>();
+        var removed = new List<string>();
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = statePath,
+            DnsOverrideInstaller = (port, path, target) => installed.Add((port, path, target)),
+            DnsOverrideRemover = path => removed.Add(path),
+        };
+        var bound = IPAddress.Parse("127.0.0.2"); // the bind ladder's pick, not always 127.0.0.1
+
+        Assert.True(platform.DnsRedirectUsesSystemResolver); // the engine's proof switch (spec #322: prove through the system resolver)
+
+        platform.SetupDnsRedirect(MacDnsOverride.OverridePort, bound);
+        var first = Assert.Single(installed);
+        Assert.Equal(MacDnsOverride.OverridePort, first.Port);   // a service's DNS list carries no port — :53 or nothing
+        Assert.Equal(statePath, first.StatePath);
+        Assert.Equal(bound, first.Target);
+
+        platform.SetupDnsRedirectWithPlainEscape(MacDnsOverride.OverridePort, bound); // no rdr is left to escape (§4): the same install
+        Assert.Equal(2, installed.Count);
+        Assert.Equal(bound, installed[1].Target);
+
+        platform.TeardownDnsRedirect();
+
+        Assert.Equal([statePath], removed); // one snapshot, one restore — by name, through the module
+    }
+
+    [Fact]
+    public void Cleanup_Routing_Restores_A_Crashed_Sessions_Override_And_Flushes_The_Legacy_Anchor()
+    {
+        // Spec #322 AC4b/AC7: the start-time drain restores a killed session's DNS snapshot (the same state file the
+        // install wrote) and still flushes an older build's com.apple/000.idnet-dns anchor — while installing no rule itself.
+        var statePath = TempPath();
+        File.WriteAllText(statePath, """{"services":[{"name":"Wi-Fi","previous":["8.8.8.8"]}]}"""); // a session killed after the install
+        var removed = new List<string>();
+        var hostCleanups = 0;
+        var flushes = 0;
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = statePath,
+            DnsOverrideRemover = path => removed.Add(path),
+            HostStateCleanup = () => hostCleanups++,  // the routing rules / pf NAT / leak guard / host routes: recorded, never run
+            LegacyDnsAnchorFlush = () => flushes++,   // the only pf touch left on the macOS DNS path
+        };
+
+        platform.CleanupRouting();
+
+        Assert.Equal(1, hostCleanups);
+        Assert.Equal(1, flushes);
+        Assert.Equal([statePath], removed); // the crashed session's snapshot is restored by name from exactly that file
+    }
+
+    [Fact]
+    public void A_Network_Change_Re_Applies_The_Override_To_The_New_Active_Service_Before_The_Host_Reacts()
+    {
+        // Spec #322 AC5: the reachability callback first moves the override to the service that now carries the default
+        // route (the module restores the previous one), then forwards to the host's own handler — and only while an override
+        // is live, so a host with none never sees a DNS write.
+        var reapplied = new List<(string StatePath, IPAddress Target)>();
+        var order = new List<string>();
+        Action? onChange = null;
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = TempPath(),
+            DnsOverrideInstaller = (_, _, _) => order.Add("install"),
+            DnsOverrideReapplier = (path, target) => { reapplied.Add((path, target)); order.Add("reapply"); return true; },
+            NetworkMonitorFactory = callback => { onChange = callback; return null; }, // no real SystemConfiguration run loop
+        };
+        platform.WatchNetworkChanges(() => order.Add("host"));
+
+        Assert.NotNull(onChange);
+        onChange!(); // nothing overridden yet: the host's event is not ours to reinterpret
+        Assert.Empty(reapplied);
+        Assert.Equal(["host"], order);
+
+        var bound = IPAddress.Parse("127.0.0.2");
+        platform.SetupDnsRedirect(MacDnsOverride.OverridePort, bound);
+        onChange(); // a handover: the new active service must point at the resolver we still hold
+
+        var call = Assert.Single(reapplied);
+        Assert.Equal(platform.DnsOverrideStatePath, call.StatePath); // the file the current snapshot lives in
+        Assert.Equal(bound, call.Target);                            // the address the resolver actually holds
+        Assert.Equal(["host", "install", "reapply", "host"], order);  // before the host's own reaction, never instead of it
+
+        platform.TeardownDnsRedirect();
+        onChange();
+        Assert.Single(reapplied); // the override is gone — nothing left to move
+    }
+
+    [Fact]
+    public void System_Dns_Detection_Substitutes_The_Recorded_Servers_While_The_Override_Is_Live()
+    {
+        // Spec #322 AC3, platform half: while the active service points at us, `scutil` can only report our own loopback —
+        // the snapshot's real servers must stand in, and after a network-change re-apply it is still those (never the
+        // override address), so the `system` provider entry cannot dial the resolver it expands into.
+        var statePath = TempPath();
+        var platform = new MacPlatform
+        {
+            DnsOverrideStatePathOverride = statePath,
+            SystemDnsDetector = () => [new SystemDnsServer("8.8.4.4", "Wi-Fi"), new SystemDnsServer("127.0.0.2", "Wi-Fi")],
+        };
+
+        Assert.Equal(["8.8.4.4"], platform.DetectSystemDns().Select(s => s.Address)); // no override recorded: the live answer, our marker dropped
+
+        File.WriteAllText(statePath, """{"services":[{"name":"Wi-Fi","previous":["1.1.1.1","8.8.8.8"]}]}""");
+        var overridden = platform.DetectSystemDns();
+        Assert.Equal(["1.1.1.1", "8.8.8.8"], overridden.Select(s => s.Address)); // the REAL servers, recorded before the override
+        Assert.Equal("Wi-Fi", overridden[0].Source);                             // …attributed to the service they belong to
+        Assert.DoesNotContain(overridden, s => s.Address == "127.0.0.2");        // never the override's own address
+
+        File.WriteAllText(statePath, "{ torn "); // a crash mid-write is "nothing recorded", never a throw
+        Assert.Equal(["8.8.4.4"], platform.DetectSystemDns().Select(s => s.Address));
+    }
+
+
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1) -----------------------------------------------
 
     private const byte Tcp = 6;

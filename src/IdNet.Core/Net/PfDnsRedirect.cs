@@ -95,9 +95,9 @@ public static class PfDnsRedirect
         return (PfAnchor.DnsName, Block(localPort, excludePlainSourcePorts), signatures);
     }
 
-    /// <summary>Install the redirection (macOS, needs root): enable pf, then load the block into
-    /// <see cref="PfAnchor.DnsName"/> and verify the kernel ruleset contains it. Throws with the failing command's stderr or
-    /// message — the caller degrades the session to system DNS, exactly like <see cref="DnsRedirect.Install"/>. The host's
+    /// <summary>Install the redirection (macOS, needs root): prove the pf layer, then load the block into
+    /// <see cref="PfAnchor.DnsName"/> and verify the kernel ruleset contains it. Throws with the failing layer's own wording
+    /// — the caller degrades the session to system DNS, exactly like <see cref="DnsRedirect.Install"/>. The host's
     /// <c>/etc/pf.conf</c> is never written or reloaded: the anchor load is atomic and replaces the previous anchor content,
     /// so a reconnect converges on one rdr rule.</summary>
     public static void Install(int localPort, bool excludePlainSourcePorts = false)
@@ -107,9 +107,58 @@ public static class PfDnsRedirect
             throw new PlatformNotSupportedException("system DNS redirection on macOS needs pf — run it on a Mac");
         }
 
-        EnsurePfEnabled(); // pf OFF must not let the redirect load into an inert anchor
+        InstallWith(localPort, excludePlainSourcePorts, tempDir: null, MacNetConfig.RunIpc, MacNetConfig.CaptureIpc);
+    }
+
+    /// <summary>The seam behind <see cref="Install"/> — an ordered, fail-closed proof of the pf layer, then one anchor
+    /// load: pf must be enabled (a loaded anchor proves nothing while pf is off), the live main ruleset must still carry
+    /// the stock <c>com.apple/*</c> anchor points (a replaced or partially loaded ruleset never evaluates a child anchor,
+    /// whatever the kernel stored), and the anchor read-back must carry the <c>rdr</c> signatures
+    /// (<see cref="PfAnchor.Apply"/>). Every failing layer names itself so the caller's degrade and the doctor can quote
+    /// it, and a later layer is never reached: nothing is loaded when the proof fails. The runner and capture are the same
+    /// seams <see cref="PfAnchor.Apply"/> takes, so the whole order is pinned off-macOS without root.</summary>
+    internal static void InstallWith(int localPort, bool excludePlainSourcePorts, string? tempDir,
+        Action<string, string> run, Func<string, string, string> capture)
+    {
+        EnsurePfEnabled(() => capture("pfctl", "-s info"), () => run("pfctl", "-E")); // layer 0: -E only when pf says it is off
+
+        // The read above only decided whether to enable; this one is the proof that pf now serves translation — `-E` can
+        // "succeed" and pf still report itself off, and a translation rule on an off pf is inert.
+        var status = capture("pfctl", "-s info");
+        if (!PfStatusEnabled(status))
+        {
+            var observed = status.Split('\n').Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? "";
+            throw new InvalidOperationException(
+                $"pf disabled: `pfctl -s info` reports \"{observed}\", not \"Status: Enabled\" — {PfAnchor.DnsName} would be inert");
+        }
+
+        var mainRules = capture("pfctl", "-s rules");
+        var missing = MissingAppleAnchorPoints(mainRules);
+        if (missing.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"main ruleset has no com.apple anchor point — `pfctl -s rules` does not attach {string.Join(" and ", missing)}; {PfAnchor.DnsName} is inert");
+        }
+
         var (anchor, rules, signatures) = Plan(localPort, excludePlainSourcePorts);
-        PfAnchor.Apply(anchor, rules, signatures, tempDir: null, run: MacNetConfig.RunIpc, capture: MacNetConfig.CaptureIpc);
+        PfAnchor.Apply(anchor, rules, signatures, tempDir, run, capture); // layer 3: the kernel read-back must carry the rdr signatures
+    }
+
+    /// <summary>The stock <c>/etc/pf.conf</c> anchor points — the translation and filter <c>com.apple/*</c> wildcards —
+    /// that the live main ruleset (<c>pfctl -s rules</c>) does not attach. <see cref="PfAnchor.DnsName"/> is a child of
+    /// that wildcard: the rdr is evaluated through the <c>rdr-anchor</c> point, so a main ruleset that carries only the
+    /// filter wildcard still leaves it inert, and one that carries only the translation wildcard is a partially loaded
+    /// stock pair. Requiring the pair is the fail-closed reading: a host that cannot show the stock attachment is not a
+    /// host on which we can prove the redirect. Leading indentation and pfctl's trailing <c>all</c> are tolerated (pure;
+    /// testable off-macOS).</summary>
+    internal static IReadOnlyList<string> MissingAppleAnchorPoints(string mainRules)
+    {
+        string[] points = ["rdr-anchor \"com.apple/*\"", "anchor \"com.apple/*\""];
+        var lines = mainRules.Split('\n').Select(line => line.Trim()).ToList();
+        return points
+            .Where(point => !lines.Any(line => line.StartsWith(point, StringComparison.Ordinal)
+                && (line.Length == point.Length || line[point.Length..].Trim() == "all")))
+            .ToList();
     }
 
     /// <summary>Best-effort removal — session teardown and crash recovery (<see cref="MacNetConfig"/> cleanup). Never throws;
@@ -150,24 +199,23 @@ public static class PfDnsRedirect
     /// removal is harmless: with no rules loaded, pf passes everything. Shared with <see cref="PfNat"/> — one daemon serves both blocks.
     /// The probe is <c>pfctl -s info</c> (the same read the doctor does): modern macOS has no ipfw, so the old
     /// <c>sysctl net.inet.ip.fw.enable</c> probe answered "unknown oid" and issued a wrong pf-enable decision.</summary>
-    internal static void EnsurePfEnabled()
-    {
-        try
-        {
-            EnsurePfEnabled(() => MacNetConfig.CaptureIpc("pfctl", "-s info"), () => MacNetConfig.RunIpc("pfctl", "-E"));
-        }
-        catch (Exception ex) { throw new Exception($"could not enable pf: {ex.Message}"); }
-    }
+    internal static void EnsurePfEnabled() =>
+        EnsurePfEnabled(() => MacNetConfig.CaptureIpc("pfctl", "-s info"), () => MacNetConfig.RunIpc("pfctl", "-E"));
 
     /// <summary>Enable pf exactly once when <paramref name="readStatus"/> does not report it enabled — the delegate seam the
     /// tests drive (production passes <c>pfctl -s info</c> and <c>pfctl -E</c>). An already-enabled pf issues no redundant
-    /// <c>-E</c>; nothing else is ever probed (in particular no <c>sysctl</c>).</summary>
+    /// <c>-E</c>; nothing else is ever probed (in particular no <c>sysctl</c>). A failed probe or <c>-E</c> is wrapped with
+    /// the layer name so the caller's degrade message says which layer failed.</summary>
     internal static void EnsurePfEnabled(Func<string> readStatus, Action enable)
     {
-        if (!PfStatusEnabled(readStatus()))
+        try
         {
-            enable();
+            if (!PfStatusEnabled(readStatus()))
+            {
+                enable();
+            }
         }
+        catch (Exception ex) { throw new Exception($"could not enable pf: {ex.Message}"); }
     }
 
     /// <summary>True when <c>pfctl -s info</c> output reports <c>Status: Enabled</c> — leading/trailing whitespace ignored,
