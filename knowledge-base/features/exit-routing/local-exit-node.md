@@ -4,8 +4,11 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T07:58:00+05:00 }
+generated: { by: agent/claude-opus-5.5, at: 2026-11-25T12:00:00+05:00 }
 sources:
+  - id: issue-317
+    resource: https://github.com/idchrono/id-network/issues/317
+    title: 'Routing: stay authoritative on a routing.json write failure, refuse "this device" over block rows, normalize table words'
   - id: spec-283
     resource: https://github.com/idchrono/id-network/issues/283
     title: 'One ordered rule table — local rows lead the table (the LAN bypass became an ip → local row), Gateway.Local rides RoutePolicy'
@@ -45,7 +48,7 @@ sources:
 
 Make "this machine's own internet" a selectable exit destination, on equal footing with mesh gateways — in Routing rules and default AND the Connection-page picker. Traffic for domains whose effective gateway is `local` leaves directly through this host's physical connection; when the *default* itself is `local`, everything unmapped goes direct too and only real-gateway-routed domains enter the tunnel. The kernel decides per destination IP — no userspace proxying, no protocol or server changes (plan local-exit-node).
 
-All of this runs in the **Full tunnel** [connection shape](full-tunnel.md) — every non-exit-node session (`RulesApply`) on a platform with per-destination routing. An exit-node session never creates the router, and `SelectGateway("local")` fails there with `'this device' is only available in Full tunnel`. A **missing default means auto** (TUN-default via the first available exit-node); the user picks "this device (direct)" as the Full-tunnel target on the Connection page to make unmatched traffic go direct. **Local rows lead the table** ([rule order](full-tunnel.md#the-rule-order-in-full-tunnel)), so `local` semantics decide before any flow row; app rows still outrank the tunnel default on their own: on Linux an app row naming a node hits the tunnel-app rule at prio 97 before the direct carve-outs at 98, and an `app → local` row leaves by its own rule at 98 (`fwmark 0x4946/0xffff lookup main`), direct in either base.
+All of this runs in the **Full tunnel** [connection shape](full-tunnel.md) — every non-exit-node session (`RulesApply`) on a platform with per-destination routing. An exit-node session never creates the router, and `SelectGateway("local")` fails there with `'this device' is only available in Full tunnel`. In a Full-tunnel session the live pick is also refused while the routing table has an ENABLED `block` row (`RoutePolicy.HasEnabledBlockRows`, memoized at compile; a disabled block row does not count, [#317](https://github.com/idchrono/id-network/issues/317)): the refusal rides the tunnel, so under the local default the block rows would go silently inert. `SelectGateway("local")` returns `RoutingSettings.BlockNeedsTunnel` — the same text the save law uses ([routing settings](routing-settings.md)) — and `POST /api/gateway/select {"nodeIdHex":"local"}` answers 400 `{ error: "a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out" }`; nothing is selected (the check runs before the `appliesAtNextConnect` path, so a platform without per-destination routing refuses it too). The guard runs at pick time only. A **missing default means auto** (TUN-default via the first available exit-node); the user picks "this device (direct)" as the Full-tunnel target on the Connection page to make unmatched traffic go direct. **Local rows lead the table** ([rule order](full-tunnel.md#the-rule-order-in-full-tunnel)), so `local` semantics decide before any flow row; app rows still outrank the tunnel default on their own: on Linux an app row naming a node hits the tunnel-app rule at prio 97 before the direct carve-outs at 98, and an `app → local` row leaves by its own rule at 98 (`fwmark 0x4946/0xffff lookup main`), direct in either base.
 
 # Semantics
 

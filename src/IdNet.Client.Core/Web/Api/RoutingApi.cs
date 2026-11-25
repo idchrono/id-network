@@ -301,11 +301,14 @@ internal static class RoutingApi
                 errors.Add(new JsonObject { ["index"] = x.Index, ["message"] = "a “local” row must come before every flow row — the OS carves local routes before the tunnel, so this row would never win" });
             }
 
-            if (string.Equals((body.Default ?? "").Trim(), "local", StringComparison.OrdinalIgnoreCase))
+            // The draft default in the form a save stores it (#317): "LOCAL" IS the local default, never a gateway named "LOCAL" —
+            // so the errors below and the verdict further down answer exactly what the PUT would keep.
+            var draftDefault = RoutingSettings.CanonicalGatewayWord(body.Default);
+            if (draftDefault == Gateway.Local)
             {
                 foreach (var x in draftRows.Where(y => y.Enabled && y.Action == RouteActionKind.Block))
                 {
-                    errors.Add(new JsonObject { ["index"] = x.Index, ["message"] = "a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out" });
+                    errors.Add(new JsonObject { ["index"] = x.Index, ["message"] = RoutingSettings.BlockNeedsTunnel });
                 }
             }
 
@@ -328,13 +331,15 @@ internal static class RoutingApi
                     // skipped, exactly as it never matches on a saved table (the old exit-rule dry run answered the
                     // same way: errors never hid the match).
                     var valid = drafts.Where(d => ValidateDraftRow(d.Row, d.Index) is null).ToList();
+                    // A draft row's node id in the form a save stores it (#317): an all-hex id folds to lowercase (the
+                    // store's hex fold, reached through CanonicalGatewayWord — identical to it on all-hex input); any
+                    // other id stays trimmed as sent, exactly as the save keeps it.
                     var rows = valid.Select(d => new RouteRule((d.Row.Id ?? "").Trim().Length > 0 ? d.Row.Id!.Trim() : $"draft-{d.Index}", d.Row.Enabled != false,
                         RoutingSettings.ParseKind((d.Row.Kind ?? "").Trim().ToLowerInvariant())!.Value,
                         (d.Row.Match ?? "").Trim(),
                         RoutingSettings.ParseAction((d.Row.Action ?? "").Trim().ToLowerInvariant())!.Value,
-                        (d.Row.NodeId ?? "").Trim().Length > 0 ? (d.Row.NodeId ?? "").Trim() : null)).ToList();
-                    var def = (body.Default ?? "").Trim();
-                    var policy = new RoutePolicy(rows, def.Length > 0 ? def : null);
+                        (d.Row.NodeId ?? "").Trim() is { Length: > 0 } n ? (n.All(char.IsAsciiHexDigit) ? RoutingSettings.CanonicalGatewayWord(n) : n) : null)).ToList();
+                    var policy = new RoutePolicy(rows, draftDefault);
                     var q = new RouteQuery
                     {
                         Destination = probeIp,

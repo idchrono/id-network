@@ -746,6 +746,11 @@ public sealed class Engine
             return "'this device' is only available in Full tunnel"; // plan full-tunnel-app-domain-rules: every full-tunnel session accepts it — an exit-node session (no local-exit router) refuses
         }
 
+        if (isLocal && ExitRouting is { HasEnabledBlockRows: true })
+        {
+            return RoutingSettings.BlockNeedsTunnel; // #317: the local default skips block rows — the refusal rides the tunnel, so "this device" would leave them silently inert; nothing is selected
+        }
+
         if (nodeIdHex is not null && !isLocal && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
         {
             return $"unknown gateway '{nodeIdHex}'";
