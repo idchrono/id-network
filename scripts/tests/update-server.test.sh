@@ -8,8 +8,8 @@
 # and PATH is prepended with fakes for `ssh` and `rsync`. The fakes log their argv (and the ssh stdin, for the token
 # path), so the assertions cover the command contract — build flags per RID, the upload target, the remote
 # install/publish commands and their order, the token never in argv, --no-clients and the dry run, and the spec #236
-# post-publish prune (remote staging files go except idnet-server, idnet-server.prev and .release-stamp; the local
-# artifacts/release-* dir is removed) with --keep-stage disabling both. Prints PASS/FAIL per check; exits non-zero when any check fails.
+# post-publish prune (the staged top-level files are deleted on the host by explicit name, except idnet-server,
+# idnet-server.prev and .release-stamp; the local artifacts/release-* dir is removed) with --keep-stage disabling both. Prints PASS/FAIL per check; exits non-zero when any check fails.
 
 set -uo pipefail
 
@@ -49,6 +49,12 @@ mkdir -p "$out"
 : > "$out/idnet-server"
 : > "$out/idnet-client-linux-x64"
 printf '%s linux-x64\n' "2026.11.15.000000" > "$out/.release-stamp"
+# FAKE_STAGE_EXTRA: ':'-separated extra staged paths (relative to the staging dir) for the prune cases.
+IFS=:
+for p in ${FAKE_STAGE_EXTRA:-}; do
+  mkdir -p "$out/$(dirname "$p")"
+  : > "$out/$p"
+done
 BUILD
   chmod +x "$W/scripts/build.sh"
 
@@ -91,6 +97,7 @@ check "dry run: succeeds" '[ $RC -eq 0 ]'
 check "dry run: prints install-service and publish-release" 'grep -q "install-service" "$WORK/case$CASE/stdout" && grep -q "publish-release" "$WORK/case$CASE/stdout"'
 check "dry run: builds nothing" '! grep -q "^build " "$LOG"'
 check "dry run: copies nothing" '! grep -q "^rsync " "$LOG"'
+check "dry run: prints the exact-name prune it would run" "grep -qF \"+ ssh root@vps cd '/opt/idnet' && rm -f -- <each staged top-level file except idnet-server, idnet-server.prev, .release-stamp>\" '$WORK/case$CASE/stdout'"
 
 # ---- C2: happy path — build, upload, install, publish ----------------------------------------
 make_sandbox
@@ -110,7 +117,7 @@ check "no-clients: succeeds" '[ $RC -eq 0 ]'
 check "no-clients: builds without the macOS/Windows cross artifacts" 'grep -q "^build .*--no-windows" "$LOG"'
 check "no-clients: never publishes" '! grep -q "publish-release" "$LOG"'
 check "no-clients: says it skipped" 'grep -q "skipping publish-release" "$WORK/case$CASE/stdout"'
-check "no-clients: no publish means no remote prune" '! grep -qF "maxdepth 1 -type f" "$LOG"'
+check "no-clients: no publish means no remote prune" '! grep -qF "rm -f --" "$LOG"'
 check "no-clients: keeps the local staging dir" '[ -d "$OUT" ]'
 
 # ---- C4: --force + install flags reach the remote command ------------------------------------
@@ -137,25 +144,37 @@ bash "$WORK/case$CASE/scripts/update-server.sh" --bogus vps >/dev/null 2>&1; rc_
 bash "$WORK/case$CASE/scripts/update-server.sh" >/dev/null 2>&1; rc_missing=$?
 check "usage: unknown option exits 2" '[ "$rc_bad" -eq 2 ]'
 check "usage: missing target exits 2" '[ "$rc_missing" -eq 2 ]'
+bash "$WORK/case$CASE/scripts/update-server.sh" --dry-run >/dev/null 2> "$WORK/case$CASE/stderr"; rc_dry=$?
+check "usage: --dry-run without a target exits 2 naming the target" '[ "$rc_dry" -eq 2 ] && grep -qF "the target (user@host or an ssh alias) is required" "$WORK/case$CASE/stderr" && ! grep -q "command not found" "$WORK/case$CASE/stderr"'
 run_sut "$CASE" "" root@vps --web-host 0.0.0.0
 check "usage: --web-host is gone from the CLI" '[ $RC -eq 2 ] && grep -qE "unknown option .*--web-host" "$WORK/case$CASE/stderr"'
 
-# ---- C8: post-publish prune — remote staging files and the local release dir go ----------------
+# ---- C8: post-publish prune — exactly the staged top-level files go, by name; the local release dir goes --
+# The staging dir also holds a subdirectory (sub/nested.bin): not a top-level file, so neither name may be sent.
 make_sandbox
-run_sut "$CASE" "" root@vps
+run_sut "$CASE" "FAKE_STAGE_EXTRA=manifest.json:.hidden-artifact:sub/nested.bin" root@vps
 check "prune: succeeds" '[ $RC -eq 0 ]'
-check "prune: the remote staging files are deleted after publish" 'grep -qF "find . -maxdepth 1 -type f ! -name idnet-server ! -name idnet-server.prev ! -name .release-stamp -delete" "$LOG"'
-check "prune: .release-stamp survives (the manual publish-release fallback reads it)" 'grep -qF "! -name .release-stamp" "$LOG"'
-check "prune: the prune runs after the publish" "[ \"\$(grep -n 'publish-release' '$LOG' | head -1 | cut -d: -f1)\" -lt \"\$(grep -n 'maxdepth 1' '$LOG' | head -1 | cut -d: -f1)\" ]"
+check "prune: removes exactly the staged top-level files except the kept three, each by name" "grep -qxF \"ssh root@vps cd '/opt/idnet' && rm -f -- 'idnet-client-linux-x64' 'manifest.json' '.hidden-artifact'\" '$LOG'"
+check "prune: no wildcard find -delete is sent" '! grep -qE "find .*-delete" "$LOG"'
+check "prune: a name that is not a staged top-level file never appears" '! grep -qE "nested\.bin|'"'sub'"'" "$LOG"'
+check "prune: the prune runs after the publish" "[ \"\$(grep -n 'publish-release' '$LOG' | head -1 | cut -d: -f1)\" -lt \"\$(grep -n 'rm -f --' '$LOG' | head -1 | cut -d: -f1)\" ]"
 check "prune: the local release dir is removed" '[ ! -d "$OUT" ]'
 
 # ---- C9: --keep-stage keeps BOTH copies ---------------------------------------------------------
 make_sandbox
 run_sut "$CASE" "" root@vps --keep-stage
 check "keep-stage: succeeds" '[ $RC -eq 0 ]'
-check "keep-stage: no remote prune command" '! grep -qF "maxdepth 1 -type f" "$LOG"'
+check "keep-stage: no remote prune command" '! grep -qF "rm -f --" "$LOG"'
 check "keep-stage: the local release dir stays" '[ -d "$OUT" ]'
 check "keep-stage: publish still ran" "grep -q \"publish-release\" '$LOG'"
+
+# ---- C10: a staged name holding a quote is refused, never sent to the host ---------------------
+make_sandbox
+run_sut "$CASE" "FAKE_STAGE_EXTRA=it's.bin" root@vps
+check "quote: the deploy still succeeds" '[ $RC -eq 0 ]'
+check "quote: no prune command is sent" '! grep -qF "rm -f --" "$LOG"'
+check "quote: warns that the prune was skipped" 'grep -q "WARN: not pruning" "$WORK/case$CASE/stdout"'
+
 if [ "$FAILS" -eq 0 ]; then
   echo "all update-server checks passed ($CASE cases)"
   exit 0
