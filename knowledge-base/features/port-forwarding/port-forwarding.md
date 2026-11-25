@@ -4,8 +4,11 @@ title: Port forwards (Firewall page — mesh → LAN / loopback relay)
 description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, or to a local-only loopback service such as the client web UI; mesh peers reach LAN devices and local-only services through a connected member without OS NAT.
 tags: [client, firewall, relay, storage]
 status: draft
-generated: { by: agent/deepseek-flash, at: 2026-11-14T21:22:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — items 1–2: the TCP relay survives a half-close (both directions run to completion), idle UDP flows are swept on a per-rule timer'
   - id: issue-191
     resource: https://github.com/idchrono/id-network/issues/191
     title: 'Port forwards: allow loopback targets (expose the client web UI on 127.0.0.1:8788 to mesh peers)'
@@ -174,11 +177,17 @@ does, like the routing settings' apply-at-connect discipline.
 
 ## Flow handling
 
-- **TCP**: accept → connect to the target → two `CopyToAsync` directions (`Task.WhenAny` — one side closing ends
-  the pair). A per-rule connection cap (64) rejects overflow with an immediate close.
+- **TCP**: accept → connect to the target → two copy directions that **both run to completion** (spec
+  [#321](https://github.com/idchrono/id-network/issues/321) item 1): EOF on one side only half-closes the other side's
+  send (FIN), so a client that shuts down its send after the request (`nc -N`) still receives the whole reply, and the
+  sockets are disposed only after both directions ended. A reset or any other failure in one direction cancels the
+  pair. A per-rule connection cap (64) rejects overflow with an immediate close.
 - **UDP**: a flow table keyed by (peer addr, peer port) → one outgoing socket per flow toward the target; replies
-  map back to the originating peer by flow. Idle flows are evicted (~60 s, swept ≥1/s), and a per-rule cap (~512
-  flows) drops overflow datagrams so the table stays bounded. A died outgoing socket is re-opened on the next
+  map back to the originating peer by flow. Idle flows are evicted after 60 s by a **per-rule sweep timer** ticking
+  every `FlowIdleTimeout / 2` (spec #321 item 2 — the sweep used to run only on the next inbound datagram, so a burst
+  followed by silence kept its sockets and reply loops until the rule was removed); eviction therefore lands within the
+  idle timeout plus one tick, with no further traffic. The receive path and the sweep serialize on one lock, and a rule
+  being torn down accepts no new flow. A per-rule cap (~512 flows) drops overflow datagrams so the table stays bounded. A died outgoing socket is re-opened on the next
   datagram.
 - **Source scoping** (`IsOverlaySource`): only `100.64.0.0/10` sources are served; the check is skipped only by the
   test flag so loopback-based tests can exercise the relay.
@@ -230,7 +239,8 @@ without a reconnect.
 # Tests
 
 `PortForwardTests` (Core relay with echo servers on loopback + the `allowLoopbackTests` flag: TCP bidirectional,
-UDP per-flow state with injected idle eviction, source filter with the `100.64.5.5`/`100.63.255.255` boundary
+TCP half-close (the reply still arrives after `Shutdown(Send)`), UDP per-flow state with injected idle eviction, a UDP
+burst followed by silence swept within the timeout plus one tick, source filter with the `100.64.5.5`/`100.63.255.255` boundary
 pinned, per-rule caps, apply reconcile semantics), `PortForwardStoreTests` (store roundtrip, watcher, duplicate
 listen port, hand-edit sanitizing, loopback-target acceptance and loader handling), `ApiContractGoldenTests`
 (`port-forward-add-loopback` — the 201 shape for a `127.0.0.1` target), `DesktopWebApiTests` additions (CRUD

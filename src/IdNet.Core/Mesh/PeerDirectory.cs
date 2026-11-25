@@ -206,6 +206,7 @@ internal sealed class PeerDirectory(
             return;
         }
 
+        var restored = 0;
         foreach (var p in cached.Peers)
         {
             if (p.NodeIdHex == _ctx.NodeIdHex || !p.PubKeyHex.All(c => Uri.IsHexDigit(c)) || p.PubKeyHex.Length != Crypto.KeyLen * 2)
@@ -213,7 +214,13 @@ internal sealed class PeerDirectory(
                 continue; // a cache we wrote ourselves should not contain these — a hand-edited one is treated as junk
             }
 
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, lanAddresses: p.LanAddresses ?? []);
+            ApplyPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, lanAddresses: p.LanAddresses ?? []);
+            restored++;
+        }
+
+        if (restored > 0)
+        {
+            WriteCache(); // once for the whole restore, not once per member (spec #321 item 9)
         }
 
         Diag?.Invoke($"lan: outage cache restored — {cached.Peers.Length} member(s) from {path}");
@@ -225,7 +232,7 @@ internal sealed class PeerDirectory(
     {
         foreach (var p in snapshot)
         {
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? [], transport: p.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
+            ApplyPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? [], transport: p.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
         }
 
         // Spec #251: the registration snapshot is authoritative about MEMBERSHIP — reconcile the directory against it. A member
@@ -251,14 +258,23 @@ internal sealed class PeerDirectory(
         {
             if (stale.Key != _ctx.NodeIdHex && !stale.Value.SessionReady && !snapshotIds.Contains(stale.Key) && _peers.TryRemove(stale.Key, out var gone))
             {
-                RemoveDepartedPeer(stale.Key, gone);
+                RemoveDepartedPeer(stale.Key, gone, writeCache: false); // the one write below covers the prune too
             }
         }
 
-        WriteCache(); // the outage cache follows the reconciled directory — the snapshot plus any guarded live-sessioned entry it does not carry yet (plan lan-direct #178, spec #251)
+        WriteCache(); // ONE write per snapshot (spec #321 item 9) — the outage cache follows the reconciled directory — the snapshot plus any guarded live-sessioned entry it does not carry yet (plan lan-direct #178, spec #251)
     }
 
+    /// <summary>One directory change from the event path (a live <c>PeerJoined</c>): apply it and rewrite the outage cache.</summary>
     internal void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null)
+    {
+        ApplyPeer(nodeIdHex, pub, overlayIpStr, hostname, gateway, clientVersion, lanAddresses, transport);
+        WriteCache(); // join / address / LAN-claim change: keep the outage cache current (plan lan-direct #178)
+    }
+
+    /// <summary>Apply one member to the directory WITHOUT touching the outage cache: the batch paths (snapshot, restore) write
+    /// the cache once when the whole batch is in — it is a whole-file rewrite (spec #321 item 9).</summary>
+    private void ApplyPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         if (lanAddresses is not null)
@@ -307,14 +323,13 @@ internal sealed class PeerDirectory(
             peer.OverlayIp = ip;
             _ipToNode[ip] = nodeIdHex;
         }
-        WriteCache(); // join / address / LAN-claim change: keep the outage cache current (plan lan-direct #178)
     }
 
     /// <summary>Departure bookkeeping for a peer already removed from <see cref="_peers"/>: overlay/gateway indexes, the
     /// outage cache, its direct escape routes, the gateway anchors, and the presence event. ONE path serves both departures
     /// the directory can see — the live <c>PeerLeft</c> broadcast and the registration-snapshot reconcile (spec #251: a
     /// member that left while this node was offline vanishes with exactly the bookkeeping the live broadcast would have done).</summary>
-    internal void RemoveDepartedPeer(string nodeIdHex, Peer gone)
+    internal void RemoveDepartedPeer(string nodeIdHex, Peer gone, bool writeCache = true)
     {
         if (gone.OverlayIp is not null)
         {
@@ -325,7 +340,11 @@ internal sealed class PeerDirectory(
         }
 
         _gateways.TryRemove(nodeIdHex, out _);
-        WriteCache(); // the outage cache must not resurrect a departed member for a direct handshake (plan lan-direct #178)
+        if (writeCache)
+        {
+            WriteCache(); // the outage cache must not resurrect a departed member for a direct handshake (plan lan-direct #178)
+        }
+
         _ctx.Opt.DirectEndpointsChanged?.Invoke(nodeIdHex, []); // and its escape routes go with it (plan lan-direct #178)
         if (_gatewayNodeId == nodeIdHex)
         {

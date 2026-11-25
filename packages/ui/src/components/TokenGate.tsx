@@ -12,7 +12,9 @@ import { Input } from "./Input";
 // <form> for implicit submission (kit Card element="form" — plan #66 P5), and `.gate`/`#gate-error`
 // are ui.css rules. The client unmounts the gate while authed; the server keeps it mounted and
 // toggles .hidden exactly like vanilla's classList — so the focus effect is keyed on `hidden` and
-// re-fires every time the gate comes back, remount or reveal.
+// re-fires every time the gate comes back, remount or reveal. Hiding the gate is the host's "signed in" (spec #321 item 15):
+// the typed token and code are dropped then, so a gate revealed again by logout starts empty instead of offering the previous
+// credential to one click on "Sign in". A rejected submit keeps the gate visible, so a retry still keeps what was typed.
 export interface TokenGateProps {
   product: string; // the dim word after "idnet" — same product as the app's AppHeader
   subtitle: ReactNode; // the one-line explainer under the title
@@ -30,7 +32,11 @@ export function TokenGate({ product, subtitle, error, tokenPlaceholder = "token"
 
   // exactly the old showGate() focus dance — on mount, and on every reveal while mounted (server)
   useEffect(() => {
-    if (hidden) return;
+    if (hidden) {
+      setToken("");
+      setCode("");
+      return;
+    }
     const t = setTimeout(() => tokenRef.current?.focus(), 0);
     return () => clearTimeout(t);
   }, [hidden]);

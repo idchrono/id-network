@@ -583,9 +583,17 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// <summary>The modules-load drop-in that loads <c>tun</c> at boot (a temp path in tests).</summary>
     internal string ModulesLoadPath => ModulesLoadPathOverride ?? "/etc/modules-load.d/idnet.conf";
 
-    /// <summary>The shared <c>/etc/idnet</c> directory the old installers kept the optional web token in (purged by
-    /// <c>uninstall-service --purge-data</c>).</summary>
-    internal string EtcIdnetDirectory => EtcIdnetDirectoryOverride ?? "/etc/idnet";
+    /// <summary>The client's OWN <c>/etc/idnet-client</c> directory — where an operator pins the web token in <c>web.env</c>
+    /// (purged by <c>uninstall-service --purge-data</c>). #321 item 13: never the shared <c>/etc/idnet</c> — that is the
+    /// server's admin-token directory, so a host running both would hand the client the server's token and a client purge
+    /// would wipe the server's pinned token.</summary>
+    internal string ClientEtcDirectory => ClientEtcDirectoryOverride ?? DefaultClientEtcDirectory;
+
+    internal const string DefaultClientEtcDirectory = "/etc/idnet-client";
+
+    /// <summary>The unit's optional <c>EnvironmentFile</c> (rendered with <c>-</c>: absent = nothing read, and the client
+    /// falls back to its generated <c>&lt;config dir&gt;/web-token</c>). Spelled with <c>/</c> in production even on a test host.</summary>
+    internal string ClientWebEnvFile => ClientEtcDirectoryOverride is { } dir ? Path.Combine(dir, "web.env") : DefaultClientEtcDirectory + "/web.env";
 
     /// <summary>The sysctl drop-in that makes the exit-gateway role survive a reboot (<c>--exit-node</c>), exactly what
     /// the retired shell installer wrote (a temp path in tests).</summary>
@@ -594,7 +602,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     internal string? UnitDirectoryOverride { get; set; }
     internal string? ModulesLoadPathOverride { get; set; }
     internal string? SysctlDropInPathOverride { get; set; }
-    internal string? EtcIdnetDirectoryOverride { get; set; }
+    internal string? ClientEtcDirectoryOverride { get; set; }
 
     /// <summary>The client's per-machine state directory (<see cref="ConfigPaths.Directory"/>) — a seam because tests must
     /// never delete a developer's real <c>~/.config/idnet</c>.</summary>
@@ -644,7 +652,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             ExecArgs = serviceArgs,
             User = "root",
             Group = "root",
-            EnvironmentFile = "/etc/idnet/web.env",
+            EnvironmentFile = ClientWebEnvFile, // #321 item 13: the client's own file, never the server's /etc/idnet/web.env
             KillSignal = "SIGINT",
             TimeoutStopSec = 10,
             ExecStopPost = target + " cleanup-routing",
@@ -870,7 +878,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
                 $"+ rm -f {SysctlDropInPath} + sysctl -w net.ipv4.ip_forward=0 (exit-role drop-in, when present)",
                 "+ iptables: delete the IDNET/IDFWD jump rules, flush + delete both chains (exit-node NAT teardown)",
                 $"+ rm -f {target}",
-                o.PurgeData ? $"+ rm -rf {EtcIdnetDirectory} {StateDirectory}" : $"+ keep {StateDirectory} (pass --purge-data to delete it)",
+                o.PurgeData ? $"+ rm -rf {ClientEtcDirectory} {StateDirectory}" : $"+ keep {StateDirectory} (pass --purge-data to delete it)",
             };
             return Task.FromResult(ServiceInstallResult.Success([.. plan]));
         }
@@ -912,9 +920,9 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             lines.Add($"removed {unitFile} and {target}.");
             if (o.PurgeData)
             {
-                TryDeleteDirectory(EtcIdnetDirectory);
+                TryDeleteDirectory(ClientEtcDirectory); // only the client's own files — the server's /etc/idnet stays (#321 item 13)
                 TryDeleteDirectory(StateDirectory);
-                lines.Add($"purged {EtcIdnetDirectory} and {StateDirectory}.");
+                lines.Add($"purged {ClientEtcDirectory} and {StateDirectory}.");
             }
             else
             {
@@ -1004,6 +1012,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         webPort is { } port
             ? $"web ui : open http://127.0.0.1:{port}/ — the token is in {Path.Combine(StateDirectory, "web-token")} (upload it as ?token=)"
             : "web ui : disabled (--web off)",
+        $"token  : to pin your own, put IDNET_WEB_TOKEN=... in {ClientWebEnvFile} (0600) and restart {unitFile}",
     ];
 
     /// <inheritdoc />

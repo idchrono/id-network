@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:30:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 10: WinTun.Dispose joins the reader and takes both ring locks before WintunEndSession (IWintunSys seam, WinTunDisposeTests)'
   - id: spec-320
     resource: https://github.com/idchrono/id-network/issues/320
     title: "build.sh verifies the wintun download; update-server.sh prunes only what it staged"
@@ -102,7 +105,15 @@ adapter creation the DLL installs its own `.sys` through the API. The lifecycle 
 2. `WintunStartSession(adapter, capacity)` → the **session ring buffer** is the data path: read with
    `ReceivePacket` (wait on its event), write with `AllocateSendPacket`/`SendPacket`; a full ring drops silently
    (`ERROR_BUFFER_OVERFLOW`) rather than blocking the mesh.
-3. Dispose ends the session and closes the adapter — nothing else to tear down.
+3. Dispose ends the session and closes the adapter — nothing else to tear down. It is ordered so no Wintun call can
+   touch a freed ring (spec [#321](https://github.com/idchrono/id-network/issues/321) item 10 — a freed ring is a native
+   access violation that kills the process, not an exception): `Dispose` cancels the reader, signals the read event, joins
+   the reader loop (bounded, and skipped when `Dispose` runs on the reader's own thread from inside the packet callback),
+   then takes BOTH ring locks — the write lock held across allocate → copy → send, the read lock held across receive →
+   copy → release — before `WintunEndSession`. Each side re-checks the live flag under its lock, so once `Dispose` has
+   returned no Wintun call is running and none can start; a later `Write` throws `ObjectDisposedException`. The session
+   calls go through an `IWintunSys` seam (production = the P/Invokes one-to-one), which `WinTunDisposeTests` drives with a
+   fake on any OS.
 
 **Interface identity is read off the open handle, not looked up by name**: `WintunGetAdapterLUID` gives the LUID that all
 routing rows install on. This matters because .NET 10 changed `NetworkInterface.Id` from an int to a string — there is no

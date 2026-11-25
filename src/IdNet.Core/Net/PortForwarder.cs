@@ -17,12 +17,13 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
 {
     private const int MaxConnectionsPerRule = 64;
     private const int MaxFlowsPerRule = 512;
-    private static readonly TimeSpan FlowIdleTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DefaultFlowIdleTimeout = TimeSpan.FromSeconds(60);
 
     private readonly Func<IReadOnlyList<PortForwardRule>> _rules;
     private readonly Func<IPAddress?> _bindIp;
     private readonly Action<string> _diag;
     private readonly bool _allowLoopbackTests;
+    private readonly TimeSpan _flowIdleTimeout;
     private readonly object _gate = new();
     private readonly Dictionary<string, RuleState> _applied = [];
     private IPAddress? _lastBindIp;
@@ -33,11 +34,32 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
     /// connected), <paramref name="diag"/> receives log lines (wired to AppLog-style sinks by callers). The test flag
     /// skips the overlay-space source check so tests can run on 127.0.0.1.</summary>
     public PortForwarder(Func<IReadOnlyList<PortForwardRule>> rules, Func<IPAddress?> bindIp, Action<string> diag, bool allowLoopbackTests = false)
+        : this(rules, bindIp, diag, allowLoopbackTests, DefaultFlowIdleTimeout)
+    {
+    }
+
+    /// <summary>Test seam: the same relay with a shorter UDP flow idle timeout, so idle-flow eviction is observable in
+    /// well under a second. Production always runs the 60 s default.</summary>
+    internal PortForwarder(Func<IReadOnlyList<PortForwardRule>> rules, Func<IPAddress?> bindIp, Action<string> diag, bool allowLoopbackTests,
+        TimeSpan flowIdleTimeout)
     {
         _rules = rules;
         _bindIp = bindIp;
         _diag = diag;
         _allowLoopbackTests = allowLoopbackTests;
+        _flowIdleTimeout = flowIdleTimeout;
+    }
+
+    /// <summary>Live UDP flows across every applied rule (test observability for the idle sweep).</summary>
+    internal int UdpFlowCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _applied.Values.Sum(state => state.FlowCount);
+            }
+        }
     }
 
     /// <summary>Whether <paramref name="source"/> sits in the overlay space <see cref="ExitNode.OverlaySpace"/>
@@ -105,7 +127,7 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
 
                 try
                 {
-                    _applied[rule.Id] = RuleState.Start(rule, ip, _diag, _allowLoopbackTests);
+                    _applied[rule.Id] = RuleState.Start(rule, ip, _diag, _allowLoopbackTests, _flowIdleTimeout);
                 }
                 catch (Exception ex)
                 {
@@ -172,35 +194,44 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
         private readonly Action<string> _diag;
         private readonly DiagThrottle _diagThrottle = new(); // per-datagram failure lines: 1 per 30 s per kind, `(+N suppressed)`
         private readonly bool _allowLoopbackTests;
+        private readonly TimeSpan _flowIdleTimeout;
         private readonly TcpListener? _tcp;
         private readonly UdpClient? _udp;
         private readonly CancellationTokenSource _life = new();
         private readonly Task _tcpLoop;
         private readonly Task _udpLoop;
         private readonly ConcurrentDictionary<IPEndPoint, UdpFlow> _flows = [];
+        private readonly object _flowGate = new(); // serializes the receive path's lookup/create/send against the sweep timer's evictions
         private readonly ConcurrentQueue<Task> _connections = [];
+        private readonly Timer _sweepTimer;
         private int _connectionCount;
-        private DateTime _lastFlowSweep = DateTime.UtcNow;
 
-        private RuleState(PortForwardRule rule, IPAddress bindIp, Action<string> diag, bool allowLoopbackTests)
+        private RuleState(PortForwardRule rule, IPAddress bindIp, Action<string> diag, bool allowLoopbackTests, TimeSpan flowIdleTimeout)
         {
             _rule = rule;
             _bindIp = bindIp;
             _diag = diag;
             _allowLoopbackTests = allowLoopbackTests;
+            _flowIdleTimeout = flowIdleTimeout;
             var target = IPAddress.Parse(rule.TargetIp);
             _tcp = new TcpListener(new IPEndPoint(bindIp, rule.ListenPort));
             _tcp.Start();
             _udp = new UdpClient(new IPEndPoint(bindIp, rule.ListenPort));
+            // idle flows are swept on a clock, not on the next inbound datagram: a burst followed by silence must still release
+            // its sockets and reply loops — a tick of half the timeout bounds eviction at FlowIdleTimeout + one tick
+            var tick = TimeSpan.FromTicks(Math.Max(flowIdleTimeout.Ticks / 2, TimeSpan.FromMilliseconds(10).Ticks));
+            _sweepTimer = new Timer(_ => SweepIdleFlows(), null, tick, tick);
             _tcpLoop = TcpLoop(target);
             _udpLoop = UdpLoop(target);
         }
 
         public PortForwardRule Rule => _rule;
 
-        public static RuleState Start(PortForwardRule rule, IPAddress bindIp, Action<string> diag, bool allowLoopbackTests)
+        public int FlowCount => _flows.Count;
+
+        public static RuleState Start(PortForwardRule rule, IPAddress bindIp, Action<string> diag, bool allowLoopbackTests, TimeSpan flowIdleTimeout)
         {
-            var state = new RuleState(rule, bindIp, diag, allowLoopbackTests);
+            var state = new RuleState(rule, bindIp, diag, allowLoopbackTests, flowIdleTimeout);
             state._diag($"port-forward: rule {rule.Id} listening on {bindIp}:{rule.ListenPort} → {rule.TargetIp}:{rule.TargetPort}");
             return state;
         }
@@ -263,9 +294,9 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
                 upstream = new TcpClient();
                 await upstream.ConnectAsync(target, _rule.TargetPort, _life.Token);
                 using var link = CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
-                var aToB = client.GetStream().CopyToAsync(upstream.GetStream(), link.Token);
-                var bToA = upstream.GetStream().CopyToAsync(client.GetStream(), link.Token);
-                await Task.WhenAny(aToB, bToA); // one side closing ends the pair
+                // both directions run to completion: a client that half-closes after its request (`nc -N`) must still get the
+                // whole reply, so EOF on one side only shuts down the other side's send, and the sockets go only after both end
+                await Task.WhenAll(PumpAsync(client, upstream, link), PumpAsync(upstream, client, link));
             }
             catch (Exception) { /* relay ended — cleanup below */ }
             finally
@@ -273,6 +304,22 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
                 client.Dispose();
                 upstream?.Dispose();
                 Interlocked.Decrement(ref _connectionCount);
+            }
+        }
+
+        /// <summary>One relay direction: copies until <paramref name="from"/> reaches EOF, then half-closes <paramref name="to"/>
+        /// (FIN) so its peer sees the end of the stream while the reverse direction keeps flowing. A reset or any other failure
+        /// cancels <paramref name="link"/>, which ends the opposite direction as well.</summary>
+        private static async Task PumpAsync(TcpClient from, TcpClient to, CancellationTokenSource link)
+        {
+            try
+            {
+                await from.GetStream().CopyToAsync(to.GetStream(), link.Token);
+                to.Client.Shutdown(SocketShutdown.Send);
+            }
+            catch (Exception)
+            {
+                link.Cancel(); // a broken direction ends the pair — the other copy must never wait forever
             }
         }
 
@@ -304,8 +351,6 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
                 {
                     _diagThrottle.Log(_diag, "udp-receive", $"port-forward: rule {_rule.Id} UDP receive failed — {ex.Message}");
                 }
-
-                SweepIdleFlows();
             }
         }
 
@@ -314,6 +359,19 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
             if (!_allowLoopbackTests && !IsOverlaySource(received.RemoteEndPoint.Address))
             {
                 return; // non-mesh source — dropped
+            }
+
+            lock (_flowGate) // the sweep cannot dispose a flow between its lookup and the send below
+            {
+                ForwardLocked(received, target);
+            }
+        }
+
+        private void ForwardLocked(UdpReceiveResult received, IPAddress target)
+        {
+            if (_life.IsCancellationRequested)
+            {
+                return; // the rule is being torn down — no new flow may outlive it
             }
 
             var key = received.RemoteEndPoint;
@@ -386,20 +444,19 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
 
         private void SweepIdleFlows()
         {
-            var now = DateTime.UtcNow;
-            if (now - _lastFlowSweep < TimeSpan.FromSeconds(1))
+            lock (_flowGate)
             {
-                return;
-            }
-
-            _lastFlowSweep = now;
-            foreach (var (key, flow) in _flows)
-            {
-                if (now - flow.LastSeen > FlowIdleTimeout)
+                if (_life.IsCancellationRequested)
                 {
-                    if (_flows.TryRemove(key, out var removed))
+                    return; // teardown owns the flow table now
+                }
+
+                var now = DateTime.UtcNow;
+                foreach (var (key, flow) in _flows)
+                {
+                    if (now - flow.LastSeen > _flowIdleTimeout && _flows.TryRemove(key, out var removed))
                     {
-                        removed.Dispose();
+                        removed.Dispose(); // its ReplyLoop ends on the disposed socket
                     }
                 }
             }
@@ -408,14 +465,19 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
         public async ValueTask DisposeAsync()
         {
             _life.Cancel();
+            _sweepTimer.Dispose();
             _tcp?.Stop();
             _udp?.Dispose();
-            foreach (var flow in _flows.Values)
+            lock (_flowGate)
             {
-                flow.Dispose();
+                foreach (var flow in _flows.Values)
+                {
+                    flow.Dispose();
+                }
+
+                _flows.Clear();
             }
 
-            _flows.Clear();
             try
             {
                 await Task.WhenAll(_tcpLoop, _udpLoop).WaitAsync(TimeSpan.FromSeconds(2));

@@ -6,8 +6,9 @@
 // "token rejected"; bare-token rejection keeps its old copy; a failed boot auth-status probe re-probes on the token
 // probe's 401 and re-renders the gate WITH the code field instead of rejecting a valid admin token; and the subtitle
 // names where the token actually lives — the IDNET_WEB_TOKEN env or the data-directory web-token file (spec #236: the
-// --web-token flag is gone).
-import { cleanup, fireEvent } from "@testing-library/react";
+// --web-token flag is gone). Spec #321 item 15: the gate stays mounted while hidden, so logout must not hand back the token
+// (and code) typed for the previous sign-in — one click on "Sign in" would otherwise sign straight back in.
+import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ADMIN_TOKEN, expireSession, FakeEventSource, renderAtGate, SESSION_TOKEN, settle, VALID_CODE } from "./fakeServer";
 import { TOKEN_KEY } from "../store";
@@ -143,5 +144,33 @@ describe("login gate", () => {
         expect(sub).toContain("IDNET_WEB_TOKEN"); // spec #236: --web-token is gone — env or the file
         expect(sub).toContain("web-token"); // the data-directory file a generated token is persisted to (task 01)
         expect(sub.toLowerCase()).not.toContain("printed"); // the generated token is NEVER printed
+    });
+
+    it("logout reveals an empty gate: the token typed for the previous sign-in is not left in the field", async () => {
+        const { view } = await renderAtGate({ requireTotp: false });
+        const root = view.container;
+        type(root.querySelector("#token-input"), "t");
+        submit(root);
+        await settle();
+        expect(root.querySelector("#app")?.className).not.toContain("hidden"); // signed in
+
+        act(() => (root.querySelector("#logout") as HTMLButtonElement).click());
+        expect(root.querySelector("#gate")?.className).not.toContain("hidden"); // back at the gate…
+        expect((root.querySelector("#token-input") as HTMLInputElement).value).toBe(""); // …with nothing to re-submit
+    });
+
+    it("logout from a 2FA session also clears the 6-digit code field", async () => {
+        const { view } = await renderAtGate({ requireTotp: true });
+        const root = view.container;
+        type(root.querySelector("#token-input"), ADMIN_TOKEN);
+        type(root.querySelector("#code-input"), VALID_CODE);
+        submit(root);
+        await settle();
+        expect(root.querySelector("#app")?.className).not.toContain("hidden");
+
+        act(() => (root.querySelector("#logout") as HTMLButtonElement).click());
+        await settle(); // the auth-status re-probe on the gate flip lands
+        expect((root.querySelector("#token-input") as HTMLInputElement).value).toBe("");
+        expect((root.querySelector("#code-input") as HTMLInputElement).value).toBe("");
     });
 });

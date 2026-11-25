@@ -33,7 +33,7 @@ export default function UnsavedDot() {
 
 // The DNS card's dot (plan #74): DNS drafts are edited on the DNS card — on the Connection page since plan #124 collapsed
 // the tabs — so the warning rides that nav item: the same dirty-dot, while only the DNS draft is dirty the Traffic dot stays
-// away. Its guard is the one registered above; like UpdateBadge, its own subscriber.
+// away. Its guard is the one registered above; like UnsavedDot, its own subscriber.
 export function DnsUnsavedDot() {
   const dirty = useStore((s) => s.draftDirty.dns);
 

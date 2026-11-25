@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
+import { Button } from "./Button";
 import { TokenGate } from "./TokenGate";
 import { Sample } from "../story-support";
 
@@ -49,4 +51,27 @@ export const Rejected: Story = {
       <TokenGate {...args} />
     </Sample>
   ),
+};
+
+// The server keeps the gate mounted and only hides it while signed in (spec #321 item 15): sign in with any token (and a 6-digit
+// code), then "change token" plays the logout — the gate is revealed again with BOTH fields empty, never with the previous
+// credential waiting for one click on "Sign in".
+function SignInOut(args: Parameters<typeof TokenGate>[0]) {
+  const [signedIn, setSignedIn] = useState(false);
+  return (
+    <Sample>
+      <TokenGate {...args} hidden={signedIn} onSubmit={() => setSignedIn(true)} />
+      {signedIn && (
+        <Button id="logout" variant="ghost" onClick={() => setSignedIn(false)}>
+          change token
+        </Button>
+      )}
+    </Sample>
+  );
+}
+
+export const RevealedAfterLogout: Story = {
+  name: "Revealed after logout",
+  args: { product: "mesh control", tokenPlaceholder: "admin token", requireCode: true },
+  render: (args) => <SignInOut {...args} />,
 };

@@ -61,7 +61,7 @@ public class ServiceInstallLinuxTests : IDisposable
         UnitDirectoryOverride = Path.Combine(_dir, "units"),
         ModulesLoadPathOverride = Path.Combine(_dir, "modules", "idnet.conf"),
         SysctlDropInPathOverride = Path.Combine(_dir, "sysctl", "90-idnet.conf"),
-        EtcIdnetDirectoryOverride = Path.Combine(_dir, "etc-idnet"),
+        ClientEtcDirectoryOverride = Path.Combine(_dir, "etc-idnet-client"), // #321 item 13: the client's own dir, never the server's /etc/idnet
         StateDirectoryProvider = () => Path.Combine(_dir, "state"),
         IsRootProbe = () => true,
         ServiceRunner = runner,
@@ -125,13 +125,61 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains($"ExecStart={Target(prefix)} --web 8788", unit, StringComparison.Ordinal);
         Assert.Contains($"ExecStopPost={Target(prefix)} cleanup-routing", unit, StringComparison.Ordinal);
         Assert.Contains("KillSignal=SIGINT", unit, StringComparison.Ordinal);
-        Assert.Contains("EnvironmentFile=-/etc/idnet/web.env", unit, StringComparison.Ordinal);
+        Assert.Contains($"EnvironmentFile=-{Path.Combine(_dir, "etc-idnet-client", "web.env")}", unit, StringComparison.Ordinal);
         Assert.Equal("tun\n", File.ReadAllText(platform.ModulesLoadPath));
 
         var calls = runner.Systemctl();
         Assert.Equal(["daemon-reload", "enable", "is-active"], calls.Select(c => c[0]));
         Assert.Equal(["--now", LinuxPlatform.InstalledBinaryName + ".service"], calls[1].Skip(1));
         Assert.Contains(result.Lines, l => l.Contains("web ui", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l => l.Contains(Path.Combine(_dir, "etc-idnet-client", "web.env"), StringComparison.Ordinal)); // #321 item 13: the output names the client's own env file
+    }
+
+    // ---- #321 item 13: the client never shares /etc/idnet (the server's admin-token directory) ----
+
+    [Fact]
+    public async Task The_production_unit_reads_the_clients_own_env_file_not_the_servers()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        platform.ClientEtcDirectoryOverride = null; // the production default — a dry run writes nothing, so no real /etc is touched
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = Prefix(), DryRun = true }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        var env = Assert.Single(result.Lines, l => l.TrimStart().StartsWith("EnvironmentFile=", StringComparison.Ordinal));
+        Assert.Equal("EnvironmentFile=-/etc/idnet-client/web.env", env.Trim());
+        Assert.DoesNotContain(result.Lines, l => l.Contains("/etc/idnet/", StringComparison.Ordinal));
+        Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public async Task With_the_servers_web_env_present_the_client_neither_reads_nor_purges_it()
+    {
+        // a host running both: the server's pinned admin token sits in its /etc/idnet/web.env (modelled under _dir/etc)
+        var etc = Path.Combine(_dir, "etc");
+        var serverEnv = Path.Combine(etc, "idnet", "web.env");
+        Directory.CreateDirectory(Path.GetDirectoryName(serverEnv)!);
+        File.WriteAllText(serverEnv, "IDNET_WEB_TOKEN=server-admin-token\n");
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        platform.ClientEtcDirectoryOverride = Path.Combine(etc, "idnet-client");
+        var prefix = Prefix();
+
+        var installed = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+        Assert.True(installed.Ok, installed.Error);
+        var envLine = Assert.Single(File.ReadAllLines(UnitFile(prefix)), l => l.StartsWith("EnvironmentFile=", StringComparison.Ordinal));
+        Assert.Equal($"EnvironmentFile=-{Path.Combine(etc, "idnet-client", "web.env")}", envLine);
+        Assert.DoesNotContain(serverEnv, envLine, StringComparison.Ordinal);
+
+        Directory.CreateDirectory(Path.Combine(etc, "idnet-client"));
+        File.WriteAllText(Path.Combine(etc, "idnet-client", "web.env"), "IDNET_WEB_TOKEN=client-token\n");
+        var purged = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix, PurgeData = true }, CancellationToken.None);
+
+        Assert.True(purged.Ok, purged.Error);
+        Assert.Equal("IDNET_WEB_TOKEN=server-admin-token\n", File.ReadAllText(serverEnv)); // the server's pinned token survives the client purge
+        Assert.False(Directory.Exists(Path.Combine(etc, "idnet-client")));                     // the client's own files are gone
+        Assert.False(Directory.Exists(Path.Combine(_dir, "state")));
     }
 
     // ---- #277: the unit is born 0600 (it can carry the one-time join token) and the scrub drops --config + value ----
@@ -609,7 +657,7 @@ public class ServiceInstallLinuxTests : IDisposable
         File.WriteAllText(UnitFile(prefix), "[Service]\n");
         File.WriteAllText(Target(prefix), "binary");
         Directory.CreateDirectory(Path.Combine(_dir, "state"));
-        Directory.CreateDirectory(Path.Combine(_dir, "etc-idnet"));
+        Directory.CreateDirectory(Path.Combine(_dir, "etc-idnet-client"));
 
         var kept = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
         Assert.True(kept.Ok, kept.Error);
@@ -622,7 +670,7 @@ public class ServiceInstallLinuxTests : IDisposable
         var purged = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix, PurgeData = true }, CancellationToken.None);
         Assert.True(purged.Ok, purged.Error);
         Assert.False(Directory.Exists(Path.Combine(_dir, "state")));
-        Assert.False(Directory.Exists(Path.Combine(_dir, "etc-idnet")));
+        Assert.False(Directory.Exists(Path.Combine(_dir, "etc-idnet-client")));
     }
 
     [Fact]

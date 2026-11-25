@@ -100,7 +100,10 @@ public sealed class SettingsStore
                 }
             }
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or IOException or InvalidDataException) // note: File.ReadAllText decodes leniently, so even undecodable bytes arrive as junk chars that fail the parse above
+        // note: File.ReadAllText decodes leniently, so even undecodable bytes arrive as junk chars that fail the parse above.
+        // A permission-denied read (wrong owner, restrictive ACL/mode) is UnauthorizedAccessException, not an IOException, and is
+        // just as "unreadable" — it takes the same path instead of escaping and bricking startup
+        catch (Exception e) when (e is JsonException or InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
             recovered = true;
             TryPreserveCorrupt(path);

@@ -1,6 +1,6 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
 import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
-import type { AccessRule, CapturedDomain, PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
+import type { AccessRule, PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not a mesh node
@@ -123,11 +123,6 @@ export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: 
 // The client draft mirrors the server's laws so what you edit is what the PUT will send: local rows lead the
 // flow rows (they are applied by the OS before the tunnel), an ip row never sends to a node (its actions are
 // local and block — the gateway action is not in this cut).
-
-// A stable client-side identity for id-minting merges (the capture add-only save): what a row IS, minus its id.
-export function ruleKey(r: Pick<Rule, "kind" | "match" | "action" | "nodeId">): string {
-  return `${r.kind}\u0000${r.match.trim()}\u0000${r.action}\u0000${r.nodeId ?? ""}`;
-}
 
 // Where the Direct group ends: the length of the leading run of `local` rows.
 export function localEnd(rules: readonly Rule[]): number {
@@ -467,70 +462,6 @@ export function validateDnsEntry(entry: string): string | null {
 
 // ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------
 export const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
-
-export interface CapturedFamily {
-  key: string; // registrable domain
-  pattern: string; // the ONE parent-domain rule covering the family's whole subdomain tree
-  members: CapturedDomain[];
-}
-
-// Families: every name is bucketed by its registrable domain (server-computed from the Public Suffix List). Groups come out
-// newest-first by their most recently seen member — the server list is already last-seen desc, so first-appearance order IS that order — and members keep server order inside.
-export function capturedFamilies(domains: CapturedDomain[]): CapturedFamily[] {
-  const byKey = new Map<string, CapturedFamily>();
-  for (const d of domains) {
-    let fam = byKey.get(d.domainGroup);
-    if (!fam) byKey.set(d.domainGroup, fam = { key: d.domainGroup, pattern: d.groupSuggestedPattern, members: [] });
-    fam.members.push(d);
-  }
-  return [...byKey.values()];
-}
-
-// The filter matches a family key (→ all its members) OR any member name (→ just those), case-insensitive. `.all` keeps the WHOLE family for the header's aggregates.
-export function visibleFamilies(domains: CapturedDomain[], filter: string): { fam: CapturedFamily; shown: CapturedDomain[] }[] {
-  const f = String(filter || "").toLowerCase();
-  return capturedFamilies(domains)
-    .map((fam) => (f && !fam.key.includes(f) ? { fam, shown: fam.members.filter((d) => d.domain.includes(f)) } : { fam, shown: fam.members }))
-    .filter(({ shown }) => shown.length > 0);
-}
-
-// "ruled": an exact pattern match against the working set — exactly what the capture flow writes (fam.pattern /
-// suggestedPattern), so it is cheap and needs no regex evaluation in JS. A hand-written regex that happens to cover the
-// name does not count (regex-equivalent coverage is out of scope).
-export function rulePatternSet(rules: Pick<Rule, "kind" | "match">[]): Set<string> {
-  return new Set(rules.filter((r) => r.kind === "domain").map((r) => r.match.trim()).filter(Boolean));
-}
-
-export const isRuled = (pattern: string, ruled: Set<string>): boolean => !!pattern && ruled.has(pattern);
-
-// The capture table's sort (persisted client-side only): newest first (the server's order) or busiest first.
-export type CaptureSort = "last" | "count";
-export const CAPTURE_SORT_KEY = "idnet.client.captureSort";
-
-const seenMs = (iso: string): number => Date.parse(iso) || 0;
-
-export const famLastSeen = (fam: CapturedFamily): string =>
-  fam.members.reduce((m, d) => (seenMs(d.lastSeenUtc) > seenMs(m) ? d.lastSeenUtc : m), fam.members[0]?.lastSeenUtc ?? "");
-export const famCount = (fam: CapturedFamily): number => fam.members.reduce((n, d) => n + d.count, 0);
-
-// Descending comparators; Array.prototype.sort is stable, so ties keep the server's last-seen order.
-export function compareMembers(sort: CaptureSort): (a: CapturedDomain, b: CapturedDomain) => number {
-  return sort === "count" ? (a, b) => b.count - a.count : (a, b) => seenMs(b.lastSeenUtc) - seenMs(a.lastSeenUtc);
-}
-
-export function compareFamilies(sort: CaptureSort): (a: CapturedFamily, b: CapturedFamily) => number {
-  return sort === "count" ? (a, b) => famCount(b) - famCount(a) : (a, b) => seenMs(famLastSeen(b)) - seenMs(famLastSeen(a));
-}
-
-// Applied to visibleFamilies' result: families by max last-seen / summed count, and the shown members within each.
-export function sortVisibleFamilies(
-  list: { fam: CapturedFamily; shown: CapturedDomain[] }[],
-  sort: CaptureSort,
-): { fam: CapturedFamily; shown: CapturedDomain[] }[] {
-  const byMember = compareMembers(sort);
-  const byFamily = compareFamilies(sort);
-  return list.map(({ fam, shown }) => ({ fam, shown: [...shown].sort(byMember) })).sort((a, b) => byFamily(a.fam, b.fam));
-}
 
 // ---- DNS-observation views (plan exit-node-domain-rules / client-dns-modes) -------------------
 export interface DnsObsView {

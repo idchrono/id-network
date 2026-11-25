@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Card } from "./Card";
+import { isTopDialog, pushDialog } from "./dialogStack";
 
 // The one modal of both apps (plan #66 P5): the client implementation moved VERBATIM as the
 // canonical one (plan AC1 — the server's #modal gains the whole a11y set when task 16 adopts it).
@@ -11,6 +12,8 @@ import { Card } from "./Card";
 // hosts already carry (server ModalHost included), so app-side rules keep matching through the kit.
 // The Escape / backdrop dismissal is opt-out via closeOnEscape / closeOnBackdrop (plan #71): both
 // default true, so every existing caller keeps today's behaviour byte-for-byte.
+// Stacked dialogs (spec #321 item 19): every open Modal sits on the kit's dialog stack and only the topmost one handles Tab
+// and Escape — a confirm opened over another dialog keeps the keyboard, and its Escape never reaches the outer close handler.
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 // Focusable controls in DOM order — minus the ones folded away inside a closed <details> (its <summary> stays reachable).
@@ -44,8 +47,11 @@ export function Modal({ title, onClose, children, closeOnBackdrop = true, closeO
     const card = cardRef.current!;
     const first = card.querySelector<HTMLElement>("[data-autofocus]") || focusables(card)[0] || card;
     first.focus();
+    const self = {}; // this dialog's identity on the stack
+    const leaveStack = pushDialog(self);
 
     const onKey = (e: KeyboardEvent) => {
+      if (!isTopDialog(self)) return; // a dialog opened over this one owns the keyboard
       if (e.key === "Escape") {
         if (!closeOnEscapeRef.current) return; // the caller keeps Escape for the dialog's own content
         e.preventDefault();
@@ -70,6 +76,7 @@ export function Modal({ title, onClose, children, closeOnBackdrop = true, closeO
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
+      leaveStack();
       if (opener && opener.isConnected) opener.focus(); // back to the opener (gone, e.g. a deleted row → stays on body)
     };
   }, []);

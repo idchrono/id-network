@@ -86,20 +86,6 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     expect(reducer(b, { type: "rule-move", uid: "u-f2", dir: -1 }).rules.map((r) => r.id)).toEqual(["d1", "d2", "f2", "f1"]);
   });
 
-  it("rules-add (the capture add) lands whole rows after the Direct prefix, order kept", () => {
-    const s = reducer(base(), { type: "rules-add", rules: [rule("domain", "m.example", "gateway", "gwB", "", true)] });
-    expect(s.rules.map((r) => r.match)).toEqual(["192.168.1.0/24", "a.com", "ads.example", "m.example"]);
-  });
-
-  it("rules-add-saved re-keys only the IDLESS draft rows by ruleKey and moves the snapshot", () => {
-    const draft = [rule("ip", "192.168.1.0/24", "local", null, "d1"), rule("domain", "new.com", "gateway", "gwA", ""), rule("domain", "edited.com", "gateway", "gwA", "r9")];
-    const saved = { rules: [rule("ip", "192.168.1.0/24", "local", null, "d1"), rule("domain", "new.com", "gateway", "gwA", "n7")], default: "" };
-    const s = reducer(store({ rules: draft, exitSaved: { rules: draft, default: "" } }), { type: "rules-add-saved", exitSaved: saved });
-    expect(s.rules.map((r) => r.id)).toEqual(["d1", "n7", "r9"]); // the idless draft row took its minted id; the edited saved row kept its own
-    expect(s.exitSaved).toBe(saved);
-    expect(s.rules[2]!.match).toBe("edited.com"); // pending edits survive the add
-  });
-
   it("discard-exit-edits restores the snapshot with FRESH uids; the snapshot itself is untouched", () => {
     const b = store({ st: gws(["g"]), rules: [rule("domain", "x.com", "gateway", "g", "r1")], exitSaved: { rules: [rule("domain", "x.com", "gateway", "g", "r1", true)], default: "" } });
     const edited = reducer(b, { type: "rule-update", uid: "u-r1", patch: { match: "y.com" } });
@@ -250,59 +236,8 @@ describe("state-frame staleness guard", () => {
   });
 });
 
-describe("captured-domain selection", () => {
-  it("capture-toggle checks and unchecks a family key", () => {
-    const on = reducer(store(), { type: "capture-toggle", familyKey: "example.com", on: true });
-    expect(on.captureGroupSelected).toEqual({ "example.com": true });
-    expect(on.captureSelected).toEqual({});
-    const off = reducer(on, { type: "capture-toggle", familyKey: "example.com", on: false });
-    expect(off.captureGroupSelected).toEqual({});
-  });
-
-  it("capture-toggle checks and unchecks a member domain", () => {
-    const on = reducer(store(), { type: "capture-toggle", domain: "a.example.com", on: true });
-    expect(on.captureSelected).toEqual({ "a.example.com": true });
-    expect(on.captureGroupSelected).toEqual({});
-    const off = reducer(on, { type: "capture-toggle", domain: "a.example.com", on: false });
-    expect(off.captureSelected).toEqual({});
-  });
-
-  it("capture-toggle with neither domain nor family key changes nothing", () => {
-    const base = store({ captureSelected: { "x.com": true } });
-    expect(reducer(base, { type: "capture-toggle", on: true }).captureSelected).toEqual({ "x.com": true });
-  });
-
-  it("capture-set-families sets or clears the given keys only", () => {
-    const base = store({ captureGroupSelected: { "keep.com": true } });
-    const on = reducer(base, { type: "capture-set-families", keys: ["a.com", "b.com"], on: true });
-    expect(on.captureGroupSelected).toEqual({ "keep.com": true, "a.com": true, "b.com": true });
-    const off = reducer(on, { type: "capture-set-families", keys: ["a.com"], on: false });
-    expect(off.captureGroupSelected).toEqual({ "keep.com": true, "b.com": true });
-  });
-
-  it("capture-uncheck removes the given members and families", () => {
-    const base = store({
-      captureSelected: { "a.x.com": true, "b.x.com": true },
-      captureGroupSelected: { "x.com": true, "y.com": true },
-    });
-    const s = reducer(base, { type: "capture-uncheck", domains: ["a.x.com"], familyKeys: ["y.com"] });
-    expect(s.captureSelected).toEqual({ "b.x.com": true });
-    expect(s.captureGroupSelected).toEqual({ "x.com": true });
-  });
-
-  it("capture-clear empties the registry and both selections", () => {
-    const base = store({
-      capturedDomains: [{ domain: "a.x.com", count: 1, firstSeenUtc: "", lastSeenUtc: "", suggestedPattern: "a.x.com", domainGroup: "x.com", groupSuggestedPattern: "x.com" }],
-      captureSelected: { "a.x.com": true },
-      captureGroupSelected: { "x.com": true },
-    });
-    const s = reducer(base, { type: "capture-clear" });
-    expect(s).toMatchObject({ capturedDomains: [], captureSelected: {}, captureGroupSelected: {} });
-  });
-});
-
 describe("update-changed (plan update-push-on-publish)", () => {
-  it("bumps the monotonic updateRev counter — UpdatesCard refetches /api/update on it", () => {
+  it("bumps the monotonic updateRev counter — UpdatePanel refetches /api/update on it", () => {
     const base = store({ updateRev: 7 });
     expect(reducer(base, { type: "update-changed" }).updateRev).toBe(8); // an SSE "update" frame → the card's fetch effect re-runs…
     expect(reducer(reducer(base, { type: "update-changed" }), { type: "update-changed" }).updateRev).toBe(9); // …every frame counts (routingRev precedent)

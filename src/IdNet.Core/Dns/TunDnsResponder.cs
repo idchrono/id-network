@@ -164,7 +164,8 @@ public static class TunIp
 /// <see cref="DnsServer"/>), the pinned DoH provider hosts from a pre-resolved pin map (recursion guard), and foreign
 /// names over the <see cref="DnsForwarder"/> — protected sockets, pinned addresses, <b>no plain-UDP fallback</b> (a
 /// full provider-list failure answers SERVFAIL, the same posture as the desktop resolver; plan dns-two-mode-unification).
-/// Each query is answered off the reader thread so a slow provider never stalls the tunnel.</summary>
+/// Each query is answered off the reader thread so a slow provider never stalls the tunnel — at most
+/// <see cref="DnsInFlightLimiter.DefaultMax"/> at a time, the same bound as <see cref="DnsServer"/>.</summary>
 public sealed class TunDnsResponder : IDisposable
 {
     private readonly IDeviceDirectory _directory;
@@ -175,6 +176,7 @@ public sealed class TunDnsResponder : IDisposable
     private readonly IPAddress? _carrier; // resolver-carrier address for loopback-rejecting devices (null = 127.0.0.1 only)
     private readonly Dictionary<string, IReadOnlyList<IPAddress>>? _pins; // normalized provider host → pre-resolved ips
     private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer; // plan android-dns-observation #160: the IP→domain observer fed with forwarded answers (the desktop DnsServer's hook, same shape)
+    private readonly DnsInFlightLimiter _inFlight = new(); // spec #321 item 8: the same 32-slot bound as DnsServer's receive loop
 
     /// <param name="directory">Live name→IP source (the client's mesh peer list, plus the own-name seam).</param>
     /// <param name="forwarder">The shared DoH forwarder for foreign names (ordered providers, breaker, cache — plan
@@ -223,8 +225,14 @@ public sealed class TunDnsResponder : IDisposable
         }
     }
 
+    /// <summary>Queries consumed but dropped unanswered because <see cref="DnsInFlightLimiter.DefaultMax"/> answers
+    /// were already in flight (spec #321 item 8) — the querier's stub retries.</summary>
+    public long DroppedQueries => _inFlight.Dropped;
+
     /// <summary>True when the packet is the device's DNS query (IPv4 UDP → 127.0.0.1:53): it is consumed and the
-    /// reply will be written through the write callback. False for everything else — forward it to the mesh.</summary>
+    /// reply will be written through the write callback — or, at the in-flight bound, dropped and counted in
+    /// <see cref="DroppedQueries"/> (still consumed: it never belongs to the mesh). False for everything else —
+    /// forward it to the mesh.</summary>
     public bool Consume(ReadOnlySpan<byte> ipPacket)
     {
         if (!TunIp.TryParseDnsQuery(ipPacket, out var source, out var query, _carrier, out var serverAddress))
@@ -232,7 +240,14 @@ public sealed class TunDnsResponder : IDisposable
             return false;
         }
 
-        _ = Task.Run(() => AnswerAsync(source, query, serverAddress)); // off the reader thread: a 5 s provider timeout is not a tunnel stall
+        // Off the reader thread (a 5 s provider timeout is not a tunnel stall), bounded like DnsServer's loop: a
+        // random-subdomain storm must not become one task and one DoH request per name.
+        if (!_inFlight.TryRun(() => AnswerAsync(source, query, serverAddress),
+            _ => _diagThrottle.Log(_diag, "dns-handle", "dns: failed to answer a query")))
+        {
+            _diagThrottle.Log(_diag, "dns-inflight-cap", $"dns: {DnsInFlightLimiter.DefaultMax} answers in flight, dropped a query ({DroppedQueries} dropped so far)");
+        }
+
         return true;
     }
 
@@ -241,7 +256,7 @@ public sealed class TunDnsResponder : IDisposable
         byte[] response;
         if (DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out var rd))
         {
-            response = name.EndsWith(DnsServer.Zone, StringComparison.OrdinalIgnoreCase)
+            response = DnsServer.IsInZone(name)
                 ? ZoneResponse(id, name, qtype, rd)
                 : await ForwardAsync(query, id, name, qtype, rd).ConfigureAwait(false);
         }

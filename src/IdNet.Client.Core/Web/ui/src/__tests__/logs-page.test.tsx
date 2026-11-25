@@ -172,6 +172,35 @@ describe("client logs page — follow", () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
     expect(logCalls(fetchMock).filter((u) => u.includes("limit="))).toHaveLength(3);
   });
+
+  // Spec #321 item 18: the tail honours the committed search, like the server admin page (plan #81) — a follow poll that
+  // dropped q/levels would stream every new line into a filtered view.
+  it("follow carries the committed q and levels alongside from=<newest ts>; rows outside the search never stream in", async () => {
+    const seed: SeedRow[] = [row(10, "error", "dns upstream timeout")];
+    const { view, fetchMock } = await openLogs({ [LOG_SEED_KEY]: seed });
+    fireEvent.change(view.container.querySelector(".log-console-q")!, { target: { value: "dns" } });
+    for (const lv of ["debug", "info", "warn"]) fireEvent.click(document.querySelector(`input[aria-label="level ${lv}"]`)!);
+    fireEvent.click(view.container.querySelector(".log-console-search") as HTMLButtonElement);
+    await settle();
+    expect(rowMsgs(view.container)).toEqual(["dns upstream timeout"]);
+
+    // new lines land after the commit (the same seed array the fake answers from): one inside the search, two outside it
+    seed.push(row(40, "error", "dns forwarder failed"), row(50, "info", "dns cache flushed"), row(55, "error", "tun write failed"));
+
+    vi.useFakeTimers(); // after the real-timer settles above; the follow interval lands on the fake clock
+    fireEvent.click(document.querySelector('[aria-label="follow"]')!);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
+
+    const polls = logCalls(fetchMock).filter((u) => u.includes("limit=")); // follow polls are the only limited page requests here
+    expect(polls).toHaveLength(1);
+    const p = paramsOf(polls[0]);
+    expect(p.get("q")).toBe("dns");
+    expect(p.get("levels")).toBe("error");
+    expect(p.get("from")).toBe(T(10)); // newest-since the newest loaded stamp
+    expect(p.get("sort")).toBe("newest");
+    expect(p.get("limit")).toBe("200");
+    expect(rowMsgs(view.container)).toEqual(["dns forwarder failed", "dns upstream timeout"]);
+  });
 });
 
 describe("client logs page — download", () => {

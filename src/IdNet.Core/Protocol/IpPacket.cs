@@ -161,9 +161,14 @@ public static class IpV4
             return false;
         }
 
-        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0)
+        if ((pkt[6] & 0x20) != 0 || ((pkt[6] & 0x1F) << 8 | pkt[7]) != 0)
         {
-            return false;  // never rewrite a fragment — the result would be unparseable
+            return false;  // never rewrite any fragment (MF set or offset non-zero) — the datagram's pieces would disagree on dst
+        }
+
+        if (pkt[9] != 17)
+        {
+            return false;  // UDP only: TCP and the rest carry checksums over the pseudo-header this rewrite would leave wrong
         }
 
         if (dst.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
@@ -187,7 +192,7 @@ public static class IpV4
         var cksum = (ushort)~sum;
         pkt[10] = (byte)(cksum >> 8); pkt[11] = (byte)(cksum & 0xFF);
 
-        if (pkt[9] == 17) { pkt[ihl + 6] = 0x00; pkt[ihl + 7] = 0x00; } // UDP checksum optional for IPv4 — zero is always valid
+        pkt[ihl + 6] = 0x00; pkt[ihl + 7] = 0x00;                // UDP checksum optional for IPv4 — zero is always valid
         return true;
     }
 

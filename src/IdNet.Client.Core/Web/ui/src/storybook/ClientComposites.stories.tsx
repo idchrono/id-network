@@ -166,7 +166,6 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
     dnsMode: "dns-forwarding",
     dnsProviders: ["cloudflare", "google"],
     systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the Dns page story shows the detected row
-    updateAvailable: true,
     accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
     portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],
     // plan one-routing-table #283: the composite renders the table with the fixture rows — saved, no draft; the strip's
@@ -203,13 +202,11 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     refreshRoutingSettings: noop,
     refreshAccessRules: noop,
     refreshPortForwards: noop,
-    refreshCapturedDomains: noop,
     pushSelection: () => {},
     doConnect: noop,
     reconnect: async () => false,
     selectGateway: noop,
     saveTrafficRules: async () => true,
-    addSelectedToRules: noop,
     togglePeerAccess: noop,
     copyText: async () => {},
   };

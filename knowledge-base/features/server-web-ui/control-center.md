@@ -4,8 +4,11 @@ title: Server web UI Control Center
 description: 'The server admin SPA and the two public pages after #155: every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-17T05:30:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
 sources:
+  - id: spec-321
+    resource: https://github.com/idchrono/id-network/issues/321
+    title: 'Whole-project review 2026-11-25: minor findings sweep — item 15: the kept-mounted TokenGate drops the typed token and code once hidden, so logout reveals an empty gate'
   - id: spec-236
     resource: https://github.com/idchrono/id-network/issues/236
     title: "Server CLI slim-down — the overview gains the `server access` card (bind / trusted proxies / public address over /api/settings/*) and the Downloads card leads with the live enable switch + dir and the undeleted warn line"
@@ -55,6 +58,11 @@ Behavior, API, wire shapes, routes and the four-tab IA are unchanged: this was a
 `App.tsx` keeps the shared kit shell — `AppHeader` (product, live indicator, version, logout), `NavBar` (Overview ·
 Logs · Access · Maintenance) and `TokenGate` — and renders each tab inside `PageShell`, which owns the page column
 (1360 px wide, 820 narrow, 480 card), the padding and the vertical rhythm. No page carries its own width or gap.
+The server keeps the gate mounted and only hides it while signed in; since spec
+[#321](https://github.com/idchrono/id-network/issues/321) item 15 the kit `TokenGate` clears its token and 2FA code
+fields whenever it is hidden, so a gate revealed again by logout starts empty instead of offering the previous
+credential to one click on "Sign in" (a rejected submit keeps the gate visible, so a retry keeps what was typed).
+`TokenGate.stories` carries the "revealed after logout" state.
 
 ## The four admin tabs
 

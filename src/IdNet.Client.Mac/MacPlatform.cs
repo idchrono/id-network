@@ -1099,7 +1099,8 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
                 $"stop   : sudo launchctl bootout system/{label}",
                 "remove : sudo idnet-client-mac uninstall-service",
                 o.WebPort is { } port
-                    ? $"web ui : open http://127.0.0.1:{port}/ — the generated token is printed to /var/log/idnet-client-mac.err.log on start"
+                    // #321 item 12: FormatWebUiBanner never prints a generated token — it is persisted 0600 to <config dir>/web-token
+                    ? $"web ui : open http://127.0.0.1:{port}/ — the token is in {Path.Combine(StateDirectory, "web-token")} (upload it as ?token=)"
                     : "web ui : disabled (--web off)",
             ]);
             return Task.FromResult(ServiceInstallResult.Success([.. lines]));

@@ -496,15 +496,28 @@ public class DesktopWebApiTests : IAsyncLifetime
             var p = doc.RootElement.GetProperty("profile");
             Assert.Equal("office-pc", p.GetProperty("name").GetString());
             Assert.Equal("192.0.2.50", p.GetProperty("host").GetString());
-            Assert.Equal(NodeKeyHex, p.GetProperty("nodeKeyHex").GetString());
             Assert.Equal("work", p.GetProperty("network").GetString());
+            AssertNoStoredSecrets(p); // #321 item 11: the answer is a ProfileView — the API never hands the stored node key back
             id = p.GetProperty("id").GetString()!;
         }
+
+        Assert.Equal(NodeKeyHex, StoredProfile(id).NodeKeyHex); // the key is still imported — it just stays on disk
 
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
         Assert.Equal(id, ldoc.RootElement.GetProperty("activeId").GetString());
     }
+
+    /// <summary>#321 item 11: an import answer carries <see cref="ProfileView"/> — neither the device's private node key nor the
+    /// stored update-signing key is a property of it.</summary>
+    private static void AssertNoStoredSecrets(JsonElement profile)
+    {
+        Assert.False(profile.TryGetProperty("nodeKeyHex", out _), "the import answer leaked nodeKeyHex");
+        Assert.False(profile.TryGetProperty("updateSignPublicHex", out _), "the import answer carries updateSignPublicHex");
+        Assert.DoesNotContain(NodeKeyHex, profile.GetRawText(), StringComparison.OrdinalIgnoreCase); // not under any other name either
+    }
+
+    private Profile StoredProfile(string id) => ProfileStore.Load(_profilesPath).Profiles.Single(p => p.Id == id);
 
     [Fact]
     public async Task Get_Profiles_Returns_No_Secrets()
@@ -606,10 +619,12 @@ public class DesktopWebApiTests : IAsyncLifetime
             var p = doc.RootElement.GetProperty("profile");
             Assert.Equal("link-pc", p.GetProperty("name").GetString());
             Assert.Equal("192.0.2.50", p.GetProperty("host").GetString());
-            Assert.Equal(NodeKeyHex, p.GetProperty("nodeKeyHex").GetString()); // the key arrived through the link
             Assert.Equal("client-9", p.GetProperty("clientId").GetString());
+            AssertNoStoredSecrets(p); // #321 item 11: ProfileView, same as POST /api/import
             id = p.GetProperty("id").GetString()!;
         }
+
+        Assert.Equal(NodeKeyHex, StoredProfile(id).NodeKeyHex); // the key arrived through the link — stored, never echoed
 
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());

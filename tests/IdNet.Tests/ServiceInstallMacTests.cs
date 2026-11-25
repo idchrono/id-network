@@ -134,6 +134,11 @@ public class ServiceInstallMacTests : IDisposable
         var bootstrap = Assert.Single(calls);
         Assert.Equal(["bootstrap", "system", PlistPath()], bootstrap);
         Assert.Contains(result.Lines, l => l.Contains("idnet-client-mac.err.log", StringComparison.Ordinal));
+
+        // #321 item 12: the banner never prints a generated token — the web-ui hint names the 0600 token file, not the log
+        var web = Assert.Single(result.Lines, l => l.StartsWith("web ui", StringComparison.Ordinal));
+        Assert.Contains(Path.Combine(_dir, "state", "web-token"), web, StringComparison.Ordinal);
+        Assert.DoesNotContain("err.log", web, StringComparison.Ordinal);
     }
 
     [Fact]

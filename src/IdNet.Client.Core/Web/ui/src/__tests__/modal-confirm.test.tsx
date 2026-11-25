@@ -1,5 +1,6 @@
 // The accessible Modal (Escape, autofocus, focus trap, focus restore, dialog ARIA) and the promise-based useConfirm —
 // standalone, then through the real App (delete profile) — plus a source scan: no native confirm dialog call is left.
+// Spec #321 item 19: a confirm opened over another dialog owns the keyboard — only the topmost open dialog handles Tab/Escape.
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -129,6 +130,71 @@ describe("useConfirm", () => {
     await act(async () => $("confirm-ok").click());
     await settle();
     expect(deletes().map(([path]) => path)).toEqual(["/api/profiles/p1"]);
+  });
+});
+
+describe("confirm over a modal", () => {
+  // The "discard changes?" shape: the outer dialog's close handler asks before it really closes.
+  function GuardedModal({ onCloseRequest }: { onCloseRequest: () => void }) {
+    const ask = useConfirm();
+    const [open, setOpen] = useState(true);
+    if (!open) return null;
+    return (
+      <Modal
+        title="edit profile"
+        onClose={() => {
+          onCloseRequest();
+          void ask({ title: "Discard changes?", message: "the edits are lost." }).then((ok) => ok && setOpen(false));
+        }}
+      >
+        <input id="outer-first" aria-label="name" />
+        <button id="outer-last">save</button>
+      </Modal>
+    );
+  }
+
+  function openConfirmOverModal() {
+    const onCloseRequest = vi.fn();
+    render(
+      <ConfirmProvider>
+        <GuardedModal onCloseRequest={onCloseRequest} />
+      </ConfirmProvider>,
+    );
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" })); // the outer dialog's Escape asks first
+    expect(onCloseRequest).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe($("confirm-cancel"));
+    return onCloseRequest;
+  }
+
+  const outerCard = () => $("outer-first").closest('[role="dialog"]') as HTMLElement;
+
+  it("keeps Tab inside the confirm: focus never moves into the outer card", () => {
+    openConfirmOverModal();
+    const intoOuter = vi.fn();
+    outerCard().addEventListener("focusin", intoOuter);
+
+    fireEvent.keyDown(document.activeElement!, { key: "Tab" }); // cancel → ok is the browser's own move; nobody may steal it
+    expect(document.activeElement).toBe($("confirm-cancel"));
+    $("confirm-ok").focus();
+    fireEvent.keyDown(document.activeElement!, { key: "Tab" }); // the confirm's last control wraps to its own first
+    expect(document.activeElement).toBe($("confirm-cancel"));
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe($("confirm-ok"));
+    expect(intoOuter).not.toHaveBeenCalled();
+  });
+
+  it("Escape closes only the confirm and never re-runs the outer close handler", async () => {
+    const onCloseRequest = openConfirmOverModal();
+    await act(async () => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
+
+    expect(document.getElementById("confirm-cancel")).toBeNull(); // the confirm is gone…
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1); // …the outer dialog stays open
+    expect(onCloseRequest).toHaveBeenCalledTimes(1); // ask() ran exactly once — the first Escape's, nothing re-asked
+    expect(outerCard().contains(document.activeElement)).toBe(true); // focus is back in the outer dialog
+
+    await act(async () => void fireEvent.keyDown(document.activeElement!, { key: "Escape" })); // the outer one is topmost again
+    expect(onCloseRequest).toHaveBeenCalledTimes(2);
+    expect(document.getElementById("confirm-cancel")).not.toBeNull();
   });
 });
 

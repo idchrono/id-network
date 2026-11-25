@@ -63,14 +63,16 @@ Each node has a long-term X25519 static keypair (`KeyPair`, persisted as hex JSO
 Precondition: **the initiator already knows the responder's static public key** (it is in the peer directory). The responder learns the initiator's static only by decrypting message 1.
 
 ```
-m1 = eA ‖ AEAD_{k1}( sA )          k1 = HKDF(es, "idnet-k1")        es = DH(eA_priv, sR)
+m1 = eA ‖ AEAD_{k1}( sA )          k1 = HKDF(salt = "idnet-k1", ikm = es, info = ∅)        es = DH(eA_priv, sR)
 m2 = eB ‖ tag                       tag = Seal(k2, aad=transcript, "")
 
     ss         = DH(sA_priv, sR)   == responder's DH(sR_priv, sA)     (mutual static binding)
     ee         = DH(eA_priv, eB)                                        (forward secrecy)
-    k2         = HKDF( es ‖ ss ‖ ee , "idnet-k2" )
+    k2         = HKDF(salt = "idnet-k2", ikm = es ‖ ss ‖ ee, info = ∅)
     transcript = SHA-256( "IdNet-XK-1" ‖ eA ‖ eB ‖ sA )
 ```
+
+`HKDF` here is full RFC 5869 HKDF-SHA256 with a 32-byte output. The label is the **salt**, not the info: `Noise.cs` passes it as the third positional argument of `Crypto.Hkdf(ikm, outputLen, salt, info)`, and the info is empty. Every shipped build derives `k1`/`k2` this way, so the layout is part of the wire and does not change — moving the label to info would break the handshake with every old peer. The session layer below puts its label in the info slot instead (`SessionKeys`).
 
 Byte layout on the wire (inside a UDP envelope body, see [wire-protocol.md](wire-protocol.md)):
 
