@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-20T21:35:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
 sources:
+  - id: spec-314
+    resource: https://github.com/idchrono/id-network/issues/314
+    title: 'Close the web-admin 2FA gaps: pre-2FA sessions, TOTP brute force and replay, unbounded login body'
   - id: spec-279
     resource: https://github.com/idchrono/id-network/issues/279
     title: 'Baseline security headers — every response of both embedded web servers (server surface incl. the mesh host and the client web UI) carries X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy: same-origin; deliberately no CSP (single-file SPA bundles), edge hardening stays the reverse proxy'
@@ -138,7 +141,10 @@ sources:
     title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp); /api/auth/status also answers version + uptimeSeconds (plan #83)
   - id: security-service
     resource: src/IdNet.Server/SecurityService.cs
-    title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), per-source login lockout
+    title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), atomic per-source login lockout (TryBeginLogin/EndLogin), TOTP replay guard + server-wide code budget (TryAcceptLoginCode, #314)
+  - id: totp
+    resource: src/IdNet.Core/Security/Totp.cs
+    title: Totp.Verify / TryVerify — ±1-step window, constant-time scan; TryVerify reports the matched step (#314)
   - id: proxy-trust
     resource: src/IdNet.Server/Web/ProxyTrust.cs
     title: ProxyTrust IP-or-CIDR trust list + ProxyTrustState live snapshot (plan admin-public-exposure-hardening task 04; the flag was removed in #236 — sources are env IDNET_WEB_TRUST_PROXY hard-override / settings.json trustProxy via PUT /api/settings/trust-proxy)
@@ -180,7 +186,7 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - **Behind a reverse proxy** (trust list in [GET/PUT /api/settings/trust-proxy](#get--put-apisettingstrust-proxy--forwarded-headers-trust-list-236)
   or the env `IDNET_WEB_TRUST_PROXY` hard-override; plan admin-public-exposure-hardening task 04, made live by #236):
   `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
-  from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their forwarded headers dropped entirely. Then login lockout keys on the real client address and join links use the
+  from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their forwarded headers dropped entirely. Then login lockout keys on the real client address (an IPv6 client on its `/64`) and join links use the
   forwarded scheme on the proxy's public host (`https://<domain>/join/…`). Unset ⇒ forwarded headers are never trusted (direct-connect behavior unchanged). The check reads a per-request snapshot, so a settings write is
   effective on the very next request without a restart.
   Setup guide: [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
@@ -219,7 +225,8 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 ### Auth & two-factor (plan server-web-2fa-totp)
 
 One security service (`SecurityService`; state persisted in `<data>/security.json`, created 0600, atomic tmp+move
-rewrite) owns the TOTP secret lifecycle, the in-memory session store and per-source login lockout. The two auth routes
+rewrite) owns the TOTP secret lifecycle, the in-memory session store, the per-source login lockout, the TOTP replay
+guard and the server-wide code budget (the last three RAM-only, [#314](https://github.com/idchrono/id-network/issues/314)). The two auth routes
 are the only `/api/` paths the central session gate exempts; the four `/api/security/*` routes sit behind it like
 every other API path (with 2FA off they take the bare admin token — exactly what the enable flow needs to run before
 there are any sessions). Login and the four security routes answer `503` "the security service is not wired on this
@@ -241,7 +248,7 @@ unauthenticated visitor could use).
 #### POST /api/auth/login — obtain a session `{ token, code }`
 
 The **only** place the raw admin token travels when 2FA is on. `code` may be absent while 2FA is off (token alone logs
-in; sessions stay inert until the gate goes up). Success → `200`:
+in; sessions stay inert until the gate goes up, and confirming 2FA drops every one of them — #314). Success → `200`:
 
 ```json
 { "session": "<base64url of 32 CSPRNG bytes>", "expiresAt": "2026-10-29T15:34:00Z" }
@@ -262,12 +269,37 @@ are shared with the Downloads/Logs tabs' raw-fetch bounces).
 Failure semantics are deliberately indistinguishable: wrong-token and wrong-code answers run both checks, cost the same
 uniform 1 s delay, and carry the same body `401 { "error": "invalid credentials" }` (a malformed JSON body or a
 missing/uninferable Content-Type reads as bad credentials — counted toward lockout like any failure, never a raw 500;
-plan admin-public-exposure-hardening task 03). While a source address is locked out, login is answered `429` without comparing anything. Lockout: 5 failures
-within 60 s from one source IP (IPv4-mapped IPv6 collapsed) lock it for 60 s; any successful login clears its history.
+plan admin-public-exposure-hardening task 03). The body is capped at **4 KiB** (#314): the per-request
+`MaxRequestBodySize` is lowered before the read, so a larger body — streamed, or advertised by `Content-Length`, which is
+refused without reading it — answers the same uniform `401` and counts as a failed login. A request aborted mid-handler
+counts as a failure too.
+
+**Per-source lockout** (atomic since #314). Admission runs before the body is read: a source that is locked, or whose
+failures inside the 60 s window **plus its logins still in flight** already reach 5, is answered `429` ("too many failed
+logins from this address — wait before trying again") without reading or comparing anything — so a burst of concurrent
+requests gets at most 5 evaluated. 5 failures within 60 s from one source lock it for 60 s (one `[security]` Warn per
+lockout); any successful login clears its history. The source key is the peer address after trusted-proxy rewriting:
+IPv4 as is (IPv4-mapped IPv6 collapsed to it), **IPv6 grouped by its `/64`** (`2001:db8:0:1::/64`), because one
+subscriber usually holds a whole /64 — neighbours sharing a prefix share its bucket.
+
+**Server-wide code budget** (#314). With 2FA on, 10 logins with the **correct** token but a wrong or replayed code within
+a sliding 15 min suspend every code check for 15 min: each login during the suspension — even with the correct token and
+code — answers the uniform `401`, and exactly one `[security]` Warn names the likely token compromise ("… the admin
+token is likely compromised: rotate it (<data>/web-token or IDNET_WEB_TOKEN) and restart"; no secret, code or token is
+logged). A wrong token never counts, so anonymous floods cannot lock the operator out; only a token holder can spend
+the budget, which caps a leaked token at about 960 guesses a day.
+
+**Replay guard** (#314, RFC 6238 §5.2). The server remembers the newest TOTP step a login used (disable must present a
+newer one and resets it, as confirm does); a login whose code belongs to that step or an older one is rejected like a
+wrong code (with the correct token it spends a budget unit), so an observed code cannot be reused within its ±1-step
+(~90 s) acceptance window — the next step's code works. A wrong-token login never marks a step used, so guessing cannot burn the operator's live code. The confirm code
+is the exception: it is not marked used, so it logs in once more right after enabling. The used step is RAM-only — a
+restart forgets it, leaving a replay window only if the server restarts within ~90 s of a sniffed code.
 
 The **session** itself: 30-min **sliding** TTL — every validated request extends it, 30 idle minutes are fatal; RAM-only
 (only its SHA-256 hash is stored), capped at 1000 concurrent sessions (at cap the soonest-expiring one is evicted);
-dropped by server restart and by disabling 2FA — all deliberate.
+dropped by server restart, by confirming 2FA (#314: a session minted on the token alone while 2FA was off must not
+outlive the gate going up) and by disabling it — all deliberate.
 
 #### POST /api/security/totp/setup — mint a pending secret
 
@@ -280,7 +312,11 @@ call, so a stale/failed scan regenerates in place — no cancel back to Enable f
 #### POST /api/security/totp/confirm `{ code }`
 
 Validates the authenticator's current code ONCE against the pending secret; success promotes it, flips enabled and
-writes security.json — this instant is when 2FA turns on for subsequent logins. Response `200 { "enabled": true }`.
+writes security.json — this instant is when 2FA turns on for subsequent logins. Since #314 it also **drops every
+session** (one minted on the bare token while 2FA was off would otherwise survive the gate going up) and resets the
+replay guard; the confirm code's step is not marked used, so the operator's first login right after enabling may
+reuse it once (the confirm request already carries the admin token, so replaying its code gives an observer nothing
+new). Response `200 { "enabled": true }`.
 Wrong/absent code → `400` with no state change (retry within the window stays possible; the message names clock drift).
 On a failed confirm with the setup panel open, the Security tab adds a warn line **under the QR** (plan #82): codes
 from an older QR or a re-paired app never match this secret — press **Generate new QR** and scan again before typing
@@ -294,8 +330,9 @@ A failed GET used to leave the tab at a bare error line with no way back; since 
 
 #### POST /api/security/totp/disable `{ code }`
 
-Requires a **currently-valid** code (proves the operator still holds the device), then clears flag + secret from RAM
-and file and drops every session — including the caller's, so the next API call bounces to the login gate. Response
+Requires a **currently-valid** code (proves the operator still holds the device) from a step newer than any a login
+already used (#314 replay guard: re-sending the code that signed this session in → `400`, the next step's code works;
+outside the code budget — the caller already holds a session), then clears flag + secret from RAM and file and drops every session — including the caller's, so the next API call bounces to the login gate. Response
 `200 { "enabled": false }`; wrong/absent code → `400`, nothing changes. Since plan #81 the Security tab states the
 consequence **before** the button is pressed (`#security-disable-warning`: "disabling two-factor authentication signs
 out every session, including this one"), so the gate bounce is expected, not a surprise.
@@ -1070,8 +1107,8 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 
 | endpoint | method behind it |
 |---|---|
-| GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
-| POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
+| GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: atomic admission `SecurityService.TryBeginLogin` (refused → `429`), 4 KiB body cap, constant-time admin-token compare + `TryAcceptLoginCode(code, tokenOk, out epoch)` (replay guard + code budget) → epoch-checked `TryCreateSession(source, epoch)`; every admitted attempt ends in `EndLogin` / `EndLoginFailedAsync` (public status flag) |
+| POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp; `Confirm` clears every session, `Disable` honors the replay guard — #314) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session) |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
