@@ -299,7 +299,8 @@ internal static class DownloadsEndpoints
         // NEW dir's catalog. PARTIAL APPLICATION is the documented shape of the corrupt-key 500: by the time the enable
         // attempt fails, a dir field in the SAME body HAS already been applied and persisted (dir-before-enable) — the
         // operator fixes the key file and re-sends the toggle; the dir needs no re-apply. A dir the OS cannot name at
-        // all (a NUL riding in the JSON string) is caught BEFORE anything moves: 400, store and live dir untouched.
+        // all (a NUL riding in the JSON string) is caught BEFORE anything moves: 400, store and live dir untouched; so is
+        // a dir overlapping the data dir or the effective backup dir (spec #315).
         app.MapPut("/api/downloads/config", async (HttpContext ctx) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
@@ -369,6 +370,13 @@ internal static class DownloadsEndpoints
                 catch (ArgumentException)
                 {
                     return ApiResults.Err(ctx, "bad 'dir' — not a valid path", StatusCodes.Status400BadRequest);
+                }
+
+                // spec #315 directory rules: a dir overlapping the data dir or the effective backup dir is refused
+                // before SetDir or any settings write — store and live dir untouched.
+                if (dl.CheckDir(fullDir) is { } overlap)
+                {
+                    return ApiResults.Err(ctx, $"bad 'dir' — {overlap}", StatusCodes.Status400BadRequest);
                 }
 
                 if (!string.Equals(fullDir, System.IO.Path.GetFullPath(dl.Dir), System.StringComparison.Ordinal))

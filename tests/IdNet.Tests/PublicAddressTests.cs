@@ -1,19 +1,22 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Text.Json;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
 using System.Text;
 using IdNet.Server.Net;
+using IdNet.Server.Web;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The server's WAN-address detector (plan auto-server-address): pin > http > observed, public-IPv4-only
-/// filtering (incl. CGNAT and IPv4-mapped sources), URL-chain fallback, no event storms, and a stale value
-/// surviving a dead egress. HTTP runs against a fake HttpMessageHandler — no real network is touched. The last test
-/// pins the <c>endpointObserved</c> hook on CoordinationServer that feeds <c>Observe</c> from the UDP rx loop —
-/// behind the session + anti-spoof gate (#212), so only authenticated sources can pin the address.</summary>
+/// <summary>The server's WAN-address detector (plan auto-server-address): pin > http > none, public-IPv4-only
+/// filtering of the echo answer, URL-chain fallback, no event storms, a stale value surviving a dead egress, and
+/// (#315) no address ever taken from client traffic plus the one-shot startup Warn. HTTP runs against a fake
+/// HttpMessageHandler — no real network is touched. The UDP test pins Core's <c>endpointObserved</c> hook on
+/// CoordinationServer behind the session + anti-spoof gate (#212); the server no longer wires it.</summary>
 public class PublicAddressTests
 {
     private sealed class FakeHttp : HttpMessageHandler
@@ -30,12 +33,11 @@ public class PublicAddressTests
         => new(code) { Content = new StringContent(body, Encoding.UTF8, "text/plain") };
 
     [Fact]
-    public async Task Pin_Wins_Over_Observe_And_Http() // xUnit1031: async — the refresh is awaited, never blocked on
+    public async Task Pin_Wins_Over_Http() // xUnit1031: async — the refresh is awaited, never blocked on
     {
         var pa = PublicAddress.Create("203.0.113.9", new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.1"))));
         Assert.Equal("203.0.113.9", pa.Current);
         Assert.Equal("pin", pa.Source);
-        pa.Observe(new IPEndPoint(IPAddress.Parse("203.0.113.7"), 1234));
         await pa.RefreshFromHttpAsync();
         Assert.Equal("203.0.113.9", pa.Current);
         Assert.Equal("pin", pa.Source);
@@ -70,7 +72,6 @@ public class PublicAddressTests
         pa.SetPin("203.0.113.5");                                     // the runtime equivalent of IDNET_PUBLIC_IP…
         Assert.Equal("203.0.113.5", pa.Current);
         Assert.Equal("pin", pa.Source);                               // join links + configs read it immediately
-        pa.Observe(new IPEndPoint(IPAddress.Parse("203.0.113.7"), 999));
         await pa.RefreshFromHttpAsync();                              // …and auto-detection defers to it, as at boot
         Assert.Equal("203.0.113.5", pa.Current);
         pa.SetPin("203.0.113.5");                                     // re-asserting the same pin stays silent
@@ -101,34 +102,111 @@ public class PublicAddressTests
         Assert.True(condition());
     }
 
+    // ---- #315: no address from client traffic, one startup Warn ------------------------------------------
+
     [Fact]
-    public async Task Observed_Accepts_Only_Public_Ipv4_And_Http_Beats_Observed() // xUnit1031: awaited, not blocked on
+    public async Task No_Egress_Leaves_The_Address_Unknown_And_The_Type_Has_No_Observe_Member()
     {
-        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.1"))));
-        foreach (var bad in new[] { "10.1.2.3", "172.16.5.5", "192.168.1.1", "127.0.0.1", "169.254.1.1", "100.64.0.9" })
-        {
-            pa.Observe(new IPEndPoint(IPAddress.Parse(bad), 999));
-            Assert.Null(pa.Current); // Docker bridge / LAN / loopback / link-local / CGNAT are all filtered
-        }
-        int changes = 0;
-        pa.Changed += () => changes++;
-        pa.Observe(new IPEndPoint(IPAddress.Parse("203.0.113.7"), 999));
-        pa.Observe(new IPEndPoint(IPAddress.Parse("203.0.113.7"), 998)); // the same source again — no event storm
-        Assert.Equal("203.0.113.7", pa.Current);
-        Assert.Equal("observed", pa.Source);
-        Assert.Equal(1, changes);
+        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => throw new HttpRequestException("no egress"))));
         await pa.RefreshFromHttpAsync();
-        Assert.Equal("198.51.100.1", pa.Current); // the http result re-asserts over the observed one
-        Assert.Equal("http", pa.Source);
+        Assert.Null(pa.Current);
+        Assert.Equal("none", pa.Source);
+
+        // A client datagram's source is the client's address, never the server's: no member may take one in.
+        Assert.Empty(typeof(PublicAddress).GetMember("Observe", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static));
+        Assert.DoesNotContain(typeof(PublicAddress).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance),
+            m => m.GetParameters().Any(p => p.ParameterType == typeof(IPEndPoint) || p.ParameterType == typeof(IPAddress)));
     }
 
     [Fact]
-    public void Observed_Handles_Ipv4_Mapped_Sources()
+    public async Task Program_Wiring_Answers_None_After_An_Authenticated_WhoAmI() // xUnit1031: awaited teardown
     {
-        var pa = PublicAddress.Create(null);
-        pa.Observe(new IPEndPoint(IPAddress.Parse("::ffff:203.0.113.8"), 1234));
-        Assert.Equal("203.0.113.8", pa.Current);
-        Assert.Equal("observed", pa.Source);
+        // The Program.cs shape after #315: CoordinationServer built WITHOUT endpointObserved, PublicAddress with no egress.
+        // An authenticated client WhoAmI (203.0.113.7 in production; loopback here — no member of PublicAddress can take a
+        // client source any more, see the reflection test above) leaves /api/server/address at {"source":"none"}.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("laptop", serverHost: "vps");
+        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
+        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => throw new HttpRequestException("no egress"))));
+        await pa.RefreshFromHttpAsync();
+        var server = new CoordinationServer(new NetworkStore(null).Snapshot(), serverKey, tcpPort: 0, udpPort: 0, clients.FindByNodeId);
+        var web = new WebServer(new WebOptions(0, AdminToken, new InMemoryNetworkRegistry(), clients, new JoinLinkStore(), null, pa));
+        try
+        {
+            server.Start();
+            web.Start();
+            var (conn, reg, _) = await ControlClient.RawRegisterAsync(server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "laptop", cts.Token);
+            Assert.NotNull(reg);
+            using (conn)
+            {
+                using var member = new UdpClient(AddressFamily.InterNetwork);
+                var frame = conn.SealDatagram(UdpType.WhoAmI, kp.Id, [], []);
+                await member.SendAsync(frame, new IPEndPoint(IPAddress.Loopback, server.UdpPort), cts.Token);
+                var got = await member.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+                Assert.True(conn.TryOpenDatagram(got.Buffer, out var env)); // the WhoAmI authenticated end to end
+                Assert.Equal(UdpType.WhoAmIResp, env.Type);
+            }
+
+            using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
+            var req = new HttpRequestMessage(HttpMethod.Get, "/api/server/address")
+            {
+                Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AdminToken) },
+            };
+            using var res = await http.SendAsync(req, cts.Token);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cts.Token));
+            Assert.False(doc.RootElement.TryGetProperty("host", out _));
+            Assert.Equal("none", doc.RootElement.GetProperty("source").GetString());
+        }
+        finally
+        {
+            await web.DisposeAsync();
+            await server.DisposeAsync();
+        }
+    }
+
+    private const string AdminToken = "test-admin-token";
+
+    [Fact]
+    public async Task First_Refresh_Pass_Without_An_Address_Warns_Exactly_Once()
+    {
+        var probes = 0;
+        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ =>
+        {
+            Interlocked.Increment(ref probes);
+            throw new HttpRequestException("no egress");
+        })), refreshEvery: TimeSpan.FromMilliseconds(20));
+        var warns = new List<string>();
+        using var cts = new CancellationTokenSource();
+        pa.StartRefreshLoop(cts.Token, warn: m => { lock (warns) { warns.Add(m); } });
+        await WaitUntilAsync(() => Volatile.Read(ref probes) >= 8); // two URLs per pass — at least four passes ran
+        await cts.CancelAsync();
+        lock (warns)
+        {
+            Assert.Equal(["public address: unknown — set the public IP on the Server access card (or IDNET_PUBLIC_IP); new join links fall back to the address you browse from"], warns);
+        }
+    }
+
+    [Fact]
+    public async Task First_Refresh_Pass_With_An_Address_Never_Warns()
+    {
+        var probes = 0;
+        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ =>
+        {
+            Interlocked.Increment(ref probes);
+            return Text(HttpStatusCode.OK, "198.51.100.6");
+        })), refreshEvery: TimeSpan.FromMilliseconds(20));
+        var pinned = PublicAddress.Create("203.0.113.9", refreshEvery: TimeSpan.FromMilliseconds(20));
+        var warns = 0;
+        using var cts = new CancellationTokenSource();
+        pa.StartRefreshLoop(cts.Token, warn: _ => Interlocked.Increment(ref warns));
+        pinned.StartRefreshLoop(cts.Token, warn: _ => Interlocked.Increment(ref warns));
+        await WaitUntilAsync(() => Volatile.Read(ref probes) >= 3); // three passes of the http-backed loop ran
+        await Task.Delay(100);
+        await cts.CancelAsync();
+        Assert.Equal(0, Volatile.Read(ref warns));
     }
 
     [Fact]
@@ -192,17 +270,15 @@ public class PublicAddressTests
     [Fact]
     public async Task UdpLoop_Observes_Only_Authenticated_Sources() // xUnit1031: awaited teardown, no blocking task ops
     {
-        // #212: the observer hook feeding PublicAddress fires only AFTER FindUdpSession + the srcId anti-spoof gate.
-        // Spraying garbage UDP at the coordination port never pins the WAN address (the hook stays silent and a
-        // wired PublicAddress keeps Source == "none"), while a real member's WhoAmI still reports its source —
-        // that source is exactly the endpoint clients dial.
+        // #212: Core's observer hook fires only AFTER FindUdpSession + the srcId anti-spoof gate. Spraying garbage UDP
+        // at the coordination port never reaches it, while a real member's WhoAmI still reports its source. (#315: the
+        // server no longer wires this hook to its WAN address — the seam stays for Core's own tests.)
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var serverKey = KeyPair.Generate();
         var clients = new ClientStore(null, serverKey.Public);
         var cfg = clients.CreateClient("laptop", serverHost: "vps");
         var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
         var seen = new List<IPEndPoint>();
-        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => throw new HttpRequestException("no egress")))); // nothing better can arrive — observed is the only candidate
         var server = new CoordinationServer(new NetworkStore(null).Snapshot(), serverKey, tcpPort: 0, udpPort: 0,
             clients.FindByNodeId,
             endpointObserved: ep => { lock (seen) { seen.Add(ep); } });
@@ -223,8 +299,6 @@ public class PublicAddressTests
             {
                 Assert.Empty(seen);
             }
-
-            Assert.Equal("none", pa.Source); // garbage could not pin it
 
             var (conn, reg, _) = await ControlClient.RawRegisterAsync(server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "laptop", cts.Token);
             Assert.NotNull(reg); // live session — its sealed frames authenticate

@@ -250,6 +250,59 @@ public class DownloadsWebApiTests : IAsyncLifetime
         }
     }
 
+    // ---- dir switch directory rules (spec #315) -----------------------------------------------
+
+    [Fact]
+    public async Task Put_Config_Refuses_A_Dir_Overlapping_The_Data_Or_Backup_Dir_And_Moves_Nothing()
+    {
+        // Program.cs wiring: the runtime knows the data dir and reads the effective backup dir per request
+        var root = Path.Combine(Path.GetTempPath(), $"idnet-dlweb-rules-{Guid.NewGuid():N}");
+        var dataDir = Path.Combine(root, "idnet");
+        var liveDir = Path.Combine(root, "idnet-downloads");
+        var backupDir = Path.Combine(root, "idnet-backups");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(liveDir);
+        var backups = new IdNet.Server.Backup.BackupService(dataDir);
+        backups.UpdateConfig(directory: backupDir);
+        var settingsPath = Path.Combine(dataDir, "settings.json");
+        var settings = IdNet.Core.Settings.SettingsStore.Open(settingsPath);
+        using var rt = new DownloadsRuntime(liveDir, dataDir, () => backups.EffectiveDirectoryPath);
+        var web = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsDir: liveDir, DownloadsState: rt.State, Downloads: rt, Settings: settings));
+        web.Start();
+        using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
+        try
+        {
+            byte[]? SettingsBytes() => File.Exists(settingsPath) ? File.ReadAllBytes(settingsPath) : null;
+            var before = SettingsBytes();
+            foreach (var bad in new[] { Path.Combine(dataDir, "dl"), dataDir, root, backupDir })
+            {
+                using var res = await http.SendAsync(PutConfig(new { dir = bad }));
+                Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+                Assert.StartsWith("bad 'dir' — ", JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
+                Assert.Equal(liveDir, rt.Dir); // the live dir did not move
+                Assert.Equal(before, SettingsBytes()); // and settings.json was not written
+            }
+
+            var disjoint = Path.Combine(root, "idnet-downloads-2");
+            using var ok = await http.SendAsync(PutConfig(new { dir = disjoint }));
+            Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+            Assert.Equal(disjoint, rt.Dir);
+            Assert.Equal(disjoint, settings.Get<string?>(IdNet.Core.Settings.SettingsStore.DownloadsDirKey, null));
+        }
+        finally
+        {
+            await web.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private HttpRequestMessage PutConfig(object body) =>
+        new(HttpMethod.Put, "/api/downloads/config")
+        {
+            Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+            Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
+        };
+
     private HttpRequestMessage Req(HttpMethod m, string path) =>
         new(m, path)
         {

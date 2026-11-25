@@ -385,6 +385,50 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public void Config_Rejects_A_Directory_Overlapping_The_Data_Or_Downloads_Dir_And_Leaves_The_File_Alone()
+    {
+        // spec #315: the operator types a backup dir that would empty every archive (the data dir or a parent) or put
+        // the credential dump under the public /downloads route (the downloads dir, inside it, or a parent of it)
+        using var td = new TempDataDir();
+        using var other = new TempDataDir();
+        var downloads = Path.Combine(other.Path, "dl");
+        var svc = new BackupService(td.Path) { DownloadsDirectory = () => downloads };
+        var manifest = Path.Combine(td.Path, "backups.json");
+        var before = File.ReadAllBytes(manifest);
+
+        foreach (var bad in new[] { td.Path, Path.GetDirectoryName(td.Path)!, downloads, Path.Combine(downloads, "backups"), other.Path })
+        {
+            var e = Assert.Throws<ArgumentException>(() => svc.UpdateConfig(enabled: false, directory: bad));
+            Assert.Contains("'directory' rejected", e.Message);
+            Assert.Equal(before, File.ReadAllBytes(manifest)); // nothing applied — not even the enabled flag riding along
+            Assert.True(svc.Config.Enabled);
+        }
+
+        // a dir inside the data dir stays allowed (the default <data>/backups is one)
+        var inside = Path.Combine(td.Path, "mybackups");
+        Assert.Equal(inside, svc.UpdateConfig(directory: inside).Directory);
+    }
+
+    [Fact]
+    public async Task Create_With_A_Persisted_Data_Dir_As_Backup_Dir_Fails_Before_Writing_Anything()
+    {
+        // a backups.json written before the rules existed points the backup dir at the data dir itself
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        File.WriteAllText(Path.Combine(td.Path, "backups.json"),
+            $$"""{"enabled":true,"intervalHours":24,"keep":14,"directory":{{System.Text.Json.JsonSerializer.Serialize(td.Path)}},"entries":[]}""");
+        var svc = new BackupService(td.Path); // boot never fails over it
+        BackupResult? reported = null;
+        svc.Completed += r => reported = r;
+
+        var e = await Assert.ThrowsAsync<BackupDirectoryRejectedException>(() => svc.CreateAsync()); // the one type POST /api/backups maps to 409
+        Assert.Contains("is the data dir or one of its parents", e.Message);
+        Assert.Empty(Directory.EnumerateFiles(td.Path, "*.tar.gz*", SearchOption.AllDirectories)); // no archive, no .part
+        Assert.Equal("failed", reported?.Status);
+        Assert.Empty(svc.List());
+    }
+
+    [Fact]
     public async Task Config_Persists_And_Reloads()
     {
         using var td = new TempDataDir();

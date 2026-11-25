@@ -261,8 +261,8 @@ export interface DemoOptions {
 }
 
 // What clearing the public-IP pin falls back to — the auto-detected address the demo starts with (source token from
-// PublicAddress.cs: pin | http | observed | none — "observed" is the UDP-source answer a running server reports).
-export const DEMO_AUTO_ADDRESS: ServerAddress = { host: "mesh-control.example-company-infrastructure.net", source: "observed" };
+// PublicAddress.cs: pin | http | none — "http" is the IP-echo answer a running server with egress reports).
+export const DEMO_AUTO_ADDRESS: ServerAddress = { host: "mesh-control.example-company-infrastructure.net", source: "http" };
 
 // spec #236 task 02: the undeleted report — paths a best-effort delete could not remove, seeded deliberately long so
 // the DownloadsPage warn line is layout-proven at both widths.

@@ -483,7 +483,7 @@ export function stubServer(
     if (addrSeed) {
         const auto = { host: addrSeed.host ?? null, source: addrSeed.source ?? "none" };
         settings.address = { ...auto };
-        settings.autoAddress = auto.source === "pin" ? { host: null, source: "observed" } : { ...auto };
+        settings.autoAddress = auto.source === "pin" ? { host: null, source: "none" } : { ...auto };
     }
     // Live downloads endpoint switch, seeded from its row or from the seeded catalog row's enabled/dir; GET
     // /api/downloads then answers from BOTH (a disabled runtime answers an empty card regardless of what the dir holds,

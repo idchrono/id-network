@@ -1,9 +1,13 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using IdNet.Core;
 using IdNet.Core.Coordination;
+using IdNet.Core.Logging;
 using IdNet.Core.Security;
 using IdNet.Server;
 using IdNet.Server.Web;
@@ -19,7 +23,9 @@ namespace IdNet.Tests;
 /// Every test gets its OWN server + service so lockout counters and fake clocks never bleed across tests. Covers: the
 /// disabled regression guard (bare token everywhere incl. SSE ?token=), the enabled matrix (admin token 401, uniform login
 /// failures, session via header AND ?session=, expiry, lockout), the route-enumeration guard walking every mapped /api/
-/// route from the app's DataSource, and the public surface (/join/…, static UI) staying open while enabled.</summary>
+/// route from the app's DataSource, the public surface (/join/…, static UI) staying open while enabled, and the #314
+/// hardening (sessions dropped on confirm, atomic per-source lockout with IPv6 /64 grouping, the server-wide code budget,
+/// TOTP replay rejection and the login body cap).</summary>
 public sealed class AuthWebApiTests : IAsyncLifetime
 {
     private const string Token = "auth-gate-test-token";
@@ -47,14 +53,17 @@ public sealed class AuthWebApiTests : IAsyncLifetime
     // ---- harness -------------------------------------------------------------------------------
 
     /// <summary>A fresh loopback WebServer + SecurityService pair with an injectable clock. Pass wireSecurity:false for the
-    /// no-service shape (login 503, legacy behavior). The returned HttpClient targets that server only.</summary>
-    private (SecurityService? Svc, WebServer Web, HttpClient Http) StartServer(Func<DateTimeOffset>? clock = null, bool wireSecurity = true, JoinLinkStore? joinLinks = null)
+    /// no-service shape (login 503, legacy behavior); <paramref name="trust"/> installs forwarded-headers processing (see
+    /// <see cref="TrustLoopbackProxy"/>); <paramref name="log"/> receives the service's log lines. The returned
+    /// HttpClient targets that server only.</summary>
+    private (SecurityService? Svc, WebServer Web, HttpClient Http) StartServer(Func<DateTimeOffset>? clock = null, bool wireSecurity = true, JoinLinkStore? joinLinks = null,
+        ProxyTrustState? trust = null, Action<LogLevel, string>? log = null)
     {
         var dir = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
-        var svc = new SecurityService(Path.Combine(dir, "security.json"), clock: clock);
+        var svc = new SecurityService(Path.Combine(dir, "security.json"), clock: clock, log: log);
         var web = new WebServer(new WebOptions(0, Token, new InMemoryNetworkRegistry(), new ClientStore(null, new byte[32]),
-            joinLinks, Security: wireSecurity ? svc : null));
+            joinLinks, Security: wireSecurity ? svc : null, TrustProxy: trust));
         web.Start();
         var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         _cleanup.Add(() => { http.Dispose(); return Task.CompletedTask; });
@@ -475,8 +484,8 @@ public sealed class AuthWebApiTests : IAsyncLifetime
         var (_, aj1, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/auth/status");
         Assert.True(aj1.GetProperty("totpRequired").GetBoolean()); // wrong code disabled nothing
 
-        var (ds, dj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/security/totp/disable",
-            new { code = Totp.Code(secret, now.ToUnixTimeSeconds()) }, bearer: session);
+        var (ds, dj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/security/totp/disable", // the login spent the current
+            new { code = Totp.Code(secret, now.ToUnixTimeSeconds() + Totp.PeriodSeconds) }, bearer: session); // step's code, so the next one
         Assert.Equal(HttpStatusCode.OK, ds);
         Assert.False(dj.GetProperty("enabled").GetBoolean());
 
@@ -573,7 +582,7 @@ public sealed class AuthWebApiTests : IAsyncLifetime
             Assert.Equal("invalid credentials", j.GetProperty("error").GetString());
         }
 
-        // The proof they were COUNTED (RecordFailureAsync ran): correct credentials over normal JSON are now locked out.
+        // The proof they were COUNTED (EndLoginFailedAsync ran): correct credentials over normal JSON are now locked out.
         var (ls, lj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/auth/login", new { token = Token, code = Totp.Code(secret, now.ToUnixTimeSeconds()) });
         Assert.Equal(HttpStatusCode.TooManyRequests, ls);
         Assert.True(lj.GetProperty("error").GetString()!.Length > 0);
@@ -598,5 +607,240 @@ public sealed class AuthWebApiTests : IAsyncLifetime
         var (s, j, _) = await SendRawNoContentTypeAsync(http, HttpMethod.Post, "/api/clients", "{\"name\":\"phone\"}", bearer: Token);
         Assert.Equal(HttpStatusCode.BadRequest, s); // null body → empty name → the existing DNS-safe-label 400
         Assert.Contains("DNS-safe label", j.GetProperty("error").GetString());
+    }
+
+    // ---- #314: closing the web-admin 2FA gaps ------------------------------------------------------------
+
+    /// <summary>The test peer is always 127.0.0.1, so trusting 127.0.0.0/8 makes the X-Forwarded-For client the lockout
+    /// source key (the <see cref="TrustProxyTests"/> pattern): one test can log in from many distinct sources.</summary>
+    private static ProxyTrustState TrustLoopbackProxy() => new(ProxyTrust.Parse(["127.0.0.0/8"]));
+
+    /// <summary>POSTs a login {token, code}, forwarded for <paramref name="xff"/> when given, and returns its status and body.</summary>
+    private static async Task<(HttpStatusCode Status, JsonElement Json)> PostLoginAsync(HttpClient http, string? token, string? code, string? xff = null)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { token, code }), Encoding.UTF8, "application/json"),
+        };
+        if (xff is not null)
+        {
+            req.Headers.TryAddWithoutValidation("X-Forwarded-For", xff);
+        }
+
+        using var res = await http.SendAsync(req);
+        return (res.StatusCode, JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.Clone());
+    }
+
+    private static string CodeAt(byte[] secret, DateTimeOffset at) => Totp.Code(secret, at.ToUnixTimeSeconds());
+
+    [Fact]
+    public async Task Confirm_Kills_Sessions_Minted_While_Two_Factor_Was_Off()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now);
+
+        var (ps, pj) = await PostLoginAsync(http, Token, code: null); // 2FA off: the leaked-token case — the token alone mints S
+        Assert.Equal(HttpStatusCode.OK, ps);
+        var preSession = pj.GetProperty("session").GetString()!;
+        Assert.Equal(1, svc!.ActiveSessions);
+
+        var (_, sj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/security/totp/setup", bearer: Token);
+        Assert.True(Totp.TryBase32Decode(sj.GetProperty("secretBase32").GetString()!, out var secret));
+        var code = CodeAt(secret, now);
+        var (cs, _, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/security/totp/confirm", new { code }, bearer: Token);
+        Assert.Equal(HttpStatusCode.OK, cs);
+
+        var (stale, staleJson, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/clients", bearer: preSession);
+        Assert.Equal(HttpStatusCode.Unauthorized, stale); // S did not survive the gate going up
+        Assert.Equal("unauthorized", staleJson.GetProperty("error").GetString());
+
+        var (ls, lj) = await PostLoginAsync(http, Token, code); // a session minted with token + code after confirm works
+        Assert.Equal(HttpStatusCode.OK, ls);
+        var (fresh, _, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/clients", bearer: lj.GetProperty("session").GetString());
+        Assert.Equal(HttpStatusCode.OK, fresh);
+    }
+
+    [Fact]
+    public async Task Twelve_Concurrent_Wrong_Code_Logins_From_One_Source_Get_At_Most_Five_Evaluated()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now);
+        var secret = EnableTotp(svc!, clock: () => now);
+        var wrong = WrongFor(secret, now);
+
+        // All twelve are in flight at once (each failure is held for the 1 s uniform delay), so a check-then-record
+        // lockout would evaluate every one of them.
+        var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => PostLoginAsync(http, Token, wrong)));
+
+        Assert.All(results, r => Assert.True(r.Status is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests, $"unexpected {(int)r.Status}"));
+        Assert.InRange(results.Count(r => r.Status == HttpStatusCode.Unauthorized), 1, SecurityService.LockoutFailures);
+    }
+
+    [Fact]
+    public async Task Ipv6_Sources_In_One_64_Share_A_Lockout_Bucket_And_The_Next_64_Does_Not()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now, trust: TrustLoopbackProxy());
+        var secret = EnableTotp(svc!, clock: () => now);
+        var wrong = WrongFor(secret, now);
+
+        var failures = await Task.WhenAll(Enumerable.Range(1, SecurityService.LockoutFailures)
+            .Select(i => PostLoginAsync(http, "wrong-" + Token, wrong, xff: $"2001:db8:0:1::{i}"))); // five interface ids, one /64
+        Assert.All(failures, f => Assert.Equal(HttpStatusCode.Unauthorized, f.Status));
+
+        var code = CodeAt(secret, now);
+        var (neighbour, _) = await PostLoginAsync(http, Token, code, xff: "2001:db8:0:1::99");
+        Assert.Equal(HttpStatusCode.TooManyRequests, neighbour); // a fresh address in the same /64 is locked out, even with valid credentials
+
+        var (other, _) = await PostLoginAsync(http, Token, code, xff: "2001:db8:0:2::1");
+        Assert.Equal(HttpStatusCode.OK, other); // the next /64 is its own bucket and is evaluated normally
+    }
+
+    [Fact]
+    public async Task Ten_Wrong_Codes_With_The_Right_Token_Across_Sources_Suspend_Login_For_Fifteen_Minutes()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var lines = new ConcurrentQueue<string>(); // the sink runs on request threads
+        var (svc, _, http) = StartServer(clock: () => now, trust: TrustLoopbackProxy(), log: (lvl, msg) => lines.Enqueue($"{lvl}:{msg}"));
+        var secret = EnableTotp(svc!, clock: () => now);
+        var wrong = WrongFor(secret, now);
+
+        // One failure per source, so no per-source lockout ever trips — only the server-wide budget can stop the guessing.
+        var guesses = await Task.WhenAll(Enumerable.Range(1, SecurityService.CodeFailureBudget)
+            .Select(i => PostLoginAsync(http, Token, wrong, xff: $"203.0.113.{i}")));
+        Assert.All(guesses, g => Assert.Equal(HttpStatusCode.Unauthorized, g.Status));
+
+        var (suspended, _) = await PostLoginAsync(http, Token, CodeAt(secret, now), xff: "203.0.113.11");
+        Assert.Equal(HttpStatusCode.Unauthorized, suspended); // correct token AND code: every code check is suspended
+
+        var warn = Assert.Single(lines, l => l.StartsWith("Warn:", StringComparison.Ordinal) && l.Contains("[security]"));
+        Assert.Contains("admin token is likely compromised", warn);
+        Assert.DoesNotContain(wrong, warn);
+
+        now += SecurityService.CodeSuspension;
+        var (released, _) = await PostLoginAsync(http, Token, CodeAt(secret, now), xff: "203.0.113.11");
+        Assert.Equal(HttpStatusCode.OK, released);
+    }
+
+    [Fact]
+    public async Task Fifty_Wrong_Token_Logins_Never_Spend_The_Code_Budget()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var lines = new ConcurrentQueue<string>();
+        var (svc, _, http) = StartServer(clock: () => now, trust: TrustLoopbackProxy(), log: (lvl, msg) => lines.Enqueue($"{lvl}:{msg}"));
+        var secret = EnableTotp(svc!, clock: () => now);
+        var wrong = WrongFor(secret, now);
+
+        var anonymous = await Task.WhenAll(Enumerable.Range(1, 50)
+            .Select(i => PostLoginAsync(http, "wrong-" + Token, wrong, xff: $"198.51.100.{i}"))); // an anonymous flood from 50 sources
+        Assert.All(anonymous, a => Assert.Equal(HttpStatusCode.Unauthorized, a.Status));
+
+        var (operatorLogin, _) = await PostLoginAsync(http, Token, CodeAt(secret, now), xff: "198.51.100.51");
+        Assert.Equal(HttpStatusCode.OK, operatorLogin); // the flood could not lock the operator out
+        Assert.DoesNotContain(lines, l => l.StartsWith("Warn:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_Used_Login_Code_Is_Rejected_On_Replay_And_The_Next_Step_Logs_In()
+    {
+        var t = DateTimeOffset.UtcNow;
+        var now = t;
+        var (svc, _, http) = StartServer(clock: () => now);
+        var secret = EnableTotp(svc!, clock: () => now);
+        var code = CodeAt(secret, t);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostLoginAsync(http, Token, code)).Status);
+
+        now = t + TimeSpan.FromSeconds(10); // C is still inside the ±1-step window — only the replay guard refuses it
+        Assert.Equal(HttpStatusCode.Unauthorized, (await PostLoginAsync(http, Token, code)).Status);
+
+        now = t + TimeSpan.FromSeconds(Totp.PeriodSeconds);
+        Assert.Equal(HttpStatusCode.OK, (await PostLoginAsync(http, Token, CodeAt(secret, now))).Status);
+    }
+
+    [Fact]
+    public async Task A_Wrong_Token_Never_Uses_Up_The_Code_It_Carried()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now);
+        var secret = EnableTotp(svc!, clock: () => now);
+        var code = CodeAt(secret, now);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await PostLoginAsync(http, "wrong-" + Token, code)).Status); // e.g. an observer racing the operator
+        Assert.Equal(HttpStatusCode.OK, (await PostLoginAsync(http, Token, code)).Status);
+    }
+
+    [Fact]
+    public async Task The_Confirm_Code_Logs_In_Once_Then_Counts_As_Used()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now);
+        var secret = EnableTotp(svc!, clock: () => now); // confirms with the current step's code C
+        var code = CodeAt(secret, now);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostLoginAsync(http, Token, code)).Status); // the sign-in right after enabling works…
+        Assert.Equal(HttpStatusCode.Unauthorized, (await PostLoginAsync(http, Token, code)).Status); // …and spends C
+    }
+
+    [Fact]
+    public async Task Disable_Rejects_The_Code_A_Login_Already_Used()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now);
+        var secret = EnableTotp(svc!, clock: () => now);
+        var session = await LoginAsync(http, secret, now); // spends the current step's code C
+
+        var (rs, rj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/security/totp/disable", new { code = CodeAt(secret, now) }, bearer: session);
+        Assert.Equal(HttpStatusCode.BadRequest, rs); // a sniffed login code cannot switch 2FA off
+        Assert.True(rj.GetProperty("error").GetString()!.Length > 0);
+        Assert.True(svc!.Enabled);
+
+        var (ds, dj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/security/totp/disable",
+            new { code = Totp.Code(secret, now.ToUnixTimeSeconds() + Totp.PeriodSeconds) }, bearer: session);
+        Assert.Equal(HttpStatusCode.OK, ds);
+        Assert.False(dj.GetProperty("enabled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Login_Body_Over_The_4KiB_Cap_Fails_After_The_Uniform_Delay_And_Counts_Toward_Lockout()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now);
+        var secret = EnableTotp(svc!, clock: () => now);
+
+        // Valid credentials padded to 64 KiB: only the cap can turn this into a failure.
+        var oversized = JsonSerializer.Serialize(new { token = Token, code = CodeAt(secret, now), pad = new string('x', 64 * 1024) });
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
+        {
+            var sw = Stopwatch.StartNew();
+            using var res = await http.PostAsync("/api/auth/login", new StringContent(oversized, Encoding.UTF8, "application/json"));
+            sw.Stop();
+            Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+            Assert.Equal("invalid credentials", JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
+            Assert.True(sw.Elapsed >= SecurityService.FailedLoginDelay - TimeSpan.FromMilliseconds(100), $"answered after {sw.Elapsed}, before the uniform delay");
+        }
+
+        var (ls, _) = await PostLoginAsync(http, Token, CodeAt(secret, now)); // the five were counted: the source is locked out
+        Assert.Equal(HttpStatusCode.TooManyRequests, ls);
+    }
+
+    [Fact]
+    public async Task Login_Advertising_A_50MB_Body_Is_Refused_Without_Reading_It()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, web, _) = StartServer(clock: () => now);
+        EnableTotp(svc!, clock: () => now);
+        var server = new Uri(web.BaseUrl);
+
+        // Raw socket: announce 50 MB and send no body byte at all. A handler that read the body would wait for it forever.
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(server.Host, server.Port);
+        var stream = tcp.GetStream();
+        var head = $"POST /api/auth/login HTTP/1.1\r\nHost: {server.Authority}\r\nContent-Type: application/json\r\nContent-Length: {50L * 1024 * 1024}\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+
+        using var reader = new StreamReader(stream, Encoding.ASCII);
+        var statusLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.StartsWith("HTTP/1.1 401", statusLine);
     }
 }

@@ -6,8 +6,8 @@ namespace IdNet.Server.Web;
 
 /// <summary>The public download surface (plan client-auto-update; moved onto the web host by issue #40): a browsable index at
 /// <c>/downloads/</c>, <c>manifest.json</c> and versioned artifacts under <c>/downloads/{version}/{file}</c>, served straight from
-/// the downloads dir with path-traversal guards. Mapped by <see cref="WebServer"/> on the loopback host AND the
-/// mesh listener, so a reverse proxy in front of the web port serves it too. No auth — the artifacts are public by design (integrity
+/// the downloads dir with path-traversal guards — an artifact only when the catalog lists it (spec #315). Mapped by
+/// <see cref="WebServer"/> on the loopback host AND the mesh listener, so a reverse proxy in front of the web port serves it too. No auth — the artifacts are public by design (integrity
 /// comes from the hashes on the authenticated control channel, not TLS), and the 2FA session gate never applies: it gates only
 /// <c>/api/*</c> (<see cref="AuthEndpoints.IsGatedPath"/>). Spec #236 task 02: the routes are mapped unconditionally and every
 /// handler answers 404 while the runtime reports disabled — enabling is a per-request gate flip, never a re-map. manifest.json and
@@ -37,9 +37,38 @@ internal static class PublicDownloadsEndpoints
             ? ServeInstaller(ctx, serverInstaller, o, InstallerScripts.RenderServer)
             : Results.NotFound());
         app.MapGet("/downloads/{version}/{file}", (string version, string file) => IsOn(o)
-            ? ServeFromDisk(DirOf(o)!, "application/octet-stream", version, file)
+            ? ServeArtifact(o, version, file)
             : Results.NotFound());
     }
+
+    /// <summary>Spec #315: only a published artifact is public — the <c>(version, file)</c> pair must be listed by the
+    /// catalog (which already cross-checks the manifest against disk), so <c>.staging-&lt;version&gt;/</c> uploads, a
+    /// subfolder the operator dropped under the dir, or an unlisted file in a published version folder all answer 404.
+    /// The in-memory catalog answers first; on a miss a fresh <see cref="DownloadsCatalog.LoadQuiet"/> of the served dir
+    /// decides, so an external publish (rsync, manual) is public before the debounced file watcher reloads — silent, so
+    /// anonymous misses against a broken manifest cannot flood the log.</summary>
+    private static IResult ServeArtifact(WebOptions o, string version, string file)
+    {
+        if (!IsSafeSegment(version) || !IsSafeSegment(file))
+        {
+            return Results.NotFound();
+        }
+
+        var dir = DirOf(o)!;
+        var current = o.Downloads?.State.Current ?? o.DownloadsState?.Current;
+        if ((current is null || !Lists(current, version, file)) && !Lists(DownloadsCatalog.LoadQuiet(dir), version, file))
+        {
+            return Results.NotFound(); // not a published artifact — never served, whatever sits on disk
+        }
+
+        return ServeFromDisk(dir, "application/octet-stream", version, file);
+    }
+
+    /// <summary>True when <paramref name="catalog"/> lists <paramref name="file"/> under <paramref name="version"/> —
+    /// exact (ordinal) names, the ones clients take from manifest.json.</summary>
+    private static bool Lists(DownloadsCatalog catalog, string version, string file) =>
+        catalog.Versions.Any(v => string.Equals(v.Version, version, StringComparison.Ordinal) &&
+            v.Artifacts.Any(a => string.Equals(a.File, file, StringComparison.Ordinal)));
 
     /// <summary>Live enable check (spec #236): the runtime answers per request; without one the boot snapshot keeps the
     /// old contract (enabled AND a dir set, or the surface never existed).</summary>

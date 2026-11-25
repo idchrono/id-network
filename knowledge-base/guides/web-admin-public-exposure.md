@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: The supported public-HTTPS path — Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed built-in TLS (#233).
 tags: [deployment, security, reverse-proxy, nginx, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-18T21:50:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-25T12:00:00+05:00 }
 sources:
+  - id: spec-314
+    resource: https://github.com/idchrono/id-network/issues/314
+    title: 'Close the web-admin 2FA gaps: pre-2FA sessions, TOTP brute force and replay, unbounded login body'
   - id: spec-252
     resource: https://github.com/idchrono/id-network/issues/252
     title: "Remove the built-in Let's Encrypt subsystem (#233): the Access-page TLS card, the tls endpoints, the public :443/:80 host, the --tls-* deploy pins and the unit's bind capability are gone — Nginx Proxy Manager is the only public-HTTPS path"
@@ -65,7 +68,7 @@ sources:
     title: IP-or-CIDR parsing of the trust entries
   - id: auth-endpoints
     resource: src/IdNet.Server/Web/AuthEndpoints.cs
-    title: login lockout keyed on RemoteAddress; malformed body counts as failed login
+    title: login lockout keyed on RemoteAddress (IPv6 grouped by /64 since #314), atomic admission; malformed or oversized (> 4 KiB) body counts as failed login
   - id: events-endpoint
     resource: src/IdNet.Server/Web/EventsEndpoint.cs
     title: SSE /api/events — X-Accel-Buffering no, pinned 15 s ping
@@ -402,6 +405,7 @@ from openresty instead of the files).
 | backup archives | contained root-level `security.json` (base32 TOTP secret) | excluded from every tar.gz (`src/IdNet.Server/Backup/BackupService.cs`) ⇒ **restoring an archive brings the admin up with 2FA OFF** — re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` |
 | auth/config POSTs with missing or malformed JSON body / Content-Type | raw 500 on some routes; login failures could bypass lockout accounting | defined client errors: `POST /api/auth/login` counts it as a failed login (uniform 1 s delay, 401, toward lockout); `/api/security/totp/confirm·disable`, `POST /api/clients`, `PATCH /api/backups/config` answer their existing 400s (`AuthEndpoints.cs`, `ClientsEndpoints.cs`, `BackupsEndpoints.cs`) |
 | behind a reverse proxy | forwarded headers never honored — every client shared the proxy's address (one lockout bucket, http join links) | opt-in trust list via the trust-proxy setting (a flag when this plan shipped; Web UI list + env override since #236); unset keeps direct-connect behavior exactly |
+| login brute force, code replay, login body size, pre-2FA sessions ([#314](https://github.com/idchrono/id-network/issues/314)) | lockout checked before the attempt was counted, so concurrent requests all got past it; one bucket per IPv6 address; a used code replayable for ~90 s; login read bodies up to Kestrel's 100 MB; sessions minted on the bare token while 2FA was off stayed valid after enabling it | atomic per-source admission (failures + in-flight attempts ≤ 5, else `429`), IPv6 sources grouped by `/64`; a server-wide budget — 10 correct-token/wrong-code logins in 15 min suspend code checks for 15 min with one `[security]` Warn naming a token compromise (a wrong token never counts); a used login/disable code is rejected (RAM-only, so a restart forgets it); login body capped at 4 KiB (oversize → uniform `401`, a failed login); confirming 2FA clears every session ([web-api-contract](../server/web-api-contract.md#post-apiauthlogin--obtain-a-session--token-code-)) |
 
 ## Go-live checklist
 
