@@ -77,6 +77,55 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
+    // ---- #317: "this device" over a block row — the refusal rides the tunnel --------------------------------------------
+
+    [Fact]
+    public async Task Live_This_Device_Pick_Is_Refused_While_An_Enabled_Block_Row_Exists()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile());
+        engine.ExitRouting = new RoutePolicy([new RouteRule("b1", true, RouteMatchKind.Domain, "^ads\\.", RouteActionKind.Block)], null);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
+
+            // Under the local default the block row would be skipped — the pick is refused with the save's wording and
+            // nothing is selected: no preference recorded, the router keeps the TUN-default.
+            Assert.Equal("a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out", engine.SelectGateway(Gateway.Local));
+            Assert.Null(engine.PreferredGatewayNodeId);
+            Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId); // LocalExitRouter.IsLocalDefault stays false
+            Assert.Equal(0, platform.Count("remove-global"));
+            Assert.Null(engine.SelectGateway(null)); // auto-pick stays available
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task A_Disabled_Block_Row_Does_Not_Stop_A_Live_This_Device_Pick()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile());
+        engine.ExitRouting = new RoutePolicy([new RouteRule("b1", false, RouteMatchKind.Domain, "^ads\\.", RouteActionKind.Block)], null);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
+
+            Assert.Null(engine.SelectGateway(Gateway.Local));
+            await WaitUntilAsync(() => platform.Count("remove-global") == 1 && engine.ActiveGatewayNodeId == Gateway.Local, cts.Token); // the router switched to local-default
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     // ---- plan service-start-cleanup-drain #148: the degraded base must be loud and actionable ---------------------
 
     [Fact]

@@ -235,6 +235,39 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
+    [Fact]
+    public void Gateway_Words_And_Hex_Node_Ids_Are_Stored_In_Canonical_Case()
+    {
+        // #317: the policy and the router compare "local"/"block" ordinally and the peer directory looks node ids up as
+        // lowercase hex — a web/hand-typed "Local" or an uppercase id used to be stored verbatim and never match.
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeRules(null, setDefault: true, defaultRaw: " Local "));
+            Assert.Equal("local", r.Default);
+            Assert.Null(r.MergeRules(null, setDefault: true, defaultRaw: "BLOCK"));
+            Assert.Equal("block", r.Default);
+            Assert.Null(r.MergeRules(null, setDefault: true, defaultRaw: "AUTO"));
+            Assert.Null(r.Default);
+            Assert.DoesNotContain("\"Default\"", File.ReadAllText(path)); // auto writes no key
+            Assert.Null(r.MergeRules([Row("g1", "domain", "^mail\\.", "gateway", "0123456789ABCDEF0123456789ABCDEF")],
+                setDefault: true, defaultRaw: "ABCDEF0123456789ABCDEF0123456789"));
+            Assert.Equal("abcdef0123456789abcdef0123456789", r.Default);
+            Assert.Equal("0123456789abcdef0123456789abcdef", Assert.Single(r.Rules).NodeId);
+            Assert.Equal("0123456789abcdef0123456789abcdef", r.Policy.Effective(new RouteQuery { Domains = ["mail.example.com"] }).NodeId);
+            Assert.Null(r.MergeRules(null, setDefault: true, defaultRaw: "gw-Named")); // not all-hex: a node name stays as typed
+            Assert.Equal("gw-Named", r.Default);
+
+            // The block-needs-the-tunnel rule sees the canonical word: "LOCAL" is refused exactly like "local".
+            var lower = r.MergeRules([Row("b1", "app", "one", "block")], setDefault: true, defaultRaw: "local");
+            Assert.Equal(RoutingSettings.BlockNeedsTunnel, lower);
+            Assert.Equal(lower, r.MergeRules([Row("b1", "app", "one", "block")], setDefault: true, defaultRaw: "LOCAL"));
+            Assert.Equal("gw-Named", r.Default); // the refused write changed nothing
+        }
+        finally { File.Delete(path); }
+    }
+
     // ---- lenient LOAD of hand edits -------------------------------------------------------------------------------------
 
     [Fact]
@@ -295,6 +328,57 @@ public class RoutingSettingsTests
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void A_Hand_Edited_Default_And_Node_Id_Load_In_Canonical_Case()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"Rules":[{"Id":"g1","Kind":"domain","Match":"^mail\\.","Action":"gateway","NodeId":"ABCDEF0123456789ABCDEF0123456789"}],"Default":"Local"}""");
+            using var r = new RoutingSettings(path);
+            Assert.Equal("local", r.Default);
+            Assert.Equal("local", r.Policy.Default); // the compiled policy carries the word the router compares against
+            Assert.Equal("abcdef0123456789abcdef0123456789", Assert.Single(r.Rules).NodeId);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void A_Loaded_Block_Row_Under_A_Local_Default_Loads_Unchanged_With_One_Warning()
+    {
+        // Save refuses this combination; a hand edit can still produce it. The load stays lenient (like the local-after-flow
+        // warning) but says out loud that the block row is inert — with the tunnel gone nothing could refuse the traffic.
+        // The ring is global and timestamped to the ms: each phase's row id carries a GUID tag, and the warning names the
+        // inert rows, so a count attributes lines to exactly this load (not to a parallel test or the previous phase).
+        const string inert = "routing.json: a “block” row is not applied while the default is “local” — the refusal rides the tunnel; move the default off “local” or the block row out";
+        var on = $"b-{Guid.NewGuid():N}";
+        var off = $"b-{Guid.NewGuid():N}";
+        bool Names(IdNet.Core.Logging.LogEntry e, string id) => e.Level == IdNet.Core.Logging.LogLevel.Warn
+            && e.Message.StartsWith(inert, StringComparison.Ordinal) && e.Message.Contains($"“{id}”", StringComparison.Ordinal);
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, $$"""{"Rules":[{"Id":"{{on}}","Kind":"domain","Match":"^bad\\.","Action":"block"}],"Default":"local"}""");
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Equal("local", r.Default);
+                Assert.Equal(on, Assert.Single(r.Rules).Id); // loads unchanged — nothing dropped, nothing rewritten
+            }
+
+            Assert.Equal(1, IdNet.Client.AppLog.Entries().Count(e => Names(e, on)));
+
+            // A disabled block row is no refusal at all — nothing to warn about.
+            File.WriteAllText(path, $$"""{"Rules":[{"Id":"{{off}}","Kind":"domain","Match":"^bad\\.","Action":"block","Enabled":false}],"Default":"local"}""");
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.False(Assert.Single(r.Rules).IsEnabled);
+            }
+
+            Assert.DoesNotContain(IdNet.Client.AppLog.Entries(), e => Names(e, off));
+        }
+        finally { File.Delete(path); }
     }
 
     // ---- retired keys: silent on load, gone on the next save -----------------------------------------------------------
@@ -707,6 +791,61 @@ public class RoutingSettingsTests
                 File.Delete(path);
             }
         }
+    }
+
+    // ---- a failed disk write (#317): memory stays authoritative ---------------------------------------------------------
+
+    /// <summary>A store whose every save fails: a DIRECTORY squats on the atomic writer's <c>routing.json.tmp</c>, so its
+    /// create-new fails on every OS. The unique folder name doubles as the AppLog marker (the exception names the path).</summary>
+    private static (string Dir, string Path) UnwritableStore()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-test-unwritable-{Guid.NewGuid():N}");
+        var path = Path.Combine(dir, "routing.json");
+        Directory.CreateDirectory(path + ".tmp");
+        return (dir, path);
+    }
+
+    [Fact]
+    public void A_Failed_Save_Keeps_The_Merged_Table_Live_Fires_Changed_And_Warns_Once()
+    {
+        var (dir, path) = UnwritableStore();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            var changed = 0;
+            r.Changed += () => changed++;
+
+            Assert.Null(r.MergeRules([Row("b1", "ip", "10.0.0.0/8", "block")], setDefault: false, defaultRaw: null)); // no error for a change that IS live
+
+            Assert.Equal("b1", Assert.Single(r.Rules).Id);
+            Assert.Equal(RouteActionKind.Block, r.Policy.Effective(new RouteQuery { Destination = IPAddress.Parse("10.1.2.3") }).Kind); // the packet path enforces it
+            Assert.Equal(1, changed);
+            Assert.False(File.Exists(path));
+            Assert.Equal(1, IdNet.Client.AppLog.Entries().Count(e => e.Level == IdNet.Core.Logging.LogLevel.Warn
+                && e.Message.StartsWith("routing.json: could not save", StringComparison.Ordinal) && e.Message.Contains(Path.GetFileName(dir))));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void A_Failed_Save_Still_Applies_Every_Setter()
+    {
+        var (dir, path) = UnwritableStore();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetDns("dns-forwarding", ["google"]));
+            Assert.Equal(ClientDnsMode.DnsForwarding, r.DnsMode);
+            Assert.Equal(["google"], r.DnsProviders);
+            Assert.Null(r.SetDirect("off"));
+            Assert.False(r.Direct);
+            Assert.Null(r.SetTransport("tcp"));
+            Assert.Equal(DataTransport.Tcp, r.Transport);
+            Assert.Null(r.SetObserveDns(true));
+            Assert.True(r.ObserveDns);
+            Assert.True(r.Policy.ObservesDns); // the policy re-apply ran after the failed write — a live session installs its DNS plumbing
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     private static async Task HandEditAsync(string path, string json, Func<bool> reloaded)

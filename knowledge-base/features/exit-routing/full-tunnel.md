@@ -4,11 +4,14 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5.5, at: 2026-11-23T22:45:00+05:00 }
+generated: { by: agent/claude-opus-5.5, at: 2026-11-25T12:00:00+05:00 }
+sources:
+  - id: issue-317
+    resource: https://github.com/idchrono/id-network/issues/317
+    title: 'Routing: stay authoritative on a routing.json write failure, refuse "this device" over block rows, normalize table words'
   - id: issue-165
     resource: https://github.com/idchrono/id-network/issues/165
     title: 'Client web UI: retire the "full tunnel" mode wording left by the routing-mode removal'
-sources:
   - id: issue-300
     resource: https://github.com/idchrono/id-network/issues/300
     title: 'Route trace in Diagnostics — the walk gains an optional IRouteWalkRecorder (null on the packet path), MeshNode.ExplainRoute predicts with it, MeshNode.ArmFlowTap observes one flow''s real verdict, Engine.KernelLocalReason names the kernel carve'
@@ -488,8 +491,11 @@ exit-node one. The exit-node data path is not touched.
   `LocalExitRouter` is created when `RulesApply` holds and the platform supports per-destination routing, with
   `missingDefault: null` (auto), so its own decision agrees with `wantLocalBase`. An app-mode session ignores
   `wantLocalBase`: TUN base always, router with `noCarveOuts` (see App mode above).
-- **`SelectGateway("local")`** is accepted whenever `RulesApply`; an exit-node session refuses it with
-  `'this device' is only available in Full tunnel`. On a `LocalExitUnsupported` platform a live pick that crosses the
+- **`SelectGateway("local")`** is accepted in any `RulesApply` session; an exit-node session refuses it with
+  `'this device' is only available in Full tunnel`, and a Full-tunnel session still refuses it while the policy has an enabled
+  `block` row (`RoutePolicy.HasEnabledBlockRows`, [#317](https://github.com/idchrono/id-network/issues/317)) with the
+  save law's text `RoutingSettings.BlockNeedsTunnel` — `POST /api/gateway/select` answers 400 — see
+  [local exit node](local-exit-node.md). On a `LocalExitUnsupported` platform a live pick that crosses the
   connect-time local / non-local boundary (`Session.ConnectLocalTarget`) switches nothing and returns
   `Engine.AppliesAtNextConnect` ("this exit target applies at the next connect — reconnect to switch"), which
   `POST /api/gateway/select` answers as 200 `{ ok, appliesAtNextConnect: true, message }`.
