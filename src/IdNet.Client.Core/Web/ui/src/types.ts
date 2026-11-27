@@ -57,6 +57,8 @@ export interface PlatformInfo {
   appPaths?: boolean; // plan macos-app-groups: an app id may be an absolute executable path (macOS CLI tools) — gates the "add by path" row
   routeTrace?: boolean; // spec #300: POST /api/diag/trace answers on this host (the desktops) — gates Diagnostics → Route trace; absent/false hides it
   routeTraceReason?: string | null; // why not ("route trace is desktop-only" on Android); null where it works
+  networkReset?: boolean; // spec #337: POST /api/diag/reset-network answers on this host (the desktops) — gates Diagnostics → Network settings; absent/false hides it
+  networkResetReason?: string | null; // why not ("network settings reset is desktop-only" on Android, or missing elevation); null where it works
 }
 
 // The /api/state frame (also the SSE "state"/"presence" payload shape).

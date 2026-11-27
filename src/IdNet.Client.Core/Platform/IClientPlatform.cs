@@ -204,6 +204,13 @@ public interface IClientPlatform
     /// every platform keeps one verdict until it learns the flag.</summary>
     bool RoutingLeftoversPresent(bool includeLeakGuard = true) => RoutingLeftoversPresent();
 
+    /// <summary>Why the network settings reset cannot run here (non-desktop host or missing elevation), or null when it
+    /// can (spec #337). The reset itself is the one shared sequence in <c>IdNet.Client.App.NetworkReset</c> — the CLI's
+    /// <c>cleanup-routing</c> and the web action both run it — so this answer is what keeps a phone or an unprivileged
+    /// process from being offered a remedy that would silently remove nothing. Default null: a platform with no host
+    /// routing state of its own has nothing to refuse.</summary>
+    string? NetworkResetUnavailableReason => null;
+
     /// <summary>True when this process IS the installed OS service — systemd/launchd start (Linux/macOS: parent PID 1)
     /// or the Windows SCM dispatcher (spec #319). The start-time routing drain keys on this so a service start drains
     /// its state even after #277 scrubbed the <c>--config</c> argument; an interactive start never does (it must not
@@ -314,5 +321,6 @@ public sealed class NoClientPlatform : IClientPlatform
     public void RemoveDirectRoute(IPAddress destination) { }
     public void RemoveTunnelRoute(IPAddress destination) { }
     public void CleanupRouting() { }
+    public string? NetworkResetUnavailableReason => Reason;
     public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException(Reason); // refuses by name like its other kernel-touching members — a host without a platform cannot replace itself
 }

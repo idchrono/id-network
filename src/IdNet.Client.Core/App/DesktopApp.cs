@@ -26,6 +26,7 @@ namespace IdNet.Client.App;
 public sealed class DesktopApp
 {
     private readonly object _gate = new();
+    private readonly object _resetGate = new(); // spec #337 F1: serializes a network-settings reset against every connect press — a connect waits for the drain (then dials a clean host), a reset that loses the race sees Connecting/Connected or the desire and refuses
     private readonly string _profilesPath;
     private readonly string _meshCachePath; // plan lan-direct #178: mesh-cache.json next to routing.json — the outage directory cache
     private List<Profile> _profiles;
@@ -299,6 +300,7 @@ public sealed class DesktopApp
         var e = Engine;
         var appExitNodesUnsupported = e.Platform.AppExitNodesUnsupported; // plan traffic-rules-app-groups: read once (Linux probes the cgroup tree)
         var appLocalUnsupported = e.Platform.AppLocalUnsupported; // plan macos-app-groups: read once, like the line above
+        var networkResetUnavailable = e.Platform.NetworkResetUnavailableReason; // spec #337: read once, like the lines above (the reason probe may cost an elevation check)
         return new
         {
             stateSeq = Interlocked.Increment(ref _stateSeq), // monotonic per-process capture order shared by every producer (see _stateSeq); the SPA's staleness guard compares it
@@ -339,6 +341,8 @@ public sealed class DesktopApp
                 appPaths = Apps is not null && e.Platform.AppPaths, // plan macos-app-groups: may an app id be an absolute executable path (macOS CLI tools)?
                 routeTrace = e.Platform is IClientDiagnostics, // spec #300: the Diagnostics → Route trace sub-tab (desktops only — Android implements no diagnostics seam)
                 routeTraceReason = e.Platform is IClientDiagnostics ? null : AppRouteTraceHost.DesktopOnly,
+                networkReset = networkResetUnavailable is null, // spec #337: the Diagnostics → Network reset action (the manual cleanup-routing remedy, same sequence)
+                networkResetReason = networkResetUnavailable,   // …and why not on a phone or an unprivileged/unwired host
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
@@ -625,31 +629,36 @@ public sealed class DesktopApp
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
         }
 
-        ArmLeakGuard(p); // plan leak-guard-desktop: armed at the CONNECT PRESS, before the dial — no window ever hands the host a plain route again; a throw is logged, never fails the connect (the desire stands, the doctor reports the gap)
-        var err = Engine.Connect(new ConnectParams(
-            p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
-            p.NodeKeyHex, p.Network,
-            string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            ExitNode: ExitNode, LocalSubnets: Routing.Policy.Plan().DirectCidrs, // plan one-routing-table #283: the LEADING local rows are the kernel carve-outs
-                                                                                 // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
-            DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
-                                                                               // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
-            Transport: TransportOverride ?? Routing.Transport,
-            // Plan lan-direct #178: the LAN direct policy — CLI --direct wins, else routing.json (never set → on).
-            Direct: DirectOverride ?? Routing.Direct,
-            DirectoryCachePath: _meshCachePath, // plan lan-direct #178: persist the directory for outage handshakes
-                                                // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
-            AppsOnlyVpn: ConnectAppsOnlyVpn(),
-            // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
-            AppMode: ConnectAppMode()));
-        if (err is null)
+        // Spec #337 F1: the reset and a connect press share ONE gate, so their state-touching bodies never interleave —
+        // a reset's drain cannot remove routing a session installed between its gate check and the drain.
+        lock (_resetGate)
         {
-            PersistSelection(p.Id);
-            ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
-            BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
-        }
+            ArmLeakGuard(p); // plan leak-guard-desktop: armed at the CONNECT PRESS, before the dial — no window ever hands the host a plain route again; a throw is logged, never fails the connect (the desire stands, the doctor reports the gap)
+            var err = Engine.Connect(new ConnectParams(
+                p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
+                p.NodeKeyHex, p.Network,
+                string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
+                ExitNode: ExitNode, LocalSubnets: Routing.Policy.Plan().DirectCidrs, // plan one-routing-table #283: the LEADING local rows are the kernel carve-outs
+                                                                                     // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
+                DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
+                                                                                   // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
+                Transport: TransportOverride ?? Routing.Transport,
+                // Plan lan-direct #178: the LAN direct policy — CLI --direct wins, else routing.json (never set → on).
+                Direct: DirectOverride ?? Routing.Direct,
+                DirectoryCachePath: _meshCachePath, // plan lan-direct #178: persist the directory for outage handshakes
+                                                    // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
+                AppsOnlyVpn: ConnectAppsOnlyVpn(),
+                // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
+                AppMode: ConnectAppMode()));
+            if (err is null)
+            {
+                PersistSelection(p.Id);
+                ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
+                BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
+            }
 
-        return err;
+            return err;
+        }
     }
 
     /// <summary>Whether a connect starting NOW runs a per-app tunnel (plan full-tunnel-app-domain-rules under plan
@@ -991,6 +1000,42 @@ public sealed class DesktopApp
             try { await Engine.DisconnectAsync(); }
             catch (Exception e) { AppLog.Warn($"disconnect: {e.Message}"); }
         });
+    }
+
+    /// <summary>Spec #337: the manual network-settings reset behind the web action — the same ONE sequence the CLI's
+    /// <c>cleanup-routing</c> runs (<see cref="NetworkReset.Run"/>). Refused while the tunnel is up (state must be Idle) or
+    /// while a connect desire stands (<see cref="ConnectionStateStore.ConnectOnStart"/>): both mean a session is wanted, and a
+    /// drain under a wanted connection would tear down routing the desire still owns. A platform that cannot reset at all
+    /// answers its own reason verbatim. On success the leak guard goes too (an explicit user remedy IS the "restore my
+    /// internet" intent, exactly like Disconnect), and one state frame reports the new truth. Returns the run's verified
+    /// verdict, or null plus the refusal sentence.</summary>
+    public (NetworkResetResult? Result, string? Refused) ResetNetworkSettings()
+    {
+        // Spec #337 F1: the same gate a connect press takes — the gate check, the blocking drain and the guard
+        // convergence are one critical section, so nothing can start a session under the drain.
+        lock (_resetGate)
+        {
+            if (Engine.State != TunnelState.Idle)
+            {
+                return (null, "disconnect first — network settings are reset only while the tunnel is down");
+            }
+
+            if (ConnectionState.ConnectOnStart)
+            {
+                return (null, "the client is set to reconnect — press Disconnect first");
+            }
+
+            if (Engine.Platform.NetworkResetUnavailableReason is { } unavailable)
+            {
+                return (null, unavailable);
+            }
+
+            var result = NetworkReset.Run(Engine.Platform);
+            RemoveLeakGuard();
+            _guardBlockMayStand = false;
+            StateChanged?.Invoke();
+            return (result, null);
+        }
     }
 
     /// <summary>The start-up restore (plan client-desired-state-reconnect): ClientHost calls this once per process start,

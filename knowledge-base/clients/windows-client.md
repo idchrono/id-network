@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:30:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-27T12:00:00+05:00 }
 sources:
+  - id: spec-337
+    resource: https://github.com/idchrono/id-network/issues/337
+    title: 'Network settings reset — Diagnostics → Network settings runs the shared NetworkReset.Run drain (routes, adapter-DNS override, leak guard, leftover probe; the exit-node NAT is a no-op here); the card exists only where the client is elevated, and platform.networkReset / networkResetReason say why not'
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — item 10: WinTun.Dispose joins the reader and takes both ring locks before WintunEndSession (IWintunSys seam, WinTunDisposeTests)'
@@ -96,7 +99,12 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
 `platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. `WinPlatform.SetupFullTunnel`
 likewise refuses (before any kernel call) when the resolved server IP is missing — Windows has no SO_MARK/fwmark exemption,
-so without it there is no loop-avoidance escape route and a full tunnel would cut off its own server.
+so without it there is no loop-avoidance escape route and a full tunnel would cut off its own server. The reset capability
+answers the same way (#337): Diagnostics → Network settings renders only where the client is elevated (the service or an
+elevated run) and runs the shared `NetworkReset.Run` — the `cleanup-routing` sequence, which on Windows drains the routes,
+the adapter-DNS override and the leak guard (the exit-node NAT step is a no-op: this platform refuses the exit role) —
+while an unprivileged client answers `platform.networkReset` false with `network settings reset needs administrator
+rights — run the client as its service or elevated`, so no teardown Windows would refuse is ever offered.
 
 ## The TUN device (`WinTun`)
 

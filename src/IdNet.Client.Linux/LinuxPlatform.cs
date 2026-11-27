@@ -391,6 +391,14 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         NetConfig.RoutingLeftoversPresent(TryCapture("ip", "rule show"),
             [TryCapture("iptables", "-t nat -S"), TryCapture("iptables", "-t mangle -S"), TryCapture("ip6tables", "-S")], includeLeakGuard);
 
+    /// <summary>Spec #337: the reset drains kernel routing/firewall state, so it needs root — the same privilege every
+    /// install here needs. Running as the service or with sudo is the remedy; otherwise the web action must say so
+    /// instead of offering a teardown the kernel will refuse.</summary>
+    public string? NetworkResetUnavailableReason =>
+        (IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess)
+            ? null
+            : "network settings reset needs root — run the client as its service or with sudo";
+
     private static string? TryCapture(string fileName, string arguments)
     {
         try { return Capture(fileName, arguments); } catch { return null; } // probe-only: unreadable ≠ leftover

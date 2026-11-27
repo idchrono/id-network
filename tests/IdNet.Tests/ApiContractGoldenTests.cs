@@ -505,6 +505,17 @@ public sealed class ApiContractGoldenTests
     public async Task DiagRun_Unauthorized_Golden()
         => await CaptureAsync("diag-run-unauthorized", HttpMethod.Post, "/api/diag/run", fx => fx.Http.PostAsync("/api/diag/run", null));
 
+    // Spec #337: the manual network-settings reset (the CLI cleanup-routing remedy over the API). The recording host is
+    // reset-capable and clean, so the 200 pins the verified-verdict envelope; the second pins the auth wall every registry
+    // route inherits. A refusal (409) is body-shape-identical to the other 409s, covered by DiagnosticsApiTests.
+    [Fact]
+    public async Task ResetNetwork_Ok_Golden()
+        => await CaptureAsync("reset-network-ok", HttpMethod.Post, "/api/diag/reset-network", fx => fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network"));
+
+    [Fact]
+    public async Task ResetNetwork_Unauthorized_Golden()
+        => await CaptureAsync("reset-network-unauthorized", HttpMethod.Post, "/api/diag/reset-network", fx => fx.Http.PostAsync("/api/diag/reset-network", null));
+
     // ---- route trace (spec #300) ----------------------------------------------------------------------------------
     // The tracer runs over the RouteTracerTests fakes (scripted engine, probe and clock — no network): the trace JSON shape is
     // what these pin, the verdict semantics live in RouteTracerTests. Trace ids and node ids are 32-hex (@id@), startedUtc and

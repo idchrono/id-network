@@ -10,6 +10,7 @@
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
 //   IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo (what Diagnostics → Route trace answers for any URL — fixtures.ts demoTrace, spec #300; default ok; the sub-tab is absent on the android hosts)
+//   IDNET_UI_DEMO_RESET=ok|leftovers npm run dev:demo (what POST /api/diag/reset-network answers on an idle host — fixtures.ts demoResetState, spec #337; default ok; the demo boots connected, so the card is blocked until IDNET_UI_DEMO_PROFILES=none)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -27,7 +28,7 @@
 // (domain regex / ip CIDR / app id, in table order), or the Default answer when none does.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
+import { createDemoState, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
 import type { AccessRule, PlatformInfo, PortForward, Profile, RouteTrace, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
@@ -306,6 +307,21 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     }
     case "POST /api/routing/:id": // /api/routing/check
       return routingCheck(s, b);
+    // Spec #337: the manual network-settings reset. Refusals mirror DesktopApp.ResetNetworkSettings — the tunnel must be down
+    // (409 "disconnect first") and only the desktops reset at all (409 with the platform's own reason, e.g. Android). A run
+    // answers the verified verdict; on ok the leak guard goes with it, exactly like the host's RemoveLeakGuard, and the state
+    // frame is broadcast so the hero stops claiming it stands.
+    case "POST /api/diag/:id": {
+      if (id !== "reset-network") return [404, { error: `demo: no fixture for ${method} ${path}` }];
+      if (s.st.state !== "idle") return [409, { error: "disconnect first — network settings are reset only while the tunnel is down" }];
+      if (s.st.platform?.networkReset !== true) return [409, { error: s.st.platform?.networkResetReason ?? "network settings reset is not available on this host" }];
+      const leftovers = demoResetState() === "leftovers";
+      if (!leftovers) {
+        s.st = { ...s.st, leakGuard: false };
+        broadcastState();
+      }
+      return [200, { ok: !leftovers, leftovers, detail: leftovers ? RESET_LEFTOVERS_DETAIL : RESET_SUCCESS_DETAIL }];
+    }
     case "GET /api/apps": // the app inventory — only where the platform has one (the real route is not registered elsewhere)
       return s.st.platform?.apps === true ? [200, { apps: s.apps }] : [404, { error: "demo: this platform has no app list" }];
     case "GET /api/access-rules":

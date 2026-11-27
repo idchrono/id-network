@@ -661,6 +661,14 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     public void Remove() => PfLeakGuard.Remove();
     public bool GuardInstalled => PfLeakGuard.IsInstalled();
 
+    /// <summary>Spec #337: the reset drains routing, pf and the DNS override — all of which need root on macOS (the same
+    /// privilege every install here needs). Running as the launchd service or with sudo is the remedy; otherwise the web
+    /// action must say so instead of offering a teardown the system will refuse.</summary>
+    public string? NetworkResetUnavailableReason =>
+        (IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess)
+            ? null
+            : "network settings reset needs root — run the client as its service or with sudo";
+
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: ifconfig/route invocations here never mutate anything (all installs live in MacNetConfig). Parsing is
     // pure and unit-tested off-host in MacProbe — including route(8)'s indented fields, the FM2 trim lesson.

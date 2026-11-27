@@ -134,6 +134,10 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
     public string? LocalExitUnsupported => "VpnService bakes routes at Establish time — Android has no per-destination route management without root";
 
+    /// <summary>Spec #337: the network settings reset is a desktop remedy — the VpnService owns the tunnel's routes, so
+    /// there is no host routing/firewall state for a web action to drain here.</summary>
+    public string? NetworkResetUnavailableReason => NetworkResetWhy.DesktopOnly;
+
     // Plan internet-filter #161 shipped a v1 CIDR-only override here; #160's DNS observation removed it — dns-forwarding
     // sessions observe through the on-fd responder (see Establish's onForwardedAnswer) and the interface's default (null)
     // lets domain entries through the write gate like on every other platform.

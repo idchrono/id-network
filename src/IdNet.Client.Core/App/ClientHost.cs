@@ -61,19 +61,19 @@ public static class ClientHost
                     // anymore (the service stop hook and the start-time drain call ONLY that half), so the guard's
                     // debris removal is this command's own second call. --keep-leak-guard skips it: the standing block
                     // belongs to a still-wanted connection, only the routing/DNS debris goes.
+                    // Spec #337: the sequence itself (drain, guard lift, exit-node NAT, leftover probe) is the one shared
+                    // NetworkReset.Run the web action calls too — the two surfaces cannot drift. The exit-node NAT now
+                    // leaves in BOTH modes: it is crash debris, not routing state a standing desire owns.
                     var keepLeakGuard = args.Length > 1 && args[1..].Contains("--keep-leak-guard", StringComparer.Ordinal);
-                    o.Platform.CleanupRouting();
-                    if (!keepLeakGuard)
-                    {
-                        o.Platform.CleanupLeakGuardDebris();
-                    }
+                    var reset = NetworkReset.Run(o.Platform, keepLeakGuard);
 
                     // Task 04: the teardown is best-effort — verify it actually drained what idnet owns, so an
                     // unprivileged run says so (exit 1 + the sudo hint) instead of claiming "removed.". The guard
                     // chains are markers only when this run was allowed to lift them (#319).
-                    if (o.Platform.RoutingLeftoversPresent(includeLeakGuard: !keepLeakGuard))
+                    if (!reset.Ok)
                     {
                         Console.Error.WriteLine($"error: idnet routing rules are still present — the best-effort teardown was not permitted; re-run with sudo: sudo {o.Binary} cleanup-routing");
+                        Console.Error.WriteLine(reset.Detail); // spec #337 F2: the drain's own message (e.g. the exception) must not vanish behind the sudo hint
                         return 1;
                     }
 

@@ -58,9 +58,12 @@ export interface DemoState {
 // Spec #300: every desktop host answers platform.routeTrace true (Diagnostics → Route trace shows); the Android hosts answer
 // false with the host's reason, so the sub-tab is absent there and POST /api/diag/trace refuses.
 const TRACE_OFF = { routeTrace: false, routeTraceReason: "route trace is desktop-only" } as const;
+// Spec #337: the same capability pair for the manual network-settings reset — every desktop host answers true, the Android
+// hosts answer false with VpnService's reason, so the card is absent there and POST /api/diag/reset-network refuses.
+const RESET_OFF = { networkReset: false, networkResetReason: "network settings reset is desktop-only — VpnService owns the tunnel routes" } as const;
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
-  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, routeTrace: true },
-  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true },
+  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, routeTrace: true, networkReset: true },
+  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true, networkReset: true },
   android: {
     name: "Android",
     localExit: false,
@@ -68,6 +71,7 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     apps: true,
     appExitNodes: true,
     ...TRACE_OFF,
+    ...RESET_OFF,
   },
   android9: {
     name: "Android",
@@ -77,6 +81,7 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appExitNodes: false,
     appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
     ...TRACE_OFF,
+    ...RESET_OFF,
   },
   macos: {
     name: "macOS",
@@ -87,8 +92,9 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appLocalReason: "this device for app groups on macOS is awaiting verification on macOS 26",
     appPaths: true,
     routeTrace: true,
+    networkReset: true,
   },
-  windows: { name: "Windows", localExit: true, appExitNodes: false, routeTrace: true },
+  windows: { name: "Windows", localExit: true, appExitNodes: false, routeTrace: true, networkReset: true },
 };
 
 // The routing-table seeds per IDNET_UI_DEMO_TABLE state (plan one-routing-table #283): the three postures the demo
@@ -511,6 +517,22 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
     exitPing: live && s.st.exitNode !== true ? { lastMs: 12 + ((t * 7) % 9), avgMs: 15, jitterMs: 1.8, atUtc: new Date().toISOString(), nodeId: s.st.activeGateway ?? null } : null,
   };
 }
+
+// ---- Network settings reset (spec #337) ---------------------------------------------------------------------------------
+// `IDNET_UI_DEMO_RESET=ok|leftovers npm run dev:demo` (default ok) picks what POST /api/diag/reset-network answers on an
+// idle, reset-capable host: ok — the drain ran and the leftover probe found nothing; leftovers — the probe still found
+// idnet's markers (the teardown was not permitted). The two detail sentences are NetworkReset.SuccessDetail /
+// LeftoversDetail verbatim, and the leftovers one names the administrator-rights remedy — the SPA shows them as they are.
+// The demo boots connected, so the card is blocked; review the enabled path with IDNET_UI_DEMO_PROFILES=none (idle).
+export type DemoResetState = "ok" | "leftovers";
+
+export const demoResetState = (): DemoResetState => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_RESET : undefined;
+  return k === "leftovers" ? k : "ok";
+};
+
+export const RESET_SUCCESS_DETAIL = "network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed.";
+export const RESET_LEFTOVERS_DETAIL = "idnet network state is still present — the reset was not permitted (run the client with administrator rights).";
 
 // ---- Route trace (spec #300) ------------------------------------------------------------------------------------------
 // `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo` (default ok) picks what POST /api/diag/trace answers for

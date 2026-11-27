@@ -13,8 +13,10 @@
 // to its disabled spinner state when a run starts ELSEWHERE (the CLI), and rows recolor frame by frame. For a foreign run the
 // page polls GET /api/diag/last until the cached report's runId changes, which is exactly the runner's completion moment
 // (LastReport is published before the in-flight slot frees); a hard give-up keeps a lost client from spinning forever.
+// Spec #337 adds the one action on this page that changes host state: the "Network settings" card under the checklist Hint —
+// POST /api/diag/reset-network, shown only where platform.networkReset is true and pressable only on an idle frame.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Button, EmptyState, Hint, NavBar, PageHeader, Stack, SummaryStrip, SummaryTile, Spinner } from "@idnet/ui";
+import { Badge, Button, EmptyState, Hint, NavBar, PageHeader, Panel, Stack, SummaryStrip, SummaryTile, Spinner, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { useStore, type DiagSub } from "../store";
 import { downloadBlob } from "../transport";
@@ -30,6 +32,10 @@ import StoragePage from "./StoragePage";
 // GET /api/diag/last answers either the cached report or {"never": true} — layers' presence is what distinguishes them here.
 type LastResponse = Partial<DiagRunReport> & { never?: boolean };
 
+// POST /api/diag/reset-network (spec #337): the verified verdict of one manual drain — { ok, leftovers, detail } on 200, or
+// a 409 { error } refusal ("disconnect first…", the platform's own "desktop-only" reason) surfaced verbatim by api().
+type ResetResponse = { ok: boolean; leftovers: boolean; detail: string };
+
 const POLL_MS = 1000; // how often a foreign run re-checks GET /api/diag/last for the finished report
 const GIVE_UP_MS = 60_000;// well past the runner's ~20 s global cap: if no new report shows up, stop polling (lost run)
 const stamp = (): string => new Date().toISOString().replace(/[:.]/g, "-"); // the kit LogManagement's download-stamp shape
@@ -44,11 +50,16 @@ const SUB_TABS: { sub: DiagSub; label: string }[] = [
 
 export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const { d, api, getState, toast } = useClient();
+  const ask = useConfirm();
   const storeSub = useStore((x) => x.diagSub); // App's hash effect mirrors it into "#/diagnostics/<sub>" — one source of truth
   // Spec #300: Route trace exists only where the host says so (desktops); elsewhere the sub-tab is absent and a
   // "#/diagnostics/trace" bookmark shows the checklist — and is rewritten to it once a state frame has named the platform.
   const traceOk = useStore((x) => x.st.platform?.routeTrace === true);
   const platformKnown = useStore((x) => x.st.platform != null);
+  // Spec #337: the manual network-settings drain — a desktop-only capability (the Android host answers false with its reason),
+  // and the host refuses it while a session is up or connecting, so the button is live only on an idle frame.
+  const resetOk = useStore((x) => x.st.platform?.networkReset === true);
+  const idle = useStore((x) => x.st.state === "idle");
   const diagSub: DiagSub = storeSub === "trace" && !traceOk ? "checks" : storeSub;
   const storeRunning = useStore((x) => x.diagRunning); // any SSE progress frame sets it — this tab started the run or not
   const live = useStore((x) => x.diagLive);
@@ -57,6 +68,8 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const [loaded, setLoaded] = useState(false); // the first GET /api/diag/last answered (or failed) — before that show nothing but the button
   const [localRun, setLocalRun] = useState(false); // OUR POST /api/diag/run is in flight
   const [downloadingFile, setDownloadingFile] = useState(false); // the GET /api/diag/report fetch is in flight (plan #171)
+  const [resetting, setResetting] = useState(false); // the POST /api/diag/reset-network is in flight (spec #337)
+  const [resetResult, setResetResult] = useState<{ ok: boolean; text: string } | null>(null); // the last reset's verdict line
   const runIdRef = useRef<string | null>(null); // last rendered report's runId — a poll only accepts a DIFFERENT one
 
   const applyReport = useCallback((r: DiagRunReport) => {
@@ -112,6 +125,31 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
       setLocalRun(false);
     }
   }, [api, d, toast, applyReport]);
+
+  // Spec #337: the reset confirms first (it drains host state), then POSTs exactly once. The answer's detail is the host's
+  // own sentence — the leftovers verdict already names the administrator-rights remedy, so it is shown verbatim; a raced
+  // 409 (a connect that started between the frame and the press) surfaces its exact refusal text the same way.
+  const resetNetwork = useCallback(async () => {
+    const go = await ask({
+      title: "Reset network settings",
+      message:
+        "the reset removes the routing rules, the firewall rules and the leak guard, the exit-node NAT and the DNS override it installed — so traffic leaves the way the OS had it before idnet. Profiles, keys, logs, temporary files and the service stay: this is not an uninstall. The tunnel must stay down — the client will not reconnect it for you.",
+      confirmLabel: "reset",
+      danger: true,
+    });
+    if (!go) return;
+    setResetting(true);
+    try {
+      const r = await api<ResetResponse>("/api/diag/reset-network", { method: "POST" });
+      setResetResult(r.ok ? { ok: true, text: `${r.detail} run the doctor again to verify.` } : { ok: false, text: r.detail });
+      toast(r.ok ? "network settings reset — run the doctor again to verify" : "the reset did not clear everything", !r.ok);
+    } catch (e) {
+      setResetResult({ ok: false, text: (e as Error).message });
+      toast((e as Error).message, true);
+    } finally {
+      setResetting(false);
+    }
+  }, [ask, api, toast]);
 
   // Plan #171: THE download for the field — one GET pulls the server-rendered Markdown report (state, dns counters
   // incl. receiveErrors, last doctor run, platform probes, warn/error log tail) as an attachment, ready to hand to a
@@ -250,10 +288,43 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
             Each run probes the connection from the bottom up — server reachability, control session, DNS, TUN/routing, peer paths,
             gateway egress, then health heuristics — and a failed gate check skips everything above it, because an upper-layer probe
             says nothing while its foundation is down. Every probe has its own timeout and the whole run a hard budget, so a
-            half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
+            half-dead connection still yields a full checklist. The checklist itself only reads; <b>Network settings</b> below is the
+            one action on this page that changes host state. The same suite runs headlessly via
             <span className="mono"> idnet doctor</span>. <span className="mono">download report (.md)</span> saves one Markdown file —
             state, DNS counters, platform probes and the last 24 h of warnings — safe to hand to a human or an AI agent; it carries no keys.
           </Hint>
+          {/* Spec #337: the manual cleanup-routing remedy as one action. Desktop-only and idle-only — a drain under a wanted
+              connection would tear down routing the desire still owns, so the host refuses and the card says why first. */}
+          {resetOk && (
+            <Panel
+              id="diag-reset-panel"
+              title="Network settings"
+              subtitle="A killed session can leave routes, firewall rules or the DNS override behind. This runs the same drain as the cleanup-routing command and reports whether anything survived."
+            >
+              <Stack gap="sm">
+                <p id="diag-reset-description">
+                  Drains the routing rules, the firewall rules and the leak guard, the exit-node NAT and the DNS override this client
+                  installed. Profiles, keys, logs, temporary files and the service are never touched — this is a reset, not an uninstall.
+                </p>
+                <div>
+                  <Button id="diag-reset-network" variant="danger" disabled={!idle || resetting} onClick={() => void resetNetwork()}>
+                    {resetting && <Spinner />}
+                    {resetting ? "resetting…" : "Reset network settings"}
+                  </Button>
+                </div>
+                {!idle && (
+                  <p id="diag-reset-blocked" className="dim">
+                    disconnect first — network settings are reset only while the tunnel is down
+                  </p>
+                )}
+                {resetResult && (
+                  <p id="diag-reset-result" className={resetResult.ok ? "dim" : "error"} aria-live="polite">
+                    {resetResult.text}
+                  </p>
+                )}
+              </Stack>
+            </Panel>
+          )}
         </Stack>
       </div>
 

@@ -43,6 +43,8 @@
     <Compile Include="..\..\src\IdNet.Client.Droid\JoinConfirm.cs" Link="Droid\JoinConfirm.cs" />
     <!-- JoinErrorsTests exercises the join import error mapping's PURE half (#220): the mapping moved out of JoinActivity the same way so the #220 transport-guard sentence reaching the toast verbatim is proven on the host runner. -->
     <Compile Include="..\..\src\IdNet.Client.Droid\JoinErrors.cs" Link="Droid\JoinErrors.cs" />
+    <!-- NetworkResetTests pins Android's reset-refusal sentence (spec #337 F3): NetworkResetWhy.cs stays Android-free so the desktop-only wording is proven here while AndroidPlatform returns it verbatim. -->
+    <Compile Include="..\..\src\IdNet.Client.Droid\NetworkResetWhy.cs" Link="Droid\NetworkResetWhy.cs" />
   </ItemGroup>
 
 </Project>

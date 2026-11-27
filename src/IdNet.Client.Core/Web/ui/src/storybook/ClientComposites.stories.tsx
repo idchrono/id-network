@@ -34,7 +34,7 @@ const STATE = {
   profile: "home-network-via-frankfurt-office-gateway-primary",
   gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.77.0.2" }],
   activeGateway: "gw1",
-  platform: { name: "Linux", apps: true, localExit: true, routeTrace: true }, // spec #300: a desktop host — Diagnostics carries Route trace
+  platform: { name: "Linux", apps: true, localExit: true, routeTrace: true, networkReset: true }, // spec #300/#337: a desktop host — Diagnostics carries Route trace and the Network settings card
 } satisfies StateFrame & Record<string, unknown>;
 
 // The routing wire fixture (plan one-routing-table #283): the DIRECT pair leading, a gateway domain row, a block row
@@ -185,6 +185,8 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     if (key === "/api/routing") return ROUTING;
     if (key === "/api/profiles") return { profiles: PROFILES, activeId: "p1" };
     if (key === "/api/diag/last") return REPORT;
+    // spec #337: a reset in the composite answers the host's verified verdict, so the confirm → success line is reviewable here too
+    if (key === "/api/diag/reset-network") return { ok: true, leftovers: false, detail: "network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed." };
     if (key === "/api/temp") return TEMP; // the Storage panel's inventory (spec #237 S3)
     if (key === "/api/temp/clean") return { freedBytes: TEMP.totalBytes, removed: TEMP.totalCount, failed: [] };
     if (key === "/api/access-rules") return { rules: store.getState().accessRules };
@@ -257,6 +259,11 @@ export const RulesTable: Story = { name: "Traffic — one ordered table", render
 export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
+// Spec #337: the Network settings card under the Checklist — the default frame is CONNECTED (the button disabled with the
+// "disconnect first" line; DiagnosticLayer shows exactly that) and the idle frame is the one that enables the danger action.
+const IDLE: Partial<StateFrame> = { state: "idle", status: "disconnected", overlayIp: null, profile: null };
+export const DiagnosticsResetIdle: Story = { name: "Diagnostics — Network settings (idle, enabled)", render: () => <Providers page="diagnostics" st={IDLE}><DiagnosticsPage hidden={false} /></Providers> };
+export const DiagnosticsResetBlocked: Story = { name: "Diagnostics — Network settings (connected, blocked)", render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 export const DiagnosticsTrace: Story = { name: "Diagnostics — Route trace (no trace yet)", render: () => <Providers page="diagnostics" diagSub="trace"><DiagnosticsPage hidden={false} /></Providers> };
 export const DiagnosticsTraceOk: Story = { name: "Diagnostics — Route trace ok", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_OK} /></Providers> };
 export const DiagnosticsTraceProblem: Story = { name: "Diagnostics — Route trace problem", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_PROBLEM} /></Providers> };
