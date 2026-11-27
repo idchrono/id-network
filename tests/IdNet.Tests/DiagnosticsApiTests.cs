@@ -1,10 +1,17 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text.Json;
 using IdNet.Client.App;
 using IdNet.Client.Diagnostics;
+using IdNet.Client.Platform;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
 using IdNet.Client.Web;
 using IdNet.Client.Web.Api;
+using IdNet.Core.Coordination;
+using IdNet.Core.Net;
+using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -234,6 +241,322 @@ public class DiagnosticsApiTests
         Assert.Contains("GET /api/diag/report", diag); // plan #171 route rides the area it belongs to
     }
 
+    // ---- spec #337: the network-settings reset action over the real route pipeline --------------------
+
+    [Fact]
+    public async Task Reset_Idle_Runs_The_Shared_Sequence_And_Pins_The_State_Capability()
+    {
+        var platform = new ResetPlatform();
+        using var fx = new Fixture(platform);
+
+        using var res = await fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var body = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.True(body.RootElement.GetProperty("ok").GetBoolean());
+        Assert.False(body.RootElement.GetProperty("leftovers").GetBoolean());
+        Assert.Equal(NetworkReset.SuccessDetail, body.RootElement.GetProperty("detail").GetString());
+
+        // The ONE shared NetworkReset.Run sequence, in order, with the guard chains counted — this run was allowed to lift them.
+        Assert.Equal(new[]
+        {
+            "CleanupRouting",
+            "CleanupLeakGuardDebris",
+            "TeardownExitNodeNat",
+            "RoutingLeftoversPresent(includeLeakGuard:true)",
+        }, platform.Calls);
+
+        using var state = JsonDocument.Parse(await (await fx.SendAsync(HttpMethod.Get, "/api/state")).Content.ReadAsStringAsync());
+        var capability = state.RootElement.GetProperty("platform");
+        Assert.True(capability.GetProperty("networkReset").GetBoolean());        // the recording host is reset-capable…
+        Assert.False(capability.TryGetProperty("networkResetReason", out _));    // …so no reason key rides the wire
+    }
+
+    [Fact]
+    public async Task Reset_While_Connecting_Is_Refused_With_No_Drain()
+    {
+        var platform = new ResetPlatform();
+        using var fx = new Fixture(platform);
+        using var hanging = new TcpListener(IPAddress.Loopback, 0); // accepts into its backlog, never Accept()s — stays Connecting
+        hanging.Start();
+        var id = fx.AddProfile("reset-connecting", ((IPEndPoint)hanging.LocalEndpoint).Port);
+        Assert.Equal(HttpStatusCode.Accepted, (await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id })).StatusCode);
+
+        using var res = await fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network");
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        using var body = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Contains("disconnect first", body.RootElement.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(platform.Calls); // a refusal never touches the host's routing
+    }
+
+    [Fact]
+    public async Task Reset_While_Connected_Is_Refused_With_No_Drain()
+    {
+        var platform = new ResetPlatform();
+        using var fx = new Fixture(platform);
+        await using var server = MeshServerFixture.Create();
+        var (cfg, _) = server.Mint();
+        var profile = fx.App.AddProfile(new Profile
+        {
+            Name = "reset-connected",
+            Host = "127.0.0.1",
+            TcpPort = server.Server.TcpPort,
+            UdpPort = server.Server.UdpPort,
+            ServerPubHex = cfg.ServerPubHex,
+            NodeKeyHex = cfg.NodeKeyHex,
+            Network = cfg.Network,
+        });
+        fx.App.Engine.DnsBindPort = FreeUdpPort(); // the session's resolver binds a free loopback port, never 53
+        Assert.Equal(HttpStatusCode.Accepted, (await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = profile.Id })).StatusCode);
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 20_000);
+
+        using var res = await fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network");
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        using var body = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Contains("disconnect first", body.RootElement.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(platform.Calls);
+
+        await fx.App.Engine.DisconnectAsync(); // before the server fixture goes away
+    }
+
+    [Fact]
+    public async Task Reset_While_A_Connect_Desire_Stands_Is_Refused_With_No_Drain()
+    {
+        var platform = new ResetPlatform();
+        using var fx = new Fixture(platform, connectOnStartProfileId: "p1"); // a restored desire, engine idle — what a fresh start sees
+        Assert.True(fx.App.ConnectionState.ConnectOnStart);
+
+        using var res = await fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network");
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        using var body = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Contains("disconnect first", body.RootElement.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(platform.Calls);
+    }
+
+    [Fact]
+    public async Task Reset_On_A_Host_That_Cannot_Reset_Carries_The_Reason()
+    {
+        var platform = new ResetPlatform { Unavailable = "network settings reset is desktop-only — VpnService owns the tunnel routes" };
+        using var fx = new Fixture(platform);
+
+        using var res = await fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network");
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        using var body = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal(platform.Unavailable, body.RootElement.GetProperty("error").GetString()); // the platform's own sentence, verbatim
+        Assert.Empty(platform.Calls);
+
+        using var state = JsonDocument.Parse(await (await fx.SendAsync(HttpMethod.Get, "/api/state")).Content.ReadAsStringAsync());
+        var capability = state.RootElement.GetProperty("platform");
+        Assert.False(capability.GetProperty("networkReset").GetBoolean());
+        Assert.Equal(platform.Unavailable, capability.GetProperty("networkResetReason").GetString());
+    }
+
+    [Fact]
+    public async Task Reset_With_Leftovers_Names_The_Administrator_Remedy()
+    {
+        var platform = new ResetPlatform { Leftovers = true };
+        using var fx = new Fixture(platform);
+
+        using var res = await fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode); // the run happened — the verdict is the honest part
+        using var body = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.False(body.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(body.RootElement.GetProperty("leftovers").GetBoolean());
+        var detail = body.RootElement.GetProperty("detail").GetString();
+        Assert.Equal(NetworkReset.LeftoversDetail, detail);
+        Assert.Contains("administrator rights", detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Reset_Lifts_A_Standing_Guard_And_Pushes_A_State_Frame()
+    {
+        var platform = new ResetPlatform();
+        using var fx = new Fixture(platform);
+        var id = fx.AddProfile("reset-guarded", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(id)); // the press arms the block…
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // …the dead dial settles
+        fx.App.RequestDisconnect(keepLeakGuard: true); // the reconnect banner's drop half: the desire clears, the block STANDS
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart);
+        Assert.True(LeakGuardFlag(fx.App));
+
+        using var sseHttp = new HttpClient { BaseAddress = new Uri(fx.Web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
+        using var sse = await sseHttp.GetAsync($"/api/events?token={Token}", HttpCompletionOption.ResponseHeadersRead).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(sse.IsSuccessStatusCode, $"SSE open failed: {(int)sse.StatusCode}");
+        using var reader = new StreamReader(await sse.Content.ReadAsStreamAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        string? banner = null;
+        while (banner is null)
+        {
+            banner = await reader.ReadLineAsync(deadline.Token); // the subscription is live once the banner lands
+        }
+
+        using (var before = await NextStateFrameAsync(reader, deadline.Token))
+        {
+            Assert.True(before.RootElement.GetProperty("leakGuard").GetBoolean()); // the standing block the reset must lift
+        }
+
+        using var res = await fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        // The observed FRAMES, not just the final state: keep reading until the reset's own frame (a stale teardown settle may interleave).
+        JsonDocument? after = null;
+        while (after is null)
+        {
+            var frame = await NextStateFrameAsync(reader, deadline.Token);
+            if (frame.RootElement.GetProperty("leakGuard").GetBoolean())
+            {
+                frame.Dispose();
+            }
+            else
+            {
+                after = frame;
+            }
+        }
+
+        using (after)
+        {
+            Assert.False(after.RootElement.GetProperty("leakGuard").GetBoolean()); // the reset's own frame says the block is gone
+        }
+
+        Assert.True(platform.Removes >= 1); // it went through the platform seam, not just the flag
+
+        using var state = JsonDocument.Parse(await (await fx.SendAsync(HttpMethod.Get, "/api/state")).Content.ReadAsStringAsync());
+        Assert.False(state.RootElement.GetProperty("leakGuard").GetBoolean()); // /api/state agrees with the pushed frame
+    }
+
+    private static bool LeakGuardFlag(DesktopApp app)
+        => JsonSerializer.SerializeToElement(app.GetState()).GetProperty("leakGuard").GetBoolean();
+
+    /// <summary>Spec #337 F1: one gate between the reset and every connect press — a connect that arrives while the
+    /// blocking drain runs waits for it, then dials a host the drain already cleaned.</summary>
+    [Fact]
+    public async Task Reset_Serializes_Against_A_Concurrent_Connect_Press()
+    {
+        var drainEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDrain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var platform = new ResetPlatform { DrainEntered = drainEntered, DrainRelease = releaseDrain };
+        using var fx = new Fixture(platform);
+        var id = fx.AddProfile("reset-race", FreeLoopbackPort());
+
+        var reset = Task.Run(() => fx.App.ResetNetworkSettings());
+        await drainEntered.Task.WaitAsync(TimeSpan.FromSeconds(10)); // the reset owns the gate and is inside the drain
+
+        var connect = Task.Run(() => fx.App.RequestConnect(id));
+        await ControlClient.WaitUntilAsync(() => connect.Status == TaskStatus.Running, CancellationToken.None, 10_000);
+        Assert.False(connect.IsCompleted);                  // the press is waiting on the reset gate…
+        Assert.DoesNotContain("CreateTun", platform.Events); // …and no session started under the drain
+
+        releaseDrain.TrySetResult();
+        var (result, refused) = await reset.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(refused);
+        Assert.NotNull(result);
+        Assert.True(result!.Ok);                                         // the reset finished its verified run
+        Assert.Null(await connect.WaitAsync(TimeSpan.FromSeconds(30)));  // then the press proceeds — on a clean host
+
+        fx.App.RequestDisconnect(); // the failing dial leaves a standing desire; stop its supervisor retries before asserting the order
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+
+        var events = platform.Events.ToList();
+        var drainAt = events.IndexOf("CleanupRouting");
+        var tunAt = events.IndexOf("CreateTun");
+        Assert.True(drainAt >= 0, "the reset never drained");
+        Assert.True(tunAt > drainAt, $"the connect opened its TUN before the drain finished: [{string.Join(", ", events)}]");
+    }
+
+    /// <summary>The next "state" SSE frame as a document (non-state events are skipped; the data line follows its event line).</summary>
+    private static async Task<JsonDocument> NextStateFrameAsync(StreamReader reader, CancellationToken ct)
+    {
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(ct) ?? throw new IOException("SSE stream closed before a state frame");
+            if (line != "event: state")
+            {
+                continue;
+            }
+
+            var data = await reader.ReadLineAsync(ct) ?? throw new IOException("SSE stream closed inside a state frame");
+            return JsonDocument.Parse(data["data: ".Length..]);
+        }
+    }
+
+    private static int FreeLoopbackPort()
+    {
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        return ((IPEndPoint)l.LocalEndpoint!).Port;
+    }
+
+    private static int FreeUdpPort()
+    {
+        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+    }
+
+    /// <summary>Spec #337: a recording platform whose reset half is observable — <see cref="Calls"/> proves the shared
+    /// NetworkReset.Run order, <see cref="Unavailable"/>/<see cref="Leftovers"/> script the refusal and leftover branches, and
+    /// the guard seam lets the standing-block case run its real lifecycle. Kernel members are no-ops; CreateTun only feeds the
+    /// connect scenarios a loopback pair.</summary>
+    private sealed class ResetPlatform : IClientPlatform, ILeakGuard
+    {
+        public readonly List<string> Calls = [];
+        private readonly List<string> _events = [];
+        public string? Unavailable;
+        public bool Leftovers;
+        public int Removes;
+
+        /// <summary>Spec #337 F1: the ordered reset/connect events (a create-TUN records here, NOT in <see cref="Calls"/> —
+        /// the refusal scenarios assert the reset touched nothing) and the drain TCS pair that lets a test hold the drain open.</summary>
+        public IReadOnlyList<string> Events { get { lock (_events) { return [.. _events]; } } }
+        private void Event(string e) { lock (_events) { _events.Add(e); } }
+
+        public TaskCompletionSource? DrainEntered;
+        public TaskCompletionSource? DrainRelease;
+
+        public string Name => "reset-recording";
+        public ITun CreateTun()
+        {
+            Event("CreateTun");
+            return LoopbackTun.CreatePair().A;
+        }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void SetupFullTunnel(TunnelRouting r) { }
+        public void TeardownFullTunnel(TunnelRouting r) { }
+        public string? ExitNodeUnsupported => null;
+        public void SetupExitNodeNat() { }
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => null;
+        public void SetupLocalExitBase(TunnelRouting r) { }
+        public void InstallGlobalTunnelDefault() { }
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress d) { }
+        public void AddTunnelRoute(IPAddress d) { }
+        public void RemoveDirectRoute(IPAddress d) { }
+        public void RemoveTunnelRoute(IPAddress d) { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
+        public string? NetworkResetUnavailableReason => Unavailable;
+
+        public void CleanupRouting()
+        {
+            Calls.Add("CleanupRouting");
+            Event("CleanupRouting");
+            DrainEntered?.TrySetResult();
+            DrainRelease?.Task.Wait(TimeSpan.FromSeconds(30));
+        }
+        public void CleanupLeakGuardDebris() { Calls.Add("CleanupLeakGuardDebris"); Remove(); }
+        public void TeardownExitNodeNat() => Calls.Add("TeardownExitNodeNat");
+        public bool RoutingLeftoversPresent(bool includeLeakGuard = true)
+        {
+            Calls.Add($"RoutingLeftoversPresent(includeLeakGuard:{(includeLeakGuard ? "true" : "false")})");
+            return Leftovers;
+        }
+
+        public void Install(GuardPolicy policy) { } // the arm/refresh flow is covered by LeakGuardLifecycleTests, not these scenarios
+        public void Remove() => Removes++;
+        public bool GuardInstalled => Removes == 0; // never probed here: the lifecycle scenarios read /api/state, not the doctor
+    }
+
     private static async Task<Stream> ContentAsync(Fixture fx, HttpMethod method, string path)
     {
         var res = await fx.SendAsync(method, path);
@@ -242,7 +565,8 @@ public class DiagnosticsApiTests
     }
 
     /// <summary>A real DesktopApp + ClientWebServer over temp paths (the ApiContractGoldenTests discipline, trimmed to what the idle-run
-    /// scenarios touch): no custom platform needed because nothing here ever connects — every probe is skipped or gate-blocked.</summary>
+    /// scenarios touch): <paramref name="platform"/> defaults to none (nothing here ever connects on it); <paramref name="connectOnStartProfileId"/>
+    /// seeds the persisted desire BEFORE the app reads it, the deterministic ConnectOnStart refusal case.</summary>
     private sealed class Fixture : IDisposable
     {
         public readonly string Dir;
@@ -250,24 +574,48 @@ public class DiagnosticsApiTests
         public readonly ClientWebServer Web;
         public readonly HttpClient Http;
 
-        public Fixture()
+        public Fixture(IClientPlatform? platform = null, string? connectOnStartProfileId = null)
         {
             Dir = Directory.CreateTempSubdirectory("idnet-diagapi-").FullName;
+            var connectionStatePath = Path.Combine(Dir, "connection-state.json");
+            if (connectOnStartProfileId is not null)
+            {
+                File.WriteAllText(connectionStatePath, $$"""{"connectOnStart":true,"profileId":"{{connectOnStartProfileId}}"}""");
+            }
+
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), null,
-                Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
+                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), platform,
+                Path.Combine(Dir, "update-settings.json"), connectionStatePath);
             App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json"); // keep engine-side state out of the real config dir
             Web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, App));
             Web.Start();
             Http = new HttpClient { BaseAddress = new Uri(Web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         }
 
-        public Task<HttpResponseMessage> SendAsync(HttpMethod m, string path)
+        /// <summary>A profile straight into the store (the golden fixture's shape): a dead control port means the dial
+        /// refuses deterministically — enough for the guard arm/settle lifecycle, never a real session.</summary>
+        public string AddProfile(string name, int tcpPort) => App.AddProfile(new Profile
+        {
+            Name = name,
+            Host = "127.0.0.1",
+            TcpPort = tcpPort,
+            UdpPort = tcpPort,
+            ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+            NodeKeyHex = new string('b', 64),
+            Network = "default",
+        }).Id;
+
+        public Task<HttpResponseMessage> SendAsync(HttpMethod m, string path, object? body = null)
         {
             var req = new HttpRequestMessage(m, path)
             {
                 Headers = { Authorization = new AuthenticationHeaderValue("Bearer", Token) },
             };
+            if (body is not null)
+            {
+                req.Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
+            }
+
             return Http.SendAsync(req);
         }
 

@@ -25,7 +25,8 @@
       "appLocal": false,
       "appPaths": false,
       "routeTrace": false,
-      "routeTraceReason": "route trace is desktop-only"
+      "routeTraceReason": "route trace is desktop-only",
+      "networkReset": true
     },
     "peers": [],
     "gateways": []

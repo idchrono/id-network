@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-27T12:00:00+05:00 }
 sources:
+  - id: spec-337
+    resource: https://github.com/idchrono/id-network/issues/337
+    title: 'Network settings reset — cleanup-routing runs the one shared NetworkReset.Run sequence (drain, guard lift, exit-node NAT in both modes, leftover probe) that the web UI Diagnostics → Network settings action runs too'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: "Server: restore the always-on embedded exit node — the server is the mesh's built-in internet exit once its `server` record is approved; install-service persists forwarding in /etc/sysctl.d/90-idnet-server.conf and uninstall-service reverts it"
@@ -450,7 +453,10 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
   the Linux unit's `ExecStopPost` stop hook runs, so crash/`restart`/self-update restarts no longer fail open until the next
   start re-arms); the routing/DNS drain itself runs automatically on **every service start** before connecting — keyed on
   the service shape (`--config` present, the Windows `--service` entry, or a Unix parent PID 1), not on `--config`, which
-  #277 scrubs after the first boot — and that automatic drain never touches the guard.
+  #277 scrubs after the first boot — and that automatic drain never touches the guard. Since [#337](https://github.com/idchrono/id-network/issues/337)
+  the manual command runs the one shared `NetworkReset.Run` sequence, which the web UI's **Diagnostics → Network settings**
+  action runs too (idle only, desktops with the teardown privilege), and it also tears down the **exit-node NAT** — in both
+  modes, `--keep-leak-guard` included, because that NAT is crash debris rather than state a standing connect desire owns.
 - **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
   its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
   profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit

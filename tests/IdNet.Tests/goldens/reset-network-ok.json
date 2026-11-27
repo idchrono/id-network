@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/api/diag/reset-network",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "ok": true,
+    "leftovers": false,
+    "detail": "network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed."
+  }
+}

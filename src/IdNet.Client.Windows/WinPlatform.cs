@@ -291,6 +291,14 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         }
     }
 
+    /// <summary>Spec #337: the reset drains routes, the adapter DNS override and firewall snapshots — all of which need
+    /// administrator rights (the same privilege every install here needs). Running as the service or elevated is the
+    /// remedy; otherwise the web action must say so instead of offering a teardown Windows will refuse.</summary>
+    public string? NetworkResetUnavailableReason =>
+        (IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess)
+            ? null
+            : "network settings reset needs administrator rights — run the client as its service or elevated";
+
     /// <summary>Test seam for the per-state-dir guard debris removal (#319): the real <see cref="WinLeakGuard.Remove"/>
     /// is OS-gated by its own contract — off-Windows it is a no-op — so the off-Windows suite records WHICH guard
     /// snapshots the confirmed-stop rule let through instead of the WFP calls (the real-adapter / firewall restore stays

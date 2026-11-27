@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-27T12:00:00+05:00 }
 sources:
+  - id: spec-337
+    resource: https://github.com/idchrono/id-network/issues/337
+    title: 'Network settings reset — Diagnostics → Network settings runs the shared NetworkReset.Run drain (routing/DNS, leak guard, exit-node pf NAT, leftover probe); the card exists only where the client holds root, and platform.networkReset / networkResetReason say why not'
   - id: issue-321
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Whole-project review 2026-11-25: minor findings sweep — item 12: the install-service web-UI line names <config dir>/web-token, never /var/log/idnet-client-mac.err.log'
@@ -147,7 +150,12 @@ shared host.
 
 Refusals are **by name**, not silent no-ops: the reason strings reach `/api/state.platform` (`exitNodeReason`,
 `localExitReason`, `appLocalReason`, …), so the shared SPA can explain itself instead of silently doing nothing. This is
-the one place the shared UI has to know which binary it is talking to, and it asks rather than assumes.
+the one place the shared UI has to know which binary it is talking to, and it asks rather than assumes. `networkReset` /
+`networkResetReason` follow the same rule (#337): the Diagnostics → Network settings card renders only where the drains
+can actually run — a root client (the launchd service or `sudo`), whose card runs the shared `NetworkReset.Run`
+(routing/DNS, leak guard, the exit-node pf NAT, then the leftover probe) behind `cleanup-routing`'s own sequence —
+while an unprivileged client answers false with `network settings reset needs root — run the client as its service or
+with sudo`, so no teardown the system would refuse is ever offered.
 
 ## The TUN device (`MacTun`)
 
