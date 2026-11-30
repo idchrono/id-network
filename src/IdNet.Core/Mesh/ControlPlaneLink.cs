@@ -53,6 +53,16 @@ internal sealed class ControlPlaneLink(
     private CancellationTokenSource? _attemptCts;
     private volatile bool _readPhaseLive; // the supervisor is reading a live link — WakeReconnect's "link is up" test (a dead _control may linger through the first backoff)
 
+    /// <summary>#339: the redial ladder's ceiling. The old 30 s cap re-dialled a server that stayed down (running the host's
+    /// route-repair step each time) every half-minute for hours; the ladder now backs away to one attempt every five minutes.
+    /// A wake — network change, <c>WakeReconnect</c>, <c>ForceReconnect</c> — still restarts it at its first second.</summary>
+    internal static readonly TimeSpan LinkReconnectMaxBackoff = TimeSpan.FromSeconds(300);
+
+    /// <summary>One pacing step of the redial loop: doubles the wait armed for the next attempt, up to
+    /// <see cref="LinkReconnectMaxBackoff"/>. A seam so the ladder's shape is testable without waiting out five minutes.</summary>
+    internal static TimeSpan NextLinkReconnectBackoff(TimeSpan current) =>
+        TimeSpan.FromSeconds(Math.Min(LinkReconnectMaxBackoff.TotalSeconds, current.TotalSeconds * 2));
+
     /// <summary>The node's diagnostics sink (event-based lines only — never per-packet).</summary>
     private Action<string>? Diag => _ctx.Opt.Diag;
 
@@ -65,6 +75,11 @@ internal sealed class ControlPlaneLink(
 
     /// <summary>Raised when a dropped control link re-registered (the façade forwards).</summary>
     internal event Action<ControlLinkRestored>? LinkRestored;
+
+    /// <summary>#339: raised for EVERY redial the loop starts while the link stays down, carrying its attempt number — the fact the log
+    /// already had ("<c>tcp: reconnect attempt #N</c>") but no host could see. Strictly additive: it rides the existing
+    /// <c>_reconnects</c> increment, the dial/register/rekey sequence is untouched.</summary>
+    internal event Action<int>? ReconnectAttempt;
 
     /// <summary>True while a control session object is installed. The supervisor nulls it the moment a reconnect cycle
     /// begins (<c>Interlocked.Exchange</c> before the dial), so "not up" means: the link dropped or never came up.</summary>
@@ -492,7 +507,7 @@ internal sealed class ControlPlaneLink(
             {
                 backoff = TimeSpan.FromSeconds(1); // a network change starts a fresh series: if this redial fails too, the next waits 2 s
             }
-            backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2)); // server may be briefly down or restarting
+            backoff = NextLinkReconnectBackoff(backoff); // server may be briefly down or restarting — #339: the ceiling now matches the client's other retry curves, 300 s
 
             var dead = Interlocked.Exchange(ref _control, null); // close the broken socket so the server observes our departure...
             try { dead?.Dispose(); } catch { /* already gone */ }
@@ -509,6 +524,7 @@ internal sealed class ControlPlaneLink(
             }
 
             SafeDiag($"tcp: reconnect attempt #{++_reconnects} to {_ctx.Opt.ServerControlTcp}…");
+            SafeInvoke(() => ReconnectAttempt?.Invoke(_reconnects), "ReconnectAttempt"); // #339: same attempt number the log line carries, now announced to the host (#244's throwing-handler contract as LinkLost/LinkRestored)
             using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct); // this dial's own token: ForceReconnect aborts it (spec #318)
             Volatile.Write(ref _attemptCts, attemptCts);
             try

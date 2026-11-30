@@ -228,6 +228,15 @@ public sealed class MeshNode : IAsyncDisposable
         remove { _control.LinkRestored -= value; }
     }
 
+    /// <summary>#339: the control-link supervisor started another redial while the link stayed down — carries its attempt number
+    /// (1, 2, 3… since the last registration). Forwarded straight from <see cref="ControlPlaneLink.ReconnectAttempt"/>, the same
+    /// seam shape as <see cref="LinkLost"/>/<see cref="LinkRestored"/>: the node only announces a fact its loop already logs.</summary>
+    public event Action<int>? ControlLinkReconnectAttempt
+    {
+        add { _control.ReconnectAttempt += value; }
+        remove { _control.ReconnectAttempt -= value; }
+    }
+
     /// <summary>Test hook — rekeys completed since start.</summary>
     internal long RekeyCount => _control.RekeyCount;
 

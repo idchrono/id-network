@@ -38,12 +38,19 @@ public sealed class DesktopApp
     // transition can no longer resolve after (and clobber) the fresher live push it raced with.
     private long _stateSeq;
 
+    // #339: the control-link flap must reach the card the SPA renders. A session whose control link died still reports Connected,
+    // so without an overlay the hero keeps claiming "connected — <ip>" while the link has been gone for minutes — and no state frame
+    // is emitted at all (measured: 121 s of complete silence after the server died). One volatile int carries both halves of the fact
+    // for GetState()'s lock-free read: 0 = the link is up, N>0 = down and its redial ladder is at attempt N of THIS outage.
+    private volatile int _linkReconnectAttempt;
+    private int _linkAttemptBase; // what the link loop's own lifetime counter read when this outage began — its numbers restart per outage on the card
+
     // ---- plan startup-connect-self-heal: desired-state supervisor -------------------------------------------------
     // One long-lived task keeps retrying a standing desire while failures are transient — no busy polling. It acts ONLY when
     // the engine is Idle AND not owned by an in-session auto-reconnect loop, so it never fights ArmReconnect mid-budget and takes
     // over exactly where that bounded loop gives up (budget exhaustion) or was never armed (a first connect that failed).
 
-    private readonly Func<int, TimeSpan> _desiredBackoff;   // set in the ctor — MeshNode.ReconnectBackoff by default so one curve paces every death (2^(n−1) s, cap 30 s); tests inject ~ms schedules
+    private readonly Func<int, TimeSpan> _desiredBackoff;   // set in the ctor — DesiredReconnectBackoff by default (2^(n−1) s, cap 300 s, #339); tests inject ~ms schedules
     private readonly CancellationTokenSource _desiredCts = new();
     private readonly object _desiredGate = new();           // guards everything below: engine worker threads write it from event handlers, the supervisor task reads/acts on it
 
@@ -154,7 +161,7 @@ public sealed class DesktopApp
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     /// <param name="desiredReconnectBackoff">The desired-state supervisor's retry curve: attempt number → wait before the next try.
-    /// Defaults to <see cref="MeshNode.ReconnectBackoff"/> so one policy paces every death (2^(n−1) s, cap 30 s); tests inject a ~ms schedule.</param>
+    /// Defaults to <see cref="DesiredReconnectBackoff"/> (2^(n−1) s, cap 300 s — #339); tests inject a ~ms schedule.</param>
     /// <param name="updateCheckInterval">Cadence of the update-check trigger loop (plan #28): defaults to <see cref="DefaultUpdateCheckInterval"/>
     /// (~6 h); tests inject a tiny interval so periodic re-checks are observable without waiting for production's cadence.</param>
     /// <param name="manifestFetcher">Test seam wired straight into <c>Updates.ManifestFetcher</c> BEFORE the trigger task starts,
@@ -189,6 +196,14 @@ public sealed class DesktopApp
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
         Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
 
+        // #339: the same two link edges plus the redial-attempt announcement also drive the main card, and each one raises StateChanged
+        // so a "state" frame really goes out — the loss, every later attempt, and the restore (whose frame is the re-baseline the
+        // frozen UI never got). The stats store keeps its own subscriptions untouched above.
+        Engine.LinkLost += OnEngineLinkLost;
+        Engine.ControlLinkReconnecting += OnEngineLinkReconnecting;
+        Engine.LinkRestored += _ => OnEngineLinkRestored();
+        Engine.SessionStarted += _ => ClearLinkLossOverlay(); // #339 F1: a session torn down while its link is down never sees LinkRestored (the redial loop leaves by cancellation, the next registration is "a fresh start, not a restore") — so the outage is cleared at the NEXT session's start instead of freezing onto it
+
         Updates = new UpdateService(); // plan client-auto-update; plan #53: the announced update source's manifest is its only offer feed
         // spec #237 S3: the storage panel's inventory over this machine's debris — the state directory the stores resolve
         // (profiles.json's own directory, so the Android ConfigPaths override travels through the profilesPath seam) and
@@ -214,7 +229,7 @@ public sealed class DesktopApp
 
         _ = Task.Run(() => RunUpdateCheckLoopAsync(_updateCheckCts.Token));   // long-lived with this app; cancelled silently in Dispose (same teardown discipline as the desired-state supervisor below)
 
-        _desiredBackoff = desiredReconnectBackoff ?? MeshNode.ReconnectBackoff; // plan startup-connect-self-heal: production keeps the in-session curve so one policy paces every death
+        _desiredBackoff = desiredReconnectBackoff ?? DesiredReconnectBackoff; // plan startup-connect-self-heal: production keeps one curve for every failure this supervisor paces; #339 raised its ceiling to 300 s
         Engine.ConnectFailed += OnDesiredConnectFailure;   // typed outcome of any failed async connect attempt — supervisor's own, a user's or an in-session reconnect pump's (the latter only matters at budget exhaustion)
         Engine.StateChanged += () => DesiredWakeUp();      // the other half of that wake-up pair: state settling at Idle after a failure — and every auto-reconnect loop end fires one too
         Engine.StateChanged += ReevaluateLeakGuard;        // plan leak-guard-desktop: a settled session REFRESHES the guard (the live TUN interface + DoH pins materialize at Connected), and a live gateway/mode switch that moves the effective target off the tunnel path removes it (the engine fires this event when such a change settles)
@@ -294,6 +309,43 @@ public sealed class DesktopApp
     /// <summary>Fires one <see cref="TraceProgressChanged"/> frame — the progress callback the diag API hands the tracer.</summary>
     internal void ReportTraceProgress(string step, string status) => TraceProgressChanged?.Invoke(step, status);
 
+    /// <summary>#339: the control link died inside a live session — the card starts counting THIS outage at attempt 1. The link loop's
+    /// own counter runs across the node's life (the <see cref="ControlLinkLost.ReconnectAttempt"/> it just reported is that number), so
+    /// the card keeps its own base rather than showing "attempt 7" for the first retry after a second flap.</summary>
+    private void OnEngineLinkLost(ControlLinkLost d)
+    {
+        lock (_gate)
+        {
+            _linkAttemptBase = Math.Max(0, d.ReconnectAttempt - 1); // what the loop had already dialled before this outage began
+            _linkReconnectAttempt = 1;                              // …and its very next dial is this outage's first
+        }
+        StateChanged?.Invoke(); // the frame the frozen UI never got: the hero stops promising a healthy connection
+    }
+
+    /// <summary>#339: another redial started while the link stayed down — the card re-renders with the higher attempt number of this outage.</summary>
+    private void OnEngineLinkReconnecting(int loopAttempt)
+    {
+        lock (_gate) { _linkReconnectAttempt = Math.Max(1, loopAttempt - _linkAttemptBase); }
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>#339: the link re-registered — the overlay is gone, and this very frame is the re-baseline the incident was missing
+    /// (peers and ping start moving again, the hero returns to "connected — <ip>" on its own).</summary>
+    private void OnEngineLinkRestored()
+    {
+        lock (_gate) { _linkReconnectAttempt = 0; _linkAttemptBase = 0; }
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>#339 F1: an outage belongs to the session it happened in. When that session is torn down with the link still down —
+    /// Disconnect during a flap (the hero's Disconnect is always clickable, #196), or any other session death — no LinkRestored ever
+    /// fires, so the card clears the overlay at the next session's start (Engine.SessionStarted fires at connect START, before any
+    /// Connected frame can render). No StateChanged here: the engine fires its own for the Connecting edge this rides.</summary>
+    private void ClearLinkLossOverlay()
+    {
+        lock (_gate) { _linkReconnectAttempt = 0; _linkAttemptBase = 0; }
+    }
+
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
     {
@@ -308,9 +360,14 @@ public sealed class DesktopApp
             // plan leak-guard-desktop: the block's truth rides the state frame (lifecycle state; the doctor probes reality).
             // While it stands and no session holds, the projected status stops promising "press Connect" — the engine's
             // exhausted-budget string stays true for guard-less hosts, the overlay tells THIS host's truth.
-            status = _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
-                ? "leak guard active — internet blocked, retrying"
-                : e.Status,
+            // #339: the other overlay is the control link inside a live session — the session's own line still says "connected — <ip>"
+            // while the link has been dead for minutes, so the card says what the link is doing instead. The two never overlap:
+            // this one needs State == Connected, the guard one needs it not Connected.
+            status = e.State == TunnelState.Connected && _linkReconnectAttempt > 0
+                ? $"control link lost — reconnecting (attempt {_linkReconnectAttempt})…"
+                : _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
+                    ? "leak guard active — internet blocked, retrying"
+                    : e.Status,
             leakGuard = _guardArmed,
             profile = e.ProfileLabel,
             exitNode = ExitNode, // #181: the PROCESS role (the --exit-node launch flag ClientHost stamped) — an idle exit process reports true too, and the value survives connect/disconnect. (platform.exitNode below stays the OS capability.)
@@ -1093,6 +1150,13 @@ public sealed class DesktopApp
     /// <summary>Test seam (plan startup-connect-self-heal): true once Dispose has cancelled the supervisor's token — from then on no retry can fire, whatever events still arrive.</summary>
     internal bool DesiredSupervisorStopped => _desiredCts.IsCancellationRequested;
 
+    /// <summary>The supervisor's production retry curve (#339): attempt n waits 2^(n−1) s, capped at 300 s. It is deliberately NOT
+    /// <see cref="MeshNode.ReconnectBackoff"/> (cap 30 s): that curve still paces the Engine's bounded in-session reconnect loop,
+    /// whose 10 attempts must stay quick. A dead server used to be re-dialled every 30 s forever AND (with the storm bug below) every
+    /// second — the supervisor now backs away to one attempt every 5 minutes, and user intent (Connect / WakeReconnect /
+    /// ForceReconnect / a network change) still resets the ladder to its first second.</summary>
+    internal static TimeSpan DesiredReconnectBackoff(int attempt) => TimeSpan.FromSeconds(Math.Min(300d, Math.Pow(2, attempt - 1)));
+
     /// <summary>The typed connect-failure outcome lands here from an engine worker thread. It only RECORDS and wakes: all decisions happen in the supervisor task, because at this moment the session may still be tearing down (state not yet Idle) — acting inline would race our own teardown.</summary>
     private void OnDesiredConnectFailure(Engine.ConnectFailureInfo info)
     {
@@ -1220,7 +1284,17 @@ public sealed class DesktopApp
 
             AppLog.Info($"desired connect retry {attemptNumber} after backoff — attempting");   // one line per supervisor attempt, stable wording for journal greps (the status line itself stays engine-owned: Engine.Status has no host-writable seam)
             var err = RequestConnect(target);    // success branch bumps the generation + marks the desire again — a new failure sequence starts on its own events; validation refusals return an error string instead of throwing
-            if (err is not null)   // treated as fatal-stop for this generation per the plan's decision record: log once, stop pacing until a fresh user Connect. Self-correcting even in the "already connected or connecting" race — that session's own outcome re-emits events and re-arms us
+            if (err is null)
+            {
+                // #339 (the retry storm): that success branch also zeroes _supervisorAttempts, but here the request was OURS — it only
+                // means the dial was handed to the engine, whose failure lands a moment later as a fresh ConnectFailed. Without re-claiming
+                // the number, every self-initiated retry paced from 1 s again and the loop ran the whole OS sequence (guard rebuild, TUN
+                // recreate, DNS) once per second for as long as the server stayed down. Restore the counter only when the generation we
+                // acted on is still current, i.e. the single bump came from this very request: user intent that moved in between owns its
+                // own fresh pacing and keeps the reset.
+                lock (_desiredGate) { if (_desireGeneration == genAtRead + 1) { _supervisorAttempts = attemptNumber; } }
+            }
+            else   // treated as fatal-stop for this generation per the plan's decision record: log once, stop pacing until a fresh user Connect. Self-correcting even in the "already connected or connecting" race — that session's own outcome re-emits events and re-arms us
             {
                 AppLog.Warn($"desired connect stopped (request refused): {err}");
                 lock (_desiredGate) { _lastConnectFailure = null; } // consumed for this generation

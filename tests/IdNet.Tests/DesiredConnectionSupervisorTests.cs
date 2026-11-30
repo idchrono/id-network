@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Client;
@@ -275,6 +276,74 @@ public sealed class DesiredConnectionSupervisorTests
         Assert.False(fx.App.Engine.ExitNode); // every desktop connection is full tunnel unless the launch line says otherwise
         Assert.Equal(0, fx.Platform.NatSetups);
         Assert.Equal(1, fx.Platform.FullTunnels);
+    }
+
+    /// <summary>#339 (the retry storm): every self-initiated <c>RequestConnect</c> lands "successful" for milliseconds — the dial only
+    /// fails later in the pump — and its success branch zeroes the supervisor's attempt counter. Before #339 that stole the backoff on
+    /// every retry: the curve was re-armed at step 1 forever, so the whole OS sequence (leak-guard rebuild, TUN recreate, DNS) ran once
+    /// per second for as long as the server stayed down. The injected curve is the supervisor's clock here: the attempt numbers it is
+    /// asked to pace must walk 1,2,3,… and the real gaps between attempts must grow with them.</summary>
+    [Fact]
+    public async Task Supervisor_Backoff_Doubles_Across_Its_Own_Retries_And_Never_Sticks_At_The_First_Step()
+    {
+        var steps = new List<(int Attempt, DateTime At)>();   // the supervisor's own scheduling trace: attempt number + when that wait was armed
+        Func<int, TimeSpan> curve = n =>
+        {
+            lock (steps) { steps.Add((n, DateTime.UtcNow)); }
+            return TimeSpan.FromMilliseconds(100 * n);        // an honest doubling schedule: the gaps below measure it back
+        };
+
+        using var fx = new Fixture(curve);
+        int transientFailures = 0;
+        fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } };
+
+        var p = fx.AddDeadProfile("storm", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // the first attempt is the user's — the supervisor only paces from the failure on
+        await ControlClient.WaitUntilAsync(() => steps.Count >= 6, CancellationToken.None, 20_000); // six scheduled steps ⇒ five supervisor attempts have already fired
+
+        lock (steps)
+        {
+            Assert.Equal([1, 2, 3, 4, 5], steps.Take(5).Select(s => s.Attempt).ToArray()); // storm regression guard: pre-#339 this read [1, 1, 1, 1, 1] forever
+            Assert.Equal([1, 2, 3, 4, 5, 6], steps.Take(6).Select(s => s.Attempt).ToArray()); // …and it never falls back to the first step on its own
+            for (int i = 1; i < 6; i++) // the storm's other half: the WALL-CLOCK distance between consecutive connect attempts is the backoff and grows (AC "storm shape") — at 1 Hz it never did
+            {
+                var gap = steps[i].At - steps[i - 1].At;
+                var armed = TimeSpan.FromMilliseconds(100 * steps[i - 1].Attempt); // the wait armed at the earlier step
+                Assert.True(gap >= armed * 0.9, $"attempt {steps[i].Attempt} was scheduled {gap.TotalMilliseconds:F0} ms after attempt {steps[i - 1].Attempt}, below its armed {armed.TotalMilliseconds:F0} ms wait");
+                Assert.True(i < 2 || gap > steps[i - 1].At - steps[i - 2].At, $"the gap before attempt {steps[i].Attempt} ({gap.TotalMilliseconds:F0} ms) did not grow over the previous one");
+            }
+        }
+
+        Assert.True(fx.Platform.TunCreations >= 6, $"expected the user's attempt plus five supervisor attempts to have run the connect path, saw {fx.Platform.TunCreations}");
+        Assert.True(Volatile.Read(ref transientFailures) >= 5);
+    }
+
+    /// <summary>#339 AC: intent still wins over backoff — a user Connect press during a growing backoff sequence restarts the pacing at
+    /// the first step (the desire generation bumps and the attempt counter goes with it), so the very next retry waits one step again.</summary>
+    [Fact]
+    public async Task A_User_Connect_Inside_A_Backoff_Sequence_Resets_Pacing_To_The_First_Step()
+    {
+        var attempts = new ConcurrentQueue<int>(); // the attempt numbers the supervisor asks to pace, in order
+        using var fx = new Fixture(n => { attempts.Enqueue(n); return TimeSpan.FromMilliseconds(150); });
+
+        var p = fx.AddDeadProfile("pacer", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        await ControlClient.WaitUntilAsync(() => attempts.Count >= 3, CancellationToken.None, 20_000);
+        Assert.Equal([1, 2, 3], attempts.ToArray().Take(3).ToArray()); // pacing really climbed before the press
+
+        Assert.Null(fx.App.RequestConnect(p)); // the user's press = fresh generation: any pending wait dies and the counter resets
+        await ControlClient.WaitUntilAsync(() => attempts.Count > 3 && attempts.ToArray()[^1] == 1, CancellationToken.None, 20_000);
+        Assert.Equal(1, attempts.ToArray()[^1]); // pacing restarted at the first step for the new generation (AC)
+    }
+
+    /// <summary>#339: the supervisor's production curve doubles 2^(n−1) s up to the 300 s ceiling — a dead server is re-dialled at most
+    /// once every five minutes instead of every 30 s, while user intent still re-arms the first step.</summary>
+    [Fact]
+    public void Supervisor_Production_Curve_Doubles_To_The_300s_Ceiling()
+    {
+        Assert.Equal([1d, 2d, 4d, 8d, 16d, 32d, 64d, 128d, 256d], Enumerable.Range(1, 9).Select(n => DesktopApp.DesiredReconnectBackoff(n).TotalSeconds).ToArray());
+        Assert.Equal(300d, DesktopApp.DesiredReconnectBackoff(10).TotalSeconds); // 2^9 = 512 s clamped at the ceiling
+        Assert.Equal(300d, DesktopApp.DesiredReconnectBackoff(40).TotalSeconds); // …and it sticks there, it never falls back to 30 s
     }
 
     /// <summary>One DesktopApp per test (recording platform counting TUN creations — the probe for "an attempt really happened"), isolated files, and an injected backoff schedule. Dispose mirrors ClientHost's teardown order: engine first, app second.</summary>
