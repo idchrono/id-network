@@ -116,7 +116,8 @@ internal sealed class FakePlainDnsServer : IDisposable
 }
 
 /// <summary>The plain DNS transport (plan dns-forwarding #135): UDP with one retry, TCP on truncation, the platform
-/// hooks (mark / protect / fixed source port), and the error-only stats the forwarder's breaker reads.</summary>
+/// hooks (mark / protect / the source-port bind seam — tests only since #341), the pinned default, and the error-only
+/// stats the forwarder's breaker reads.</summary>
 public class PlainDnsClientTests
 {
     private static IPEndPoint Ep(FakePlainDnsServer s) => new(IPAddress.Loopback, s.Port);
@@ -201,6 +202,29 @@ public class PlainDnsClientTests
         Assert.Equal(1, protectedCount);
         Assert.NotNull(querier);
         Assert.InRange(querier!.Port, 54000, 54000 + PlainDnsClient.SourceRangeWidth - 1); // bound INSIDE the excluded range
+    }
+
+    [Fact]
+    public void Default_Source_Port_Range_Is_Null_On_Any_Runner() // #341: the macOS fixed-window default is retired — a default-built client dials with ephemeral source ports off every OS; the pin asserts the decision directly, so it holds off-macOS CI
+    {
+        Assert.Null(PlainDnsClient.DefaultSourcePortRange);
+    }
+
+    [Fact]
+    public async Task Concurrent_Default_Builds_Answer_Without_Source_Port_Collisions() // #341 regression: pre-fix the macOS default bound every dial into one 16-port window, so parallel lookups collided in bind() before reaching the network (EADDRINUSE → breaker churn)
+    {
+        using var server = new FakePlainDnsServer();
+        server.UdpAct = (_, _) => Answer("192.0.2.31");
+        var events = new List<DohStats>();
+        using var client = new PlainDnsClient(Ep(server), TimeSpan.FromSeconds(2), retries: 0); // the default shape: no sourcePortRange seam
+        client.Error += events.Add;
+        var first = client.ResolveAsync(Query(1, "a.test"), default);
+        var second = client.ResolveAsync(Query(2, "b.test"), default);
+        var answers = await Task.WhenAll(first, second);
+        Assert.All(answers, Assert.NotNull); // macOS bursts: A+AAAA, several names in parallel — both answers arrive
+        Assert.Equal(2, server.UdpExchanges);
+        Assert.Empty(events); // no provider-error event …
+        Assert.DoesNotContain("in use", client.Stats.LastErrorMessage ?? ""); // …and no EADDRINUSE recorded
     }
 
     [Fact]
