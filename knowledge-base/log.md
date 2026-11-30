@@ -1,5 +1,9 @@
 # Knowledge Base Update Log
 
+## 2026-12-01
+
+* **Update** (macOS plain-DNS source-port bind retired — #341, risk MEDIUM: a macOS-only constructor default in the Core DNS transport): [client-dns-modes](features/system-dns/client-dns-modes.md) — the `PlainDnsClient` rows (the `sources` title and the interface table) now state the `sourcePortRange` bind seam (`SourceRangeWidth = 16`) is **test-only since #341**: the old macOS default bound every dial inside 53500..53515 (the pf `rdr` loop escape, #135/#295), #322 retired that redirect, and the dead 16-port window only made concurrent macOS dials collide on `EADDRINUSE` (breaker churn, silent failover off the primary entry). The ctor default is now `PlainDnsClient.DefaultSourcePortRange` (internal, null — ephemeral source ports like every other platform), pinned off-host by `PlainDnsClientTests.Default_Source_Port_Range_Is_Null_On_Any_Runner`, with `Concurrent_Default_Builds_Answer_Without_Source_Port_Collisions` as the regression test; the `PfDnsRedirect` escape chain itself is deliberately untouched and retires in separate work. No new glossary term (`DefaultSourcePortRange` is an internal test-pinned seam; this base has no `glossary.md`); `index.md` unchanged.
+
 ## 2026-11-30
 
 * **Update** (tunnel-reconnect honesty — #339, HIGH-base risk: control-plane state machine + auth-adjacent status surface, change kept strictly additive): [node-agent](core/node-agent.md), [desktop-client](clients/desktop-client.md), [control-center-shell](features/client-web-ui/control-center-shell.md), [client-self-update](features/client-updates/client-self-update.md) — for [#339 Client web UI freezes and lies during tunnel reconnection (supervisor retry storm + invisible control-link flap)](https://github.com/idchrono/id-network/issues/339). Uncommitted work of the #339 implement run; this is its knowledge-base task. The docs now say:

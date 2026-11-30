@@ -12,10 +12,11 @@ namespace IdNet.Core.Dns;
 /// truncated answer (TC, RFC 1035 §4.2.2) the SAME query re-sent over TCP (2-byte length prefix) to the same endpoint;
 /// the TCP answer wins, a failing TCP attempt fails the whole call (a truncated answer is never served on).
 /// Sockets get the same platform handling as <see cref="DohClient"/>'s: the Linux <see cref="MeshNode.SocketMark"/>
-/// escape (the tunnel's own resolver traffic must never re-enter the tunnel), the Android <c>protect</c> hook, and —
-/// for the macOS loop guard (#135) — an optional fixed source-port bind so <c>pf</c> can tell the client's lookups
-/// (redirected to us) from OUR OWN dials. Errors follow DohClient's error-only pattern: recorded once per failed
-/// call, raised through <see cref="Error"/>; the forwarder counts it like a DoH provider failure.</summary>
+/// escape (the tunnel's own resolver traffic must never re-enter the tunnel), the Android <c>protect</c> hook, and the
+/// optional fixed source-port bind — a test seam only since #341: it existed for the macOS loop guard (#135), which
+/// #322's service DNS override retired, and the fixed window then only made concurrent dials collide. Errors follow
+/// DohClient's error-only pattern: recorded once per failed call, raised through <see cref="Error"/>; the forwarder
+/// counts it like a DoH provider failure.</summary>
 public sealed class PlainDnsClient : IDnsTransport
 {
     /// <summary>How many source ports a <see cref="SourcePortRange"/> bind may spread over (the macOS guard excludes
@@ -55,11 +56,16 @@ public sealed class PlainDnsClient : IDnsTransport
         _useSocketMark = useSocketMark;
         _diag = diag;
         _protectSocket = protectSocket;
-        // macOS without an explicit seam: bind every dial into the fixed range PfDnsRedirect excludes from the :53 rdr —
-        // a plain entry pointing at a loopback resolver on this machine must LEAVE, not re-enter the redirect (plan
-        // dns-forwarding #135). Other platforms bypass differently (SO_MARK / no system redirect at all).
-        _sourcePortRange = sourcePortRange ?? (OperatingSystem.IsMacOS() ? _ => IdNet.Core.Net.PfDnsRedirect.PlainDnsSourcePortBase : null);
+        _sourcePortRange = sourcePortRange ?? DefaultSourcePortRange;
     }
+
+    /// <summary>The constructor's default <c>sourcePortRange</c> — NONE since #341. The macOS fixed-window bind
+    /// (<see cref="IdNet.Core.Net.PfDnsRedirect.PlainDnsSourcePortBase"/>…+<see cref="SourceRangeWidth"/>−1) existed so
+    /// plain dials could escape the pf <c>rdr</c> loop (#135, #295); #322 replaced that redirect with the service DNS
+    /// override, and the dead 16-port window only made concurrent macOS dials collide on <c>EADDRINUSE</c>. Plain
+    /// sockets use ephemeral source ports like every other platform; the explicit seam above stays for tests. The
+    /// <see cref="PfDnsRedirect"/> escape chain itself retires in separate work. Pinned off-host by PlainDnsClientTests.</summary>
+    internal static Func<Socket, int>? DefaultSourcePortRange => null;
 
     /// <summary>The dialed server — the entry's parsed form (a plain slot's "pin" is the endpoint itself).</summary>
     public IPEndPoint Endpoint => _endpoint;
@@ -231,9 +237,8 @@ public sealed class PlainDnsClient : IDnsTransport
 
         if (_sourcePortRange is { } range)
         {
-            // fixed source-port bind (macOS loop guard, task 12): pf excludes base..base+width-1 from the DNS redirect,
-            // so OUR dials from this range escape the redirect while client lookups (source port 0 by accident of bind)
-            // keep being redirected TO us.
+            // explicit source-port bind seam (tests; task 12): the macOS loop guard it served is retired history
+            // (#135/#295/#322) — the default is null (#341) and only an explicit seam reaches this bind.
             socket.Bind(new IPEndPoint(IPAddress.Any, range(socket) + Random.Shared.Next(SourceRangeWidth)));
         }
 
