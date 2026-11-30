@@ -210,6 +210,16 @@ public sealed class Engine
 
     public event Action<ControlLinkRestored>? LinkRestored;
 
+    /// <summary>#339: another control-link redial started while the link stayed down, carrying its attempt number — forwarded from
+    /// <see cref="MeshNode.ControlLinkReconnectAttempt"/>. A session whose control link flaps still reports Connected, so this is how
+    /// the host learns the link is gone and how far its redial ladder has walked.</summary>
+    public event Action<int>? ControlLinkReconnecting;
+
+    /// <summary>The attempt number of the last <see cref="ControlLinkReconnecting"/> (0 = no redial since the last registration).
+    /// Written only by the node's control task or at session install/teardown (#339 F1: the number never outlives its session), the
+    /// same writer set as <see cref="State"/>/<see cref="Status"/>.</summary>
+    public int ControlLinkReconnectAttempt { get; private set; }
+
     /// <summary>The live session's client-artifact announcement (plan client-auto-update), forwarded from
     /// <see cref="MeshNode.UpdateChanged"/>: null when idle or the server publishes no artifacts. Subscribers must marshal.</summary>
     public event Action<UpdateAnnouncement?>? UpdateChanged;
@@ -1058,6 +1068,7 @@ public sealed class Engine
             node.PeerPresenceChanged += ForwardPresence;
             node.LinkLost += ForwardLinkLost;
             node.LinkRestored += ForwardLinkRestored;
+            node.ControlLinkReconnectAttempt += ForwardControlLinkReconnecting; // #339: the redial ladder's attempt numbers, so a flapping link reaches the UI
             node.UpdateChanged += updateHandler;
             node.UpdateKeyLearned += OnNodeUpdateKey; // spec #210: forward a newly learned/rotated update-signing key to the host
 
@@ -1069,6 +1080,7 @@ public sealed class Engine
                     node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
                     node.LinkLost -= ForwardLinkLost;
                     node.LinkRestored -= ForwardLinkRestored;
+                    node.ControlLinkReconnectAttempt -= ForwardControlLinkReconnecting; // #339: same exact-delegate rule as the two above
                     node.UpdateChanged -= updateHandler; // plan client-auto-update: same exact-delegate rule as the other handlers
                     node.UpdateKeyLearned -= OnNodeUpdateKey;
                 }
@@ -1088,6 +1100,7 @@ public sealed class Engine
                 try { captureLog.Dispose(); domains.Dispose(); } catch { /* best effort — the losing side of a connect race */ } // its fresh round never becomes live: drop both, keep the file as cleared above
                 return "already connected or connecting — disconnect first";
             }
+            ControlLinkReconnectAttempt = 0; // #339 F1: the scalar describes THIS session's link — LinkRestored never fires for a session torn down while its link is down, so a new session installs it at zero rather than inheriting the last outage's number
             State = TunnelState.Connecting;
             Status = $"connecting to {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})…";
             AppLog.Info($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
@@ -1253,7 +1266,16 @@ public sealed class Engine
     private void ForwardLinkRestored(ControlLinkRestored d)
     {
         AppLog.Info($"control link restored after {d.Downtime.TotalSeconds:0.#}s down");
+        ControlLinkReconnectAttempt = 0; // #339: the ladder is history — a fresh outage starts numbering at 1 again
         LinkRestored?.Invoke(d);
+    }
+
+    /// <summary>#339: MeshNode's redial-attempt announcement — the scalar is stamped before the event so a host reading the property
+    /// from its own thread never sees an attempt number the frame it is rendering cannot carry.</summary>
+    private void ForwardControlLinkReconnecting(int attempt)
+    {
+        ControlLinkReconnectAttempt = attempt;
+        ControlLinkReconnecting?.Invoke(attempt);
     }
 
     /// <summary>The registration's artifact announcement changed on this node (plan client-auto-update): forward it to the host app. No-op when the node no longer owns a session.</summary>
@@ -2434,6 +2456,7 @@ public sealed class Engine
                 {
                     s.Node.LinkLost -= ForwardLinkLost;
                     s.Node.LinkRestored -= ForwardLinkRestored;
+                    s.Node.ControlLinkReconnectAttempt -= ForwardControlLinkReconnecting; // #339: method group — equal delegates, unsubscribes cleanly
                     if (s.UpdateHandler is { } uh)
                     {
                         s.Node.UpdateChanged -= uh; // plan client-auto-update: same exact-delegate rule as the DNS policy handler
@@ -2442,6 +2465,7 @@ public sealed class Engine
                     s.Node.UpdateKeyLearned -= OnNodeUpdateKey; // spec #210: method group — equal delegates, unsubscribes cleanly
                 }
                 catch { /* never subscribed */ }
+                ControlLinkReconnectAttempt = 0; // #339 F1: a session dying with its link down never raises LinkRestored — the attempt number goes with the session, not just with a restore
                 await s.Node.DisposeAsync();
             }
             catch (Exception e) { AppLog.Warn($"teardown: {e.Message}"); }

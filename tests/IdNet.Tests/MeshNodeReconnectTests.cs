@@ -233,6 +233,52 @@ public class MeshNodeReconnectTests
         Assert.True(gate.Refused >= 2);
     }
 
+    /// <summary>#339: the redial loop's pacing curve — every failed attempt doubles the wait up to the 300 s ceiling. The old 30 s cap
+    /// meant a long outage was re-dialled (with the client's full route-repair step) every half-minute forever; the ladder now settles at
+    /// one attempt every five minutes, and the wake paths (network change / WakeReconnect / ForceReconnect) still restart it at 1 s.</summary>
+    [Fact]
+    public void Redial_Backoff_Doubles_To_The_300s_Ceiling()
+    {
+        Assert.Equal(300d, ControlPlaneLink.LinkReconnectMaxBackoff.TotalSeconds); // #339: raised from 30 s
+
+        var backoff = TimeSpan.FromSeconds(1); // exactly how RunAsync starts the series
+        var armed = new List<double>();        // the wait for the NEXT attempt after each failure
+        for (int i = 0; i < 10; i++)
+        {
+            backoff = ControlPlaneLink.NextLinkReconnectBackoff(backoff);
+            armed.Add(backoff.TotalSeconds);
+        }
+
+        Assert.Equal([2d, 4d, 8d, 16d, 32d, 64d, 128d, 256d, 300d, 300d], armed.ToArray()); // doubles, then sticks at the ceiling — never back down to 30 s
+        Assert.Equal(2d, ControlPlaneLink.NextLinkReconnectBackoff(TimeSpan.FromSeconds(1)).TotalSeconds); // a wake resets to 1 s (RunAsync), and that series' second wait is 2 s again
+    }
+
+    /// <summary>#339: the same ladder in real time — with the server refusing every redial, consecutive attempts must sit at the
+    /// doubling backoff (2 s, then 4 s), not at a storm's fixed one-second step.</summary>
+    [Fact]
+    public async Task Redial_Attempts_Pace_With_Doubling_Backoff_While_The_Server_Keeps_Refusing()
+    {
+        await using var fx = MeshServerFixture.Create();
+        using var gate = AcceptGate.Install(fx);
+        var (tun, _) = LoopbackTun.CreatePair();
+        var diag = new ConcurrentQueue<(DateTime At, string Line)>();
+        await using var node = fx.Node(tun, with: o => o with { Diag = m => diag.Enqueue((DateTime.UtcNow, m)) });
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await node.StartAsync(cts.Token);
+
+        gate.Mode = AcceptGate.Refuse; // the outage: every redial is refused fast, so each attempt's timing is pure backoff
+        node.ForceReconnect();         // scripted network change — the series restarts at its first second
+
+        await ControlClient.WaitUntilAsync(() => diag.Count(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")) >= 3, cts.Token, 30_000);
+        var failedAt = diag.Where(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")).Select(m => m.At).ToArray();
+
+        var gap1 = failedAt[1] - failedAt[0]; // attempt #1 armed a 2 s wait, #2 armed 4 s
+        var gap2 = failedAt[2] - failedAt[1];
+        Assert.True(gap1 >= TimeSpan.FromSeconds(1.7) && gap1 <= TimeSpan.FromSeconds(3.2), $"the wait after attempt #1 was {gap1.TotalMilliseconds:F0} ms, outside the 2 s step");
+        Assert.True(gap2 >= TimeSpan.FromSeconds(3.2), $"the wait after attempt #2 was {gap2.TotalMilliseconds:F0} ms — the ladder did not double past its second step");
+    }
+
     /// <summary>Wraps the server's accept seam (<see cref="IdNet.Core.Coordination.CoordinationServer.AcceptCall"/>):
     /// <see cref="Pass"/> hands connections to the server, <see cref="Refuse"/> accepts and closes at once (the redial
     /// fails fast), <see cref="Hang"/> accepts and holds the socket without a byte (the redial waits for an m2 that never
