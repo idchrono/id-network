@@ -456,18 +456,6 @@ public static class NetConfig
         RunAll(AppModeSetupCommands(iface, overlayIp));
     }
 
-    /// <summary>Rewrite the per-scope chains for the given scope → mark set. Throws when a restore fails (e.g. a scope vanished
-    /// meanwhile — the old content is kept; rescan and retry).</summary>
-    public static void ApplyAppScopes(IReadOnlyDictionary<string, int> scopeMarks)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            throw new PlatformNotSupportedException("per-app split tunnel needs Linux (iptables + cgroup v2)");
-        }
-
-        RunAll(AppScopeRestoreCommands(scopeMarks));
-    }
-
     /// <summary>Best-effort app-mode teardown (never throws; no-op off Linux).</summary>
     public static void TeardownAppMode()
     {

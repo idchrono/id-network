@@ -4,7 +4,7 @@ title: Port forwards (Firewall page — mesh → LAN / loopback relay)
 description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, or to a local-only loopback service such as the client web UI; mesh peers reach LAN devices and local-only services through a connected member without OS NAT.
 tags: [client, firewall, relay, storage]
 status: draft
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T17:10:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-12-03T11:49:06+05:00 }
 sources:
   - id: spec-321
     resource: https://github.com/idchrono/id-network/issues/321
@@ -17,7 +17,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: rules
     resource: src/IdNet.Core/Net/PortForward.cs
-    title: PortForwardRule record + the shared validation truth (IsPortValid, ValidatePort, ValidateTargetIp, TryCanonicalTargetIp)
+    title: PortForwardRule record + the shared validation truth (IsPortValid, ValidatePort, ValidateTargetIp)
   - id: relay
     resource: src/IdNet.Core/Net/PortForwarder.cs
     title: The userspace TCP/UDP relay (Apply reconcile, IsOverlaySource source scoping, 64-conn/512-flow caps)
@@ -101,8 +101,7 @@ and Android's persistence both delegate to `PortForward`, so the exact error mes
 - `TargetIp` — parses as IPv4, not unspecified (`0.0.0.0`), multicast (`224/4`) or `255.255.255.255`
   (`ValidateTargetIp`); loopback (`127.0.0.0/8`) **is** a valid target — it exposes a service that listens only on
   this host (see the client web UI recipe below). The accepted value is **canonicalized** to the dotted string, so
-  `192.168.001.005` and `192.168.1.5` collapse onto one address before storing/dedup. `TryCanonicalTargetIp` is the
-  non-throwing form for filtering loaders.
+  `192.168.001.005` and `192.168.1.5` collapse onto one address before storing/dedup.
 - **Unique listen port across all rules** — the store enforces it on `Add` (returns null → HTTP 409 / CLI error)
   and on `Update` (a merged rule whose listen port collides is discarded — the original stays).
 

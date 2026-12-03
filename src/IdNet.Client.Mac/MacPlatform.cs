@@ -59,10 +59,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     /// <summary>Spec #319: launchd runs the LaunchDaemon as a direct child of PID 1 (launchd IS PID 1) — the service
     /// start-time routing drain keys on this once #277 scrubbed the <c>--config</c> argument from the plist. A
     /// <c>sudo</c> start from a terminal has the shell as its parent, so it never drains a live daemon's state.</summary>
-    public bool IsServiceProcess => (ParentPidProvider ?? GetParentPid)() == 1;
-
-    /// <summary>Test seam (house style): the parent PID probe; null = the libc call.</summary>
-    internal Func<int>? ParentPidProvider { get; set; }
+    public bool IsServiceProcess => GetParentPid() == 1;
 
     private static int GetParentPid()
     {

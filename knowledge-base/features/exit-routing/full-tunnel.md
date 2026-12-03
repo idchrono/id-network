@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5.5, at: 2026-11-25T12:00:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-12-03T11:49:06+05:00 }
 sources:
   - id: issue-317
     resource: https://github.com/idchrono/id-network/issues/317
@@ -174,9 +174,6 @@ sources:
   - id: ui-add-app
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
     title: '"+ add app" modal — PINNED to the section that opened it (plan #119), search over the inventory minus the apps assigned to ANY section, the "add by path" row with platform.appPaths'
-  - id: ui-gateway-options
-    resource: src/IdNet.Client.Core/Web/ui/src/components/GatewayOptions.tsx
-    title: appLocalWhy — why the local section refuses new apps when platform.appLocal is false (the gateway pickers retired with plan #119; canonical labels live in utils)
   - id: ui-save
     resource: src/IdNet.Client.Core/Web/ui/src/App.tsx
     title: one Save bar — the table PUTs { rules, default? }; capture keeps its add-only PUT

@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-30T12:00:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-12-03T11:49:06+05:00 }
 sources:
   - id: spec-339
     resource: https://github.com/idchrono/id-network/issues/339
@@ -280,8 +280,8 @@ sources:
     resource: src/IdNet.Client.Core/Cli/CliOptions.cs
     title: --transport udp|tcp override
   - id: transport-ui
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
-    title: Connection-page transport selector
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionHero.tsx
+    title: Connection-page transport selector (the connection hero)
   - id: exit-node-setting
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodeSetting.tsx
     title: the Connection card's "Exit node" setting line (#gateway-select under Transport) — Full tunnel's target picker, formerly a separate Exit Node card; its #gateway-status copy renders only in the states the hero cannot show (plan #92 dedupe)
@@ -332,7 +332,7 @@ sources:
     title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
   - id: web-ui-validation
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
-    title: validateCidrList / validateDohUrl — client mirrors of the server's CIDR-grammar / SetDns refusals (verbatim wordings) used by the local-subnets card and the DoH URL field to flag bad drafts and disable save (plan #72)
+    title: validateDnsEntry — client mirror of the server's SetDns refusal (verbatim wording) used by the DoH URL field to flag bad drafts and disable save (plan #72)
   - id: import-modal
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ImportModal.tsx
     title: ImportModal — import latch (POST /api/import-link in flight) + backdrop/Escape close opt-outs while a field holds a half-used one-time link
@@ -751,7 +751,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   `.net-head` pattern (title left, actions right) rendered by the kit `SectionHead` since #66 P4.
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
   (optimistic flips reverted on failure — since full tunnel is the only shape, only the `observeDns` switch — a kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156) — uses it), and the
-  three page-level components the app still owns — `components/GatewayOptions.tsx`, `components/UnsavedDot.tsx` and
+  two page-level components the app still owns — `components/UnsavedDot.tsx` and
   `components/StaleBuildFlag.tsx` (the header's `older` flag, #271 — its own subscriber on the `/api/state` versions, so the
   shell re-renders on a boolean flip only; the plan-#71 `UpdateBadge` was deleted with spec #321 item 21).
   Everything else shared is a kit primitive (#66): the `Modal` (`role="dialog"`, focus trap, Escape/backdrop close — both

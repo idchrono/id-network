@@ -101,22 +101,6 @@ public static class PfLeakGuard
         }
     }
 
-    /// <summary>The raw legacy <c>/etc/pf.conf</c> text (null when unreadable). Kept as a plain read of the host file: the
-    /// guard lives in <see cref="PfAnchor.GuardName"/> and the doctor judges the anchor's kernel rules through
-    /// <c>MacProbe.ParseGuard</c>, so nothing on the guard path installs or judges a marker block any more — reading never
-    /// mutates (plan leak-guard-desktop; anchor path issue #254).</summary>
-    public static string? ReadConf()
-    {
-        try
-        {
-            return File.Exists(PfDnsRedirect.PfConfPath) ? File.ReadAllText(PfDnsRedirect.PfConfPath) : "";
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
     /// <summary>True when the guard's anchor holds the catch-all deny in the RUNNING kernel ruleset (the cheap
     /// installed-ness the lifecycle mirrors into the status; the doctor refines it into a verdict). A read, never a
     /// mutation; off-macOS it stays an honest false.</summary>

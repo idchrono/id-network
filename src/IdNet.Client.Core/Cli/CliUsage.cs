@@ -72,7 +72,7 @@ public static class CliUsage
         ]),
         (false, "cleanup-routing [--keep-leak-guard]",
         [
-            "remove full-tunnel / proxy-mode ip rules, the DNS-redirection iptables",
+            "remove full-tunnel ip rules, the DNS-redirection iptables",
             "chain AND a standing leak-guard block left behind (crash recovery);",
             "--keep-leak-guard drains the routing only and keeps the block (the",
             "service stop hook: a wanted connection still owns it)",
