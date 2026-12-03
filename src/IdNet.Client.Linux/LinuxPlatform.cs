@@ -38,10 +38,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// #148 container case, wanted) exactly when its parent is PID 1: the service start-time routing drain keys on this
     /// once #277 scrubbed the <c>--config</c> argument. A <c>sudo</c> start from a terminal has the shell as its parent,
     /// so it never drains a live service's state.</summary>
-    public bool IsServiceProcess => (ParentPidProvider ?? GetParentPid)() == 1;
-
-    /// <summary>Test seam (house style, cf. <see cref="NatRunner"/>): the parent PID probe; null = the libc call.</summary>
-    internal Func<int>? ParentPidProvider { get; set; }
+    public bool IsServiceProcess => GetParentPid() == 1;
 
     private static int GetParentPid()
     {

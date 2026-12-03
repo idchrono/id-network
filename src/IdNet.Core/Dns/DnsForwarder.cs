@@ -110,8 +110,6 @@ public sealed class DnsForwarder : IDisposable
         _slots = providers.Select(p => new Slot { Config = p, Client = transportFactory(p, diag) }).ToList();
     }
 
-    public IReadOnlyList<string> ProviderUrls => _slots.Select(s => s.Config.Entry).ToList();
-
     /// <summary>Forwards dialed per provider, in configured order — the per-provider counters of the stats snapshot.</summary>
     public IReadOnlyList<(string Url, long Forwards)> ProviderForwards =>
         _slots.Select(s => (s.Config.Entry, Interlocked.Read(ref s.Attempts))).ToList();

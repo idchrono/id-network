@@ -139,7 +139,6 @@ export function normalizeRules(rules: readonly Rule[]): Rule[] {
   return [...direct, ...rules.filter((r) => r.action !== "local")];
 }
 
-export const RULE_KIND_LABEL: Record<Rule["kind"], string> = { app: "app", domain: "domain", ip: "ip" };
 export const RULE_ACTION_LABEL: Record<Rule["action"], string> = { gateway: "exit node", local: "this device", block: "block" };
 
 // The rows as the server sees them, in table order (== match priority): match trimmed, nodeId only for gateway rows;
@@ -331,7 +330,6 @@ export interface PeerView {
   onlineFirst: boolean; // off = the server's order
 }
 export const PEER_VIEW_KEY = "idnet.client.peerView";
-export const DEFAULT_PEER_VIEW: PeerView = { query: "", chip: "all", onlineFirst: false };
 
 // A stored view, tolerant of a missing/garbled value (falls back field by field to the defaults).
 export function parsePeerView(raw: string | null): PeerView {
@@ -365,36 +363,10 @@ export function sortPeers(peers: PeerInfo[], onlineFirst: boolean): PeerInfo[] {
   return [...peers].sort((a, b) => Number(!!b.online) - Number(!!a.online) || peerSortName(a).localeCompare(peerSortName(b)));
 }
 
-// ---- inline CIDR / DoH draft validation (plan 72-state-to-action task 07) --------------
-// Client mirrors of the server's acceptance and its EXACT refusal wordings — the shared IPv4 CIDR grammar
-// (Ipv4Cidr.TryParse, quoted verbatim by the internet-filter's 400s) and SetDns (DohProviders) — so a bad draft is
-// flagged under the field with the same text its 400 carried, and a save the server would refuse is never sent.
-// Empty segments are skipped, like the server skips them: clearing a field stays legal.
-
-// One comma-separated segment through the parse gate: strict 'a.b.c.d/prefix' IPv4 with prefix ≤ 32 — the same
-// refusal wording the server's CIDR entries carry. No policy floors: local subnets and filter CIDRs accept any
-// well-formed IPv4 CIDR.
-function checkCidrSegment(raw: string): string | null {
-  const bad = () => `'${raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'`;
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(raw);
-  if (!m) return bad(); // a bare IP or a missing/garbled prefix is no CIDR, same refusal as the server's parse step
-  const o = [+m[1], +m[2], +m[3], +m[4]];
-  if (o.some((x) => x > 255)) return bad();
-  const p = +m[5];
-  if (p > 32) return bad(); // a prefix over 32 is a parse failure server-side
-  return null;
-}
-
-// A comma-separated CIDR draft (the Local subnets card): null when every typed segment parses.
-export function validateCidrList(draft: string): string | null {
-  for (const seg of draft.split(",")) {
-    const raw = seg.trim();
-    if (!raw) continue;
-    const err = checkCidrSegment(raw);
-    if (err) return err;
-  }
-  return null;
-}
+// ---- inline DoH / forwarder-entry draft validation (plan 72-state-to-action task 07) ----
+// Client mirrors of the server's acceptance and its EXACT refusal wordings — SetDns
+// (DnsForwarderGrammar) — so a bad draft is flagged under the field with the same text its 400
+// carried, and a save the server would refuse is never sent.
 
 // The custom DoH URL draft (DnsCard): blank defers to the server (it resets to the default preset); anything else must
 // be an https URL — or an http one whose host is a private destination (plan #221) — and the refusal below is SetDns's

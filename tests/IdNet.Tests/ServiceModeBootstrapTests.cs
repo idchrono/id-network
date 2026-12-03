@@ -163,17 +163,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         var cfgPath = Path.Combine(_dir, "svc.json");
         File.WriteAllText(cfgPath, "not json{{{");
         var broken = new RecordingPlatform();
-        var prevInstances = InstanceChannels.Enabled;
-        InstanceChannels.Enabled = false; // same documented opt-in the corrupt-CLI tests use: this run IS the instance
-        int brokenCode;
-        try
-        {
-            brokenCode = await RunService(cfgPath, broken, () => broken.Has("cleanup-routing"), settleMs: 400);
-        }
-        finally
-        {
-            InstanceChannels.Enabled = prevInstances;
-        }
+        var brokenCode = await RunService(cfgPath, broken, () => broken.Has("cleanup-routing"), settleMs: 400);
 
         Assert.Equal(2, brokenCode); // "bad --config" — never reached the import
         Assert.Equal(0, broken.ScrubCount);

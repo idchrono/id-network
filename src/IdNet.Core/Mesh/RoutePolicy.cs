@@ -47,8 +47,8 @@ public enum RouteBase
 public sealed record RouteRule(string Id, bool Enabled, RouteMatchKind Kind, string Match, RouteActionKind Action, string? NodeId = null);
 
 /// <summary>One routing question. The caller states only what THIS consultation knows: a packet
-/// knows destination + app + observed domains; the kernel route pass knows no app; a name
-/// resolution sets <see cref="IsNameResolution"/> so the caller can keep its DNS machinery outside
+/// knows destination + app + observed domains; the kernel route pass knows no app; the caller marks
+/// a name resolution with <see cref="IsNameResolution"/> so it can keep its DNS machinery outside
 /// the refusal business; the "which gateway is active" state read knows nothing. Nulls never match
 /// an <c>app</c>/<c>domain</c>/<c>ip</c> row.</summary>
 public readonly record struct RouteQuery
@@ -68,9 +68,6 @@ public readonly record struct RouteQuery
     /// <summary>A data packet leaving the TUN: destination, the flow's app (null where none), the destination's observed domains (null where no observation).</summary>
     public static RouteQuery ForPacket(IPAddress dest, string? app, IReadOnlyCollection<string>? domains) =>
         new() { Destination = dest, App = app, Domains = domains };
-
-    /// <summary>A DNS query toward a configured resolver.</summary>
-    public static RouteQuery ForNameResolution(IPAddress dest) => new() { Destination = dest, IsNameResolution = true };
 
     /// <summary>The kernel route pass (per-destination routes, Android membership): no app identity exists at the kernel level.</summary>
     public static RouteQuery ForKernel(IPAddress dest, IReadOnlyCollection<string>? domains) =>

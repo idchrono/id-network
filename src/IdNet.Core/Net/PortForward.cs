@@ -17,14 +17,6 @@ public static class PortForward
     /// <summary>Non-throwing port-range check: a listen/target port must be in 1..65535.</summary>
     public static bool IsPortValid(int port) => port is >= 1 and <= 65535;
 
-    /// <summary>Non-throwing target check for filtering loaders: the canonical dotted IPv4 target, or null when the
-    /// value is not a valid forward target (any reason — parse failure, unspecified, multicast, broadcast).
-    /// The same acceptance rules and canonicalization as <see cref="ValidateTargetIp"/>.</summary>
-    public static string? TryCanonicalTargetIp(string targetIp)
-    {
-        try { return ValidateTargetIp(targetIp); } catch (ArgumentException) { return null; }
-    }
-
     /// <summary>1..65535 or throw — the bare message the CLI/API surface verbatim.</summary>
     public static int ValidatePort(int port, string which)
     {
