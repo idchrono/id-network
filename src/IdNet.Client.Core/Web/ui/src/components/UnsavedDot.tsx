@@ -31,14 +31,14 @@ export default function UnsavedDot() {
   ) : null;
 }
 
-// The DNS card's dot (plan #74): DNS drafts are edited on the DNS card — on the Connection page since plan #124 collapsed
-// the tabs — so the warning rides that nav item: the same dirty-dot, while only the DNS draft is dirty the Traffic dot stays
-// away. Its guard is the one registered above; like UnsavedDot, its own subscriber.
+// The DNS page's dot (plan #74): the page's drafts — the DNS form and the Local network card (spec #345) — are edited
+// on the DNS page, so the warning rides that nav item: the same dirty-dot, while only a DNS-page draft is dirty the
+// Traffic dot stays away. Its guard is the one registered above; like UnsavedDot, its own subscriber.
 export function DnsUnsavedDot() {
-  const dirty = useStore((s) => s.draftDirty.dns);
+  const dirty = useStore((s) => s.draftDirty.dns || s.draftDirty.localSubnets);
 
   return dirty ? (
-    <span className="dirty-dot" role="img" aria-label="unsaved DNS settings" title="unsaved DNS settings — save them on the Connection page">
+    <span className="dirty-dot" role="img" aria-label="unsaved DNS or local network settings" title="unsaved settings — save them on the DNS page">
       •
     </span>
   ) : null;

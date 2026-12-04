@@ -356,7 +356,10 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file seeds the one
-    /// <c>ip 192.168.1.0/24 → local</c> row and an unset default (plan one-routing-table #283). The retired keys
+    /// <c>ip 192.168.1.0/24 → local</c> row and an unset default (plan one-routing-table #283) — and so does a
+    /// file that parses but carries NO <c>Rules</c> key: a pre-#283 file whose table was never written (#345,
+    /// reverting #307's empty-table load for the key-absent case; an explicit <c>"Rules": []</c> is a stored
+    /// choice and stays empty, a stored table is never auto-modified). The retired keys
     /// <c>ExitNodes</c> / <c>InternetFilter</c> / <c>LocalSubnets</c> (+ their sub-keys) are unknown keys — ignored on
     /// load, dropped on the next save, silently (#5). DNS/transport/direct normalize exactly as before. Rows read
     /// LENIENTLY (see <see cref="ReadRules"/>): a bad hand-edited row drops with one Warn naming it; a table with a
@@ -372,7 +375,11 @@ public sealed class RoutingSettings : IDisposable
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
-            var rules = ReadRules(shape?.Rules);
+            // #345: the key is the discriminator — absent (a pre-#283 file) seeds the row again (#307's
+            // empty-table load reverted for this case); an explicit table, empty or not, is a stored choice.
+            List<RuleRecord> rules = shape?.Rules is null
+                ? [SeedRow()]
+                : ReadRules(shape.Rules);
             var def = CleanDefault(shape?.Default);
             var inert = rules.Where(r => r.IsEnabled && r.Action == "block").Select(r => $"“{r.Id}”").ToList();
             if (def == Gateway.Local && inert.Count > 0)
@@ -402,8 +409,8 @@ public sealed class RoutingSettings : IDisposable
     private static (List<RuleRecord>, string?, bool?, string?, List<string>?, string?, string?) LoadAll(string path) =>
         TryLoadAll(path) ?? ([SeedRow()], null, null, null, null, null, null);
 
-    /// <summary>The one row a missing file seeds: "keep the LAN off the tunnel out of the box" (plan
-    /// one-routing-table #283).</summary>
+    /// <summary>The one row a missing file — and a pre-#283 file with no <c>Rules</c> key (#345) — seeds:
+    /// "keep the LAN off the tunnel out of the box" (plan one-routing-table #283).</summary>
     private static RuleRecord SeedRow() => new(Guid.NewGuid().ToString("N"), "ip", DefaultLan, "local");
 
     /// <summary>The table as loaded, read LENIENTLY like every other key: non-string parts and unparseable rows drop

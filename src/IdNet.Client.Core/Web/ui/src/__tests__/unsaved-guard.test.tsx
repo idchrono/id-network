@@ -66,7 +66,7 @@ describe("unsaved guard over the card-local drafts (plan #74)", () => {
     expect(dnsDot(c)).toBeNull();
 
     fireEvent.change(mode, { target: { value: "dns-forwarding" } });
-    expect(dnsDot(c)?.getAttribute("aria-label")).toBe("unsaved DNS settings");
+    expect(dnsDot(c)?.getAttribute("aria-label")).toBe("unsaved DNS or local network settings");
     expect(routingDot(c)).toBeNull(); // the routing dot stays away — its own slices are clean
     expect(beforeunloadBlocked()).toBe(true);
 

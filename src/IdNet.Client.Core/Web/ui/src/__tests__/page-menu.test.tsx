@@ -246,7 +246,7 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector('[data-page="dns"] .dirty-dot')).toBeNull(); // clean until a DNS draft stands
     act(() => (root.querySelector('[data-page="dns"]') as HTMLButtonElement).click());
     fireEvent.change(root.querySelector("#dns-mode") as HTMLSelectElement, { target: { value: "dns-forwarding" } });
-    expect(root.querySelector('[data-page="dns"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved DNS settings");
+    expect(root.querySelector('[data-page="dns"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved DNS or local network settings");
     act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
     expect(root.querySelector('[data-menu-page="dns"] .dirty-dot')).not.toBeNull();
   });

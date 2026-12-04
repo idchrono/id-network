@@ -68,7 +68,7 @@ The client SPA is one React app shared by Linux, macOS, Windows and the Android 
 |---|---|---|---|
 | Connection | `connection` | `#/connection` | status hero + primary action, profile dropdown, DNS summary, always-visible Updates panel |
 | Profiles | `profiles` | `#/profiles` | import/rename/delete only; selection stays on Connection |
-| DNS | `dns` | `#/dns` | mode, detected System DNS row + add (`system`, plan [#167](https://github.com/idchrono/id-network/issues/167)), ordered forwarder chain, discard/save |
+| DNS | `dns` | `#/dns` | mode, detected System DNS row + add (`system`, plan [#167](https://github.com/idchrono/id-network/issues/167)), ordered forwarder chain, discard/save — plus the **Local network** card below it (spec [#345](https://github.com/idchrono/id-network/issues/345)): a focused editor over the table's leading `ip → local` rows (the LAN bypass) with its own save/discard inside the panel; the page header's save stays DNS-only |
 | Traffic | `routing` | `#/routing` | Traffic rules + DNS observation; the legacy `#/routing/capture` falls back to rules |
 | Devices | `firewall` | `#/firewall` | peer table, access rules, port forwards |
 | Diagnostics | `diagnostics` | `#/diagnostics` | Checklist / Route trace (desktops only, [#300](https://github.com/idchrono/id-network/issues/300) — [route trace](../observability/route-trace.md)) / Statistics / Logs / Storage sub-tabs (`#/diagnostics/<sub>`) |

@@ -24,7 +24,7 @@ describe("pendingReconnect", () => {
     let s = reducer(store({ st: connected }), { type: "reconnect-pending", reason: "dns" });
     s = reducer(s, { type: "reconnect-pending", reason: "transport" });
     s = reducer(s, { type: "reconnect-pending", reason: "dns" });
-    expect(s.pendingReconnect).toEqual(["dns", "transport"]); // plan one-routing-table #283: "subnets" retired with the LAN list
+    expect(s.pendingReconnect).toEqual(["dns", "transport"]); // spec #345: "subnets" returns with the Local network card — its own test below
     const idleS = store({ st: idle });
     expect(reducer(idleS, { type: "reconnect-pending", reason: "dns" })).toBe(idleS); // the next connect applies it anyway
   });
@@ -42,6 +42,7 @@ describe("pendingReconnect", () => {
     expect(reconnectReasons(base)).toEqual(["dns"]);
     expect(reconnectReasons({ ...base, st: idle })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
+    expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "subnets", "dns"] })).toEqual(["dns", "subnets", "transport"]); // spec #345: "subnets" back between them
   });
 });
 

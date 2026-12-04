@@ -107,15 +107,38 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void A_File_Without_A_Rules_Key_Reads_As_An_Empty_Table_Not_A_Second_Seed()
+    public void A_File_Without_A_Rules_Key_Reads_With_The_Seed_Row()
     {
         var path = TempPath();
         try
         {
             File.WriteAllText(path, """{"DnsMode":"system"}""");
             using var r = new RoutingSettings(path);
-            Assert.Empty(r.Rules); // the seed row belongs to a MISSING file only
+            var row = Assert.Single(r.Rules); // #345: a parsed file with NO Rules key is a pre-#283 file — the seed returns (#307's empty-table load reverted for the key-absent case)
+            Assert.Equal("ip", row.Kind);
+            Assert.Equal(RoutingSettings.DefaultLan, row.Match);
+            Assert.Equal("local", row.Action);
+            Assert.Equal(RoutingSettings.DefaultLan, Assert.Single(r.Policy.Plan().DirectCidrs)); // the kernel prefix comes back with it
             Assert.Null(r.Default);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void An_Explicit_Empty_Rules_Table_Loads_Empty_And_Is_Never_Re_Seeded()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"Rules":[],"DnsMode":"system"}""");
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.Rules); // an explicit "Rules": [] is a stored choice — the key-absent seed does not touch it
+            Assert.Null(r.Default);
+
+            Assert.Null(r.MergeRules([], setDefault: false, defaultRaw: null)); // a later save keeps it explicit…
+            Assert.Contains("\"Rules\":[]", File.ReadAllText(path));            // …and a reload stays empty
+            using var reloaded = new RoutingSettings(path);
+            Assert.Empty(reloaded.Rules);
         }
         finally { File.Delete(path); }
     }
@@ -384,7 +407,7 @@ public class RoutingSettingsTests
     // ---- retired keys: silent on load, gone on the next save -----------------------------------------------------------
 
     [Fact]
-    public void Retired_Keys_Read_As_An_Empty_Table_And_The_Next_Save_Drops_Them_Silently()
+    public void Retired_Keys_Seed_The_Table_And_The_Next_Save_Drops_Them_Silently()
     {
         var path = TempPath();
         var logMark = IdNet.Client.AppLog.Entries().Count; // the ring is global — count only what this test logs
@@ -399,7 +422,10 @@ public class RoutingSettingsTests
                  "InternetFilter":{"Mode":"blacklist","Domains":["^blocked\\."],"Cidrs":["9.9.9.9/32"]}}
                 """);
             using var r = new RoutingSettings(path);
-            Assert.Empty(r.Rules);
+            var row = Assert.Single(r.Rules); // #345: no Rules key → the pre-#283 file seeds again (the #307 revert)
+            Assert.Equal("ip", row.Kind);
+            Assert.Equal(RoutingSettings.DefaultLan, row.Match);
+            Assert.Equal("local", row.Action);
             Assert.Null(r.Default);
             Assert.DoesNotContain(IdNet.Client.AppLog.Entries().Skip(logMark).Select(e => e.Message), m => m.Contains("routing.json:")); // silence, not migration
 
@@ -410,6 +436,8 @@ public class RoutingSettingsTests
             {
                 Assert.DoesNotContain(gone, saved);               // …and every retired key vanishes for good
             }
+
+            Assert.Contains("\"Rules\":[{", saved); // …while the seed row is persisted like any other row (#345)
         }
         finally
         {
@@ -428,7 +456,8 @@ public class RoutingSettingsTests
         {
             // Retired profiles.json keys: the file-level Mode plus per-profile Stealth, LocalSubnets and DnsMode/DohProvider.
             File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","Host":"192.0.2.7","Stealth":true,"LocalSubnets":["10.20.30.0/24"],"DnsMode":"gateway","DohProvider":"google"}],"Active":"p1","Mode":"extended"}""");
-            // Retired routing.json keys (all of them, plan one-routing-table #283): the app reads as an empty table and an auto default.
+            // Retired routing.json keys (all of them, plan one-routing-table #283): no Rules key → the app seeds the
+            // LAN row again (#345, the #307 revert) and reads an auto default.
             File.WriteAllText(routing, """{"LocalSubnets":["10.9.8.0/24"],"FullTunnel":true,"AllowedApps":["com.a"],"ExitRulesEnabled":false,"RouteMode":"apps","ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"old\\.example$","Gateway":"gw-2"}]},"InternetFilter":{"Mode":"blacklist","Domains":[],"Cidrs":[]}}""");
 
             var app = new DesktopApp(profilesPath: profiles, statsPath: stats, accessRulesPath: access, routingPath: routing, updateSettingsPath: TempPath("updates"));
@@ -436,7 +465,8 @@ public class RoutingSettingsTests
             {
                 var p = Assert.IsType<Profile>(app.ActiveProfile); // the profile itself loads…
                 Assert.Equal(("p1", "192.0.2.7"), (p.Id, p.Host));
-                Assert.Empty(app.Routing.Rules);                   // …the routing file reads as an empty table,
+                var row = Assert.Single(app.Routing.Rules);        // …the pre-#283 routing file seeds the LAN row (#345),
+                Assert.Equal(RoutingSettings.DefaultLan, row.Match);
                 Assert.Null(app.Routing.Default);                  // the retired default is gone — auto.
             }
             finally { app.Dispose(); }

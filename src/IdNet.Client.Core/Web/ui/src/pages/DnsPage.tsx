@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ApplyBadge, Badge, Button, Disclosure, GridToolbar, InlineNotice, Input, OrderedListEditor, PageHeader, Panel, Select, SettingRow, Stack } from "@idnet/ui";
 import { useClient } from "../client";
 import { exitRoleBanner } from "./connection/exitRole";
+import LocalNetworkCard from "./dns/LocalNetworkCard";
 import { useRoutingPut } from "../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../store";
 import { dnsEntryTransport, dnsModeLineView, validateDnsEntry } from "../utils";
@@ -140,6 +141,9 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
             Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device makes. System: idnet leaves DNS alone — the OS resolvers answer everything as plain :53 (through the tunnel as ordinary traffic), mesh peers are reachable by overlay IP only, and per-domain exit rules cannot match. Forwarding: each entry carries its own transport — DoH entries are attributed to this machine's IP at the provider (the ISP only sees TLS), plain DNS servers answer from their own (LAN names included).
           </Disclosure>
         </Panel>
+        {/* Spec #345: the LAN bypass setting is back — a focused editor over the table's `ip → local` rows, its own
+            save inside its panel (the header's save above stays DNS-only). */}
+        <LocalNetworkCard />
         </Stack>
       </fieldset>
     </div>
