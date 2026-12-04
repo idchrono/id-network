@@ -783,28 +783,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// falls through to rules/default for them.</summary>
     public string? PreferredGatewayNodeId => _preferredGatewayNodeId;
 
-    /// <summary>Sets the preferred exit-node at runtime without reconnecting. Pass null to clear the preference
-    /// (auto-pick). Triggers immediate re-evaluation of routing and fires <see cref="GatewaySelectionChanged"/>.
-    /// Also sends a <see cref="SelectGateway"/> control message to the server so it can update per-client DNS — unless
-    /// <paramref name="notifyServer"/> is false, for client-local sentinels (plan local-exit-node's "local") that are not
-    /// nodes and must not reach the server.</summary>
-    public void SetPreferredGateway(string? nodeIdHex, bool notifyServer = true)
-    {
-        _preferredGatewayNodeId = nodeIdHex;
-        Diag?.Invoke(nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: preferred set to {nodeIdHex}");
-        FireGatewaySelectionChanged();
-        if (!notifyServer)
-        {
-            return; // a client-local sentinel has no server-side meaning — the kernel routing does all the work
-        }
-
-        _ = Task.Run(async () =>
-        {
-            try { await _control.WriteAsync(new SelectGateway { NodeIdHex = nodeIdHex }, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception e) { Diag?.Invoke($"gateway: failed to send select-gateway to server: {e.Message}"); }
-        });
-    }
-
     /// <summary>Snapshot of currently-known gateways for UI consumption.</summary>
     public IReadOnlyList<MeshPeer> GetAvailableGateways() =>
         _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "")).ToList();

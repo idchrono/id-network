@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using IdNet.Client;
 using IdNet.Client.App;
+using IdNet.Client.Diagnostics.Trace;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -13,8 +14,9 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan full-tunnel-app-domain-rules: every non-exit-node session is full tunnel — it hands the rule hooks to the
-/// MeshNode, observes DNS, creates the local-exit router and accepts <c>SelectGateway("local")</c>; the unmatched-traffic
-/// target decides the base (missing = auto and a node → TUN-default, <c>local</c> → LOCAL-default). On a platform without
+/// MeshNode, observes DNS and creates the local-exit router; the unmatched-traffic target is FROZEN at connect (#347 — a
+/// saved flip applies at the next connect) and decides the base (missing = auto and a node → TUN-default, <c>local</c> →
+/// LOCAL-default). On a platform without
 /// per-destination routing (Android-like) a <c>local</c> target turns into a per-app tunnel when an app group uses the tunnel
 /// (no fallback warning) and falls back to the full-tunnel base with a warning when none does ("this device" groups don't
 /// count, plan traffic-rules-app-groups). End-to-end against a real CoordinationServer behind a recording platform.</summary>
@@ -67,63 +69,240 @@ public sealed class FullTunnelEngineTests
             policy.Set([new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local), new RouteRule("r2", true, RouteMatchKind.Domain, "^video\\.", RouteActionKind.Gateway, "gw-video")], target, observeDns: true);
             await WaitUntilAsync(() => CountLog(ReapplyLine) > before, cts.Token);
 
-            // "this device" is accepted live: the router flips to the LOCAL-default base.
-            Assert.Null(engine.SelectGateway(Gateway.Local));
-            await WaitUntilAsync(() => platform.Count("remove-global") == 1, cts.Token);
-            Assert.Null(engine.SelectGateway(null)); // auto-pick stays available
+            // #347: a hot reload that moves the DEFAULT too does not — the session keeps the target frozen at connect
+            // (the dedicated freeze test below pins the whole story; here the rows' reload must not flip the base).
+            Assert.Equal(target, engine.ConnectTarget);
+            var before2 = CountLog(ReapplyLine);
+            policy.Set([new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local)], Gateway.Local, observeDns: true);
+            await WaitUntilAsync(() => CountLog(ReapplyLine) > before2, cts.Token);
+            await Task.Delay(200, cts.Token); // give a wrong base switch the chance to happen
+            Assert.Equal(target, engine.ConnectTarget);
+            Assert.Equal(0, platform.Count("remove-global")); // still the TUN-default base
+            Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);
 
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
     }
 
-    // ---- #317: "this device" over a block row — the refusal rides the tunnel --------------------------------------------
+    // ---- #317: an enabled block row needs the tunnel as default — the SAVE-time gate keeps the state out -------------------
+    // #347 removed the live refusal with the live pick (there is no runtime selection anymore): "block row + this device"
+    // cannot be SAVED (the store's gate, covered by DesktopWebApiTests / RoutingSettingsTests / CliRulesTests). What is
+    // left engine-side: a DISABLED block row never stands between a stored "this device" and the LOCAL base at connect.
 
     [Fact]
-    public async Task Live_This_Device_Pick_Is_Refused_While_An_Enabled_Block_Row_Exists()
+    public async Task A_Disabled_Block_Row_Does_Not_Stop_The_Stored_This_Device_Target_At_Connect()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new RoutePolicy([new RouteRule("b1", true, RouteMatchKind.Domain, "^ads\\.", RouteActionKind.Block)], null);
-        try
-        {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
-
-            // Under the local default the block row would be skipped — the pick is refused with the save's wording and
-            // nothing is selected: no preference recorded, the router keeps the TUN-default.
-            Assert.Equal("a “block” row needs the tunnel as default — the refusal rides it; move the default off “local” or the block row out", engine.SelectGateway(Gateway.Local));
-            Assert.Null(engine.PreferredGatewayNodeId);
-            Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId); // LocalExitRouter.IsLocalDefault stays false
-            Assert.Equal(0, platform.Count("remove-global"));
-            Assert.Null(engine.SelectGateway(null)); // auto-pick stays available
-
-            await engine.DisconnectAsync();
-        }
-        finally { engine.Shutdown(); }
-    }
-
-    [Fact]
-    public async Task A_Disabled_Block_Row_Does_Not_Stop_A_Live_This_Device_Pick()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create();
-        var platform = new RecordingPlatform();
-        var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new RoutePolicy([new RouteRule("b1", false, RouteMatchKind.Domain, "^ads\\.", RouteActionKind.Block)], null);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("b1", false, RouteMatchKind.Domain, "^ads\\.", RouteActionKind.Block)], Gateway.Local);
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
 
-            Assert.Null(engine.SelectGateway(Gateway.Local));
-            await WaitUntilAsync(() => platform.Count("remove-global") == 1 && engine.ActiveGatewayNodeId == Gateway.Local, cts.Token); // the router switched to local-default
+            Assert.Equal(Gateway.Local, engine.ConnectTarget);                   // #347: frozen at the stored target…
+            Assert.Equal(1, platform.Count("setup-local-exit-base"));            // …and the LOCAL base comes up as usual
+            Assert.Equal(Gateway.Local, engine.ActiveGatewayNodeId);             // the router runs LOCAL-default — the disabled row is inert
 
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
+    }
+
+    // ---- #347: the target is frozen at connect and lands at the next one ---------------------------------------------------
+
+    [Fact]
+    public async Task The_Saved_Target_Freezes_At_Connect_And_Lands_At_The_Next_One()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile());
+        var rules = new[] { new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local) };
+        engine.ExitRouting = new RoutePolicy(rules, "gw-eu");
+        try
+        {
+            // AC4: a connect while idle freezes the SAVED target…
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
+            Assert.Equal("gw-eu", engine.ConnectTarget);
+            Assert.Equal(1, platform.Count("setup-full-tunnel"));
+
+            // AC1: saving another target mid-session moves nothing — the session keeps its frozen one…
+            var before = CountLog(ReapplyLine);
+            engine.ExitRouting.Set(rules, Gateway.Local, observeDns: true);
+            await WaitUntilAsync(() => CountLog(ReapplyLine) > before, cts.Token);
+            await Task.Delay(200, cts.Token); // give a wrong base switch the chance to happen
+            Assert.Equal("gw-eu", engine.ConnectTarget);
+            Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);
+            Assert.Equal(0, platform.Count("remove-global"));
+            Assert.Equal(0, platform.Count("setup-local-exit-base"));
+
+            // …the saved target lands at the NEXT connect (AC3), which freezes it like any idle connect (AC4).
+            await engine.DisconnectAsync();
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
+            Assert.Equal(Gateway.Local, engine.ConnectTarget);
+            Assert.Equal(1, platform.Count("setup-local-exit-base")); // the LOCAL base now
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Theory]
+    [InlineData(null, Gateway.Local)] // frozen auto, "this device" saved inside the window
+    [InlineData(Gateway.Local, null)] // frozen "this device", auto saved inside the window
+    public async Task A_Default_Save_Inside_The_Connect_Window_Cannot_Split_The_Base_From_The_Frozen_Target(string? frozen, string? saved)
+    {
+        // #347 review F1: the kernel base is decided from the FROZEN target, never from the live policy — a
+        // Default save landing while the session is still establishing must not split the two. The save is fired
+        // from the platform's ConfigureInterface — the last kernel call before the base decision — so the window
+        // is hit on every run instead of by luck.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new WindowSavingPlatform();
+        using var app = new AppFixture(platform);
+        Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: frozen));
+        platform.OnConfigureInterface = () =>
+        {
+            platform.EstablishedWhile = app.App.Engine.State; // the save really landed mid-establishment…
+            Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: saved));
+        };
+
+        Assert.Null(app.App.RequestConnect(app.AddProfile(fx)));
+        await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
+
+        Assert.Equal(TunnelState.Connecting, platform.EstablishedWhile);
+        Assert.Equal(saved, app.App.Routing.Default);           // …the saved target moved…
+        Assert.Equal(frozen, app.App.Engine.ConnectTarget);     // …the session's frozen one did not
+        Assert.Equal(1, platform.Count(frozen == Gateway.Local ? "setup-local-exit-base" : "setup-full-tunnel"));
+        Assert.Equal(0, platform.Count(frozen == Gateway.Local ? "setup-full-tunnel" : "setup-local-exit-base"));
+        await app.App.Engine.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task A_Failed_Connect_Leaves_No_Frozen_Target_And_The_Next_One_Recomputes()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile());
+        engine.ExitRouting = new RoutePolicy([], "gw-eu");
+        try
+        {
+            // AC6: a dead endpoint — the connect fails BEFORE any session exists, so no target freezes and nothing sticks…
+            var err = engine.Connect(new ConnectParams("dead", "idnet-dead-endpoint.invalid", 9, 9, new byte[32], "k", "n", null));
+            Assert.NotNull(err);
+            Assert.Equal(TunnelState.Idle, engine.State);
+            Assert.Null(engine.ConnectTarget);
+
+            // …so the next connect recomputes from the saved settings.
+            engine.ExitRouting.Set([], Gateway.Local, observeDns: false);
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
+            Assert.Equal(Gateway.Local, engine.ConnectTarget);
+            Assert.Equal(1, platform.Count("setup-local-exit-base"));
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Saving_Local_Mid_Session_Keeps_The_Leak_Guard_Block_Until_The_Reconnect()
+    {
+        // #347 AC5: the guard follows the FROZEN target — a stored "this device" mid-session does NOT lift the block
+        // (the session still runs the tunnel base it connected with); the lift lands with the reconnect that freezes it.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new GuardRecordingPlatform();
+        using var app = new AppFixture(platform);
+        Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: null)); // auto target: the guard qualifies
+
+        var profile = app.AddProfile(fx);
+        Assert.Null(app.App.RequestConnect(profile));
+        await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
+        await WaitUntilAsync(() => platform.Installs > 0, cts.Token); // armed at the press…
+        await Task.Delay(300, cts.Token); // …the Connected-settle refresh lands
+        var installs = platform.Installs;
+        Assert.Equal(0, platform.Removes);
+
+        // A stored flip to "this device" mid-session: the session keeps its frozen tunnel target…
+        Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: Gateway.Local));
+        await Task.Delay(300, cts.Token); // the routing event settles — give a wrong lift the chance to happen
+        Assert.Equal(0, platform.Removes); // …the block stands
+        Assert.NotEqual(Gateway.Local, app.App.Engine.ActiveGatewayNodeId);
+
+        // The reconnect: the new session freezes "this device" — the block never re-arms and the session runs the LOCAL base.
+        await app.App.Engine.DisconnectAsync(); // the one intent that lifts
+        Assert.Equal(1, platform.Removes);
+        Assert.Null(app.App.RequestConnect(profile));
+        await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
+        await WaitUntilAsync(() => platform.Count("setup-local-exit-base") == 1, cts.Token);
+        Assert.Equal(Gateway.Local, app.App.Engine.ConnectTarget); // frozen at the saved target now
+        Assert.Equal(Gateway.Local, app.App.Engine.ActiveGatewayNodeId);
+        Assert.Equal(installs, platform.Installs); // never re-armed: the target is "this device"
+        Assert.Equal(1, platform.Removes);         // and the lift stayed a single, latched Remove
+    }
+
+    [Fact]
+    public async Task The_Trace_Host_Reports_The_Frozen_Target_And_A_Mid_Session_Save_Does_Not_Shift_It()
+    {
+        // #347 AC9: the trace reads the session's frozen target — a stored Default flip mid-session shifts neither the
+        // session facts nor the policy fingerprint (the rows stay hot; the default slot does not move).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        using var app = new AppFixture(new RecordingPlatform());
+        Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: "gw-eu"));
+        Assert.Null(app.App.RequestConnect(app.AddProfile(fx)));
+        await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
+
+        var host = new AppRouteTraceHost(app.App);
+        var facts = host.Session();
+        Assert.NotNull(facts);
+        Assert.Null(facts.PreferredGateway); // the runtime pick is gone
+        Assert.Equal("gw-eu", facts.Default); // the frozen target, not the live setting
+        var fingerprint = host.PolicyFingerprint();
+
+        Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: Gateway.Local));
+        await Task.Delay(200, cts.Token);
+        var after = host.Session();
+        Assert.NotNull(after);
+        Assert.Equal("gw-eu", after.Default); // …the prediction input does not shift
+        Assert.Equal(fingerprint, host.PolicyFingerprint());
+        await app.App.Engine.DisconnectAsync();
+    }
+
+    /// <summary>A recording platform that fires <see cref="OnConfigureInterface"/> from the engine's
+    /// <c>ConfigureInterface</c> call — the LAST kernel step before the session's base is decided — so the #347
+    /// window test can land a settings save inside the connect-establishment window on every run. Fires once.</summary>
+    private sealed class WindowSavingPlatform : RecordingPlatform
+    {
+        public Action? OnConfigureInterface { get; set; }
+        public TunnelState? EstablishedWhile { get; set; }
+        private int _fired;
+
+        public override void ConfigureInterface(string iface, IPAddress ip, string subnet)
+        {
+            base.ConfigureInterface(iface, ip, subnet);
+            if (Interlocked.Exchange(ref _fired, 1) == 0)
+            {
+                OnConfigureInterface?.Invoke();
+            }
+        }
+    }
+
+    /// <summary>Records the guard seam's Install/Remove (plan leak-guard-desktop) for the #347 freeze test above.</summary>
+    private sealed class GuardRecordingPlatform : RecordingPlatform, ILeakGuard
+    {
+        public int Installs;
+        public int Removes;
+        public bool GuardInstalled { get; private set; }
+
+        public void Install(IdNet.Core.Net.GuardPolicy policy) { Interlocked.Increment(ref Installs); GuardInstalled = true; }
+        public void Remove() { Interlocked.Increment(ref Removes); GuardInstalled = false; }
     }
 
     // ---- plan service-start-cleanup-drain #148: the degraded base must be loud and actionable ---------------------
@@ -212,30 +391,8 @@ public sealed class FullTunnelEngineTests
     }
 
     // ---- platform without per-destination routing (Android-like) ----------------------------------------------------------
-
-    [Fact]
-    public async Task Without_Local_Exit_A_Node_Target_Full_Tunnels_And_A_Live_Flip_To_This_Device_Applies_At_The_Next_Connect()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create();
-        var platform = new RecordingPlatform { LocalExitReason = "no per-destination routing here" };
-        var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new RoutePolicy([], null); // auto target: every app in the tunnel
-        try
-        {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
-
-            Assert.Equal(1, platform.Count("setup-full-tunnel"));
-            Assert.Equal(0, platform.Count("setup-local-exit-base"));
-            Assert.Equal(Engine.AppliesAtNextConnect, engine.SelectGateway(Gateway.Local)); // the tunnel's shape is baked at connect
-            Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);                       // nothing switched
-            Assert.Null(engine.SelectGateway(null));                                          // same side of the boundary: fine
-
-            await engine.DisconnectAsync();
-        }
-        finally { engine.Shutdown(); }
-    }
+    // #347: the live flip that used to answer AppliesAtNextConnect here is gone — the target saves and applies at the next
+    // connect on EVERY platform; the connect-time shapes below are unchanged.
 
     [Fact]
     public async Task Without_Local_Exit_This_Device_With_Apps_Runs_A_Per_App_Vpn_Without_The_Fallback_Warning()
@@ -264,10 +421,10 @@ public sealed class FullTunnelEngineTests
         Assert.Equal(["org.example.browser"], membership.Allowed);
         Assert.Null(membership.Disallowed);
 
-        // "this device" again is the same side; a stored switch to auto + auto-pick crosses the boundary → next connect.
-        Assert.Null(app.App.Engine.SelectGateway(Gateway.Local));
+        // #347: the session's shape is frozen at connect — a stored switch to auto mid-session moves nothing live;
+        // the boundary is crossed by the next connect, which recomputes the target from the saved settings.
+        Assert.Equal(Gateway.Local, app.App.Engine.ConnectTarget); // frozen at the target the per-app tunnel connected with
         Assert.Null(app.App.Routing.MergeRules(null, setDefault: true, defaultRaw: null));
-        Assert.Equal(Engine.AppliesAtNextConnect, app.App.Engine.SelectGateway(null));
         Assert.True(app.App.AppsOnlyVpn); // the live session keeps its shape
         await app.App.Engine.DisconnectAsync();
         Assert.False(app.App.AppsOnlyVpn);
@@ -440,7 +597,7 @@ public sealed class FullTunnelEngineTests
     private const string AppModeFailedLine = "app mode: could not install the direct-traffic reflection";
 
     [Theory]
-    [InlineData(null, "auto")]                // a target flip to "this device" and back
+    [InlineData(null, "auto")]                // auto target: the frozen default never flips mid-session (#347)
     [InlineData(Gateway.Local, "this device")] // target "this device": still the TUN base — the node reflects unmatched traffic
     public async Task App_Mode_Runs_The_Tun_Base_Without_Carve_Outs_And_Wires_The_Reflection(string? target, string targetWord)
     {
@@ -476,21 +633,14 @@ public sealed class FullTunnelEngineTests
             Assert.Equal(0, platform.Count("add-direct"));
             Assert.Equal(0, platform.Count("add-tunnel"));
 
-            // A live target flip only changes the default verdict: no global-default toggling, no routes.
-            if (target is null)
-            {
-                Assert.Null(engine.SelectGateway(Gateway.Local));
-                await WaitUntilAsync(() => engine.ActiveGatewayNodeId == Gateway.Local, cts.Token);
-                Assert.Null(engine.SelectGateway(null));
-                await WaitUntilAsync(() => engine.ActiveGatewayNodeId != Gateway.Local, cts.Token);
-            }
-            else
-            {
-                policy.Set(rules, null, observeDns: true); // a hot reload of the default to auto
-                await WaitUntilAsync(() => engine.ActiveGatewayNodeId != Gateway.Local, cts.Token);
-                Assert.Null(engine.SelectGateway(Gateway.Local));
-                await WaitUntilAsync(() => engine.ActiveGatewayNodeId == Gateway.Local, cts.Token);
-            }
+            // #347: a mid-session save of the OTHER default moves nothing — the tracked effective default is frozen at
+            // connect, and app mode never toggles the global default or installs routes for it either way.
+            var reapplyBefore = CountLog(ReapplyLine);
+            policy.Set(rules, target is null ? Gateway.Local : null, observeDns: true);
+            await WaitUntilAsync(() => CountLog(ReapplyLine) > reapplyBefore, cts.Token);
+            await Task.Delay(200, cts.Token); // give a wrong flip the chance to happen
+            Assert.Equal(target, engine.ConnectTarget); // still the frozen one
+            Assert.Equal(target == Gateway.Local, engine.ActiveGatewayNodeId == Gateway.Local);
 
             Assert.Equal(0, platform.Count("install-global"));
             Assert.Equal(0, platform.Count("remove-global"));
@@ -824,7 +974,7 @@ public sealed class FullTunnelEngineTests
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public virtual void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
         public void SetupFullTunnel(TunnelRouting r)
         {
             LastRouting = r;

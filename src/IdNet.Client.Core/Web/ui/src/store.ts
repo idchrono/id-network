@@ -27,7 +27,7 @@ import { isNativeMode } from "./transport";
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
-export type ReconnectReason = "dns" | "subnets" | "transport"; // "subnets" returns with the Local network card (spec #345 — #283 retired it with the LAN list)
+export type ReconnectReason = "dns" | "exit-node" | "subnets" | "transport"; // "exit-node" is spec #347 (the target freezes at connect); "subnets" returns with the Local network card (spec #345 — #283 retired it with the LAN list)
 
 // Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the DNS card's
 // mode/provider form and the Local network card's CIDR list (spec #345). Each card compares its draft against the

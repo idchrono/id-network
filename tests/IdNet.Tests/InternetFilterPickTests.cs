@@ -168,9 +168,10 @@ public sealed class InternetFilterPickTests
     }
 
     /// <summary>A policy whose only verdict is a block <b>default</b> (no rows): the tail refuses — TCP/UDP alike — while DNS
-    /// and overlay space keep their excepted paths and the runtime preference still leads while its node advertises.</summary>
+    /// and overlay space keep their excepted paths, and a node configured as the preferred gateway AT CONNECT (#347: the
+    /// runtime setter is gone — the preference is a connect-time option now) still leads while its node advertises.</summary>
     [Fact]
-    public async Task A_Block_Default_Refuses_At_The_Tail_While_A_Live_Preferred_Node_Leads()
+    public async Task A_Block_Default_Refuses_At_The_Tail_While_A_Configured_Preferred_Node_Leads()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -196,9 +197,21 @@ public sealed class InternetFilterPickTests
         Assert.True(await WaitFor(() => !refusedPackets.IsEmpty), "the block default did not refuse");
         Assert.False(selection.Has("d-block"));
 
-        // The runtime preference outranks the default — AC: "Default=block" refuses only what no selection answers.
-        client.SetPreferredGateway(gwSel.NodeIdHex);
-        obsC.Write(Packet(new Scenario("d-pref", 6, OtherPortDefault, Unmapped, 443, Outcome.Selection, Outcome.Selection), client.OverlayIp!));
+        // A gateway configured at connect outranks the default — AC: "Default=block" refuses only what no selection answers.
+        // #347: the preference freezes at connect (Options.PreferredGatewayNodeId), so the scenario is a second session.
+        var (tunP, obsP) = LoopbackTun.CreatePair();
+        await using var preferred = fx.Node(tunP, with: o => o with
+        {
+            FullTunnel = true,
+            DnsServers = [Resolver],
+            PreferredGatewayNodeId = gwSel.NodeIdHex,
+            RouteFor = blocked.Matches,
+            RouteDefault = blocked.DefaultAsDecision,
+        });
+        await preferred.StartAsync(cts.Token);
+        await WaitUntilAsync(() => preferred.GetPeers().Count(p => p.Gateway) == 1, 10_000);
+
+        obsP.Write(Packet(new Scenario("d-pref", 6, OtherPortDefault, Unmapped, 443, Outcome.Selection, Outcome.Selection), preferred.OverlayIp!));
         Assert.True(await selection.WaitForAsync("d-pref"), "the preferred node did not outrank the block default");
     }
 

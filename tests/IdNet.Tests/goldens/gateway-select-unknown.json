@@ -1,9 +1,0 @@
-{
-  "method": "POST",
-  "path": "/api/gateway/select",
-  "status": 400,
-  "contentType": "application/json; charset=utf-8",
-  "body": {
-    "error": "no active session — connect first"
-  }
-}

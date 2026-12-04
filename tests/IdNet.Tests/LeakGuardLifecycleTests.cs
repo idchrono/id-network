@@ -284,16 +284,20 @@ public sealed class LeakGuardLifecycleTests
     }
 
     [Fact]
-    public async Task Live_Target_Switch_Off_The_Tunnel_Lifts_The_Block_Back_Off_Waits_For_A_Dial()
+    public async Task This_Device_Saved_Mid_Flight_Lifts_Only_At_The_Settled_Edge()
     {
+        // #347: the live switch is gone — a saved "this device" no longer lifts a LIVE session's block (the frozen
+        // target keeps carrying it; the strict mid-session pin lives in FullTunnelEngineTests' AC5 test on a real
+        // session). With a dead profile the session cannot stay live: whichever order the refused dial's settle and
+        // the save land in, the SETTLED edge is what lifts — and the latch keeps the lift to exactly one Remove.
         using var fx = new Fixture();
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p));
         Assert.Equal(1, fx.Platform.Installs);
 
-        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // "this device" while the block stands (the engine fires the real event on a live switch; this drives the same seam)
-        fx.App.ReevaluateLeakGuard();
-        Assert.Equal(1, fx.Platform.Removes);
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // saved mid-flight (or after the settle — the outcome converges either way; the seam is the RoutingSettings.Changed event)
+        await ControlClient.WaitUntilAsync(() => fx.Platform.Removes >= 1, CancellationToken.None, 20_000); // the refused dial settles at Idle; the settled re-evaluation lifts the block
+        Assert.Equal(1, fx.Platform.Removes);            // exactly one Remove — the latch keeps the follow-on events silent
         Assert.False(fx.LeakGuardFlag());
 
         Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: null)); // back to the tunnel target — while IDLE the guard does not sneak back on…
@@ -301,14 +305,14 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(1, fx.Platform.Installs);
 
         await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles first — the press must find it idle (the other tests in this class follow the same discipline)
-        Assert.Null(fx.App.RequestConnect(p)); // …the next press arms again (AC: back under a dial re-arms)
+        Assert.Null(fx.App.RequestConnect(p)); // …the next press under the tunnel target arms again (AC: back under a dial re-arms)
         Assert.Equal(2, fx.Platform.Installs);
     }
 
     // ---- plan leak-guard-yields-this-device #172: convergence on the "this device" intent -------------------------
 
     [Fact]
-    public void Idle_Target_Switch_To_This_Device_Lifts_The_Block_At_Once()
+    public async Task Idle_Target_Switch_To_This_Device_Lifts_The_Block_At_Once()
     {
         // Spec AC1/AC2 (idle picker persist, no session, no engine event, no manual re-evaluation): the
         // RoutingSettings.Changed subscription lifts the standing block within the save itself.
@@ -317,6 +321,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Null(fx.App.RequestConnect(p));
         Assert.Equal(1, fx.Platform.Installs);
         Assert.True(fx.LeakGuardFlag());
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the refused dial settles — the block stands through the failure, and the save below meets a truly IDLE app (#347: a mid-flight save would NOT lift)
 
         Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // the picker's persist half, nothing else
         Assert.Equal(1, fx.Platform.Removes);                          // …lifted by the changed event itself…

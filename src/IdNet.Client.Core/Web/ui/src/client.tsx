@@ -28,10 +28,9 @@ export interface ClientCtx {
   doConnect: () => Promise<void>;
   /** The reconnect banner: POST /api/disconnect → wait until no longer connected → doConnect, ~20 s overall. true = connect issued. */
   reconnect: () => Promise<boolean>;
-  /** POST /api/gateway/select — accepts the "local" sentinel without a gateway check (plan local-exit-node). */
-  selectGateway: (nodeIdHex: string | null) => Promise<void>;
   /** The routing table's whole-draft save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing
-   *  + a re-fetch for minted ids, validated atomically — a 400 writes nothing and keeps the draft. true = saved. */
+   *  + a re-fetch for minted ids, validated atomically — a 400 writes nothing and keeps the draft. A moved Default also
+   *  feeds the reconnect banner (spec #347). true = saved. */
   saveTrafficRules: () => Promise<boolean>;
   /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
   togglePeerAccess: (nodeId: string) => Promise<void>;

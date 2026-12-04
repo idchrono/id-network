@@ -189,7 +189,7 @@ public sealed class ClientDnsModesTests
         var policy = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], Gateway.Local);
         string? preferred = null;
         var switches = new List<bool>();
-        using var r = new LocalExitRouter(p, () => policy, map, () => preferred, _ => { }, TempFile(), initialLocalMode: true, excluded: ip => ip.Equals(Ip("192.0.2.2")));
+        using var r = new LocalExitRouter(p, () => policy, map, () => preferred, _ => { }, TempFile(), initialLocalMode: true, excluded: ip => ip.Equals(Ip("192.0.2.2")), connectDefault: Gateway.Local); // #347: the frozen default slot
         r.ModeChanged += switches.Add;
         r.Apply();
         Assert.Equal(1, p.Count("add-tunnel 192.0.2.1"));

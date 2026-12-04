@@ -4,7 +4,7 @@ title: Exit-node domain routing (per-domain gateway choice)
 description: 'Domain rows in the one ordered routing table steer full-tunnel egress to different exit nodes by destination domain, decided after app rows and before the unmatched-traffic default; hot-reloaded, fed by DNS observation.'
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-12-03T11:49:06+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-04T21:38:32+05:00 }
 sources:
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
@@ -92,7 +92,7 @@ The mesh carries only IPs; domains enter through **client-side DNS observation**
 - Config: `~/.config/idnet/routing.json` → `"Rules": [{ "Id", "Kind": "app|domain|ip", "Match", "Action": "gateway|local|block", "NodeId?", "Enabled"? }]` + `"Default"` + `"ObserveDns"` — the whole shape and its laws in [routing settings](routing-settings.md). The old `"ExitNodes"` / `"DomainRulesEnabled"` containers are retired keys.
 - CLI: `idnet-client-linux rules list | add <app|domain|ip> <match> <local|block|gateway[:node]> [--before ruleId] | move <ruleId> up|down|before <targetId> | enable|disable|remove <ruleId> | default <nodeId>|local|block|clear | test [--app id] [--domain name] [--ip addr] | observe on|off | add-from-capture <nodeId> [--all|--domain a,b]` (~/.config/idnet/routing.json, hot-reloaded; rows apply in every full-tunnel session, which is every non-exit-node connection). `list` prints the table with a `→` verdict per row and the Default line; `test` runs the same dry run as the web UI ([routing settings](routing-settings.md#behavior)).
 - Web UI: Routing page → **Traffic rules** sub-tab (bare `#/routing`) — ONE table (`TrafficRulesPanel`), rows in match order with a pinned **Direct** band for local rows, per-row kind/match/action/node/editors, move + delete actions, a per-row enabled switch, the toolbar (`+ app row` / `+ domain row` / `+ ip row`, the Default picker, the Observe DNS switch), the test box (`row #N → …`), and one Save / discard bar. The dry run paints per-row `rule #N` errors as advisories without blocking Save. A platform refusal (e.g. `app → block` where flows carry no app identity) answers 400 and is shown on the row.
-- Core hooks: `MeshNode.Options.RouteFor = Func<RouteQuery, IReadOnlyList<RouteDecision>>?` — ONE hook, handed over only in `RulesApply` sessions (full tunnel, not exit-node); Engine wires it to the shared `RoutePolicy.Matches` + Default. Null (exit-node sessions) keeps the plain selection order. The Connection-page pick (`SetPreferredGateway`) rides inside the policy read as the preferred Default override for unmatched traffic ([full tunnel](full-tunnel.md#engine-gating)).
+- Core hooks: `MeshNode.Options.RouteFor = Func<RouteQuery, IReadOnlyList<RouteDecision>>?` — ONE hook, handed over only in `RulesApply` sessions (full tunnel, not exit-node); Engine wires it to the shared `RoutePolicy.Matches` + Default. Null (exit-node sessions) keeps the plain selection order. The Connection-page pick writes the table `Default` and is FROZEN at connect as the session's target (#347 — `Session.ConnectTarget`, replayed to the node tail's `RouteDefault`; the runtime `SetPreferredGateway` override is gone) ([full tunnel](full-tunnel.md#engine-gating)).
 
 # Dependencies & scope
 

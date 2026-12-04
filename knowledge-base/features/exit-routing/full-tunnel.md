@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-12-03T11:49:06+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-04T21:38:32+05:00 }
 sources:
   - id: issue-317
     resource: https://github.com/idchrono/id-network/issues/317
@@ -161,13 +161,13 @@ sources:
     title: GET/PUT /api/routing — rules wholesale replace + default tri-state (HostApps refusals, normalized app ids); retired keys answered 400 BY NAME; POST /api/routing/check dry run
   - id: api-tunnel
     resource: src/IdNet.Client.Core/Web/Api/TunnelApi.cs
-    title: POST /api/gateway/select answers AppliesAtNextConnect as 200 { appliesAtNextConnect, message }
+    title: the tunnel area's routes — state, connect, disconnect and the gateways listing (the live-select route left with #347)
   - id: cli-rules
     resource: src/IdNet.Client.Core/Cli/RulesCommand.cs
     title: the rules CLI — list/add/move/enable/disable/remove/default/test/observe/add-from-capture on the one table
   - id: ui-picker
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodeSetting.tsx
-    title: Full-tunnel target picker (auto / nodes / this device) — the connect bar's "Exit node" line — persisting the table Default and live-selecting
+    title: Full-tunnel target picker (auto / nodes / this device) — the Connection settings card's "Exit node" line — persisting the table Default, applying at the next connect (#347), static next-connect ApplyBadge
   - id: ui-traffic-rules
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
     title: Routing → Traffic rules sub-tab — ONE Save / Discard bar, the unmatched-traffic line (UnmatchedTargetLine), App rules above Domain rules, one hint
@@ -447,7 +447,7 @@ exit-node one. The exit-node data path is not touched.
   `PickExitPeer`, `TailPeer` and `RowEgress` take an optional `IRouteWalkRecorder`. The packet path passes null, so it
   builds no string and allocates nothing. With a recorder, the walk reports every matching row with its outcome
   (chosen, skipped — node offline, refused, block not applied, local decided below the tunnel or reflected) and then
-  the tail source that answered (preferred, default, anchor, first available, none), recording the deciding step last.
+  the tail source that answered (the connect-time preference, the frozen default, anchor, first available, none), recording the deciding step last.
   `MeshNode.ExplainRoute(dest)` runs this same dispatch and walk for a packet that names no app, through
   `EgressRouter.Explain`: the local-egress walk while a sink is wired, the plain walk otherwise. It has no side effects
   (no stats, no fragment affinity, no refusal sent) and answers a `RouteExplanation` (action, source, row index, node,
@@ -483,21 +483,25 @@ exit-node one. The exit-node data path is not touched.
 - **Hot reload.** `OnExitRoutingChanged` returns early for sessions without `RulesApply` (exit-node sessions). App edits do not go
   through it (the policy fingerprint ignores them): the Linux scope watcher and the Android / macOS owner lookups read the session's
   app routes live, and the Android tunnel membership waits for the next connect.
-- **Routing base.** `EffectiveDefault(preferred) = preferred ?? ExitRouting.Default` (missing = auto) and
-  `wantLocalBase = RulesApply && EffectiveDefault == local`. On a `LocalExitUnsupported` platform the LOCAL base is not
-  available: an `AppsOnlyVpn` session logs `local exit: unmatched traffic of non-selected apps goes direct (per-app tunnel)`
-  (Info), any other session warns `local exit node not supported on <platform>: <reason> — falling back to full tunnel`.
-  `LocalExitRouter` is created when `RulesApply` holds and the platform supports per-destination routing, with
-  `missingDefault: null` (auto), so its own decision agrees with `wantLocalBase`. An app-mode session ignores
+- **Routing base — FROZEN at connect (#347).** The engine captures the table's `DefaultAsDecision()` ONCE at connect
+  (`Session.ConnectTarget`: `"local"` | a node id | `"block"` | null = auto) and replays that decision as the node tail's
+  `RouteDefault` for the session's whole life; the base decision reads the SAME frozen snapshot —
+  `wantLocalBase = RulesApply && Session.ConnectTarget == local`, taken when the session's routing goes up, never a live
+  `ExitRouting.Default` read (a `Default` save landing in the connect-establishment window moves neither the base nor the
+  tail; the saved target applies at the next connect). On a `LocalExitUnsupported` platform the
+  LOCAL base is not available: an `AppsOnlyVpn` session logs `local exit: unmatched traffic of non-selected apps goes
+  direct (per-app tunnel)` (Info), any other session warns `local exit node not supported on <platform>: <reason> — falling
+  back to full tunnel`. `LocalExitRouter` is created when `RulesApply` holds and the platform supports per-destination
+  routing, with `missingDefault: null` (auto) and the frozen target as its `connectDefault`, so its own decision agrees
+  with `wantLocalBase` — a policy hot reload moves the ROWS, never the default slot. An app-mode session ignores
   `wantLocalBase`: TUN base always, router with `noCarveOuts` (see App mode above).
-- **`SelectGateway("local")`** is accepted in any `RulesApply` session; an exit-node session refuses it with
-  `'this device' is only available in Full tunnel`, and a Full-tunnel session still refuses it while the policy has an enabled
-  `block` row (`RoutePolicy.HasEnabledBlockRows`, [#317](https://github.com/idchrono/id-network/issues/317)) with the
-  save law's text `RoutingSettings.BlockNeedsTunnel` — `POST /api/gateway/select` answers 400 — see
-  [local exit node](local-exit-node.md). On a `LocalExitUnsupported` platform a live pick that crosses the
-  connect-time local / non-local boundary (`Session.ConnectLocalTarget`) switches nothing and returns
-  `Engine.AppliesAtNextConnect` ("this exit target applies at the next connect — reconnect to switch"), which
-  `POST /api/gateway/select` answers as 200 `{ ok, appliesAtNextConnect: true, message }`.
+- **No runtime selection (#347).** `Engine.SelectGateway` / `Engine.PreferredGatewayNodeId` / `Engine.AppliesAtNextConnect`,
+  `MeshNode.SetPreferredGateway` and the runtime live-select HTTP route are gone: the target SAVES through
+  `PUT /api/routing { default }` — the table `Default` slot, save-time laws included ([routing settings](routing-settings.md))
+  — and applies at the NEXT connect on every platform. A live session keeps its frozen target while the save rides the
+  shell's reconnect banner; the `block`-row law (`RoutePolicy.HasEnabledBlockRows`, [#317](https://github.com/idchrono/id-network/issues/317))
+  therefore guards the SAVE only: `Default = local` over an enabled block row cannot be stored
+  (`RoutingSettings.BlockNeedsTunnel`) — see [local exit node](local-exit-node.md).
 
 ## App routes, tunnel membership and the flow hook
 
@@ -814,18 +818,23 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     `#transport-select` UDP | TCP selector. The hero's mode chip (`#chip-mode`) carries only the exit-node
     role — "EXIT NODE" while the process runs it, no chip otherwise (plan [#165](https://github.com/idchrono/id-network/issues/165)
     retired the "full tunnel" badge from every user-facing copy; *full tunnel* stays this doc's internal name for the shape).
-  - The **target picker** (`ExitNodeSetting`, `#gateway-select`) sits in the hoisted connect bar next to the toggle ("Exit node",
-    no apply badge; plan #74 split the component by a required `part: "picker" | "status"` prop — the picker rides the bar, the status/hint lines stay in the Connection card, though since plans #92 / #101 the card's `#gateway-status` renders only while the hero prints no exit line at all — the hero names ANY live target (auto-picked or explicit) through its exported `heroExitLine` rule (connected, non-empty `gatewayStatusLine`), and the mirror imports exactly that rule — there is no separate Exit Node card, and the
+  - The **target picker** (`ExitNodeSetting`, `#gateway-select`) is a line of the Connection settings card ("Exit node",
+    with a static next-connect `ApplyBadge` since [#347](https://github.com/idchrono/id-network/issues/347); the component
+    splits by its `part` prop — the picker rides the row, the status/hint lines stay in the card, though since plans #92 / #101
+    the card's `#gateway-status` renders only while the hero prints no exit line at all — the hero names ANY live target
+    (auto-picked or explicit) through its exported `heroExitLine` rule (connected, non-empty `gatewayStatusLine`), and the
+    mirror imports exactly that rule — there is no separate Exit Node card, and the
     Connection page is a single column at every width, ≥1200px included). It is shown always, connected or not.
     Options: "auto (first available)", the exit-nodes (plus an offline stored one), and "this device (direct)"
     where `localTargetOffered` (`platform.localExit === true || platform.apps === true`). A stored `local` the host cannot
     offer stays visible but disabled with the reason. On Android `#gateway-local-hint` reads "this device (direct): only
-    the selected apps use the tunnel". A pick does `PUT /api/routing { default }` (auto = null) — the same slot the Routing toolbar's Default
-    picker writes — then —
-    only while a non-exit-node session is live (`liveFull`) — `POST /api/gateway/select`; an `appliesAtNextConnect` answer
-    or an idle / exit-node session toasts "applies at the next connect".
-  - A next-connect setting saved mid-session rides the reconnect banner, whose reasons are only **DNS and
-    transport** (`RECONNECT_REASON_LABEL`); a table edit never raises it — rows hot-swap live.
+    the selected apps use the tunnel". A pick does `PUT /api/routing { default }` (auto = null) — the same slot the Routing
+    toolbar's Default picker writes — and toasts "exit node saved — applies at the next connect"; while a session is live
+    the save also rides the shell's reconnect banner (#347 — the live-select route is gone, the session's
+    target is frozen at connect).
+  - A next-connect setting saved mid-session rides the reconnect banner, whose reasons are **DNS, exit node, local subnets
+    and transport** in a fixed order (`RECONNECT_REASON_LABEL`); a table edit raises it only when the `default` slot moved —
+    the rows hot-swap live (#347).
 - **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Traffic rules | DNS observation** (the Capture sub-tab was removed in #144; `#/routing/capture` falls back to rules)
   (`RoutingSub = "rules" | "dns" | "capture"`; bare `#/routing` is Traffic rules; an old `#/routing/apps` link opens
   Traffic rules and is rewritten to `#/routing` in place, without a dead Back step). The sub-tab section renders ABOVE the two collapsed LAN cards (order flipped by plan #74), and the one inert state this page has — a host without per-destination routing (`platform.localExit === false`) — states its reason ONCE in a page-level `#routing-inert` banner at the top of the page (plan #74; the per-section hint copies are gone).

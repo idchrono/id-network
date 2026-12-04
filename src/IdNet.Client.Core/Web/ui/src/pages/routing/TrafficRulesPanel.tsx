@@ -329,8 +329,8 @@ export default function TrafficRulesPanel() {
       <Hint>
         First matching row wins, top to bottom — the order <em>is</em> the policy. Direct rows lead because the OS applies
         them before the tunnel exists; a disabled row is kept and edited but never matches. Rows apply to the live session
-        without reconnect, except on hosts without per-destination routing, where they apply at the next connect. Stored
-        locally (<code>~/.config/idnet/routing.json</code>); the CLI&apos;s <code>rules</code> command edits the same table.
+        without reconnect, except on hosts without per-destination routing; the Default applies at the next connect on every
+        host. Stored locally (<code>~/.config/idnet/routing.json</code>); the CLI&apos;s <code>rules</code> command edits the same table.
       </Hint>
 
       {appRow && (

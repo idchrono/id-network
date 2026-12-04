@@ -8,20 +8,22 @@ namespace IdNet.Client.Tunnel;
 
 /// <summary>The dynamic per-destination routes of the local exit node (plan local-exit-node): the kernel decides, PER DESTINATION IP, whether traffic leaves through this machine's own internet or enters the tunnel — driven by what the session's DNS observation has seen and where its policy says to send it.
 /// <para/>
-/// Two modes, chosen by the EFFECTIVE default (the runtime preferred gateway when set, else the persisted one):
+/// Two modes, chosen by the EFFECTIVE default (the runtime preferred gateway when set, else the FROZEN connect target —
+/// #347: a policy hot-reload moves the rows, never the default slot):
 /// <list type="bullet">
 /// <item><b>TUN-default</b> — a global default-via-tunnel is installed; an IP gets a bypass route only while its first matching rule says <see cref="Gateway.Local"/>.</item>
 /// <item><b>LOCAL-default</b> — no global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node.</item>
 /// </list>
 /// A REAL preferred gateway only replaces the default (plan rules-override-gateway-pick): it keeps the TUN-default base, yet per-destination bypass routes for local rules stay installed — matched rules outrank the selection, which covers unmatched traffic only. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
 /// <para/>
-/// Every change source (connect, preferred-gateway switch, policy hot-reload, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.</summary>
+/// Every change source (connect, policy hot-reload — the rows —, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.</summary>
 public sealed class LocalExitRouter : IDisposable
 {
     private readonly IClientPlatform _platform;
     private readonly Func<RoutePolicy?> _policyProvider; // the shared compiled table, read live (hot reloads included)
     private readonly IpDomainMap? _map;                        // null = no observation this session — nothing to route per-destination
-    private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick)
+    private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick) — connect-frozen since #347 removed the runtime setter
+    private readonly string? _connectDefault;                  // #347: the session's FROZEN exit target (the routing table's Default at connect) — the default slot every apply reads
     private readonly Action<string> _diag;
     private readonly string _statePath;
     private readonly Func<IPAddress, bool>? _excluded;         // IPs another session-owned helper routes (plan client-dns-modes: pinned DoH provider addresses) — never ours to add or remove
@@ -41,12 +43,16 @@ public sealed class LocalExitRouter : IDisposable
     /// (<see cref="IsLocalDefault"/>, what the API reports as the active gateway): it never calls <c>Install/RemoveGlobalTunnelDefault</c>,
     /// <c>AddDirectRoute</c> or <c>AddTunnelRoute</c>. <paramref name="initialLocalMode"/> is then the effective
     /// default at connect, not the base. False = the routing router above, unchanged.</param>
+    /// <param name="connectDefault">#347: the session's FROZEN exit target — the routing table's <c>Default</c> as it stood at
+    /// connect (<c>"local"</c> | a node id | <c>"block"</c> | null = auto). The default slot every apply reads: a policy
+    /// hot-reload moves the rows (read live), never this. Null = the engine froze no target (auto or an exit-role session).</param>
     public LocalExitRouter(IClientPlatform platform, Func<RoutePolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
-        Func<IPAddress, bool>? excluded = null, string? missingDefault = null, bool noCarveOuts = false)
+        Func<IPAddress, bool>? excluded = null, string? missingDefault = null, bool noCarveOuts = false, string? connectDefault = null)
     {
         _noCarveOuts = noCarveOuts;
         _missingDefault = missingDefault;
         _excluded = excluded;
+        _connectDefault = connectDefault;
         _platform = platform;
         _policyProvider = policyProvider;
         _map = map;
@@ -92,9 +98,11 @@ public sealed class LocalExitRouter : IDisposable
         var policy = _policyProvider();
         var preferred = _preferredProvider();
 
-        // A real (non-local) pick forces the TUN-default base (it replaces the policy default); per-IP rule routes below still apply.
+        // #347: the default slot is FROZEN at connect — the engine hands the session's frozen target in, and a hot reload
+        // moves the rows (read live below) but never this. A real (non-local) frozen target forces the TUN-default base;
+        // per-IP rule routes below still apply.
         var globalPickActive = preferred is not null && preferred != Gateway.Local;
-        var wantLocalMode = !globalPickActive && (preferred ?? policy?.Default ?? _missingDefault) == Gateway.Local;
+        var wantLocalMode = !globalPickActive && (preferred ?? _connectDefault ?? _missingDefault) == Gateway.Local;
 
         if (_noCarveOuts)
         {

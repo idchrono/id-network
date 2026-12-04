@@ -273,10 +273,8 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       broadcastState();
       return [200, {}];
     }
-    case "POST /api/gateway/:id": // /api/gateway/select
-      s.st = { ...s.st, activeGateway: (b.nodeIdHex as string | null) ?? null };
-      broadcastState();
-      return [200, {}];
+    // #347: no POST /api/gateway/:id — the live-switch route is gone with the client's live-select path; the exit target
+    // saves through PUT /api/routing (below) and applies at the next connect.
     case "GET /api/routing":
       return [200, routingView(s.routing)];
     case "PUT /api/routing": {
