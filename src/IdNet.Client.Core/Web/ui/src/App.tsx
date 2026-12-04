@@ -55,7 +55,7 @@ const NAV: NavBarItem[] = [
   { id: "connection", label: "Connection" }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page
   { id: "profiles", label: "Profiles" }, // plan #144: management only; the active profile is picked on Connection
   { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
-  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets drafts (plan #74/#144)
+  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules draft (plan #74/#144 — the Local network draft rides the DNS dot, spec #345)
   { id: "firewall", label: "Devices" },
   { id: "diagnostics", label: "Diagnostics" }, // checks · route trace · stats · logs · storage as its sub-tabs (plan #124, spec #300, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));

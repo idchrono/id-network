@@ -208,11 +208,11 @@ export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   return v;
 }
 
-// The honest unsaved guard (plan #74): the table working set OR the one card-local text draft the DNS card tracks
-// in store.draftDirty differs from the stored truth. A reload silently loses both — the nav dots and the one
-// beforeunload registration (UnsavedDot) key off this.
+// The honest unsaved guard (plan #74): the table working set OR a card-local text draft (the DNS form, the Local
+// network card — spec #345) tracked in store.draftDirty differs from the stored truth. A reload silently loses them
+// all — the nav dots and the one beforeunload registration (UnsavedDot) key off this.
 export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
-  return isTrafficDirty(s) || s.draftDirty.dns;
+  return isTrafficDirty(s) || s.draftDirty.dns || s.draftDirty.localSubnets;
 }
 
 // The SAVED rows the engine observes DNS names for (plan one-routing-table #283: observation is DERIVED — a live
@@ -228,13 +228,13 @@ export function trafficSavedMessage(platform?: PlatformInfo | null): string {
   return platform?.localExit === false ? "routing table saved — applies at the next connect" : "routing table saved — rows apply live";
 }
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", transport: "transport" };
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", transport: "transport" };
 
-// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / transport saved mid-session).
+// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets / transport saved mid-session).
 // Empty unless connected: an idle client applies everything at its next connect anyway.
 export function reconnectReasons(s: Pick<Store, "st" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
-  return (["dns", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
+  return (["dns", "subnets", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
 }
 
 // ---- access rules ---------------------------------------------------------------------------

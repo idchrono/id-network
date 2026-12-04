@@ -14,6 +14,9 @@ afterEach(() => {
 
 const ROUTING = {
   localSubnets: [],
+  // spec #345: one stored `ip → local` row — the DNS page's Local network card renders it instead of its
+  // empty-table warn line, so this file's ".inline-notice.warn is null" assertions keep meaning "no ROLE banner".
+  rules: [{ id: "l1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true }],
   dnsMode: "dns-forwarding", // stored truth under test: a forwarding chain the role cannot run
   dnsProviders: ["cloudflare", "google"],
   exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] },

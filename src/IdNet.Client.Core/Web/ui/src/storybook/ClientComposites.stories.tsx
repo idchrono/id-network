@@ -271,6 +271,9 @@ export const DiagnosticsStorage: Story = { name: "Diagnostics — Storage (temp 
 export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
 export const ProfilesManagement: Story = { render: () => <Providers page="profiles"><ProfilesPage hidden={false} /></Providers> };
 export const DnsSettings: Story = { render: () => <Providers page="dns"><DnsPage hidden={false} /></Providers> };
+// Spec #345: the Local network card below the DNS card — DnsSettings shows it populated (the fixture table leads with
+// the `ip → local` rows), this one the empty-table posture with its warn line.
+export const DnsLocalNetworkEmpty: Story = { name: "DNS — Local network (empty table)", render: () => <Providers page="dns" table="empty"><DnsPage hidden={false} /></Providers> };
 
 // Plan #181: the same three surfaces under the exit ROLE — Traffic/DNS whole-page-disabled with banners, Connection with
 // no exit-target picker, forced-system DnsSummary and the accent EXIT NODE hero chip (Traffic in the degraded-NAT shape).

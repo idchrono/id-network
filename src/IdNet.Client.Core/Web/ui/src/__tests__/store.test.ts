@@ -251,10 +251,12 @@ describe("update-changed (plan update-push-on-publish)", () => {
 });
 
 describe("draft-dirty registry (plan #74 — the honest unsaved guard)", () => {
-  it("flags the one remaining card draft — the DNS card's text — per key (plan one-routing-table #283: the CIDR card is gone)", () => {
+  it("flags each card draft — the DNS form's text, the Local network card's CIDRs (spec #345) — per key", () => {
     const on = reducer(store(), { type: "draft-dirty", key: "dns", dirty: true });
-    expect(on.draftDirty).toEqual({ dns: true });
-    expect(reducer(on, { type: "draft-dirty", key: "dns", dirty: false }).draftDirty).toEqual({ dns: false });
+    expect(on.draftDirty).toEqual({ dns: true, localSubnets: false });
+    expect(reducer(on, { type: "draft-dirty", key: "dns", dirty: false }).draftDirty).toEqual({ dns: false, localSubnets: false });
+    const ln = reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true });
+    expect(ln.draftDirty).toEqual({ dns: false, localSubnets: true });
   });
 
   it("the identical answer is silent — the reducer returns the SAME state, no listeners wake on every keystroke", () => {
@@ -270,6 +272,7 @@ describe("draft-dirty registry (plan #74 — the honest unsaved guard)", () => {
     expect(isTrafficDirty(dirtyTraffic)).toBe(true);
     expect(isAnyRoutingDraftDirty(dirtyTraffic)).toBe(true);
     expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(true); // table clean, only the DNS card's draft dirty
+    expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(true); // spec #345: the Local network draft flips it alone too
     expect(isTrafficDirty(reducer(store(), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(false); // …and the table predicate alone stays blind to it
     expect(isAnyRoutingDraftDirty(reducer(store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(true);
   });

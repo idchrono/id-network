@@ -22,19 +22,19 @@ import type {
 import { nextUid, normalizeRules, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
-// Why a reconnect is due: a next-connect setting saved while connected — DNS egress or the route mode
-// (the last one is derived from the live session vs the stored mode, see reconnectReasons in utils.ts).
+// Why a reconnect is due: a next-connect setting saved while connected — DNS egress, the local networks or the route
+// mode (the last one is derived from the live session vs the stored mode, see reconnectReasons in utils.ts).
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
-export type ReconnectReason = "dns" | "transport"; // plan one-routing-table #283: "subnets" retired with the LAN list
+export type ReconnectReason = "dns" | "subnets" | "transport"; // "subnets" returns with the Local network card (spec #345 — #283 retired it with the LAN list)
 
 // Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the DNS card's
-// mode/provider form. Each card compares its draft against the
+// mode/provider form and the Local network card's CIDR list (spec #345). Each card compares its draft against the
 // stored truth and dispatches "draft-dirty" with the outcome; the registry is pure UI state (never sent, never persisted),
-// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns; plan one-routing-table
-// #283 retired the Local subnets draft with the card itself (an "ip → local" row is the LAN bypass now).
-export type DraftDirtyKey = "dns";
+// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns — both drafts live on the
+// DNS page, so both ride that nav item's dot (DnsUnsavedDot).
+export type DraftDirtyKey = "dns" | "localSubnets";
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
@@ -68,7 +68,7 @@ export interface Store {
   rules: Rule[];
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
   // moments app.js re-rendered the routing / DNS / LAN cards) — page drafts re-sync on it
-  // Plan #74: the three card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
+  // Plan #74: the card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
   // (UnsavedDot: nav dot + the one beforeunload registration) reads them together with isTrafficDirty; the cards keep
   // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
   draftDirty: Record<DraftDirtyKey, boolean>;
@@ -226,7 +226,7 @@ export function initStore(): Store {
     exitDefault: "", // auto until routing.json names a Default
     rules: [], // plan one-routing-table #283: an empty table — everything falls to the Default
     routingRev: 0,
-    draftDirty: { dns: false },
+    draftDirty: { dns: false, localSubnets: false },
     exitSaved: { rules: [], default: "" },
     pendingReconnect: [],
     accessRules: [],
