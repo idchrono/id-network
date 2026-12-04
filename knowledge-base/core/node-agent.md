@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-30T12:00:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-04T21:38:32+05:00 }
 sources:
   - id: spec-339
     resource: https://github.com/idchrono/id-network/issues/339
@@ -314,13 +314,18 @@ other members' traffic would match the priority-100 rule, get re-routed back out
 re-exit via whatever gateway *its* `PickExitPeer()` auto-picks — silently blackholing "switched" egress onto a
 different exit. (Regression of 2a03b3f, which made full tunnel unconditional for every desktop connection.)
 
-Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferred* (set at connect time via
-`Options.PreferredGatewayNodeId`, or live via `SetPreferredGateway(nodeIdHex?)`) → anchored gateway (`_gatewayNodeId`,
-the first seen) → any available → none. A runtime switch needs no reconnect — the preference is re-evaluated for every
-outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
+Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferred* (set at CONNECT time only —
+`Options.PreferredGatewayNodeId` / `ConnectParams.PreferredExitNodeId`; the runtime `SetPreferredGateway` setter and the
+`select-gateway` message left with the live pick in [#347](https://github.com/idchrono/id-network/issues/347), the
+machinery itself stays dormant) → anchored gateway (`_gatewayNodeId`,
+the first seen) → any available → none. The client's target SAVES as the routing table's `Default` and applies at the
+NEXT connect — the session's target is frozen at connect (`Session.ConnectTarget`), so a saved change rides the web UI's
+reconnect banner instead of switching live. DNS does not follow the selection — foreign-name
 egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
-preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown on the Connection card
-(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node the one routing table behind this order (none of them on exit-node sessions): `Options.RouteFor` consults the compiled table row by row for every packet — the app identity of the flow where `PacketAppFor` names one (Android's owner uid, macOS's socket owner), the session's observed domains for `domain` rows — and the first enabled match decides: a live `gateway` wins, a `block` row answers `refused` and the packet meets `RouteRefuse`, a `local` row is a verdict resolved below the tunnel; the kernel echo (`KernelRouteFor`, Linux's SNAT slot) leads, and `RouteDefault` joins the tail: preference → default → anchor → first available (plan [one routing table #283](https://github.com/idchrono/id-network/issues/283); a dead row gateway falls through to the next row, never blackholing). Fragments follow: the later fragments of a datagram follow their first fragment's remembered verdict through `FragmentAffinity` — its node, a local reflection, or its refusal, in which case they drop silently ([#286](https://github.com/idchrono/id-network/issues/286); [full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
+preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown in the Connection
+settings card
+(`GET /api/gateways` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android the same SPA
+picker (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node the one routing table behind this order (none of them on exit-node sessions): `Options.RouteFor` consults the compiled table row by row for every packet — the app identity of the flow where `PacketAppFor` names one (Android's owner uid, macOS's socket owner), the session's observed domains for `domain` rows — and the first enabled match decides: a live `gateway` wins, a `block` row answers `refused` and the packet meets `RouteRefuse`, a `local` row is a verdict resolved below the tunnel; the kernel echo (`KernelRouteFor`, Linux's SNAT slot) leads, and the tail runs preferred (connect-time only) → the frozen default (`RouteDefault`) → anchor → first available (plan [one routing table #283](https://github.com/idchrono/id-network/issues/283), freeze in [#347](https://github.com/idchrono/id-network/issues/347); a dead row gateway falls through to the next row, never blackholing). Fragments follow: the later fragments of a datagram follow their first fragment's remembered verdict through `FragmentAffinity` — its node, a local reflection, or its refusal, in which case they drop silently ([#286](https://github.com/idchrono/id-network/issues/286); [full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 

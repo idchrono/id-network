@@ -11,8 +11,10 @@ using IdNet.Core.Mesh;
 namespace IdNet.Client.Diagnostics.Trace;
 
 /// <summary>The session facts a trace starts from (spec #300): whether it is an exit-node session, the EFFECTIVE DNS mode and
-/// the live forwarder chain, the data-plane transport, the runtime preferred gateway and the table's <c>Default</c>. Spec
-/// #312 adds whether ordinary traffic's names are actually observed (<see cref="ObservationActive"/>) with the reason when
+/// the live forwarder chain, the data-plane transport and the session's FROZEN exit target (#347 — the routing table's
+/// <c>Default</c> as it stood at connect, reported as <see cref="Default"/>; <see cref="PreferredGateway"/> stays null: the
+/// runtime pick is gone). Spec #312 adds whether ordinary traffic's names are actually observed
+/// (<see cref="ObservationActive"/>) with the reason when
 /// they are not, plus the observation ring as it stood when the trace STARTED — the evidence a domain row may be matched by
 /// ordinary traffic rather than by the trace's own lookup.</summary>
 public sealed record TraceSessionFacts(bool ExitNode, string DnsMode, IReadOnlyList<string> DnsChain, string Transport,
@@ -86,12 +88,12 @@ internal sealed class AppRouteTraceHost(DesktopApp app) : IRouteTraceHost
 
         var dns = e.DnsStatus;
         return new TraceSessionFacts(e.ExitNode, dns?.DnsMode ?? ClientDnsModes.System, dns?.DnsProviders ?? [],
-            e.ActiveTransport ?? "udp", e.PreferredGatewayNodeId, app.Routing.Default,
+            e.ActiveTransport ?? "udp", null, e.ConnectTarget, // #347: the frozen connect target — a mid-session save of the Default shifts neither the facts nor the prediction
             ObservationActive: dns?.ObservationActive ?? false, ObservationInertReason: dns?.ObservationInertReason,
             ObservationBefore: dns?.Recent); // read now, before any trace lookup can feed the map it is evidence about
     }
 
-    public string PolicyFingerprint() => Fingerprint(app.Routing.Rules, app.Routing.Default);
+    public string PolicyFingerprint() => Fingerprint(app.Routing.Rules, app.Engine.ConnectTarget); // #347: the rows stay hot, but the default slot is the session's frozen one — a mid-session Default save must not shift the fingerprint
 
     public IReadOnlyList<TraceTableRow> Table() => [.. app.Routing.Rules.Select((r, i) => new TraceTableRow(i, r.IsEnabled, r.Kind, r.Match, r.Action, r.NodeId))];
 

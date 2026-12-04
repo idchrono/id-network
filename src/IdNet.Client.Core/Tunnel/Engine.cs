@@ -87,7 +87,7 @@ public sealed class Engine
         public bool RuleHooks; // plan route-mode-selector: whether the node got the per-domain rule hooks (full-tunnel sessions only, plan full-tunnel-app-domain-rules) — read by tests via RuleHooksWired
         public bool AppMode; // plan macos-app-groups: this session runs app mode (Engine.AppModeFor at connect) — TUN base, no carve-outs, direct verdicts reflected
         public bool AppDirectInstalled; // plan macos-app-groups: InstallAppDirect succeeded — LocalEgress is wired, an overlay-IP change re-installs
-        public bool ConnectLocalTarget; // plan full-tunnel-app-domain-rules: whether the connect-time unmatched target was this device — on a platform without per-destination routing a live flip across it applies at the next connect
+        public string? ConnectTarget; // #347: the session's FROZEN exit target — the routing table's Default at connect ("local" | a node id | "block" | null = auto). Saving the Default mid-session does not move it: the saved target applies at the next connect. Null also for an exit-role session (it ignores the table).
 
         // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation and whether this
         // session installed the system-DNS redirection.
@@ -342,8 +342,9 @@ public sealed class Engine
     }
 
     /// <summary>A live edit of the exit-node settings landed (hot reload): re-apply this session's DNS plumbing so a
-    /// rules-present boundary crossing installs/removes the DoH resolver + redirection without reconnect. The pick
-    /// path needs no help — it reads the shared policy on every packet.</summary>
+    /// rules-present boundary crossing installs/removes the DoH resolver + redirection without reconnect. The ROWS keep
+    /// riding the shared policy on every packet; the frozen Default (#347) does not move — a saved default applies at
+    /// the next connect.</summary>
     private void OnExitRoutingChanged()
     {
         Session? s;
@@ -363,7 +364,7 @@ public sealed class Engine
         }
 
         AppLog.Info("exit routing: settings changed mid-session — re-applying local DNS plumbing");
-        _ = Task.Run(() => { try { EnsureLocalDns(s); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the default may have crossed the local boundary — report the new active gateway once applied */ } } catch (Exception e) { AppLog.Warn($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
+        _ = Task.Run(() => { try { EnsureLocalDns(s); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the re-apply moves the ROWS only — the frozen Default (#347) never crosses the local boundary on a hot reload; FireStateChanged refreshes the state frame once the rows land */ } } catch (Exception e) { AppLog.Warn($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
     }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
@@ -406,12 +407,6 @@ public sealed class Engine
 
     /// <summary>Test seam (plan macos-app-groups): whether the live session's MeshNode has a <c>LocalEgress</c> sink wired.</summary>
     internal bool LocalEgressWired => _session?.Node.LocalEgress is not null;
-
-    /// <summary>What <see cref="SelectGateway"/> returns when a pick cannot switch the live session (plan
-    /// full-tunnel-app-domain-rules): on a platform without per-destination routing the tunnel's shape (every app vs only the
-    /// selected ones) is baked at connect, so a flip between this device and a node applies at the next connect. The web
-    /// API answers it as a success with <c>appliesAtNextConnect</c>, not as an error.</summary>
-    public const string AppliesAtNextConnect = "this exit target applies at the next connect — reconnect to switch";
 
     /// <summary>Test seam (plan route-mode-selector): whether the live session handed the routing table's pick hook
     /// (<c>RouteFor</c>, plan one-routing-table #283) to its MeshNode — every full-tunnel session does (plan full-tunnel-app-domain-rules).</summary>
@@ -717,8 +712,10 @@ public sealed class Engine
     /// <summary>The names the live session's DNS observation mapped <paramref name="ip"/> to; empty while idle or unobserved.</summary>
     public IReadOnlyList<string> ObservedDomainsFor(IPAddress ip) => LiveSession()?.Domains?.DomainsFor(ip) ?? [];
 
-    /// <summary>The live session's runtime preferred gateway (null = auto-pick; may be the <see cref="Gateway.Local"/> sentinel).</summary>
-    public string? PreferredGatewayNodeId => LiveSession()?.Node.PreferredGatewayNodeId;
+    /// <summary>#347: the LIVE session's frozen exit target — the routing table's <c>Default</c> as it stood at connect
+    /// ("local" | a node id | "block" | null = auto); null while idle, or for an exit-role session that ignores the table.
+    /// Saving a new Default mid-session does not move it: the saved target applies at the next connect.</summary>
+    internal string? ConnectTarget => LiveSession()?.ConnectTarget;
 
     /// <summary>The kernel-layer fact for <paramref name="dest"/> (spec #300 decision 3): why the OS sends it out this device
     /// before the tunnel sees it — inside a leading <c>local</c> ip row's CIDR (<see cref="RoutingPlan.DirectCidrs"/>, as the
@@ -759,63 +756,20 @@ public sealed class Engine
         return null;
     }
 
-    /// <summary>Select a preferred exit-node at runtime without reconnecting. Pass null to clear preference (auto-pick).
-    /// Returns an error message or null on success.</summary>
-    public string? SelectGateway(string? nodeIdHex)
+    /// <summary>#347: the frozen connect target's word for one decision — the inverse of the table's own
+    /// <see cref="RoutePolicy.DefaultAsDecision"/> projection: auto → null (the ordinary tail), local → the
+    /// <see cref="Gateway.Local"/> sentinel, block → the table's own "block" word, a gateway decision → its node id.</summary>
+    internal static string? TargetString(RouteDecision d) => d.Kind switch
     {
-        Session? s;
-        lock (_gate)
-        {
-            s = _session;
-        }
-
-        if (s is null)
-        {
-            return "no active session — connect first";
-        }
-
-        // Plan local-exit-node: "local" is a client-side sentinel, not an advertised node — accept it without the gateway check and keep it off the server.
-        var isLocal = nodeIdHex == Gateway.Local;
-        if (isLocal && !s.Params.RulesApply)
-        {
-            return "'this device' is only available in Full tunnel"; // plan full-tunnel-app-domain-rules: every full-tunnel session accepts it — an exit-node session (no local-exit router) refuses
-        }
-
-        if (isLocal && ExitRouting is { HasEnabledBlockRows: true })
-        {
-            return RoutingSettings.BlockNeedsTunnel; // #317: the local default skips block rows — the refusal rides the tunnel, so "this device" would leave them silently inert; nothing is selected
-        }
-
-        if (nodeIdHex is not null && !isLocal && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
-        {
-            return $"unknown gateway '{nodeIdHex}'";
-        }
-
-        // Plan full-tunnel-app-domain-rules: without per-destination routing (Android) the tunnel's shape is baked at connect — every
-        // app (a node / auto target) or only the selected ones (this device). A pick that crosses that boundary cannot switch
-        // live: nothing changes now, the stored target applies at the next connect. Auto-pick falls back to the policy default.
-        if (_platform.LocalExitUnsupported is not null && s.Params.RulesApply
-            && (isLocal || (nodeIdHex is null && ExitRouting?.Default == Gateway.Local)) != s.ConnectLocalTarget)
-        {
-            return AppliesAtNextConnect;
-        }
-
-        // Plan macos-app-groups: in app mode the router below only tracks the effective default (no carve-outs, no base switch) — the
-        // flip changes the node's default verdict, nothing else.
-        // Plan rules-override-gateway-pick: the pick is the fallback for traffic NO rule matches — matched rows steer their traffic whatever is selected (MeshNode's ONE walk + the router's per-IP routes); a real pick replaces the policy default, "local" and auto-pick leave it in charge. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
-        s.Node.SetPreferredGateway(nodeIdHex, notifyServer: !isLocal);
-        AppLog.Info(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
-        if (s.LocalExit is { } le)
-        {
-            _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: the mode may have just flipped — push a fresh frame so the UI reports the new active gateway once the kernel has switched */ } catch (Exception e) { AppLog.Warn($"local-exit: could not re-apply after the gateway change: {e.Message} — the next observation retry will pick it up"); } });
-        }
-
-        FireStateChanged();
-        return null;
-    }
+        RouteActionKind.Auto => null,
+        RouteActionKind.Local => Gateway.Local,
+        RouteActionKind.Block => "block", // RoutePolicy.DefaultDecision's word for the sentinel default
+        _ => d.NodeId,
+    };
 
     /// <summary>The effective exit default (plan local-exit-node): a runtime preferred gateway when set, else the persisted policy's. "local" means this machine's own internet.
-    /// Plan full-tunnel-app-domain-rules: one rule for every routed session — a missing default means auto (the first available node).</summary>
+    /// Plan full-tunnel-app-domain-rules: one rule for every routed session — a missing default means auto (the first available node).
+    /// #347: read at CONNECT only — the answer is frozen into <see cref="Session.ConnectTarget"/> for the session's lifetime.</summary>
     private string? EffectiveDefault(string? preferred) => preferred ?? ExitRouting?.Default;
 
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
@@ -1017,7 +971,17 @@ public sealed class Engine
                     return [.. rows.Where(d => d.Kind != RouteActionKind.Block)]; // our own DNS egress: block rows do not speak for it
                 }
             : null;
-            Func<RouteDecision>? routeDefault = table is { } dp ? dp.DefaultAsDecision : null;
+            // #347: the session's effective exit target is FROZEN at connect — the rows stay hot (one-routing-table
+            // #283), but the Default slot applies at the next connect: the decision is captured once here and replayed
+            // to the node's tail for the whole session.
+            RouteDecision? frozenDefault = table?.DefaultAsDecision();
+            string? connectTarget = null;
+            Func<RouteDecision>? routeDefault = null;
+            if (frozenDefault is { } fd)
+            {
+                connectTarget = TargetString(fd);
+                routeDefault = () => fd;
+            }
             // AC6: the block Default answers in the node's tail, past this closure — hand it the same exemption so a
             // Default=block session still resolves its own names (the rows above keep dropping block rows themselves).
             Func<IPAddress, bool>? routeDefaultExempt = routeDefault is not null ? DnsForwarderExempt : null;
@@ -1086,7 +1050,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = routeFor is not null, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), ConnectTarget = connectTarget, RuleHooks = routeFor is not null, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
                     ExitNat = null; // #181: a new session supersedes the last one's exit-NAT outcome (a full-tunnel session carries none)
                 }
@@ -1968,8 +1932,9 @@ public sealed class Engine
                 // Plan local-exit-node: effective default "local" → everything exits directly unless carved per-destination into the tunnel.
                 // Plan full-tunnel-app-domain-rules: every full-tunnel session may run LOCAL-default — only when the unmatched target
                 // is explicitly this device (a missing default is auto = TUN-default).
-                var wantLocalBase = s.Params.RulesApply && EffectiveDefault(s.Params.PreferredExitNodeId) == Gateway.Local;
-                s.ConnectLocalTarget = wantLocalBase;
+                // #347: read off the FROZEN target the session was created with (the same snapshot the node's tail and the router
+                // replay) — never the live policy default, which a save landing in the connect-establishment window could move.
+                var wantLocalBase = s.Params.RulesApply && s.ConnectTarget == Gateway.Local;
                 var localTarget = wantLocalBase; // plan macos-app-groups: the effective default at connect, for app mode's router
                 if (s.AppMode)
                 {
@@ -2027,14 +1992,15 @@ public sealed class Engine
                         s.ProviderRoutes.SetPins([.. provs.Select(ps => (ps.Url, (IReadOnlyList<IPAddress>)ps.Pins))]);
                     }
 
-                    // Plan local-exit-node: the per-destination router takes over from here. It re-applies itself on every map change, policy hot-reload and gateway pick; created only where the platform can do it (the fallback above already ruled out unsupported ones).
+                    // Plan local-exit-node: the per-destination router takes over from here. It re-applies itself on every map change and policy hot-reload (the rows stay hot; the default slot is frozen at connect — #347); created only where the platform can do it (the fallback above already ruled out unsupported ones).
                     // Plan route-mode-selector: and only for a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one).
                     if (s.Params.RulesApply && _platform.LocalExitUnsupported is null)
                     {
                         s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Debug($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), s.AppMode ? localTarget : wantLocalBase,
                             excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
                             missingDefault: null, // plan full-tunnel-app-domain-rules: a missing default is auto (TUN-default) — the same reading wantLocalBase used above
-                            noCarveOuts: s.AppMode); // plan macos-app-groups: app mode tracks the effective default only — the node decides per flow
+                            noCarveOuts: s.AppMode, // plan macos-app-groups: app mode tracks the effective default only — the node decides per flow
+                            connectDefault: s.ConnectTarget); // #347: the frozen default slot — a hot reload moves the rows, never this
                     }
 
                     if (s.AppMode)

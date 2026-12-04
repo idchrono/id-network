@@ -207,7 +207,6 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     pushSelection: () => {},
     doConnect: noop,
     reconnect: async () => false,
-    selectGateway: noop,
     saveTrafficRules: async () => true,
     togglePeerAccess: noop,
     copyText: async () => {},

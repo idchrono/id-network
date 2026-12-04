@@ -9,9 +9,10 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan local-exit-node: the per-destination route manager's decision logic — mode selection from the EFFECTIVE
-/// default (runtime pick over persisted policy), first-rule-match carving in both modes, real-pick suppression with a live
-/// mode switch back to full tunnel, delta application that retries failed adds on the next change, and the crash-recovery
-/// state file. A recording platform stands in for the kernel — no route command ever runs.</summary>
+/// default (the runtime pick over the FROZEN connect target, #347: a policy hot-reload moves the rows, never the default
+/// slot), first-rule-match carving in both modes, real-pick suppression with a live mode switch back to full tunnel, delta
+/// application that retries failed adds on the next change, and the crash-recovery state file. A recording platform stands
+/// in for the kernel — no route command ever runs.</summary>
 public sealed class LocalExitRouterTests : IDisposable
 {
     private static readonly IPAddress RuIp = IPAddress.Parse("198.51.100.7");   // example.ru → local rule
@@ -106,7 +107,7 @@ public sealed class LocalExitRouterTests : IDisposable
         map.Record("mail.example.com", [MailIp], 60); // rule says a real node → carve INTO the mesh...
         map.Record("other.net", [RuIp], 60);          // no matching rule → follows the local default: already direct, nothing to install
 
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         r.Apply();
 
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls); // mail.example.com's IP enters the tunnel via its rule
@@ -119,12 +120,15 @@ public sealed class LocalExitRouterTests : IDisposable
     {
         // #317: the router compares the default against "local" ordinally — the store must hand it the canonical word,
         // or a hand-typed "Local" would leave the session in full-tunnel mode while the UI reads "this device".
+        // #347: the word reaches the router as the FROZEN connect target (the engine compiles the store's policy at
+        // connect) — the hand-edited file still lands canonical, and the frozen slot still switches the base.
         var routingPath = Path.Combine(_dir, "routing.json");
         File.WriteAllText(routingPath, """{"Rules":[],"Default":"Local"}""");
         using var settings = new RoutingSettings(routingPath);
         var p = new FakePlatform();
+        Assert.Equal(Gateway.Local, settings.Policy?.Default); // the store normalized the hand-typed word
 
-        using var r = new LocalExitRouter(p, () => settings.Policy, null, () => null, _ => { }, _statePath, initialLocalMode: false);
+        using var r = new LocalExitRouter(p, () => settings.Policy, null, () => null, _ => { }, _statePath, initialLocalMode: false, connectDefault: settings.Policy?.Default);
         r.Apply();
 
         Assert.True(r.IsLocalDefault);
@@ -140,7 +144,7 @@ public sealed class LocalExitRouterTests : IDisposable
         map.Record("example.ru", [RuIp], 60);
         map.Record("mail.example.com", [RuIp], 60);
 
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail"), ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail"), ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         // LOCAL-default mode with the mail rule FIRST in file order → the shared IP goes INTO the tunnel (the earlier real-node rule wins)
 
         r.Apply();
@@ -159,7 +163,7 @@ public sealed class LocalExitRouterTests : IDisposable
         map.Record("example.ru", [RuIp], 60);
 
         string? preferred = null; // starts as auto-pick under a local default...
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail"), ("example\\.ru$", Gateway.Local)), map, () => preferred, _ => { }, _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail"), ("example\\.ru$", Gateway.Local)), map, () => preferred, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         r.Apply();
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls); // ...so the mail rule's IP is carved into the tunnel; .ru is already direct
 
@@ -258,7 +262,7 @@ public sealed class LocalExitRouterTests : IDisposable
         using var map = new IpDomainMap();
         map.Record("mail.example.com", [MailIp], 60);
 
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         r.Apply();
         Assert.Equal(1, p.Count("add-tunnel")); // the first pass installs it...
 
@@ -275,7 +279,7 @@ public sealed class LocalExitRouterTests : IDisposable
         map.Record("mail.example.com", [MailIp], 60);
 
         var diags = new List<string>();
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, m => diags.Add(m), _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, m => diags.Add(m), _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         p.FailAddsFor = [MailIp]; // the kernel refuses this one address (e.g. a transient iproute2 failure)...
 
         r.Apply();
@@ -292,7 +296,7 @@ public sealed class LocalExitRouterTests : IDisposable
         var p = new FakePlatform();
         using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2); // a one-second floor so the test can age entries out fast
 
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         map.Record("mail.example.com", [MailIp], 1); // clamped to the one-second floor → carved into the tunnel...
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls);
 
@@ -308,7 +312,7 @@ public sealed class LocalExitRouterTests : IDisposable
         using var map = new IpDomainMap();
 
         // No explicit Apply at all: the router subscribes to the map in its constructor, so a resolver answer is enough.
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         Assert.Empty(p.Calls); // nothing observed yet — the kernel must stay untouched
 
         map.Record("mail.example.com", [MailIp], 60); // fires Changed synchronously on this thread → Apply runs inline
@@ -324,7 +328,7 @@ public sealed class LocalExitRouterTests : IDisposable
         using var map = new IpDomainMap();
         map.Record("mail.example.com", [MailIp], 60);
 
-        var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+        var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         r.Apply();
         Assert.True(File.Exists(_statePath)); // the applied sets are mirrored to disk for crash recovery...
 
@@ -343,7 +347,7 @@ public sealed class LocalExitRouterTests : IDisposable
         using var map = new IpDomainMap();
         map.Record("mail.example.com", [MailIp], 60); // → tunnel set (local default mode)
 
-        var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+        var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         r.Apply();
 
         using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(_statePath));
@@ -361,7 +365,7 @@ public sealed class LocalExitRouterTests : IDisposable
         using (var map = new IpDomainMap())
         {
             map.Record("mail.example.com", [MailIp], 60);
-            var r = new LocalExitRouter(live, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true);
+            var r = new LocalExitRouter(live, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
             r.Apply(); // installs the route AND writes the state file — then this process "dies" without Dispose (no teardown)
         }
 

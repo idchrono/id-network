@@ -74,8 +74,9 @@ public sealed class ExitRttProbeTests
         Assert.False(replyLeakedToHost);
     }
 
-    /// <summary>A gateway switch retargets the ring: the snapshot must never claim the old node once the new one produces
-    /// samples, and avg/jitter restarting proves the old samples were dropped with the old path.</summary>
+    /// <summary>#347: the effective gateway is frozen per session — each session's ring claims its own node, and the
+    /// reconnect that carries a changed target starts a FRESH ring: avg/jitter restarting proves the old samples died
+    /// with the old session, and the old node never reappears in the new snapshot.</summary>
     [Fact]
     public async Task Exit_Rtt_Retargets_When_The_Effective_Gateway_Changes()
     {
@@ -85,27 +86,37 @@ public sealed class ExitRttProbeTests
         var gw1 = await StartAnsweringGatewayAsync(fx, cts.Token);
         var gw2 = await StartAnsweringGatewayAsync(fx, cts.Token);
 
+        // The first session freezes on gw1: its ring fills and the snapshot claims gw1…
         var (tunC, _) = LoopbackTun.CreatePair();
-        await using var client = fx.Node(tunC, with: o => o with
+        await using (var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
             ExitPingInterval = Probe,
             PreferredGatewayNodeId = gw1.NodeIdHex,
+        }))
+        {
+            await client.StartAsync(cts.Token);
+            await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+            await WaitUntilAsync(() => client.ExitRtt is { AvgMs: not null, NodeIdHex: not null } r && r.NodeIdHex == gw1.NodeIdHex, 15_000);
+        } // …the session ends — #347 moves the target across the reconnect, not inside a session
+
+        // The next session freezes on gw2: wait for ≥2 samples of the NEW node (avg only exists inside one fresh ring)…
+        var (tunC2, _) = LoopbackTun.CreatePair();
+        await using var client2 = fx.Node(tunC2, with: o => o with
+        {
+            FullTunnel = true,
+            ExitPingInterval = Probe,
+            PreferredGatewayNodeId = gw2.NodeIdHex,
         });
-        await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
-        await WaitUntilAsync(() => client.ExitRtt is { AvgMs: not null, NodeIdHex: not null } r && r.NodeIdHex == gw1.NodeIdHex, 15_000);
-
-        client.SetPreferredGateway(gw2.NodeIdHex);
-
-        // Wait for ≥2 samples of the NEW node (avg only exists inside one ring, so this also proves the old ring is gone)…
-        await WaitUntilAsync(() => client.ExitRtt is { AvgMs: not null } r2 && r2.NodeIdHex == gw2.NodeIdHex, 15_000);
+        await client2.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client2.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+        await WaitUntilAsync(() => client2.ExitRtt is { AvgMs: not null } r2 && r2.NodeIdHex == gw2.NodeIdHex, 15_000);
 
         // …then watch: while the new exit answers, the old node never reappears in the snapshot.
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
         while (DateTime.UtcNow < deadline)
         {
-            Assert.NotEqual(gw1.NodeIdHex, client.ExitRtt?.NodeIdHex);
+            Assert.NotEqual(gw1.NodeIdHex, client2.ExitRtt?.NodeIdHex);
             await Task.Delay(50);
         }
     }

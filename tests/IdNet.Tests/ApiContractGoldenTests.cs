@@ -110,52 +110,13 @@ public sealed class ApiContractGoldenTests
     public async Task Disconnect_Unauthorized_Golden()
         => await CaptureAsync("disconnect-unauthorized", HttpMethod.Post, "/api/disconnect", fx => fx.Http.PostAsync("/api/disconnect", null));
 
-    // ---- gateway selection (task 03) ---------------------------------------------------------------
+    // ---- gateway listing (task 03) ---------------------------------------------------------------
+    // #347 removed the /api/gateway/select goldens with the client's live-switch path: the exit target saves through
+    // /api/routing (its own goldens + the save-time gates in DesktopWebApiTests) and applies at the next connect.
 
     [Fact]
     public async Task Gateways_Idle_Golden()
         => await CaptureAsync("gateways-idle", HttpMethod.Get, "/api/gateways", fx => fx.SendAsync(HttpMethod.Get, "/api/gateways"));
-
-    [Fact]
-    public async Task GatewaySelect_Unknown_Node_Golden()
-        => await CaptureAsync("gateway-select-unknown", HttpMethod.Post, "/api/gateway/select", fx => fx.SendAsync(HttpMethod.Post, "/api/gateway/select", new { nodeIdHex = "deadbeef" }));
-
-    // #317: "this device" over an enabled block row is refused live with the save's wording — under the local default the
-    // block row would go silently inert (the refusal rides the tunnel). The refusal only exists on a CONNECTED full-tunnel
-    // session, so this scenario dials a real CoordinationServer with a minted profile; the block row is stored before connect.
-    [Fact]
-    public async Task GatewaySelect_Local_Over_A_Block_Row_Golden()
-        => await CaptureAsync("gateway-select-local-blocked", HttpMethod.Post, "/api/gateway/select", async fx =>
-        {
-            await using var server = MeshServerFixture.Create();
-            var put = await fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"rules":[{"id":"b1","kind":"domain","match":"^ads\\.","action":"block"}]}""");
-            Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-
-            var (cfg, _) = server.Mint();
-            var profile = fx.App.AddProfile(new Profile
-            {
-                Name = "golden-blocked",
-                Host = "127.0.0.1",
-                TcpPort = server.Server.TcpPort,
-                UdpPort = server.Server.UdpPort,
-                ServerPubHex = cfg.ServerPubHex,
-                NodeKeyHex = cfg.NodeKeyHex,
-                Network = cfg.Network,
-            });
-            fx.App.Engine.DnsBindPort = FreeUdpPort(); // the session's resolver binds a free loopback port, never 53
-            Assert.Equal(HttpStatusCode.Accepted, (await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = profile.Id })).StatusCode);
-
-            var deadline = DateTime.UtcNow.AddSeconds(15);
-            while (fx.App.Engine.State != TunnelState.Connected)
-            {
-                Assert.True(DateTime.UtcNow < deadline, "the full-tunnel session never connected");
-                await Task.Delay(20);
-            }
-
-            var res = await fx.SendAsync(HttpMethod.Post, "/api/gateway/select", new { nodeIdHex = "local" });
-            await fx.App.Engine.DisconnectAsync(); // before the server goes away — the body is already buffered
-            return res;
-        });
 
     // ---- profiles + selection -----------------------------------------------------------------------
 
@@ -679,12 +640,6 @@ public sealed class ApiContractGoldenTests
     }
 
     private static StringContent Content(object body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-
-    private static int FreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
-    }
 
     private static string GoldenDir()
     {

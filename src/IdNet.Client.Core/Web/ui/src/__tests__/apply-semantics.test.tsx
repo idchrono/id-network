@@ -25,8 +25,12 @@ describe("pendingReconnect", () => {
     s = reducer(s, { type: "reconnect-pending", reason: "transport" });
     s = reducer(s, { type: "reconnect-pending", reason: "dns" });
     expect(s.pendingReconnect).toEqual(["dns", "transport"]); // spec #345: "subnets" returns with the Local network card — its own test below
+    s = reducer(s, { type: "reconnect-pending", reason: "exit-node" });
+    s = reducer(s, { type: "reconnect-pending", reason: "exit-node" });
+    expect(s.pendingReconnect).toEqual(["dns", "transport", "exit-node"]); // spec #347: the frozen target's own reason, deduped like the rest
     const idleS = store({ st: idle });
     expect(reducer(idleS, { type: "reconnect-pending", reason: "dns" })).toBe(idleS); // the next connect applies it anyway
+    expect(reducer(idleS, { type: "reconnect-pending", reason: "exit-node" })).toBe(idleS);
   });
 
   it("clears when a state frame transitions INTO connected, not on a connected → connected frame", () => {
@@ -43,6 +47,8 @@ describe("pendingReconnect", () => {
     expect(reconnectReasons({ ...base, st: idle })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "subnets", "dns"] })).toEqual(["dns", "subnets", "transport"]); // spec #345: "subnets" back between them
+    expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "exit-node", "dns"] })).toEqual(["dns", "exit-node", "transport"]); // spec #347: "exit-node" between dns and subnets
+    expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "subnets", "dns", "exit-node"] })).toEqual(["dns", "exit-node", "subnets", "transport"]);
   });
 });
 
@@ -125,7 +131,8 @@ describe("in the app", () => {
     expect(badgesIn(c.querySelector("#page-dns"))).toEqual(["next-connect"]); // DNS page head
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the one table's single Save bar (plan one-routing-table #283)
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(3); // nothing else carries one (the Local subnets card and the section switches retired with it)
+    expect(badgesIn(c.querySelector("#gateway-select")?.parentElement)).toEqual(["next-connect"]); // the Exit node picker's row — static now (spec #347: the target applies at the next connect)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(4); // nothing else carries one (the Local subnets card and the section switches retired with it)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -189,6 +196,83 @@ describe("in the app", () => {
     expect(c.querySelector("#reconnect-banner")).toBeNull(); // idle: the next connect applies it anyway
   });
 
+  // ---- spec #347: the exit-node target SAVES — a session's target is frozen until its next connect ------------------------
+
+  const WITH_GATEWAY: StateFrame = { state: "connected", status: "connected", peers: [], gateways: [{ nodeId: "gw1", name: "eu", overlayIp: "10.0.0.11" }] };
+
+  it("the Exit node picker PUTs the Default (never the retired select), toasts and feeds the banner", async () => {
+    fetchMock = stubServer({ "/api/routing": ROUTING, "/api/state": WITH_GATEWAY });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    fireEvent.change(c.querySelector("#gateway-select") as HTMLSelectElement, { target: { value: "gw1" } });
+    await settle();
+    const puts = fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
+    expect(puts).toEqual([{ default: "gw1" }]); // the ONE wire call — the picker's save is the table's Default slot
+    expect(fetchMock.mock.calls.some(([p]) => p === "/api/gateway/select")).toBe(false); // #347: the live-switch route is gone
+    expect(document.body.textContent).toContain("exit node saved — applies at the next connect");
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("settings changed — reconnect to apply (exit node)");
+  });
+
+  it("the Routing toolbar's Default save rides the same pending, listed once; the picker's save is not double-listed", async () => {
+    fetchMock = stubServer({ "/api/routing": ROUTING, "/api/state": WITH_GATEWAY });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    await settle();
+    expect(c.querySelector("#reconnect-banner")).toBeNull();
+
+    fireEvent.change(c.querySelector("#routing-default-select") as HTMLSelectElement, { target: { value: "gw1" } });
+    await settle();
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // the draft moved — nothing saved yet, the banner follows the SAVE
+
+    act(() => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
+    await settle();
+    const banner = c.querySelector("#reconnect-banner")?.textContent ?? "";
+    expect(banner).toContain("settings changed — reconnect to apply (exit node)");
+    expect(banner.match(/exit node/g)).toHaveLength(1); // the reason is listed exactly once
+  });
+
+  it("a no-op re-pick of the already-saved Default still PUTs and toasts, but raises no banner", async () => {
+    // The server already holds gw1, so re-picking it is server-silent: the next connect freezes the SAME target.
+    // The save and its toast stay unconditional; only the shell's reconnect banner follows an actual move.
+    fetchMock = stubServer({ "/api/routing": { ...ROUTING, default: "gw1" }, "/api/state": WITH_GATEWAY });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    const sel = c.querySelector("#gateway-select") as HTMLSelectElement;
+    expect(sel.value).toBe("gw1"); // the stored Default reads back into the picker…
+    fireEvent.change(sel, { target: { value: "gw1" } }); // …and is re-picked unchanged
+    await settle();
+    const puts = fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
+    expect(puts).toEqual([{ default: "gw1" }]); // the save itself still happens
+    expect(document.body.textContent).toContain("exit node saved — applies at the next connect");
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // …but an equivalent re-set raises nothing
+  });
+
+  it("an idle client's Exit node save toasts but keeps the banner away", async () => {
+    cleanup();
+    stubServer({ "/api/routing": ROUTING, "/api/state": { state: "idle", status: "idle", peers: [], gateways: [{ nodeId: "gw1", name: "eu", overlayIp: "10.0.0.11" }] } });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    fireEvent.change(c.querySelector("#gateway-select") as HTMLSelectElement, { target: { value: "gw1" } });
+    await settle();
+    expect(document.body.textContent).toContain("exit node saved — applies at the next connect");
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // idle: the next connect applies it anyway
+  });
+
+  it("the banner raised by an exit-node save reconnects through the same path", async () => {
+    fetchMock = stubServer({ "/api/routing": ROUTING, "/api/state": WITH_GATEWAY });
+    const { view, es } = await renderAuthed();
+    const c = view.container;
+    fireEvent.change(c.querySelector("#gateway-select") as HTMLSelectElement, { target: { value: "gw1" } });
+    await settle();
+    act(() => (c.querySelector("#reconnect-now") as HTMLButtonElement).click());
+    await settle();
+    const posted = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([p]) => p);
+    expect(posted()).toEqual(["/api/disconnect"]);
+    act(() => es.emit("state", { state: "idle", status: "idle", peers: [] }));
+    await waitFor(() => expect(posted()).toEqual(["/api/disconnect", "/api/connect"]));
+  });
+
   it("the banner's Reconnect disconnects, waits for the drop and connects", async () => {
     const { view, es } = await renderAuthed();
     const c = view.container;
@@ -236,5 +320,6 @@ describe("in the app", () => {
     await settle();
     expect(dot()).toBeNull();
     expect(save().classList.contains("dirty")).toBe(false);
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // a rows-only save (the Default untouched) never feeds the banner — spec #347
   });
 });

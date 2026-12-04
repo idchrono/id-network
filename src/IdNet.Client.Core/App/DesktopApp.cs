@@ -757,12 +757,20 @@ public sealed class DesktopApp
 
     /// <summary>Does a connect starting NOW need the guard: this platform implements the seam and the effective
     /// unmatched-traffic target is the tunnel — the "this device" target never guards (its internet is not the
-    /// tunnel's job to carry).</summary>
+    /// tunnel's job to carry). #347: a LIVE full-tunnel session answers with the target FROZEN at its connect —
+    /// a saved Default moved mid-session does not lift the block (the session still runs the base it connected
+    /// with; a frozen auto is the tunnel base and keeps qualifying). Idle and exit-role sessions keep today's
+    /// behavior: the saved Default decides (an exit node ignores the table entirely).</summary>
     internal bool LeakGuardQualifies()
     {
         if (Guard is null)
         {
             return false;
+        }
+
+        if (Engine.State is not TunnelState.Idle && !ExitNode)
+        {
+            return Engine.ConnectTarget != Gateway.Local;
         }
 
         return Routing.Default != Gateway.Local;
@@ -913,8 +921,8 @@ public sealed class DesktopApp
             if (!LeakGuardQualifies())
             {
                 // the target moved (or was found) off the tunnel path — lift whatever may stand, latched so the repeated
-                // routing events one save produces cost at most one Remove (the live SelectGateway("local") switch and
-                // the idle picker persist both land here)
+                // routing events one save produces cost at most one Remove (the idle picker persist and the reconnect
+                // that lands a stored "this device" both reach here; a MID-session save does not — #347 froze the target)
                 LiftLeakGuardBlock("the effective target is off the tunnel path now");
                 return;
             }

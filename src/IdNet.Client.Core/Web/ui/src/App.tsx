@@ -35,7 +35,6 @@ import type {
 } from "./types";
 import {
   ALL_NODES,
-  LOCAL_EXIT,
   isAnyRoutingDraftDirty,
   nextUid,
   normalizeRules,
@@ -186,44 +185,24 @@ export default function App() {
   // The reconnect banner's button: disconnect → wait for the drop → connect, ~20 s overall (see reconnect.ts).
   const reconnect = useCallback(() => runReconnect({ store, api, doConnect, toast }), [store, api, doConnect, toast]);
 
-  const selectGateway = useCallback(
-    async (nodeIdHex: string | null) => {
-      try {
-        // the server accepts the "local" sentinel without a gateway check (plan local-exit-node)
-        const r = await api<{ appliesAtNextConnect?: boolean; message?: string } | null>("/api/gateway/select", { method: "POST", body: JSON.stringify({ nodeIdHex }) });
-        if (r?.appliesAtNextConnect) {
-          // plan full-tunnel-app-domain-rules: a host that bakes the tunnel's shape at connect (Android) cannot switch this pick live — not an error
-          toast(r.message || "this exit target applies at the next connect — reconnect to switch");
-          return;
-        }
-        toast(
-          nodeIdHex === LOCAL_EXIT
-            ? "local exit node selected — this device's own internet"
-            : nodeIdHex
-              ? "exit-node selected"
-              : "exit-node preference cleared",
-        );
-      } catch (err) {
-        toast((err as Error).message, true);
-      }
-    },
-    [api, toast],
-  );
-
   // The Traffic table's WHOLE-DRAFT save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing,
   // validated atomically server-side (a 400 caused by any row writes nothing). The Default rides this same PUT — present
-  // only when the toolbar's select moved (AC4); the Connection page's picker still writes its pick immediately, and that
-  // write merges into the draft via `routing-default-persisted` so it never reads as unsaved drift here. Re-fetch so new
-  // rows carry their minted ids and the snapshot becomes the server truth.
+  // only when the toolbar's select moved (AC4); a moved Default is ALSO a next-connect change (spec #347: the session's
+  // target freezes at connect), so the save feeds the shell's reconnect banner while a session runs — the rows stay hot.
+  // The Connection page's picker writes its pick immediately, and that write merges into the draft via
+  // `routing-default-persisted` so it never reads as unsaved drift here. Re-fetch so new rows carry their minted ids and
+  // the snapshot becomes the server truth.
   const saveTrafficRules = useCallback(
     async (): Promise<boolean> => {
       const st = getState();
       // AC4 (plan one-routing-table #283): Save is ONE PUT /api/routing — `default` is present only when the select moved,
       // so an untouched Default keeps the wire shape of the old rows-only save.
+      const defaultMoved = (st.exitDefault ?? "") !== (st.exitSaved.default ?? "");
       const body: { rules: unknown; default?: string | null } = { rules: wireRules(st.rules) };
-      if ((st.exitDefault ?? "") !== (st.exitSaved.default ?? "")) body.default = st.exitDefault === "" ? null : st.exitDefault;
+      if (defaultMoved) body.default = st.exitDefault === "" ? null : st.exitDefault;
       try {
         await api("/api/routing", { method: "PUT", body: JSON.stringify(body) });
+        if (defaultMoved) d({ type: "reconnect-pending", reason: "exit-node" }); // #347: the banner only counts while connected (the reducer's gate)
         toast(trafficSavedMessage(st.st.platform));
         await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids (and the snapshot becomes the server truth)
         return true;
@@ -232,7 +211,7 @@ export default function App() {
         return false;
       }
     },
-    [api, toast, refreshRoutingSettings, getState],
+    [api, toast, refreshRoutingSettings, getState, d],
   );
 
   // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
@@ -502,7 +481,6 @@ export default function App() {
       pushSelection,
       doConnect,
       reconnect,
-      selectGateway,
       saveTrafficRules,
       togglePeerAccess,
       copyText,
@@ -519,7 +497,6 @@ export default function App() {
       pushSelection,
       doConnect,
       reconnect,
-      selectGateway,
       saveTrafficRules,
       togglePeerAccess,
       copyText,
@@ -591,7 +568,7 @@ export default function App() {
 }
 
 // The shell's "reconnect to apply" banner, under the nav on every page: shown while connected and a next-connect setting
-// (DNS, local subnets, transport — stored as pendingReconnect) changed during the session. Subscribes to just its reason
+// (DNS, exit node, local subnets, transport — stored as pendingReconnect) changed during the session. Subscribes to just its reason
 // list, so stats frames and log lines never re-render it. The strip's shape is the kit Banner (plan #66 P5) — only the
 // reasons and the Reconnect action live here.
 function ReconnectBanner() {

@@ -1,7 +1,7 @@
 // THE primary action of the Connection page, hoisted out of the card into a slim sub-bar under the hero (plan dashboard-redesign item 13):
 // at ≥1200px it sticks to the viewport top while scrolling so Connect/Disconnect never scrolls away. It owns the active-profile label
-// (#profile-label) + #toggle, since plan #74 also the Exit-node target picker (#gateway-select, the live switch of a connected session
-// belongs next to the primary action) — the machine-wide Advanced setting lines stay collapsed in ConnectionCard below, and ProfilesTable
+// (#profile-label) + #toggle, since plan #74 also the Exit-node target picker (#gateway-select — the target saves and applies at the
+// next connect, spec #347, and belongs next to the primary action) — the machine-wide Advanced setting lines stay collapsed in ConnectionCard below, and ProfilesTable
 // stays a sibling of that card (the 1 Hz stats frames must not re-render it). The picker keeps its own store subscription and mounts
 // memo()'d, so a frame this bar follows re-renders it only through its own selector. Since plan #113 (#104 audit D1) the bar LABELS the
 // active profile instead of offering a second selector for the same activeId: the profiles table's rows are the screen's ONE profile
