@@ -71,25 +71,30 @@ public static class PfLeakGuard
 
     /// <summary>Best-effort removal — explicit Disconnect and the crash drain (<c>cleanup-routing</c>). Never throws; flushes
     /// the anchor, then strips only this client's legacy guard block out of the pf config, leaving every other rule and the
-    /// sibling marker pairs byte-for-byte, and reloads the file only when the strip actually changed it.</summary>
-    public static void Remove()
+    /// sibling marker pairs byte-for-byte, and reloads the file only when the strip actually changed it. Spec #349: the
+    /// result is VERIFIED — the anchor is read back after the flush and "removed" is claimed only when the catch-all deny
+    /// is ABSENT from the kernel ruleset; <c>false</c> (including a swallowed throw) means the OS may still hold the block.</summary>
+    public static bool Remove()
     {
         if (!OperatingSystem.IsMacOS())
         {
-            return;
+            return true; // nothing to verify on this OS — the guard is a pf construct and never routes here
         }
 
         try
         {
-            RemoveWith(PfDnsRedirect.PfConfPath, MacNetConfig.RunIpcQuiet, MacNetConfig.RunIpcQuiet);
+            return RemoveWith(PfDnsRedirect.PfConfPath, MacNetConfig.RunIpcQuiet, MacNetConfig.RunIpcQuiet, MacNetConfig.CaptureIpc);
         }
-        catch { /* best effort by contract */ }
+        catch { return false; } // best effort by contract — an unverifiable removal reads as "the block may still stand"
     }
 
     /// <summary>The seam behind <see cref="Remove"/>: flush the guard anchor so a crashed session's block does not outlive
     /// the cleanup, then remove the pre-#254 marker block from <paramref name="path"/> and reload that file only when the
-    /// strip changed it. The reload is the legacy path only; the anchor load is proven by <see cref="Install"/>.</summary>
-    internal static void RemoveWith(string path, Action<string, string> flush, Action<string, string> reload)
+    /// strip changed it. The reload is the legacy path only; the anchor load is proven by <see cref="Install"/>. Spec #349:
+    /// after the flush the anchor is READ BACK through <paramref name="capture"/> and the return says whether the catch-all
+    /// deny is ABSENT — "removed" is only ever claimed on that kernel proof, never on the attempt.</summary>
+    internal static bool RemoveWith(string path, Action<string, string> flush, Action<string, string> reload,
+        Func<string, string, string> capture)
     {
         flush("pfctl", PfAnchor.FlushArgs(PfAnchor.GuardName));
         var existing = File.Exists(path) ? File.ReadAllText(path) : "";
@@ -99,6 +104,9 @@ public static class PfLeakGuard
             File.WriteAllText(path, stripped.Length == 0 ? "" : stripped); // only touch the file when we actually own something in it
             reload("pfctl", $"-f {path}"); // the RUNNING ruleset keeps blocking until reloaded — without this the guard would outlive the Disconnect
         }
+
+        var observed = capture("pfctl", PfAnchor.ShowRulesArgs(PfAnchor.GuardName)); // the kernel's truth after the flush
+        return !PfAnchor.Verify(observed, [DenySignature]);
     }
 
     /// <summary>True when the guard's anchor holds the catch-all deny in the RUNNING kernel ruleset (the cheap

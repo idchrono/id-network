@@ -372,7 +372,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     // iptables command; Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled is the cheap jump probe.
     public void Install(GuardPolicy policy) => LeakGuard.Install(policy);
     public void Refresh(GuardPolicy policy) => LeakGuard.Install(policy); // the atomic rotation (#246): candidate chain refilled off-jump, jump swapped in place — never a fail-open window
-    public void Remove() => LeakGuard.Remove();
+    public bool Remove() { LeakGuard.Remove(); return true; } // spec #349: mechanics untouched — the doctor's chain+jump+deny probe stays the truth (the spec's exclusion); the drain itself remains best effort
     public bool GuardInstalled => LeakGuard.IsInstalled();
 
     /// <inheritdoc />

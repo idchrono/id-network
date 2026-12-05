@@ -95,15 +95,43 @@ public class LeakGuardMacTests
             var calls = new List<string>();
             void Run(string command, string args) => calls.Add($"{command} {args}");
 
-            PfLeakGuard.RemoveWith(path, Run, Run);
+            Assert.True(PfLeakGuard.RemoveWith(path, Run, Run, (_, _) => "")); // the read-back shows no deny — verified gone
 
             // Flush first (the running ruleset must drop our block), then reload only because the strip changed the file.
             Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}", $"pfctl -f {path}"], calls);
             Assert.Equal("set skip on lo0\n" + dns + "pass out all\n", File.ReadAllText(path)); // the sibling pair stays byte-for-byte
 
             calls.Clear();
-            PfLeakGuard.RemoveWith(path, Run, Run); // a second crash drain has nothing of ours left
+            Assert.True(PfLeakGuard.RemoveWith(path, Run, Run, (_, _) => "")); // a second crash drain has nothing of ours left
             Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}"], calls); // flush again, but never reload an untouched file
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void RemoveWith_Reads_The_Anchor_Back_And_Reports_Whether_The_Deny_Stands()
+    {
+        // Spec #349: "removed" is only claimed on the kernel proof — the anchor read-back after the flush must show
+        // the catch-all deny ABSENT; a flush that did not lift the block reports false, never a silent success.
+        var path = Path.Combine(Path.GetTempPath(), "pf-verify-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var calls = new List<string>();
+            void Run(string command, string args) => calls.Add($"{command} {args}");
+
+            var standing = "pass out quick on lo0 keep state\nblock drop out quick all\n"; // the kernel still shows the deny
+            string Capture(string command, string args) { calls.Add($"{command} {args}"); return standing; }
+            Assert.False(PfLeakGuard.RemoveWith(path, Run, Run, Capture));
+            Assert.Equal(
+                [$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}", $"pfctl {PfAnchor.ShowRulesArgs(PfAnchor.GuardName)}"],
+                calls); // the read-back is pinned: the guard's OWN anchor, -s rules — and the flush ran first
+
+            calls.Clear();
+            Assert.True(PfLeakGuard.RemoveWith(path, Run, Run, (_, _) => "pass out quick on lo0 keep state\n")); // other rules, no deny: gone
+            Assert.True(PfLeakGuard.RemoveWith(path, Run, Run, (_, _) => "")); // the empty anchor: gone
         }
         finally
         {

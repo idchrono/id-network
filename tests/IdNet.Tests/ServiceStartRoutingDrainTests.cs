@@ -312,7 +312,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         public ITun CreateTun() { Record("create-tun"); throw new PlatformNotSupportedException("a guard-drain start test never opens a TUN"); }
 
         public void Install(GuardPolicy policy) => Record("guard-install");
-        public void Remove() => Record("guard-remove");
+        public bool Remove() { Record("guard-remove"); return true; }
         public bool GuardInstalled { get; private set; }
 
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();

@@ -31,8 +31,11 @@ public interface ILeakGuard
     void Refresh(GuardPolicy policy) => Install(policy);
 
     /// <summary>Remove the guard and restore plain host egress (explicit user intent, or the drain path of
-    /// <c>cleanup-routing</c>). Best-effort, never throws; removing an absent guard is the expected case.</summary>
-    void Remove();
+    /// <c>cleanup-routing</c>). Best-effort, never throws; removing an absent guard is the expected case. Spec #349:
+    /// the return is the VERIFIED result — <c>true</c> when the block is gone for sure (removed and read back from the
+    /// kernel, or the platform has nothing to verify); <c>false</c> when the OS MAY STILL HOLD the block because the
+    /// removal could not be verified — a caller must never read that as restoration.</summary>
+    bool Remove();
 
     /// <summary>Cheap read of the installed-ness the lifecycle mirrors into <c>/api/state</c> (the OS-state probe the
     /// doctor's read-only check refines into a full verdict). Must not mutate anything.</summary>

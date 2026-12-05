@@ -655,7 +655,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     // on validation failure; Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled is the marker read.
     public void Install(GuardPolicy policy) => PfLeakGuard.Install(policy);
     public void Refresh(GuardPolicy policy) => PfLeakGuard.Install(policy); // strip-first rewrite — the utun name follows the live session
-    public void Remove() => PfLeakGuard.Remove();
+    public bool Remove() => PfLeakGuard.Remove(); // spec #349: the verified result rides the seam — false means the anchor read-back still shows the deny
     public bool GuardInstalled => PfLeakGuard.IsInstalled();
 
     /// <summary>Spec #337: the reset drains routing, pf and the DNS override — all of which need root on macOS (the same

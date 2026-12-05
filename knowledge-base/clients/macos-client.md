@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-27T12:00:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-06T02:11:21+05:00 }
 sources:
+  - id: spec-349
+    resource: https://github.com/idchrono/id-network/issues/349
+    title: 'Client web UI: "Disconnect & restore internet" gives no feedback and does not verifiably lift the macOS leak-guard block — the guard anchor''s `Remove` now reads the kernel back and reports the VERIFIED result (`bool`: gone for sure vs the OS may still hold); an unverified removal is never a silent restoration'
   - id: spec-337
     resource: https://github.com/idchrono/id-network/issues/337
     title: 'Network settings reset — Diagnostics → Network settings runs the shared NetworkReset.Run drain (routing/DNS, leak guard, exit-node pf NAT, leftover probe); the card exists only where the client holds root, and platform.networkReset / networkResetReason say why not'
@@ -279,8 +282,8 @@ Since #254 pf carries runtime **anchors**, all children of the stock `anchor "co
 `/etc/pf.conf` already attaches, plus one cleanup-only marker pair. Since [#322](https://github.com/idchrono/id-network/issues/322)
 **two** anchors are installed by a session — the leak guard and the exit node's NAT — and the DNS one is retired:
 its anchor is only flushed, never loaded, so an older build's redirect does not outlive the upgrade. The install paths
-never write or reload the host's file; `Remove` (explicit Disconnect / `cleanup-routing`) flushes the anchor and strips a
-**pre-#254** marker block once. pf is enabled through the shared `PfDnsRedirect.EnsurePfEnabled()` (the guard and NAT
+never write or reload the host's file; `Remove` (explicit Disconnect / `cleanup-routing`) flushes the anchor, strips a
+**pre-#254** marker block once and then READS THE ANCHOR BACK, reporting whether the block is truly gone ([#349](https://github.com/idchrono/id-network/issues/349) — `Remove()` is `bool`: gone for sure vs the OS may still hold; an unverified removal is never a silent restoration, see [leak-guard](../features/exit-routing/leak-guard.md)). pf is enabled through the shared `PfDnsRedirect.EnsurePfEnabled()` (the guard and NAT
 roles still need it; the DNS override does not):
 
 | block | anchor (legacy markers) | when | content |

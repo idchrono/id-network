@@ -687,8 +687,9 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
     /// <summary>The one intent that restores plain internet: disarm FIRST (so the gone-hook cannot re-bake the stub after
     /// the user said stop), then drop the stub. A live session interface is not touched — the engine's teardown closes it
-    /// right after this returns. Best-effort, never throws.</summary>
-    public void Remove()
+    /// right after this returns. Best-effort, never throws. Spec #349: returns <c>true</c> — the stub close is the whole
+    /// mechanic; there is no kernel ruleset to read back, and the gone-hook makes the disarm verifiable by construction.</summary>
+    public bool Remove()
     {
         lock (_gate)
         {
@@ -701,6 +702,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
                 try { stub.Close(); } catch { /* already gone */ }
             }
         }
+
+        return true;
     }
 
     /// <summary>Cheap installed-ness the lifecycle mirrors: a blocking interface owns the default route — the live

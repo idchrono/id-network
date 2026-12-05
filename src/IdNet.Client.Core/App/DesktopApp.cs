@@ -368,7 +368,7 @@ public sealed class DesktopApp
                 : _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
                     ? "leak guard active — internet blocked, retrying"
                     : e.Status,
-            leakGuard = _guardArmed,
+            leakGuard = _guardArmed || _guardBlockStands, // spec #349: the intent OR a verified standing block — a removal that did not verify never reads as restoration
             profile = e.ProfileLabel,
             exitNode = ExitNode, // #181: the PROCESS role (the --exit-node launch flag ClientHost stamped) — an idle exit process reports true too, and the value survives connect/disconnect. (platform.exitNode below stays the OS capability.)
             exitNat = e.ExitNat is { } nat ? new { ok = nat.Ok, reason = nat.Reason } : null, // #181: last exit-role session's platform NAT outcome; null (omitted) while none ran or the last session was full tunnel
@@ -753,7 +753,8 @@ public sealed class DesktopApp
     private bool _guardArmed; // the lifecycle truth /api/state mirrors (the OS-state probe the doctor refines into a verdict)
     private string? _guardArmError; // #177: the failed Install message of a STILL-STANDING connect desire — the doctor must report the gap, silence here is what hid the pfctl bug
     private bool _guardLive; // previous-Connected memory: the refresh rides the edge INTO a session, not every settle
-    private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false after a lift was attempted). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
+    private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false only after a lift VERIFIED — spec #349). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
+    private bool _guardBlockStands; // spec #349: the DISPLAY truth /api/state mirrors — false at start, true on a verified Install, converging from the VERIFIED removal result (a lift that does not verify keeps it standing; the doctor probes reality)
 
     /// <summary>Does a connect starting NOW need the guard: this platform implements the seam and the effective
     /// unmatched-traffic target is the tunnel — the "this device" target never guards (its internet is not the
@@ -777,8 +778,9 @@ public sealed class DesktopApp
     }
 
     /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
-    /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has already been
-    /// attempted since the last Install (the seam contract makes Remove converge a quiet state, but the latch keeps
+    /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has VERIFIED since the
+    /// last Install — spec #349 closes the latch on the VERIFIED removal result, so a removal that does not verify keeps
+    /// it open and a later event retries (the seam contract makes Remove converge a quiet state, the latch keeps
     /// per-event noise at zero). Resets the lifecycle fields either way. Never throws (runs on platform-event and
     /// routing-event paths).</summary>
     private void LiftLeakGuardBlock(string restoredLine)
@@ -793,14 +795,25 @@ public sealed class DesktopApp
             return;
         }
 
-        _guardBlockMayStand = false;
         try
         {
-            guard.Remove();
-            AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
+            if (guard.Remove())
+            {
+                _guardBlockMayStand = false;
+                _guardBlockStands = false;
+                AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
+                return;
+            }
+
+            // spec #349: the removal did not verify — the OS may still hold the block. The latch STAYS OPEN (a later
+            // event retries), the display truth keeps the block standing, and one honest Warn names the remedy: no
+            // silent success.
+            _guardBlockStands = true;
+            AppLog.Warn("leak guard: the lift did not verify — the block may still stand; cleanup-routing or Diagnostics → Network settings drains it");
         }
         catch (Exception ex)
         {
+            _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
             AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
         }
     }
@@ -869,6 +882,7 @@ public sealed class DesktopApp
             guard.Install(_guardPolicy);
             _guardArmed = true;
             _guardBlockMayStand = true;
+            _guardBlockStands = true; // spec #349: the verified Install puts the block on the record — /api/state mirrors it until a VERIFIED removal clears it
             AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
         }
         catch (Exception ex)
@@ -881,7 +895,10 @@ public sealed class DesktopApp
     }
 
     /// <summary>The one intent that restores plain internet: an explicit Disconnect. Removal is attempted even when this
-    /// process never armed anything (a crashed predecessor's block, a service-mode arm) — best effort, never throws.</summary>
+    /// process never armed anything (a crashed predecessor's block, a service-mode arm) — best effort, never throws.
+    /// Spec #349: the #172 latch and the display truth converge from the VERIFIED removal result — a removal that does
+    /// not verify keeps the latch open (a later event retries), keeps /api/state reading the guard as standing, and says
+    /// so in one Warn naming the remedy; no silent success.</summary>
     private void RemoveLeakGuard()
     {
         _guardProfile = null;
@@ -890,11 +907,20 @@ public sealed class DesktopApp
         _guardArmError = null; // an explicit Disconnect IS the intent — any failed-arm story dies with it (#177)
         try
         {
-            Guard?.Remove();
-            _guardBlockMayStand = false; // an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent) and the seam is converged after it
+            var removed = Guard?.Remove(); // null on a guard-less host — there is nothing there to verify
+            if (removed == false)
+            {
+                _guardBlockStands = true; // the OS may still hold the block — the honest reading until it verifies gone
+                AppLog.Warn("leak guard: the removal did not verify — the block may still stand; run cleanup-routing or use Diagnostics → Network settings");
+                return; // the #172 latch stays OPEN: a later event retries the lift
+            }
+
+            _guardBlockMayStand = false; // verified gone (or no seam): the latch closes and the display truth clears — an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent), and only the VERIFIED result converges the seam
+            _guardBlockStands = false;
         }
         catch (Exception ex)
         {
+            _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
             AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
         }
     }
@@ -935,6 +961,7 @@ public sealed class DesktopApp
                 guard.Install(_guardPolicy); // idempotent converge
                 _guardArmed = true;
                 _guardBlockMayStand = true;
+                _guardBlockStands = true; // spec #349: the refresh re-confirms the standing block on the record
             }
         }
         catch (Exception ex)
@@ -1051,7 +1078,8 @@ public sealed class DesktopApp
     /// <paramref name="keepLeakGuard"/> — the user never said "stop", the connect press follows in seconds — so the OS block
     /// STANDS through the gap (a window handing the host a plain route is exactly what this guard exists to close) and that
     /// press re-installs it (idempotent converge). Both halves else identical: the desire clears, pending retries die, the
-    /// engine tears down.</summary>
+    /// engine tears down — and one state frame reports the new truth BEFORE the async teardown rides (spec #349: the UI
+    /// follows state via SSE; the frozen hero was the frame that never arrived).</summary>
     public void RequestDisconnect(bool keepLeakGuard = false)
     {
         ConnectionState.Clear(); // plan client-desired-state-reconnect: an explicit disconnect IS the user saying "no longer wanted" — the intent is recorded before/regardless of the teardown's outcome (task 02's restore must honor exactly this)
@@ -1060,6 +1088,9 @@ public sealed class DesktopApp
         {
             RemoveLeakGuard();    // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; removal rides the seam even when this process never armed the guard (a restored/crashed predecessor's block is cleared by the same explicit intent), and it goes BEFORE the async engine teardown
         }
+
+        StateChanged?.Invoke();   // spec #349: the new truth — desire cleared, guard lifted or honestly unverified — reaches the UI at once, unconditionally (both halves clear the desire); the SPA's stateSeq staleness guard makes the extra frames harmless
+
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }
@@ -1096,8 +1127,7 @@ public sealed class DesktopApp
             }
 
             var result = NetworkReset.Run(Engine.Platform);
-            RemoveLeakGuard();
-            _guardBlockMayStand = false;
+            RemoveLeakGuard(); // spec #349: the latch and the display converge from the VERIFIED removal result alone — an unverified removal here keeps the #172 latch open so a later event retries
             StateChanged?.Invoke();
             return (result, null);
         }

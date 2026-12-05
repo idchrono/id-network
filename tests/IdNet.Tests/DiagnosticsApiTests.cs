@@ -425,6 +425,41 @@ public class DiagnosticsApiTests
         Assert.False(state.RootElement.GetProperty("leakGuard").GetBoolean()); // /api/state agrees with the pushed frame
     }
 
+    [Fact]
+    public async Task Reset_With_An_Unverified_Removal_Keeps_The_Retry_Contract_Honest()
+    {
+        // Spec #349 F1 pin: the reset path converges the #172 latch from the VERIFIED removal result ALONE — a reset whose
+        // removal does NOT verify keeps the block standing on the record AND keeps the latch open, so a later lift event
+        // retries and a later VERIFIED convergence clears it. No silent success on the reset path either.
+        var platform = new ResetPlatform();
+        using var fx = new Fixture(platform);
+        var id = fx.AddProfile("reset-unverified", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(id)); // the press arms the block…
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // …the dead dial settles
+        fx.App.RequestDisconnect(keepLeakGuard: true); // the desire clears (the reset gate requires it), the block STANDS
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart);
+        Assert.True(LeakGuardFlag(fx.App));
+
+        platform.RemoveVerified = false; // the scripted shape: the flush ran, the read-back still shows the deny
+        var (result, refused) = fx.App.ResetNetworkSettings(); // the remedy itself — its removal does NOT verify
+        Assert.Null(refused);
+        Assert.NotNull(result);
+        Assert.True(platform.Removes >= 1); // the reset went through the platform seam, not just the flag…
+        Assert.True(LeakGuardFlag(fx.App)); // …and the honest reading holds: the block still stands, the latch stays OPEN
+
+        var removes = platform.Removes;
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // a later lift event (the picker's persist)
+        Assert.True(platform.Removes > removes); // the latch stayed OPEN — the retry happened inside the save itself
+        Assert.True(LeakGuardFlag(fx.App)); // still unverified → still standing
+
+        platform.RemoveVerified = true; // the OS converges (a later cleanup-routing finally lifts it)
+        removes = platform.Removes;
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // another save → another event
+        Assert.True(platform.Removes > removes);
+        Assert.False(LeakGuardFlag(fx.App)); // VERIFIED → the truth clears
+    }
+
     private static bool LeakGuardFlag(DesktopApp app)
         => JsonSerializer.SerializeToElement(app.GetState()).GetProperty("leakGuard").GetBoolean();
 
@@ -553,7 +588,8 @@ public class DiagnosticsApiTests
         }
 
         public void Install(GuardPolicy policy) { } // the arm/refresh flow is covered by LeakGuardLifecycleTests, not these scenarios
-        public void Remove() => Removes++;
+        public bool RemoveVerified = true; // spec #349: the scripted verdict of the guard seam — false scripts an UNVERIFIED removal (the block may still stand)
+        public bool Remove() { Removes++; return RemoveVerified; }
         public bool GuardInstalled => Removes == 0; // never probed here: the lifecycle scenarios read /api/state, not the doctor
     }
 

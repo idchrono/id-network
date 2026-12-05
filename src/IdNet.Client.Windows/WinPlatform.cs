@@ -274,7 +274,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     // CleanupRouting never touches the guard, #319); GuardInstalled = snapshot standing.
     public void Install(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy);
     public void Refresh(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy); // the rule group converges; the snapshot keeps the true original policy
-    public void Remove() => WinLeakGuard.Remove(GuardStatePath);
+    public bool Remove() { WinLeakGuard.Remove(GuardStatePath); return true; } // spec #349: mechanics untouched — the doctor's snapshot+rule-group probe stays the truth (the spec's exclusion)
     public bool GuardInstalled => WinLeakGuard.IsInstalled(GuardStatePath);
 
     /// <summary>The manual command's guard half (#319 — overrides the <see cref="IClientPlatform"/> default): lift the

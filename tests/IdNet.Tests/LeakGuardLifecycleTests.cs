@@ -97,6 +97,7 @@ public sealed class LeakGuardLifecycleTests
         public int Removes;
         public int TunsAtLastInstall;
         public Exception? InstallThrows; // #177: the scripted arm failure (the pfctl-bug shape)
+        public bool RemoveVerified = true; // spec #349: the scripted removal verdict — false makes Remove report "NOT verified" (the OS may still hold the block)
 
         public string Name => "guarded-fake";
         public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
@@ -128,7 +129,7 @@ public sealed class LeakGuardLifecycleTests
                 throw boom; // #177: scripted arm failure — the lifecycle must keep the desire and mark it failed
             }
         }
-        public void Remove() { Removes++; }
+        public bool Remove() { Removes++; return RemoveVerified; }
         public bool GuardInstalled => Installs > Removes;
     }
 
@@ -225,6 +226,41 @@ public sealed class LeakGuardLifecycleTests
         Assert.True(fx2.Platform.Removes >= 1);
         Assert.False(fx2.LeakGuardFlag());
         fx2.Dispose();
+    }
+
+    [Fact]
+    public async Task Unverified_Removal_Keeps_The_Flag_Standing_And_A_Later_Event_Retries()
+    {
+        // Spec #349 (AC3): a removal that does NOT verify is not a restoration — /api/state keeps the guard standing,
+        // the #172 latch stays open so a later lift event retries, and a VERIFIED removal converges the truth once
+        // the OS finally lets go. No silent success anywhere in the chain.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        var frames = 0;
+        fx.App.StateChanged += () => Interlocked.Increment(ref frames);
+        Assert.Null(fx.App.RequestConnect(p)); // armed — install #1
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the refused dial settles — no state event will blur the counts
+        Assert.True(fx.LeakGuardFlag());
+        var atDisconnect = Volatile.Read(ref frames);
+
+        fx.Platform.RemoveVerified = false; // the scripted pf shape: the flush ran, the anchor read-back still shows the deny
+        fx.App.RequestDisconnect();         // the explicit intent — removal attempted, NOT verified
+        Assert.Equal(1, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag());    // AC3: no silent success — /api/state keeps the guard standing
+
+        // Drain the press's TWO frames (the synchronous app frame + the Engine no-session branch's own, spec #349)
+        // before the target moves — a late engine event meeting an off-tunnel target with the latch open would retry
+        // the lift and blur the counts below.
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref frames) >= atDisconnect + 2, CancellationToken.None, 5_000);
+
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // a later lift event (the picker's persist)
+        Assert.Equal(2, fx.Platform.Removes); // the latch stayed OPEN — the retry happened inside the save itself
+        Assert.True(fx.LeakGuardFlag());      // still unverified → still standing
+
+        fx.Platform.RemoveVerified = true;  // the OS converges (cleanup-routing finally lifts it)
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // another save → another event (every save fires Changed)
+        Assert.Equal(3, fx.Platform.Removes);
+        Assert.False(fx.LeakGuardFlag());   // VERIFIED → the truth clears
     }
 
     [Fact]

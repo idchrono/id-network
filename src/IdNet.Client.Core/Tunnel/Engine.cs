@@ -1137,6 +1137,7 @@ public sealed class Engine
         lock (_gate) { session = _session; }
         if (session is null)
         {
+            FireStateChanged(); // spec #349: an explicit disconnect with no live session STILL delivers the frame — the UI follows state via SSE, and this silent return left the hero frozen on a stale state
             return;
         }
 
