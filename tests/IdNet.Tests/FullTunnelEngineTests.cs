@@ -302,7 +302,7 @@ public sealed class FullTunnelEngineTests
         public bool GuardInstalled { get; private set; }
 
         public void Install(IdNet.Core.Net.GuardPolicy policy) { Interlocked.Increment(ref Installs); GuardInstalled = true; }
-        public void Remove() { Interlocked.Increment(ref Removes); GuardInstalled = false; }
+        public bool Remove() { Interlocked.Increment(ref Removes); GuardInstalled = false; return true; }
     }
 
     // ---- plan service-start-cleanup-drain #148: the degraded base must be loud and actionable ---------------------

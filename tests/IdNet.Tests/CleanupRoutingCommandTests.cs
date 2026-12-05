@@ -50,7 +50,7 @@ public sealed class CleanupRoutingCommandTests
         public void TeardownExitNodeNat() => Record("exit-node-nat"); // #337: the shared reset tears the exit-node NAT down in both modes
 
         public void Install(GuardPolicy policy) => Record("guard-install");
-        public void Remove() => Record("guard-remove");
+        public bool Remove() { Record("guard-remove"); return true; }
         public bool GuardInstalled => !GuardRemoved;
 
         public bool RoutingLeftoversPresent(bool includeLeakGuard = true) => !GuardRemoved && includeLeakGuard; // guard chains only: clean once lifted, or when the run kept them on purpose
@@ -168,7 +168,7 @@ public sealed class CleanupRoutingCommandTests
         public void CleanupRouting() { }
 
         public void Install(GuardPolicy policy) { }
-        public void Remove() { } // best effort by contract — an unprivileged run changes nothing
+        public bool Remove() { return false; } // spec #349: an unprivileged run changes nothing — the honest answer is "NOT verified", the chains stand
         public bool GuardInstalled => true;
 
         public bool RoutingLeftoversPresent(bool includeLeakGuard = true) => includeLeakGuard; // the guard chains stand

@@ -75,12 +75,13 @@ public sealed class DiagChecksLeakGuardTests
     }
 
     [Fact]
-    public async Task Debris_While_Disconnected_Fails_Naming_Cleanup_Routing()
+    public async Task Debris_While_Disconnected_Fails_Naming_Both_Remedies()
     {
         var r = await Run(armed: false, new(true, true, "31 rules, deny in force"));
         Assert.Equal(DiagStatus.Fail, r.Status);
         Assert.Contains("debris", r.Detail);
         Assert.Contains("cleanup-routing", r.Detail + r.Hint);
+        Assert.Contains("Network settings", r.Hint); // spec #349: BOTH restore remedies named — the CLI and the #337 web action
     }
 
     [Fact]
@@ -237,7 +238,7 @@ public sealed class DiagChecksLeakGuardTests
 
         public bool Armed;
         public void Install(GuardPolicy policy) => Armed = true;
-        public void Remove() => Armed = false;
+        public bool Remove() { Armed = false; return true; }
         public bool GuardInstalled => Armed;
 
         public DiagProbeResult TunProbe() => new(false, "fake");

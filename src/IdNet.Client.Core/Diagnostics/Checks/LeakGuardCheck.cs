@@ -82,9 +82,11 @@ public sealed class LeakGuardCheck : IDiagCheck
 
         if (observed.Installed)
         {
+            // spec #349: the hint names BOTH restore remedies — the CLI and the #337 web action (the detail text is
+            // wire contract for the UI copy and stays).
             return Result(DiagStatus.Fail,
                 "leak guard debris while disconnected — run cleanup-routing",
-                "the block stands with no connect intent behind it (a crashed predecessor?): `idnet cleanup-routing` drains it, or press Connect to take the tunnel back. Detail: " + observed.Detail);
+                "the block stands with no connect intent behind it (a crashed predecessor?): `idnet cleanup-routing` drains it, or the Diagnostics → Network settings action does the same from the web UI — or press Connect to take the tunnel back. Detail: " + observed.Detail);
         }
 
         if (armError is not null)

@@ -95,7 +95,7 @@ public sealed class AbortConnectingTests
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 
         public void Install(GuardPolicy policy) { Installs++; }
-        public void Remove() { Removes++; }
+        public bool Remove() { Removes++; return true; }
         public bool GuardInstalled => Installs > Removes;
     }
 
