@@ -75,8 +75,12 @@ public sealed class ApiContractGoldenTests
         });
 
     [Fact]
-    public async Task Connect_Unknown_Profile_Golden()
-        => await CaptureAsync("connect-unknown-profile", HttpMethod.Post, "/api/connect", fx => fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" }));
+    public async Task Connect_Stale_Profile_Id_Golden()
+        => await CaptureAsync("connect-stale-profile-id", HttpMethod.Post, "/api/connect", async fx =>
+        {
+            fx.AddProfile("golden-tunnel"); // #351: the store holds the ONE profile…
+            return await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" }); // …and a stale id resolves to it — the answer is the plain 202, not the old 409
+        });
 
     [Fact]
     public async Task Connect_Missing_Server_Key_Golden()
@@ -118,7 +122,7 @@ public sealed class ApiContractGoldenTests
     public async Task Gateways_Idle_Golden()
         => await CaptureAsync("gateways-idle", HttpMethod.Get, "/api/gateways", fx => fx.SendAsync(HttpMethod.Get, "/api/gateways"));
 
-    // ---- profiles + selection -----------------------------------------------------------------------
+    // ---- profiles (#351: the list route only — selection/rename/delete are gone) --------------------------------
 
     [Fact]
     public async Task Profiles_Empty_Golden()
@@ -132,9 +136,19 @@ public sealed class ApiContractGoldenTests
             return await fx.SendAsync(HttpMethod.Get, "/api/profiles");
         });
 
+    // #351: the selection route, the profile rename (PUT) and the profile delete (DELETE) are retired with the
+    // multi-profile surface — they answer the host's unknown-route text (404 family), pinned like the create-route gap.
     [Fact]
-    public async Task Selection_Unknown_Profile_Golden()
-        => await CaptureAsync("selection-unknown-profile", HttpMethod.Post, "/api/selection", fx => fx.SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "nope" }));
+    public async Task Selection_Gone_Golden()
+        => await CaptureTextAsync("selection-gone", HttpMethod.Post, "/api/selection", fx => fx.SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "nope" }));
+
+    [Fact]
+    public async Task ProfileUpdate_Gone_Golden()
+        => await CaptureTextAsync("profile-update-gone", HttpMethod.Put, "/api/profiles/{id}", fx => fx.SendAsync(HttpMethod.Put, "/api/profiles/golden-profile", new { name = "x" }));
+
+    [Fact]
+    public async Task ProfileDelete_Gone_Golden()
+        => await CaptureTextAsync("profile-delete-gone", HttpMethod.Delete, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Delete, "/api/profiles/no-such-id"));
 
     // Plan #20 (import-only profiles): no create route — POST /api/profiles falls through to the host's unknown-route answer, pinned
     // as text because that answer need not be JSON (desktop: ASP.NET's 405 for a known path under an unregistered method).
@@ -142,38 +156,6 @@ public sealed class ApiContractGoldenTests
     public async Task ProfileCreate_Gone_Golden()
         => await CaptureTextAsync("profile-create-gone", HttpMethod.Post, "/api/profiles", fx => fx.SendAsync(HttpMethod.Post, "/api/profiles",
             new { name = "golden", host = "h.example", tcpPort = 7000, udpPort = 7001, pskHex = new string('a', 64) }));
-
-    [Fact]
-    public async Task ProfileRename_Ok_Golden()
-        => await CaptureAsync("profile-rename-ok", HttpMethod.Put, "/api/profiles/{id}", async fx =>
-        {
-            var id = fx.AddProfile("golden-profile");
-            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "  golden-renamed  " }); // trimmed; every other field kept
-        });
-
-    [Fact]
-    public async Task ProfileUpdate_Forbidden_Field_Golden()
-        => await CaptureAsync("profile-update-forbidden-field", HttpMethod.Put, "/api/profiles/{id}", async fx =>
-        {
-            var id = fx.AddProfile("golden-profile");
-            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "x", host = "h.example" });
-        });
-
-    [Fact]
-    public async Task ProfileUpdate_Empty_Name_Golden()
-        => await CaptureAsync("profile-update-empty-name", HttpMethod.Put, "/api/profiles/{id}", async fx =>
-        {
-            var id = fx.AddProfile("golden-profile");
-            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "  " });
-        });
-
-    [Fact]
-    public async Task ProfileUpdate_Unknown_Golden()
-        => await CaptureAsync("profile-update-unknown", HttpMethod.Put, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x" }));
-
-    [Fact]
-    public async Task ProfileDelete_Unknown_Golden()
-        => await CaptureAsync("profile-delete-unknown", HttpMethod.Delete, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Delete, "/api/profiles/no-such-id"));
 
     // ---- routing -------------------------------------------------------------------------------------
 

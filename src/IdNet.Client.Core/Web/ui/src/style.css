@@ -95,11 +95,6 @@ td.name .ver { font-weight: 400; }
 /* row-action icons (plan dashboard-redesign item 8): same button box, the glyph centred inside it — hover colours stay per the existing conventions (button:hover / button.danger:hover) */
 /* the .icon sizing lives in @idnet/ui's ui.css P1-atoms zone (kit Icon) */
 .row-actions button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; gap: var(--s1); }
-tr.active-prof td.name::after { content: " ●"; color: var(--accent); }
-/* a profile row is a button (click / Enter / Space picks it) */
-tr.prof-row { cursor: pointer; }
-tr.prof-row:hover > td { background: var(--panel-2); }
-tr.prof-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* one ordered routing rule table (plan one-routing-table #283) — the pinned Direct band is the kit RuleGroup, rows are kit
    RuleMembers; the app half only lays the row out. The dry-run check (POST /api/routing/check) is ADVISORY: the check's own
@@ -233,20 +228,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 }
 
 /* ---- plan #144: Profiles page and Connection profile dropdown ---- */
-.profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--s3); }
-.profile-manage-card { padding: var(--s4) var(--s5); }
-.profile-manage-card.selected { border-color: var(--accent-dim); box-shadow: inset 3px 0 0 var(--accent); }
-.profile-manage-card.live:not(.selected) { border-color: var(--accent-dim); }
-.profile-manage-card .pm-head { display: flex; align-items: flex-start; gap: var(--s2); }
-.profile-manage-card .pm-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
-.profile-manage-card .pm-actions { display: flex; gap: var(--s1); flex: none; }
-.profile-manage-card .pm-server { margin-top: var(--s1); color: var(--dim); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
-.profile-manage-card .pm-meta { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; margin-top: var(--s3); }
-.profile-manage-card .profiles-note { margin-top: var(--s2); }
-.profiles-page-note { color: var(--dim); font-size: 11.5px; line-height: 1.5; margin: 0; max-width: 74ch; }
-.profile-empty-action { margin-top: var(--s3); }
 .profile-select-card { padding: var(--s4) var(--s5); }
-.profile-select-card select { width: 100%; min-width: 0; max-width: none; font-size: 13px; padding: var(--s2) var(--s3); }
 .profile-select-meta { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; margin-top: var(--s2); font-size: 11px; }
 .profile-select-card .profiles-note { margin-top: var(--s2); }
 .card2 { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: var(--s4); }
@@ -257,8 +239,8 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 .btn-link:hover { text-decoration: underline; }
 .count { display: inline-flex; align-items: center; justify-content: center; min-width: 19px; height: 18px; padding: 0 var(--s1); border-radius: 999px; background: var(--panel-2); color: var(--dim); font-size: 10.5px; font-weight: 600; }
 @media (max-width: 599.98px) {
-  .profile-grid { grid-template-columns: 1fr; }
-  .profile-select-card, .profile-manage-card { padding: var(--s3) var(--s4); }
+  .profile-select-card { padding: var(--s3) var(--s4); }
+  .profiles-empty { grid-template-columns: minmax(0, 1fr); } /* #351: the one-profile onboarding stacks on phones — the two-column copy|action grid overflowed the viewport at 390 px (the max-content copy column squeezed the CTA) */
 }
 
 /* ---- plan #144: DNS page summary ---- */

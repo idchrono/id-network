@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Plan #146 visual checklist: capture the six client views at desktop and phone widths from the demo
-// server. Requires Google Chrome and a running demo:
+// Plan #146 visual checklist: capture the five client views at desktop and phone widths from the demo
+// server (Profiles retired with #351). Requires Google Chrome and a running demo:
 //   npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort
 //   node scripts/ui-visual-check.mjs
 // Plan internet-filter #161 env knobs (deterministic per-state captures from an env-switched demo — the state itself
@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 const base = process.env.UI_DEMO_URL || "http://localhost:5201";
 const out = join(process.cwd(), ".tmp", "docs", "design", "146-control-center");
-const views = (process.env.UI_VIEWS || "connection,profiles,dns,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
+const views = (process.env.UI_VIEWS || "connection,dns,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
 // A view name may ride a sub-tab hash (spec #237 S3): "storage" captures Diagnostics → Storage at #/diagnostics/storage.
 const VIEW_HASH = { storage: "diagnostics/storage" };
 const suffix = process.env.UI_SHOT_SUFFIX ? (process.env.UI_SHOT_SUFFIX.startsWith("-") ? process.env.UI_SHOT_SUFFIX : `-${process.env.UI_SHOT_SUFFIX}`) : "";

@@ -1,9 +1,10 @@
 // Wire shapes of the local REST/SSE surface (/api/*) as consumed by this UI. Ported 1:1 from what app.js read;
 // the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
 
-// The six pages of the shell (plan #144): ids and the "#/routing" / "#/firewall" hashes survived — the labels are
-// Traffic and Devices; Profiles/DNS are their own pages, Statistics/Logs are Diagnostics sub-tabs.
-export type PageName = "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics";
+// The five pages of the shell (plan #144, minus Profiles with #351): ids and the "#/routing" / "#/firewall" hashes
+// survived — the labels are Traffic and Devices; DNS is its own page (it leaves with #352), Statistics/Logs are
+// Diagnostics sub-tabs. "#/profiles" is a retired bookmark that lands on Connection (store.ts LEGACY_PAGES).
+export type PageName = "connection" | "dns" | "routing" | "firewall" | "diagnostics";
 
 export interface Profile {
   id: string;
@@ -18,8 +19,8 @@ export interface Profile {
 }
 
 export interface ProfileListResponse {
-  profiles: Profile[];
-  activeId?: string | null; // the selection persisted by POST /api/selection (survives a reopened window)
+  profiles: Profile[]; // #351: the store holds ONE profile — the array carries at most one entry (the shape stayed a list)
+  activeId?: string | null; // the stored profile's id (#351: the selection route is gone — the server always answers the one profile's id; the UI no longer picks)
 }
 
 export interface PeerInfo {

@@ -86,7 +86,7 @@ public sealed class JoinActivity : Activity
             try
             {
                 var app = AppHost.Init(this);
-                var profile = await app.ImportFromUrlAsync(url, _cts.Token); // burns the one-time token; re-import of the same device updates in place and activates it
+                var profile = await app.ImportFromUrlAsync(url, _cts.Token); // burns the one-time token; #351: the import REPLACES the device's one profile (same device keeps its Id) and activates it
                 _done = true;
                 RunOnUiThread(() =>
                 {

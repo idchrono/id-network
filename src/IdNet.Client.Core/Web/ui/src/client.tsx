@@ -14,17 +14,15 @@ export interface ClientCtx {
   getState: () => Store;
   api: ApiFn;
   toast: (msg: string, isErr?: boolean) => void;
-  /** GET /api/profiles + the activeId fallback chain from app.js's refreshProfiles/renderProfiles. */
-  refreshProfiles: () => Promise<{ profiles: Profile[]; activeId: string | null }>;
+  /** GET /api/profiles → the device's one profile list (#351: no selection to resolve any more). */
+  refreshProfiles: () => Promise<Profile[]>;
   /** GET /api/routing → canonicalized working set (refreshRoutingSettings). */
   refreshRoutingSettings: () => Promise<void>;
   /** GET /api/access-rules (silent — the poll must never toast). */
   refreshAccessRules: () => Promise<void>;
   /** GET /api/port-forwards (silent, like refreshAccessRules — plan port-forwarding). */
   refreshPortForwards: () => Promise<void>;
-  /** Fire-and-forget POST /api/selection so a reopened window restores the pick. */
-  pushSelection: (profileId: string | null) => void;
-  /** POST /api/connect with the active profile (toasts on failure). */
+  /** POST /api/connect with the one stored profile (toasts on failure). */
   doConnect: () => Promise<void>;
   /** The reconnect banner: POST /api/disconnect → wait until no longer connected → doConnect, ~20 s overall. true = connect issued. */
   reconnect: () => Promise<boolean>;

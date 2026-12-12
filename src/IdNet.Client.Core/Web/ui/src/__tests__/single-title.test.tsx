@@ -62,10 +62,10 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
     expect(headings(c.querySelector("#page-logs")!)).not.toContain("Logs");
   });
 
-  it("six-tab nav: each screen names itself once in the strip — Traffic and Devices included", async () => {
+  it("five-tab nav: each screen names itself once in the strip — Traffic and Devices included", async () => {
     const c = await open("connection");
     const labels = [...c.querySelectorAll(".tab-bar button")].map((b) => b.textContent?.replace(/•|new/g, "").trim());
-    expect(labels).toEqual(["Connection", "Profiles", "DNS", "Traffic", "Devices", "Diagnostics"]);
+    expect(labels).toEqual(["Connection", "DNS", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired
     expect(c.querySelector("#page-connection .tab-bar")).toBeNull(); // the strip is the shell's, not a page's — the page's own anchor is its card title
     expect(headings(c.querySelector("#page-connection")!)).toContain("Connection settings"); // multi-card sanity: the settings card still titles
   });

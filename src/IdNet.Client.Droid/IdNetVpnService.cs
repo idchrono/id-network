@@ -31,7 +31,7 @@ public sealed class IdNetVpnService : VpnService
 {
     public const string ActionStop = "network.idnet.app.STOP";       // explicit user disconnect — clears the desire, tears down, stops self
     public const string ActionConnect = "network.idnet.app.CONNECT"; // explicit user connect (after consent in MainActivity)
-    public const string ExtraProfileId = "network.idnet.app.extra.PROFILE_ID"; // optional connect target from the SPA's POST /api/connect; absent → the persisted selection
+    public const string ExtraProfileId = "network.idnet.app.extra.PROFILE_ID"; // optional connect target from the SPA's POST /api/connect; #351: a compatibility seam — absent/stale ids resolve to the client's ONE profile
     public const string ExtraKeepLeakGuard = "network.idnet.app.extra.KEEP_LEAK_GUARD"; // the reconnect banner's drop half: tear the session down but keep the block (and this service — its interface owns the hold)
     private const string SystemRestartAction = "android.net.VpnService"; // how the OS names its Always-on-VPN starts — treated as a restart: resume desired state, no fresh consent assumptions
 
@@ -92,7 +92,7 @@ public sealed class IdNetVpnService : VpnService
         }
         else
         {
-            err = app.RequestConnect(intent?.GetStringExtra(ExtraProfileId)); // connects with the SPA-picked profile or the persisted selection; marks the desire standing on acceptance
+            err = app.RequestConnect(intent?.GetStringExtra(ExtraProfileId)); // #351: the extra is a compatibility seam — any/absent id connects the ONE stored profile; marks the desire standing on acceptance
         }
 
         // A synchronous validation refusal never reaches Engine.Status, so it would otherwise surface nowhere.

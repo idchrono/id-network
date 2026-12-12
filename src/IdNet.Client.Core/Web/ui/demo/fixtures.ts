@@ -35,8 +35,7 @@ export interface DemoLogEntry {
 
 export interface DemoState {
   st: StateFrame;
-  profiles: Profile[];
-  activeId: string | null;
+  profiles: Profile[]; // #351: the device's ONE profile — the list carries at most one entry
   routing: RoutingResponse;
   apps: AppEntry[]; // GET /api/apps — answered only while st.platform.apps (404 elsewhere, like a host without an app inventory)
   accessRules: AccessRule[];
@@ -408,13 +407,12 @@ export function createDemoState(platformKey = "linux"): DemoState {
       activeGateway: id(0),
       overlayIp: "10.77.0.1",
       subnet: "10.77.0.0/16",
+      profile: "home-network-via-frankfurt-office-gateway-primary", // the live session's label (DesktopApp.GetState) — the demo boots connected, so the hero and the ProfileCard's "In use" badge render it
     },
     profiles: [
+      // #351: the device's ONE profile — import (or re-import) replaces it; there is nothing to pick beside it
       { id: "p-home", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, network: "corp", serverPubHex: hex(32), clientId: "c-4f2a9e1b", deviceName: "work-laptop" },
-      { id: "p-lab", name: "lab", host: "10.0.0.5", tcpPort: 8443, udpPort: 41641, serverPubHex: "" }, // an outdated config: no server key → "re-import"
-      { id: "p-travel", name: "travel-backup-amsterdam", host: "203.0.113.77", tcpPort: 443, udpPort: 443, network: "travel", serverPubHex: hex(32) },
     ],
-    activeId: "p-home",
     routing: {
       rules,
       default: tableKey === "whitelist" ? "block" : "", // the whitelist posture refuses everything unmatched; auto (= absent on the wire) otherwise

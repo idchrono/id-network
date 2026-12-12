@@ -38,6 +38,8 @@ internal static class TunnelApi
 
         new("POST", "/api/connect", async (req, app) =>
         {
+            // #351: the body's profileId is a compatibility seam — any/missing/stale id resolves to the ONE profile,
+            // so the only 400 left here is the empty store's NoProfileError; validation refusals stay 409.
             var err = app.RequestConnect(req.Bind<ConnectBody>()?.ProfileId);
             if (err is null)
             {

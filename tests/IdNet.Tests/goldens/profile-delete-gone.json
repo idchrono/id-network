@@ -1,0 +1,8 @@
+{
+  "method": "DELETE",
+  "path": "/api/profiles/no-such-id",
+  "status": 405,
+  "contentType": null,
+  "contentDisposition": "",
+  "body": ""
+}

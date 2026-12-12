@@ -1,8 +1,8 @@
 // Plan #71 task 03 (silent state traps): the import dialog is the ONE place a one-time join link is
 // spent — POST /api/import-link burns it — so a double click while the request is in flight must send
 // nothing, and a stray backdrop click / Escape while the link is only half-pasted must not discard it.
-// Driven through the real entry point: rendered App → #import-cfg opens the ImportModal; the in-flight
-// POST is a fetch left pending by the test, exactly as it hangs against a real server.
+// Driven through the real entry point: rendered App → the ProfileCard's #reimport-cfg (#351) opens the ImportModal;
+// the in-flight POST is a fetch left pending by the test, exactly as it hangs against a real server.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -19,8 +19,7 @@ const backdrop = () => document.getElementById("modal");
 const linkInput = () => document.getElementById("i-link") as HTMLInputElement;
 
 async function openImport(view: { container: HTMLElement }) {
-  act(() => (view.container.querySelector<HTMLButtonElement>('[data-page="profiles"]') as HTMLButtonElement).click());
-  act(() => (view.container.querySelector<HTMLButtonElement>("#import-cfg") as HTMLButtonElement).click());
+  act(() => (view.container.querySelector<HTMLButtonElement>("#reimport-cfg") as HTMLButtonElement).click()); // #351: Connection's ProfileCard is the import door
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Import device");
 }
 

@@ -15,7 +15,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // plan #144: six pages
+const PAGES = ["connection", "dns", "routing", "firewall", "diagnostics"]; // plan #144's pages minus Profiles (#351)
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
 const TABLES = ["peers", "access-rules", "port-forwards", "drops"]; // Traffic rules are RuleGroup cards now
 
@@ -78,8 +78,7 @@ function checkRoles(root: HTMLElement, where: string) {
     expect(table.getAttribute("role"), `${name} role`).toBe("table");
     for (const g of table.querySelectorAll("thead, tbody")) expect(g.getAttribute("role"), `${name} ${g.tagName} role`).toBe("rowgroup");
     for (const tr of table.querySelectorAll("tr")) {
-      // the profile row is itself a button (click / Enter picks the profile) — that existing role wins over "row"
-      if (!tr.classList.contains("prof-row")) expect(tr.getAttribute("role"), `${name} tr role`).toBe("row");
+      expect(tr.getAttribute("role"), `${name} tr role`).toBe("row"); // #351: the old profile row (a button row) is gone — every row is a row
     }
     for (const th of table.querySelectorAll("th")) expect(th.getAttribute("role"), `${name} th role`).toBe("columnheader");
     for (const td of table.querySelectorAll("td")) expect(td.getAttribute("role"), `${name} td role`).toBe("cell");

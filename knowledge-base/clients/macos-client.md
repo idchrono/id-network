@@ -421,7 +421,7 @@ idnet-client-mac --config 'https://admin.example.com/join/AbC…'       # one-ti
 the profile and connects — full
 tunnel by default (all of this host's traffic routes through the mesh's advertised exit node). The import is bootstrap-only
 ([#205](https://github.com/idchrono/id-network/issues/205)): once `profiles.json` holds anything it is authoritative, later
-starts skip the re-import (a deleted profile stays deleted across restarts and self-updates, a one-time link is burned once)
+starts skip the re-import (the stored profile stays as it is across restarts and self-updates — #351: one profile per device; a one-time link is burned once)
 and reconnect via the store's desired-state restore. On a failed
 initial connect it **stays up** — the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting.
 The client installs itself: `idnet-client-mac install-service [--join URL|FILE]` (or the one command from the server's
