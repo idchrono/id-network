@@ -59,7 +59,7 @@ public static class CliUsage
             "gateway, web UI URL — a pure state echo; doctor is the active checklist suite.",
             "exits 1 when no instance is running (start the client first)",
         ]),
-        (false, "connect [profile-name]", ["ask the running instance to connect now, with that profile when given"]),
+        (false, "connect [profile-name]", ["ask the running instance to connect now — one profile per device (#351), so the name argument is accepted for compatibility"]),
         (false, "disconnect", ["stop the running instance's mesh session — the app and its web UI keep running"]),
         (false, "install-service …",
         [

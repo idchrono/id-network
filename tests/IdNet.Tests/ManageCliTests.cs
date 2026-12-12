@@ -204,21 +204,31 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
         Assert.Equal(0, code);
         Assert.Contains("connect requested", output);
-        // The request reached the running app — and the NAME was resolved before sending: a raw name would be a 409
-        // (unknown profile), the id a Connecting session. The stub's own api proves which one happened.
+        // The request reached the running app — and the NAME was resolved before sending: #351 resolves any argument
+        // to the one profile either way, and the stub's own api proves the request landed (Connecting + the stored label).
         Assert.Equal("connecting", await StateAsync());
         Assert.Equal("office", await GetActiveProfileLabelAsync()); // the live session carries the named profile
     }
 
     [Fact]
-    public async Task Connect_Unknown_Name_Echoes_The_Server_Refusal_And_Exits_Two()
+    public async Task Connect_Unknown_Name_Resolves_To_The_One_Profile_And_Starts_It()
     {
-        AddProfile("office");
+        AddProfile("office", HangingPort()); // the store holds the ONE profile…
 
-        var (_, error, code) = await RunCliAsync(Target("connect", "nosuchprofile"));
+        var (_, _, code) = await RunCliAsync(Target("connect", "nosuchprofile")); // …and an unknown name is a compatibility seam (#351): the server resolves it to the one profile
+
+        Assert.Equal(0, code); // accepted — the "unknown profile" refusal is gone with the multi-profile surface
+        Assert.Equal("connecting", await StateAsync());
+        Assert.Equal("office", await GetActiveProfileLabelAsync()); // the live session carries the stored profile, not the raw name
+    }
+
+    [Fact]
+    public async Task Connect_With_An_Empty_Store_Echoes_The_Import_Refusal_And_Exits_Two()
+    {
+        var (_, error, code) = await RunCliAsync(Target("connect", "nosuchprofile")); // no profile imported — any name refuses the same way
 
         Assert.Equal(2, code);
-        Assert.Contains("unknown profile 'nosuchprofile'", error); // the server's refusal, verbatim, on stderr
+        Assert.Contains("no profile — import a config first", error); // the server's refusal, verbatim, on stderr
     }
 
     // ---- AC 5: disconnect after a connect ------------------------------------------------------------------------

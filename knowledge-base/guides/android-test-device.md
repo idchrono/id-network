@@ -224,7 +224,8 @@ adb shell am start -a android.intent.action.VIEW \
   -d "idnet://join?url=http://127.0.0.1:8787/join/<token>/config"
 ```
 
-`JoinActivity` fetches the config (this burns the single-use, 10-minute link), imports it as the active profile and
+`JoinActivity` fetches the config (this burns the single-use, 10-minute link), imports it as the device's ONE profile
+(#351 — a re-join REPLACES the stored profile) and
 lands the app's Connection page showing *"profile '<name>' imported — press Connect"* (a native toast only on import
 failure). Only the join *fetch* goes through the forward; the tunnel itself connects to the address stored in the
 config (hostnames are resolved by the Engine at connect time). Alternatives: open the SPA's **import modal** with the

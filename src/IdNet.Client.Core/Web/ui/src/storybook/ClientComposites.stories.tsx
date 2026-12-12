@@ -9,7 +9,6 @@ import type { Profile, RouteTrace, StateFrame, TempReport, UpdateResponse } from
 import ConnectionPage from "../pages/ConnectionPage";
 import DnsPage from "../pages/DnsPage";
 import FirewallPage from "../pages/FirewallPage";
-import ProfilesPage from "../pages/ProfilesPage";
 import RoutingPage from "../pages/RoutingPage";
 import DiagnosticsPage from "../pages/DiagnosticsPage";
 import TracePanel from "../pages/diagnostics/TracePanel";
@@ -18,8 +17,8 @@ import StaleBuildFlag from "../components/StaleBuildFlag";
 import "../style.css";
 
 const PROFILES: Profile[] = [
+  // #351: the device's ONE profile — the composite renders the single-profile Connection
   { id: "p1", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 443, serverPubHex: "ab".repeat(32), network: "corp" },
-  { id: "p2", name: "lab", host: "10.0.0.5", tcpPort: 8443, udpPort: 8443 },
 ];
 
 const STATE = {
@@ -154,14 +153,13 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
+function makeStore(page: "connection" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
   const rows = table === "empty" ? [] : TABLE_ROWS.map((r, i) => ({ uid: `u${i}`, ...r }));
   return createStore(reducer, {
     ...initStore(),
     page,
     ...(diagSub !== undefined && { diagSub }),
     profiles: PROFILES,
-    activeId: "p1",
     st: { ...STATE, ...rolePatch(role), ...stPatch } as never,
     dnsMode: "dns-forwarding",
     dnsProviders: ["cloudflare", "google"],
@@ -200,11 +198,10 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     getState: store.getState,
     api: api as ClientCtx["api"],
     toast: () => {},
-    refreshProfiles: async () => ({ profiles: PROFILES, activeId: "p1" }),
+    refreshProfiles: async () => PROFILES,
     refreshRoutingSettings: noop,
     refreshAccessRules: noop,
     refreshPortForwards: noop,
-    pushSelection: () => {},
     doConnect: noop,
     reconnect: async () => false,
     saveTrafficRules: async () => true,
@@ -268,7 +265,6 @@ export const DiagnosticsTraceOk: Story = { name: "Diagnostics — Route trace ok
 export const DiagnosticsTraceProblem: Story = { name: "Diagnostics — Route trace problem", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_PROBLEM} /></Providers> };
 export const DiagnosticsStorage: Story = { name: "Diagnostics — Storage (temp files)", render: () => <Providers page="diagnostics" diagSub="storage"><DiagnosticsPage hidden={false} /></Providers> };
 export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
-export const ProfilesManagement: Story = { render: () => <Providers page="profiles"><ProfilesPage hidden={false} /></Providers> };
 export const DnsSettings: Story = { render: () => <Providers page="dns"><DnsPage hidden={false} /></Providers> };
 // Spec #345: the Local network card below the DNS card — DnsSettings shows it populated (the fixture table leads with
 // the `ip → local` rows), this one the empty-table posture with its warn line.

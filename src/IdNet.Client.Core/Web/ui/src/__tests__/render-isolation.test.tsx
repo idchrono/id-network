@@ -47,7 +47,18 @@ vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", awai
 vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic rules sub-tab
 vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
-vi.mock("../pages/connection/ProfilesTable", async (orig) => wrapSelf("profiles", await orig()));
+// #351: the profile card replaced the profile table — count the card's OWN renders so the isolation assertions below stay honest
+vi.mock("../pages/connection/ProfileCard", async (orig) => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the vi.mock factory hands the module back untyped; any card, whatever its props
+  const mod = (await orig()) as { ProfileCardConnected: (props: any) => ReactNode };
+  const Inner = mod.ProfileCardConnected;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- wraps the card, whatever its props
+  const Counted = (props: any) => {
+    renders["profileCard"] = (renders["profileCard"] || 0) + 1;
+    return Inner(props);
+  };
+  return { ...mod, ProfileCardConnected: Counted };
+});
 vi.mock("../pages/connection/ExitNodeSetting", async (orig) => wrapSelf("exitNode", await orig()));
 
 const reset = () => Object.keys(renders).forEach((k) => delete renders[k]);
@@ -92,7 +103,7 @@ describe("render isolation", () => {
     expect(count("rulesPanel")).toBe(0); // plan one-routing-table #283: the rules editor ignores stats frames
   });
 
-  it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile table", async () => {
+  it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile card", async () => {
     const { view, es } = await renderAuthed();
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
     act(() => es.emit("stats", { rxBps: 10, txBps: 20, session }));
@@ -104,7 +115,7 @@ describe("render isolation", () => {
     expect(view.container.querySelectorAll(".metric-value")[0]?.textContent).toContain("100 B/s"); // the rates did update
     expect(view.container.querySelector(".st-spark")).toBeNull(); // no second live sparkline on Statistics
     expect(count("hero")).toBe(0);
-    expect(count("profiles")).toBe(0);
+    expect(count("profileCard")).toBe(0);
   });
 
   it("a stats frame re-renders the hero's ping badge, not the hero itself or other pages", async () => {
@@ -118,7 +129,7 @@ describe("render isolation", () => {
     expect(view.container.querySelector("#hero-ping")?.textContent).toBe("44 ms"); // the metric did update
     expect(view.container.querySelector("#hero-ping")?.closest(".metric")?.textContent).toContain("avg 45 ms · ±3 ms");
     expect(count("hero")).toBe(0);
-    expect(count("profiles")).toBe(0);
+    expect(count("profileCard")).toBe(0);
     expect(count("logs")).toBe(0);
     expect(count("firewall")).toBe(0);
   });
@@ -186,7 +197,7 @@ describe("render isolation", () => {
     expect(count("exitNode")).toBe(0);
   });
 
-  it("a state frame re-renders the exit-node picker, not the Connection card or the profile table", async () => {
+  it("a state frame re-renders the exit-node picker, not the Connection card or the profile card", async () => {
     const { view, es } = await renderAuthed();
     reset();
     act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
@@ -194,7 +205,7 @@ describe("render isolation", () => {
     expect([...view.container.querySelectorAll("#gateway-select option")].map((o) => o.textContent)).toContain("frankfurt (10.0.0.11)"); // the picker followed
     expect(count("exitNode")).toBeGreaterThan(0);
     expect(count("connCard")).toBe(0);
-    expect(count("profiles")).toBe(0);
+    expect(count("profileCard")).toBe(0);
   });
 
   it("the ClientCtx value is referentially stable across entry, SSE frames and navigation", async () => {

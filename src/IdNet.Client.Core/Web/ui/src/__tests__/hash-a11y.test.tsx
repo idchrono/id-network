@@ -29,6 +29,8 @@ describe("hash routing", () => {
     // plan #124: the retired bookmarks still parse — to their new home
     expect(pageFromHash("#/dns")).toBe("dns");
     expect(pageFromHash("#/updates")).toBe("connection");
+    expect(pageFromHash("#/profiles")).toBe("connection"); // #351: the retired Profiles page lands on Connection…
+    expect(pageFromHash("#/profiles/p1")).toBeNull(); // …and so does its whole "#/profiles/…" family (the caller's fallback)
     expect(pageFromHash("#/statistics")).toBe("diagnostics");
     expect(pageFromHash("#/logs")).toBe("diagnostics");
     expect(pageFromHash("#/logs/search")).toBe("diagnostics"); // the retired logs sub still lands
@@ -107,13 +109,13 @@ describe("hash routing", () => {
     expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
   });
 
-  it("renders six tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124)", async () => {
+  it("renders five tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124, #351)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
     const tabs = [...root.querySelectorAll<HTMLElement>(".tab-bar button")];
-    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]);
-    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "Profiles", "DNS", "Traffic", "Devices", "Diagnostics"]);
+    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "dns", "routing", "firewall", "diagnostics"]);
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "DNS", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired
 
     act(() => nav(root, "routing").click());
     expect(location.hash).toBe("#/routing"); // the id and the hash survived the relabel…
@@ -314,9 +316,10 @@ describe("accessibility sweep", () => {
     expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
     act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
 
-    // profile management moved to #/profiles; the dialogs opened from the page heads are swept there.
-    act(() => nav(root, "profiles").click());
-    act(() => (root.querySelector("#import-cfg") as HTMLButtonElement).click());
+    // #351: the import door lives on Connection — the ProfileCard's re-import button (the stub's one profile is stored);
+    // the dialog it opens is swept here.
+    act(() => nav(root, "connection").click());
+    act(() => (root.querySelector("#reimport-cfg") as HTMLButtonElement).click());
     expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
     act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
     act(() => nav(root, "firewall").click());

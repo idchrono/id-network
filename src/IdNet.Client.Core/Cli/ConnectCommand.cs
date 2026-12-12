@@ -5,15 +5,15 @@ namespace IdNet.Client.Cli;
 /// <summary>The one-shot <c>connect [profile-name]</c> command (plan manage-running-client task 03): asks the RUNNING
 /// instance to connect through <c>POST /api/connect</c>. With a name argument it resolves it against
 /// <c>GET /api/profiles</c> first (names are operator strings, ids are generated — the api only speaks ids); on no
-/// match — or with no argument — the raw argument (or a null id) rides along and the server decides, so a profile id
-/// works too and a bare connect follows the instance's active profile. A server refusal (400/409: unknown profile,
-/// no profile imported, bad key) is echoed verbatim on stderr, exit 2. Exit code: 0 accepted; 1 unreachable/unauthorized;
-/// 2 usage errors and server refusals.</summary>
+/// match — or with no argument — the raw argument (or a null id) rides along. #351: the client keeps ONE profile, so
+/// the server resolves any argument to it — a bare connect, a stale id and the stored name all land on the same
+/// profile; only an empty store refuses. A server refusal (400/409: no profile imported, bad key) is echoed verbatim
+/// on stderr, exit 2. Exit code: 0 accepted; 1 unreachable/unauthorized; 2 usage errors and server refusals.</summary>
 internal static class ConnectCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var usage = $"usage: {binary} connect [profile-name] [--web-port N] [--web-token T] — ask the running instance to connect (no name = its active profile; a name resolves through GET /api/profiles)";
+        var usage = $"usage: {binary} connect [profile-name] [--web-port N] [--web-token T] — ask the running instance to connect (the client keeps ONE profile: the name argument is accepted for compatibility and resolves through GET /api/profiles)";
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
 
         var (client, openExit, positional) = OneShotClient.Open(args, binary);
@@ -52,8 +52,9 @@ internal static class ConnectCommand
                     return 0;
                 }
 
-                // 400/409 = the server read the request and refused it (unknown profile, nothing imported, bad
-                // key): its message is the actionable part — echo it verbatim; usage-shaped, exit 2.
+                // 400/409 = the server read the request and refused it (nothing imported, bad key — #351: any name/
+                // id resolves to the one profile, so an unknown target is never a refusal): its message is the
+                // actionable part — echo it verbatim; usage-shaped, exit 2.
                 if (res.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Conflict)
                 {
                     Console.Error.WriteLine($"error: {ServerMessage(body)}");

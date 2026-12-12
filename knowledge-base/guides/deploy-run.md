@@ -742,7 +742,7 @@ Notes:
   `net.ipv4.ip_forward=1` in `/etc/sysctl.d/90-idnet.conf`.
 - With `--join` the unit's `--config` carries the config / join link — the whole credential. The import happens only on
   first boot (empty profile store, [#205](https://github.com/idchrono/id-network/issues/205)); later starts and updates
-  never re-read it (a deleted profile stays deleted, a one-time link is burned once), and reconnect is the store's
+  never re-read it (the stored profile stays as it is — #351: one profile per device, a re-import replaces it; a one-time link is burned once), and reconnect is the store's
   desired-state restore. Without it the client starts web-UI driven (import a link in the UI).
 - The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path, and
   `ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` — quoted like `ExecStart`, and since

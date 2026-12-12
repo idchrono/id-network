@@ -39,21 +39,9 @@ const footer = (label: string) => {
 };
 
 describe("client modal footers follow the C5 contract (plan #125)", () => {
-  it("profile modal: cancel first, primary save last, reserved #m-error line", async () => {
-    const c = await boot("/#/profiles");
-    const edit = [...c.querySelectorAll<HTMLButtonElement>("#page-profiles button")].find((b) => b.getAttribute("aria-label") === "edit this profile")!;
-    act(() => edit.click());
-    const { box, buttons } = footer("profile modal");
-    expect(buttons.map((b) => b.id)).toEqual(["m-cancel", "m-save"]);
-    expect(buttons[buttons.length - 1].classList.contains("primary")).toBe(true);
-    expect(box.querySelector("p.error#m-error")).not.toBeNull();
-  });
-
   it("import modal: cancel first, primary import last, reserved #i-error line", async () => {
     const c = await boot("/#/connection");
-    act(() => (c.querySelector('[data-page="profiles"]') as HTMLButtonElement).click());
-    await settle();
-    act(() => (c.querySelector("#import-cfg") as HTMLButtonElement).click());
+    act(() => (c.querySelector("#reimport-cfg") as HTMLButtonElement).click()); // #351: the import door is the ProfileCard's button
     const { box, buttons } = footer("import modal");
     expect(buttons.map((b) => b.id)).toEqual(["i-cancel", "i-ok"]);
     expect(buttons[buttons.length - 1].classList.contains("primary")).toBe(true);
@@ -81,12 +69,16 @@ describe("client modal footers follow the C5 contract (plan #125)", () => {
   });
 
   it("useConfirm dialog (kit footer): cancel first, the confirming action LAST", async () => {
-    const c = await boot("/#/profiles");
-    const del = [...c.querySelectorAll<HTMLButtonElement>("#page-profiles button")].find((b) => b.getAttribute("aria-label") === "delete this profile")!;
+    // #351: the real-app danger confirm is the firewall's access-rule delete now (the profile delete retired with it)
+    stubServer({ "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block" }] } });
+    history.replaceState(null, "", "/#/firewall");
+    const { view } = await renderAuthed();
+    await settle();
+    const del = view.container.querySelector('#access-rules button[title="delete this access rule"]') as HTMLButtonElement;
     act(() => del.click());
     const { buttons } = footer("useConfirm dialog");
     expect(buttons.map((b) => b.id)).toEqual(["confirm-cancel", "confirm-ok"]);
-    expect(buttons[buttons.length - 1].classList.contains("danger")).toBe(true); // profile delete is a danger action
+    expect(buttons[buttons.length - 1].classList.contains("danger")).toBe(true); // the delete is a danger action
   });
 
   it("port-forward modal: cancel first, primary add last, reserved #pf-error line", async () => {

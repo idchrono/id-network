@@ -11,7 +11,7 @@ public static class ClientApiRegistry
     /// <summary>The tunnel lifecycle area (task 02 + the gateway pair from task 03).</summary>
     public static IReadOnlyList<ApiClientRoute> Tunnel { get; } = TunnelApi.Routes;
 
-    /// <summary>Profiles CRUD + selection (task 03).</summary>
+    /// <summary>Profiles list (#351: list-only — selection/rename/delete retired with the multi-profile surface).</summary>
     public static IReadOnlyList<ApiClientRoute> Profiles { get; } = ProfilesApi.Routes;
 
     /// <summary>Routing settings + dry-run check (task 03).</summary>

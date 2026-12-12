@@ -188,10 +188,9 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector(".tab-bar .page-menu-toggle, .tab-bar [data-menu-page]")).toBeNull();
 
     act(() => t.click());
-    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the firewall one
+    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the firewall one; #351 retired Profiles
     expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
       "connection",
-      "profiles",
       "dns",
       "routing",
       "firewall",
@@ -199,7 +198,6 @@ describe("NavBar in the client App", () => {
     ]);
     expect([...root.querySelectorAll("#page-menu li > button")].map((b) => b.textContent?.replace(/•|new/g, "").trim())).toEqual([
       "Connection",
-      "Profiles",
       "DNS",
       "Traffic",
       "Devices",
@@ -224,13 +222,12 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector("#app")).toBeNull(); // change token → back to the gate, like #logout
   });
 
-  it("the desktop strip renders the same six items with their labels (plan #124)", async () => {
+  it("the desktop strip renders the same five items with their labels (plan #124, #351)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const strip = view.container.querySelector(".tab-bar") as HTMLElement;
     expect([...strip.querySelectorAll("button")].map((b) => [b.getAttribute("data-page"), b.textContent?.replace(/•|new/g, "").trim()])).toEqual([
       ["connection", "Connection"],
-      ["profiles", "Profiles"],
       ["dns", "DNS"],
       ["routing", "Traffic"],
       ["firewall", "Devices"],

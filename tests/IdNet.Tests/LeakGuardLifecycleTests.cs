@@ -438,14 +438,24 @@ public sealed class LeakGuardLifecycleTests
     public async Task Restart_Without_A_Connect_Desire_Lifts_The_Standing_Block_Once()
     {
         // AC: ConnectionState.ConnectOnStart == false while a block stands → one Remove() + the reason line. Real
-        // sequence: the desired profile was deleted (that clears the desire but never touches the OS block — the gap
-        // #319 closes), so the next start finds a block nobody wants and drains it, once.
+        // sequence: the desired profile was replaced by a different device's import (#351 — that clears the desire but
+        // never touches the OS block — the gap #319 closes), so the next start finds a block nobody wants and drains it, once.
         using var fx = new Fixture();
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p)); // block armed + desire stands
-        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles (delete refuses while the tunnel lives)
-        Assert.True(fx.App.DeleteProfile(p.Id)); // desire cleared with the profile…
-        Assert.Equal(0, fx.Platform.Removes);    // …and the delete alone never lifts the block
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles
+        fx.App.ImportConfig(new ClientConfig // #351: a different device replaces the profile…
+        {
+            Server = "127.0.0.1",
+            TcpPort = FreeLoopbackPort(),
+            UdpPort = FreeLoopbackPort(),
+            ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+            Name = "laptop",
+            Network = "default",
+            ClientId = "c-laptop",
+            NodeKeyHex = new string('d', 64),
+        }.ToJson());                                       // …and the desire dies with the replaced identity…
+        Assert.Equal(0, fx.Platform.Removes);              // …neither the replacement nor the cleared desire ever lifts the block
 
         var app2 = fx.Restart(); // new process: no desire on disk, the block outlived it
         app2.ReconcileLeakGuardForLocalTarget();

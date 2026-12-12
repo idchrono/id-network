@@ -1,0 +1,8 @@
+{
+  "method": "POST",
+  "path": "/api/selection",
+  "status": 405,
+  "contentType": null,
+  "contentDisposition": "",
+  "body": ""
+}

@@ -10,7 +10,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
-import ProfilesPage from "./pages/ProfilesPage";
 import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
@@ -46,13 +45,12 @@ import {
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. Plan #144 rebuilt the shell into six first-level views — Connection, Profiles, DNS,
-// Traffic, Devices, Diagnostics — keeping the routing/firewall ids for deep links. The unsaved-changes dots ride their
+// label + badge and never the attrs. Plan #144 rebuilt the shell into first-level views — Connection, DNS, Traffic, Devices,
+// Diagnostics (Profiles retired with #351) — keeping the routing/firewall ids for deep links. The unsaved-changes dots ride their
 // cards' page: DNS carries the DNS draft dot, Traffic the routing drafts' dot — in both forms. Each badge is its own store
 // subscriber (UnsavedDot / DnsUnsavedDot), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
-  { id: "connection", label: "Connection" }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page
-  { id: "profiles", label: "Profiles" }, // plan #144: management only; the active profile is picked on Connection
+  { id: "connection", label: "Connection" }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page; #351: the device's one profile lives here too
   { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
   { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules draft (plan #74/#144 — the Local network draft rides the DNS dot, spec #345)
   { id: "firewall", label: "Devices" },
@@ -123,14 +121,9 @@ export default function App() {
   const refreshProfiles = useCallback(async () => {
     const data = await api<ProfileListResponse>("/api/profiles");
     const profiles = data.profiles || [];
-    const cur = getState().activeId;
-    const valid = cur && profiles.some((p) => p.id === cur);
-    // app.js: keep the current pick when it still exists, else the server's persisted selection, else the first profile
-    let activeId = valid ? cur : ((data.activeId as string | null | undefined) ?? null);
-    if (!activeId && profiles.length) activeId = profiles[0].id;
-    d({ type: "profiles", profiles, activeId });
-    return { profiles, activeId };
-  }, [api, getState, d]);
+    d({ type: "profiles", profiles });
+    return profiles;
+  }, [api, d]);
 
   const refreshRoutingSettings = useCallback(async () => {
     try {
@@ -159,23 +152,12 @@ export default function App() {
     }
   }, [api, d]);
 
-  // Persist the selection so a reopened window restores it. Fire-and-forget: a failure just means the client couldn't
-  // persist it (it toasts), the local state stays what the user picked.
-  const pushSelection = useCallback(
-    (profileId: string | null) => {
-      api("/api/selection", { method: "POST", body: JSON.stringify({ profileId }) }).catch((e) =>
-        toast((e as Error).message, true),
-      );
-    },
-    [api, toast],
-  );
-
   const doConnect = useCallback(async () => {
-    const active = getState().activeId;
-    if (!active) return;
+    const p = getState().profiles[0]; // #351: the store holds the device's ONE profile — there is nothing to pick
+    if (!p) return;
     d({ type: "connect-error", message: null }); // a fresh attempt supersedes the last refusal the hero may be showing
     try {
-      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active }) });
+      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id }) });
     } catch (e) {
       d({ type: "connect-error", message: (e as Error).message }); // the hero decodes the known refusals into actions (plan 72-state-to-action task 01)
       toast((e as Error).message, true); // …and the toast stays exactly as before
@@ -478,7 +460,6 @@ export default function App() {
       refreshRoutingSettings,
       refreshAccessRules,
       refreshPortForwards,
-      pushSelection,
       doConnect,
       reconnect,
       saveTrafficRules,
@@ -494,7 +475,6 @@ export default function App() {
       refreshRoutingSettings,
       refreshAccessRules,
       refreshPortForwards,
-      pushSelection,
       doConnect,
       reconnect,
       saveTrafficRules,
@@ -551,7 +531,6 @@ export default function App() {
               <ReconnectBanner />
 
               <ConnectionPage hidden={s.page !== "connection"} />
-              <ProfilesPage hidden={s.page !== "profiles"} />
               <DnsPage hidden={s.page !== "dns"} />
               <RoutingPage hidden={s.page !== "routing"} />
               <FirewallPage hidden={s.page !== "firewall"} />

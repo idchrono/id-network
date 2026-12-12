@@ -230,30 +230,20 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "POST /api/stats/:id": // /api/stats/clear
       return [200, {}];
     case "GET /api/profiles":
-      return [200, { profiles: s.profiles, ...(s.activeId && { activeId: s.activeId }) }]; // a null activeId is omitted, like the host's serializer
-    // plan import-only-profiles (#20): no POST /api/profiles (profiles come only from an import — it falls to the 404 below); a PUT is a
-    // rename like ProfilesApi: the body's only key is a non-blank name, checked before the id lookup
-    case "PUT /api/profiles/:id": {
-      if (Object.keys(b).some((k) => k !== "name")) return [400, { error: "only 'name' can be changed — import a new config to change the server" }];
-      const name = typeof b.name === "string" ? b.name.trim() : "";
-      if (!name) return [400, { error: "'name' is required" }];
-      const i = s.profiles.findIndex((p) => p.id === id);
-      if (i < 0) return [404, { error: `unknown profile '${id}'` }];
-      s.profiles[i] = { ...s.profiles[i], name };
-      return [200, { profile: s.profiles[i] }];
-    }
-    case "DELETE /api/profiles/:id":
-      s.profiles = s.profiles.filter((p) => p.id !== id);
-      return [200, {}];
+      // #351: the store holds the device's ONE profile — the list carries at most one entry and activeId is its id
+      // (omitted while empty, like the host's serializer); the selection/rename/delete routes are retired below.
+      return [200, { profiles: s.profiles, ...(s.profiles[0] && { activeId: s.profiles[0].id }) }];
+    // #351: no PUT /api/profiles/:id (rename) and no DELETE /api/profiles/:id — the multi-profile management is retired,
+    // and POST /api/selection and POST /api/profiles went with it. The DESKTOP host answers those retired routes with
+    // 405 and an empty body (the vitest fakeServer, src/__tests__/fakeServer.ts, is what pins the host's 405); Android's
+    // dispatcher answers 404 `no route <method> <path>`. This demo simplifies to its 404 default below: #351 left no UI
+    // caller. An import REPLACES the stored profile:
     case "POST /api/import":
     case "POST /api/import-link": {
       const profile: Profile = { id: mint("p-"), name: "imported-device-from-one-time-join-link-" + seq, host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, serverPubHex: "5e".repeat(32) };
-      s.profiles.push(profile);
+      s.profiles = [profile];
       return [200, { profile }];
     }
-    case "POST /api/selection":
-      s.activeId = (b.profileId as string | null) ?? null;
-      return [200, {}];
     case "POST /api/connect":
     case "POST /api/disconnect": {
       if (res === "connect" && s.profiles.length === 0) return [400, { error: "no profile — import a config first" }]; // TunnelApi's answer
@@ -385,7 +375,6 @@ export default function demoPlugin(): Plugin {
   if (process.env.IDNET_UI_DEMO_PROFILES === "none") {
     // the zero-profiles empty state: nothing imported yet, so nothing to be connected with either
     s.profiles = [];
-    s.activeId = null;
     s.st = { ...s.st, state: "idle", status: "idle", overlayIp: null, activeGateway: null };
   }
   if (process.env.IDNET_UI_DEMO_CONNECTING === "1") {

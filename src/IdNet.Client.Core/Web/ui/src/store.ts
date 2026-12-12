@@ -47,8 +47,7 @@ export interface Store {
   diagSub: DiagSub; // …and the Diagnostics page's (plan #124), mirrored as "#/diagnostics/<sub>" — gates the logs panel's lazy mount
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
-  profiles: Profile[];
-  activeId: string | null;
+  profiles: Profile[]; // #351: the device's ONE profile (the server answers a list of at most one) — no selection any more
   st: StateFrame;
   stats: StatsFrame | null;
   rateHistory: RateSample[]; // the sparkline's ring: one {rx,tx} per stats frame of a live session, RATE_HISTORY_CAP newest; [] when no session
@@ -102,7 +101,7 @@ export interface Store {
   traceLive: Partial<Record<TraceProgressStep, TraceProgressStatus>>;
 }
 
-export const PAGES: readonly PageName[] = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // nav order — plan #144: six first-level views; Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
+export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "diagnostics"]; // nav order — plan #144's views minus Profiles (#351); Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
 
 // The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
 // "checks" is the default), Route trace (spec #300: a URL really requested through the live session, desktop-only — the
@@ -119,10 +118,12 @@ export const TRACE_STEPS: readonly TraceProgressStep[] = ["dns", "route", "probe
 export const TRACE_STATUSES: readonly TraceProgressStatus[] = ["running", "pass", "warn", "fail", "skip"];
 
 // Retired page ids that still parse, so old bookmarks keep landing: "#/updates" moved onto the Connection page,
-// "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" is its own page again (plan #144). A Map, not an object literal: the
+// "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" is its own page again (plan #144); "#/profiles"
+// retired with the multi-profile surface (#351) onto Connection. A Map, not an object literal: the
 // hash segment is user input and "constructor" must not resolve through the prototype.
 const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
   ["updates", "connection"],
+  ["profiles", "connection"],
   ["statistics", "diagnostics"],
   ["logs", "diagnostics"],
 ]);
@@ -148,10 +149,10 @@ const routingSubOf = (sub: string): RoutingSub | null =>
 const LEGACY_LOGS_SUB = "search";
 
 // The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it); Routing carries its sub-tab as
-// "#/routing/<sub>" and Diagnostics its "#/diagnostics/<sub>". The retired "#/dns", "#/updates", "#/statistics" and
-// "#/logs" bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124). Anything else — no hash, a typo,
-// a bad or misplaced sub — is null and the caller falls back to the connection page. A trailing "?…" (the console's
-// committed params) is ignored for routing purposes.
+// "#/routing/<sub>" and Diagnostics its "#/diagnostics/<sub>". The retired "#/dns", "#/updates", "#/profiles",
+// "#/statistics" and "#/logs" bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124 / #351).
+// Anything else — no hash, a typo, a bad or misplaced sub — is null and the caller falls back to the connection
+// page. A trailing "?…" (the console's committed params) is ignored for routing purposes.
 export function pageFromHash(hash: string): PageName | null {
   const cut = hash.indexOf("?"); // "#/diagnostics/logs?q=err" routes exactly like "#/diagnostics/logs"
   const m = /^(#\/[a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
@@ -212,7 +213,6 @@ export function initStore(): Store {
     diagSub: diagSubFromHash(location.hash), // …"#/diagnostics/logs" and the retired "#/logs" its logs panel (plan #124)
     connLive: "init",
     profiles: [],
-    activeId: null,
     st: { state: "idle", status: "idle", peers: [] },
     stats: null,
     rateHistory: [],
@@ -264,9 +264,8 @@ export type Action =
   | { type: "state-frame"; st: StateFrame }
   | { type: "peers"; peers: PeerInfo[] }
   | { type: "stats"; stats: StatsFrame }
-  // profiles
-  | { type: "profiles"; profiles: Profile[]; activeId: string | null }
-  | { type: "active-id"; id: string | null }
+  // profiles (#351: the list carries the device's ONE profile — no selection action any more)
+  | { type: "profiles"; profiles: Profile[] }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
   | { type: "routing-patch"; patch: Partial<Pick<Store, "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault">> }
@@ -353,9 +352,7 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, stats: a.stats, rateHistory: pushRateSample(s.rateHistory, { rx: a.stats.rxBps || 0, tx: a.stats.txBps || 0 }) };
 
     case "profiles":
-      return { ...s, profiles: a.profiles, activeId: a.activeId, routingRev: s.routingRev + 1 }; // app.js's refreshProfiles re-rendered the routing page too
-    case "active-id":
-      return { ...s, activeId: a.id };
+      return { ...s, profiles: a.profiles, routingRev: s.routingRev + 1 }; // app.js's refreshProfiles re-rendered the routing page too
 
     case "routing-settings":
       return {

@@ -21,16 +21,17 @@ using IdNet.Client.Updates;
 namespace IdNet.Client.App;
 
 /// <summary>The desktop client's orchestrator: owns the profile store, the local routing settings and the tunnel
-/// <see cref="Engine"/>, and is the single surface the web API (and tests) drive. Profile edits are persisted immediately (0600 file — the imported
-/// one-time configs carry the device's private key); connect requests resolve a profile into engine params.</summary>
+/// <see cref="Engine"/>, and is the single surface the web API (and tests) drive. #351: ONE profile per device — imports
+/// replace it, there is no selection/rename/delete surface. Store writes persist immediately (0600 file — the imported
+/// one-time configs carry the device's private key); connect requests resolve the profile into engine params.</summary>
 public sealed class DesktopApp
 {
     private readonly object _gate = new();
     private readonly object _resetGate = new(); // spec #337 F1: serializes a network-settings reset against every connect press — a connect waits for the drain (then dials a clean host), a reset that loses the race sees Connecting/Connected or the desire and refuses
     private readonly string _profilesPath;
     private readonly string _meshCachePath; // plan lan-direct #178: mesh-cache.json next to routing.json — the outage directory cache
-    private List<Profile> _profiles;
-    private string? _activeId; // the last-selected connection target (profile id)
+    private List<Profile> _profiles; // #351: at most ONE profile (the list shape is the store's file history)
+    private string? _activeId; // the one profile's id (#351 — kept for the wire shape and the persisted desire)
 
     // plan android-notification-tap-shows-disconnected task 03: capture-time stamp for EVERY producer of the /api/state shape.
     // Both the GET handler and the SSE/bridge "state" frames render through GetState(), so one counter orders them all: the SPA
@@ -454,144 +455,53 @@ public sealed class DesktopApp
         }
     }
 
-    /// <summary>The currently selected profile — what a connect without an explicit id would use (null only when the store is empty).
-    /// The diag API resolves the server control endpoint from it (plan diagnostics-doctor-page check #1).</summary>
+    /// <summary>The one stored profile — what a connect without an explicit id would use (null only when the store is
+    /// empty). The diag API resolves the server control endpoint from it (plan diagnostics-doctor-page check #1).</summary>
     public Profile? ActiveProfile
     {
         get
         {
             lock (_gate)
             {
-                return _profiles.FirstOrDefault(p => p.Id == _activeId);
+                return _profiles.FirstOrDefault(p => p.Id == _activeId) ?? _profiles.FirstOrDefault(); // #351: the one profile, whatever id the file carries
             }
         }
     }
 
-    /// <summary>Persist the UI's selection: which profile to connect with next (null keeps the current one). Returns an error
-    /// message or null when persisted.</summary>
-    public string? SetSelection(string? profileId)
-    {
-        lock (_gate)
-        {
-            if (profileId is not null && profileId.Length > 0)
-            {
-                if (_profiles.All(p => p.Id != profileId))
-                {
-                    return $"unknown profile '{profileId}'";
-                }
-
-                _activeId = profileId;
-            }
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            return null;
-        }
-    }
-
-    /// <summary>Rename a stored profile — the only hand edit left (plan #20 import-only profiles): the server address, ports, server
-    /// key and identity all come from an import. The name is trimmed and made unique among the OTHER profiles, so keeping its own name
-    /// is a no-op. Returns the stored profile, or null for an unknown id; an empty/whitespace name throws
-    /// <see cref="ArgumentException"/> (the API rejects it with a 400 before calling).</summary>
-    public Profile? RenameProfile(string id, string name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            throw new ArgumentException("'name' is required", nameof(name));
-        }
-
-        lock (_gate)
-        {
-            var existing = _profiles.FirstOrDefault(x => x.Id == id);
-            if (existing is null)
-            {
-                return null;
-            }
-
-            var renamed = existing with { Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != id), name.Trim()) };
-            _profiles[_profiles.IndexOf(existing)] = renamed;
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            return renamed;
-        }
-    }
-
-    /// <summary>Add a NEW profile (test fixtures — the public way in is <see cref="ImportConfig"/>). The name is made
-    /// unique; the profile becomes active only when no valid active profile exists. Returns the stored profile.</summary>
+    /// <summary>Store <paramref name="p"/> as THE profile (test fixtures — the public way in is <see cref="ImportConfig"/>).
+    /// #351: one profile per device — a stored profile is REPLACED, never joined; the replacement becomes the active one.</summary>
     internal Profile AddProfile(Profile p)
     {
         lock (_gate)
         {
-            var result = AddProfileLocked(p);
-            if (_activeId is null || !_profiles.Any(x => x.Id == _activeId))
-            {
-                _activeId = result.Id;
-            }
-
+            _profiles.Clear();
+            _profiles.Add(p);
+            _activeId = p.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            return result;
+            return p;
         }
     }
 
-    /// <summary>Appends <paramref name="p"/> with a unique name. Caller holds <c>_gate</c> and saves the store.</summary>
-    private Profile AddProfileLocked(Profile p)
-    {
-        p = p with { Name = ProfileStore.UniqueName(_profiles, p.Name) };
-        _profiles.Add(p);
-        return p;
-    }
-
-    public bool DeleteProfile(string id)
-    {
-        bool clearedDesired = false; // plan startup-connect-self-heal: the generation bump must run OUTSIDE _gate (the supervisor's evaluation nests gate inside its own — one lock order everywhere, no deadlock), so it is flagged here and applied after release
-        lock (_gate)
-        {
-            var i = _profiles.FindIndex(x => x.Id == id);
-            if (i < 0)
-            {
-                return false;
-            }
-
-            if (Engine.State != TunnelState.Idle && _profiles[i].Id == _activeId && Engine.ProfileLabel == _profiles[i].Name)
-            {
-                throw new InvalidOperationException("this profile is in use by the live tunnel — disconnect first");
-            }
-
-            var name = _profiles[i].Name;
-            _profiles.RemoveAt(i);
-            if (_activeId == id)
-            {
-                _activeId = _profiles.FirstOrDefault()?.Id; // no re-seed: deleting the last profile leaves an empty list and no selection
-            }
-
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            if (ConnectionState.ProfileId == id)
-            {
-                ConnectionState.Clear(); // plan client-desired-state-reconnect: the deleted profile can no longer be the restore target — the pending desire dies with it (deleting a DIFFERENT profile keeps a live desire, it is keyed to its own id)
-                clearedDesired = true;   // …and any in-flight supervisor retry for it must die too — "no longer wanted" until the next user Connect
-            }
-
-            AppLog.Info($"profile '{name}' deleted");
-        }
-        if (clearedDesired) { BumpDesireGeneration(); }
-        return true;
-    }
-
-    /// <summary>Import a server-generated one-time config (the web UI's "Add device" JSON). Re-importing the same
-    /// device (same client id or same node key) updates the existing profile in place. The imported profile becomes
-    /// the active one — that is the profile the user just got.</summary>
+    /// <summary>Import a server-generated one-time config (the web UI's "Add device" JSON). #351: one device,
+    /// ONE profile — the import REPLACES the stored profile: the same device (same client id or same node key)
+    /// keeps its Id and only refreshes its fields (an existing path — a standing connect desire for it stays
+    /// valid), a different identity replaces the profile wholesale. The imported profile becomes the active one
+    /// — that is the profile the user just got.</summary>
     public Profile ImportConfig(string configJson)
     {
         var cfg = ClientConfig.Parse(configJson); // validates keys/ports/network — human-readable errors
         var imported = ProfileStore.FromClientConfig(cfg);
         Profile result;
+        bool staleDesire = false; // #351 Q5: a desire keyed to the REPLACED identity must not auto-connect with an unknown profile
         lock (_gate)
         {
             var existing = _profiles.FirstOrDefault(x => x.ClientId == cfg.ClientId)
                 ?? _profiles.FirstOrDefault(x => x.NodeKeyHex == cfg.NodeKeyHex);
             if (existing is not null)
             {
-                var idx = _profiles.IndexOf(existing); // capture BEFORE the 'with' — records compare by value, the copy no longer matches
-                existing = existing with
+                result = existing with // same device — in-place update, Id stable (records compare by value; the copy is a NEW profile, not the stored one)
                 {
-                    Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != existing.Id), imported.Name),
+                    Name = imported.Name,
                     Host = imported.Host,
                     TcpPort = imported.TcpPort,
                     UdpPort = imported.UdpPort,
@@ -601,16 +511,25 @@ public sealed class DesktopApp
                     Network = imported.Network,
                     DeviceName = imported.DeviceName,
                 };
-                _profiles[idx] = existing;
-                result = existing;
             }
             else
             {
-                result = AddProfileLocked(imported);
+                // different device — the one profile is replaced; a desire for the old identity dies with it
+                result = imported;
+                staleDesire = ConnectionState.ConnectOnStart && ConnectionState.ProfileId != result.Id;
             }
+
+            _profiles.Clear(); // #351: at most ONE profile, whatever the store held before
+            _profiles.Add(result);
             _activeId = result.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
+
+            if (staleDesire)
+            {
+                ConnectionState.Clear(); // plan client-desired-state-reconnect: the replaced profile can no longer be the restore target — the pending desire dies with it, and any in-flight supervisor retry for it must die too ("no longer wanted" until the next user Connect)
+            }
         }
+        if (staleDesire) { BumpDesireGeneration(); } // outside _gate — the supervisor's evaluation nests gate inside its own (one lock order everywhere, no deadlock)
         AppLog.Info($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
     }
@@ -635,42 +554,23 @@ public sealed class DesktopApp
     /// <c>POST /api/connect</c> maps it to 400.</summary>
     public const string NoProfileError = "no profile — import a config first";
 
-    /// <summary>Connect using the active (or given) profile. Connections are full tunnel (all traffic routes
-    /// through the mesh's advertised exit node). Returns an error message or null when connecting.</summary>
+    /// <summary>Connect using the ONE stored profile (#351). <paramref name="profileId"/> is a compatibility seam —
+    /// older clients (the Android bridge, stale UI bookmarks) may still send an id, and a missing/unknown/stale id
+    /// all resolve to the one profile; only an EMPTY store refuses (profiles come only from an import).</summary>
     public string? RequestConnect(string? profileId = null)
     {
-        string? target;
-        lock (_gate)
-        {
-            target = profileId is null || profileId.Length == 0 ? _activeId : profileId;
-        }
-
-        if (target is null || target.Length == 0)
-        {
-            return NoProfileError; // the selection is null only when the store has no profiles
-        }
-
-        Profile? p;
-        lock (_gate)
-        {
-            p = _profiles.FirstOrDefault(x => x.Id == target);
-        }
-
-        if (p is null)
-        {
-            return $"unknown profile '{target}'";
-        }
-
-        return RequestConnect(p);
+        var p = ActiveProfile; // #351: the one profile, whatever id the request carries — Q3/AC4
+        return p is null ? NoProfileError : RequestConnect(p);
     }
 
-    /// <summary>Connect using the given profile. A started connection persists the selection, so a reopened UI
-    /// restores it. Returns an error message or null when connecting.</summary>
+    /// <summary>Connect using the given profile. #351: the store holds ONE profile, so the stored profile is what
+    /// every connect rides (the `active` id is the store's answer to "the profile", not a user selection). Returns an
+    /// error message or null when connecting.</summary>
     public string? RequestConnect(Profile p)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
         {
-            return $"profile '{p.Name}' has no server host — edit it first";
+            return $"profile '{p.Name}' has no server host — import a fresh config from the server's web ui";
         }
 
         byte[] serverPub;
@@ -1059,7 +959,7 @@ public sealed class DesktopApp
         return b.Length == 16 && b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
     }
 
-    /// <summary>Persist the last-used selection so a reopened UI restores it. A no-op when nothing changed.</summary>
+    /// <summary>Self-heal sync of the store's ONE profile id — the active field follows the stored profile (#351: there is no selection to restore). A no-op when nothing changed.</summary>
     private void PersistSelection(string targetId)
     {
         lock (_gate)
@@ -1273,7 +1173,7 @@ public sealed class DesktopApp
                 return; // stand down for this wake-up — nothing to schedule while someone else owns re-establishment
             }
 
-            if (!ConnectionState.ConnectOnStart)   // no desire stands (never wanted, explicit disconnect, deleted profile): nothing to keep alive until the next user Connect bumps a fresh generation and its own failure events re-arm us
+            if (!ConnectionState.ConnectOnStart)   // no desire stands (never wanted, explicit disconnect, profile replaced by a #351 import): nothing to keep alive until the next user Connect bumps a fresh generation and its own failure events re-arm us
             {
                 _retryScheduled = false; _scheduledGeneration = 0; _retryAtUtc = null; // drop any stale schedule defensively — a bump should already have
                 return;

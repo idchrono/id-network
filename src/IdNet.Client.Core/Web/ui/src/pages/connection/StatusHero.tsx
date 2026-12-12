@@ -43,20 +43,20 @@ function HeroPing() {
 }
 
 // The server the user sees — the first fact of the old glued #summary string, now its own chip. Since plan #101 C-7 it renders ONLY
-// when the live session belongs to a different profile than the selection (the same rule ConnectBar uses for its "Connect with …"
-// wording): a live session names ITS profile (st.profile, plan #71 task 02), and in every other state — idle, session == selection,
-// a frame without the label — the profiles table's active row is the screen's single render of the server address. A tiny
+// when the live session belongs to a different profile than the stored one (the same rule ConnectBar uses for its "Connect with …"
+// wording): a live session names ITS profile (st.profile, plan #71 task 02), and in every other state — idle, session == the
+// stored profile, a frame without the label — the ProfileCard is the screen's single render of the server address. A tiny
 // subscriber on st/profiles only: neither stats nor state frames touch it unless the named fact changes.
 function ServerChip() {
   const text = useStore((x) => {
-    if (x.st.state !== "connected" || !x.st.profile) return null; // no live session (or no session label) — the table names the server
-    const sel = x.profiles.find((y) => y.id === x.activeId) || x.profiles[0];
-    if (!sel || sel.name === x.st.profile) return null; // session == selection — the table row already shows this server
-    return x.st.profile; // the live session's server, not the current selection
+    if (x.st.state !== "connected" || !x.st.profile) return null; // no live session (or no session label) — the card names the server
+    const sel = x.profiles[0]; // #351: the device's ONE profile
+    if (!sel || sel.name === x.st.profile) return null; // session == the stored profile — the card already shows this server
+    return x.st.profile; // the live session's server, not the stored one
   });
-  if (!text) return null; // nothing the table doesn't already show — the chip says nothing
+  if (!text) return null; // nothing the card doesn't already show — the chip says nothing
   return (
-    <Badge id="chip-server" mono chip title="live session's server — differs from the selected profile">
+    <Badge id="chip-server" mono chip title="live session's server — differs from the stored profile">
       {text}
     </Badge>
   );
@@ -69,7 +69,7 @@ function ServerChip() {
 function TransportChip() {
   const t = useStore(
     (x) => {
-      const p = x.profiles.find((y) => y.id === x.activeId) || x.profiles[0];
+      const p = x.profiles[0]; // #351: the device's ONE profile
       if (!p) return null;
       return {
         udpPort: p.udpPort,
