@@ -1,11 +1,12 @@
-// The DNS page's Local network card (spec #345): a focused editor over the leading `ip → local` rows of the ONE
-// routing table — those rows are the kernel's LAN bypass (RoutePolicy.Plan().DirectCidrs → the connect-time
-// carve-out that keeps the listed ranges off the tunnel under ANY exit target). The card owns a draft of its rows
-// and saves the WHOLE table in one PUT /api/routing — its `ip → local` rows leading (the ordering law), every other
-// row preserved verbatim — then re-reads the server truth so new rows carry their minted ids (the saveTrafficRules
-// precedent). The carve-out installs at connect, so a save while connected applies at the NEXT connect.
+// The Traffic page's Local network card (spec #345; it moved here from the retired DNS page, #352): a focused editor
+// over the leading `ip → local` rows of the ONE routing table — those rows are the kernel's LAN bypass
+// (RoutePolicy.Plan().DirectCidrs → the connect-time carve-out that keeps the listed ranges off the tunnel under ANY
+// exit target). The card owns a draft of its rows and saves the WHOLE table in one PUT /api/routing — its
+// `ip → local` rows leading (the ordering law), every other row preserved verbatim — then re-reads the server truth so
+// new rows carry their minted ids (the saveTrafficRules precedent). The carve-out installs at connect, so a save while
+// connected applies at the NEXT connect.
 import { useEffect, useState } from "react";
-import { Badge, Button, GridToolbar, InlineNotice, Input, OrderedListEditor, Panel } from "@idnet/ui";
+import { ApplyBadge, Badge, Button, GridToolbar, InlineNotice, Input, OrderedListEditor, Panel } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import type { Rule, WireRule } from "../../types";
@@ -42,8 +43,8 @@ export default function LocalNetworkCard() {
   const [adding, setAdding] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Re-sync on routingRev — the DNS form's convention: any other writer's save (the Traffic table, the CLI, a
-  // re-fetch) replaces the draft with the new server truth.
+  // Re-sync on routingRev — any other writer's save (the rules table, the CLI, a re-fetch) replaces the draft with the
+  // new server truth.
   const reset = () => setDraft(localRowsOf(s.rules));
   useEffect(() => {
     reset();
@@ -86,6 +87,7 @@ export default function LocalNetworkCard() {
       subtitle={<>Network ranges kept off the tunnel — LAN devices stay reachable under any exit node.</>}
       actions={
         <>
+          <ApplyBadge kind="next-connect" />
           <Badge>{draft.length}</Badge>
           {dirty && <Button id="discard-local-networks" variant="ghost" onClick={reset}>discard</Button>}
           <Button id="save-local-networks" variant="primary" disabled={!dirty || saving} onClick={() => void save()}>save</Button>
@@ -116,7 +118,7 @@ export default function LocalNetworkCard() {
         <InlineNotice tone="warn">Under a remote exit node, devices on your LAN are unreachable without a local network row — the bypass installs at the next connect.</InlineNotice>
       )}
       <InlineNotice tone="info">
-        Each row is an <code>ip → local</code> rule of the routing table (the Traffic page edits the same rows). The LAN bypass installs at connect — after saving, reconnect to apply it.
+        Each row is an <code>ip → local</code> rule of the routing table (the rules table above edits the same rows). The LAN bypass installs at connect — after saving, reconnect to apply it.
       </InlineNotice>
     </Panel>
   );

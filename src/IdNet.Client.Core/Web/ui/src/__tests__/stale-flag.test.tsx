@@ -36,7 +36,7 @@ describe("the header staleness flag (issue #271)", () => {
   });
 
   it("pressing the badge lands on the Connection page at the updates card and scrolls it into view", async () => {
-    const c = await boot(OLD, "/#/dns");
+    const c = await boot(OLD, "/#/routing"); // a page other than Connection — the press has somewhere to land
     expect(c.querySelector("#page-connection")!.classList.contains("hidden")).toBe(true);
     const card = c.querySelector("#updates-card") as HTMLElement & { scrollIntoView?: unknown };
     const spy = vi.fn();

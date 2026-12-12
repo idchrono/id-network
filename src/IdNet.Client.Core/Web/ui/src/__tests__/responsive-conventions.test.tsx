@@ -15,7 +15,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "dns", "routing", "firewall", "diagnostics"]; // plan #144's pages minus Profiles (#351)
+const PAGES = ["connection", "routing", "firewall", "diagnostics"]; // plan #144's pages minus Profiles (#351) and DNS (#352)
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
 const TABLES = ["peers", "access-rules", "port-forwards", "drops"]; // Traffic rules are RuleGroup cards now
 

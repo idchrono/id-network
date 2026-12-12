@@ -27,7 +27,7 @@ describe("hash routing", () => {
     expect(pageFromHash("#/diagnostics/logs")).toBe("diagnostics");
     expect(pageFromHash("#/diagnostics/logs?q=err")).toBe("diagnostics"); // the "?…" tail never affects routing
     // plan #124: the retired bookmarks still parse — to their new home
-    expect(pageFromHash("#/dns")).toBe("dns");
+    expect(pageFromHash("#/dns")).toBe("connection"); // #352: the retired DNS bookmark lands on Connection
     expect(pageFromHash("#/updates")).toBe("connection");
     expect(pageFromHash("#/profiles")).toBe("connection"); // #351: the retired Profiles page lands on Connection…
     expect(pageFromHash("#/profiles/p1")).toBeNull(); // …and so does its whole "#/profiles/…" family (the caller's fallback)
@@ -92,7 +92,7 @@ describe("hash routing", () => {
     history.replaceState(null, "", "/#/logs?q=err");
     expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "logs" });
     history.replaceState(null, "", "/#/dns");
-    expect(initStore()).toMatchObject({ page: "dns", diagSub: "checks" });
+    expect(initStore()).toMatchObject({ page: "connection", diagSub: "checks" }); // #352: the retired DNS bookmark lands on Connection
   });
 
   it("a reload of #/routing opens Routing; nav writes the hash and marks aria-current", async () => {
@@ -109,13 +109,13 @@ describe("hash routing", () => {
     expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
   });
 
-  it("renders five tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124, #351)", async () => {
+  it("renders four tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124, #351, #352)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
     const tabs = [...root.querySelectorAll<HTMLElement>(".tab-bar button")];
-    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "dns", "routing", "firewall", "diagnostics"]);
-    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "DNS", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired
+    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "routing", "firewall", "diagnostics"]);
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired, #352: DNS retired
 
     act(() => nav(root, "routing").click());
     expect(location.hash).toBe("#/routing"); // the id and the hash survived the relabel…

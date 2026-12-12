@@ -24,9 +24,10 @@ public static class ClientDnsModes
     public const string DnsForwarding = "dns-forwarding";
     public const string System = "system";
 
-    /// <summary>The mode a profile without an explicit choice gets (plan dns-two-mode-unification: don't touch system DNS
-    /// by default; forwarding is the opt-in).</summary>
-    public const ClientDnsMode Default = ClientDnsMode.System;
+    /// <summary>The one mode every session gets (#352: DNS egress is FIXED — every non-exit session forwards foreign names
+    /// through this device's detected resolver; the user-facing choice is retired, so the constant only feeds the tolerant
+    /// parses that read a never-set or removed stored name).</summary>
+    public const ClientDnsMode Default = ClientDnsMode.DnsForwarding;
 
     public static string ToWire(this ClientDnsMode mode) => mode switch
     {

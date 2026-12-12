@@ -1,8 +1,9 @@
 // The plan #113 D5 single-title rule (recorded on #104): a single-card page names itself ONCE — through the nav — so its card
 // carries no inner title heading; a multi-card page keeps its card titles as anchors. Plan #124 reshaped who counts as what:
-// DNS and Updates are cards on the multi-card Connection page (their heads stay anchors), the statistics and logs surfaces are
-// Diagnostics sub-tabs (the sub-tab strip names each once, no heading repeats) — swept here through the real App, plus the
-// Connection multi-card sanity (its card head still titles).
+// Updates is a card on the multi-card Connection page (its head stays anchor), the statistics and logs surfaces are
+// Diagnostics sub-tabs (the sub-tab strip names each once, no heading repeats), the Local network card is an anchor card on
+// the Traffic page (#352 moved it off the retired DNS page) — swept here through the real App, plus the Connection
+// multi-card sanity (its card head still titles).
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -36,15 +37,15 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
     expect(c.querySelector('[data-page="diagnostics"]')?.textContent).toContain("Diagnostics"); // …and the nav names the page once
   });
 
-  it("DNS page: one page title, the apply badge and save in its head", async () => {
-    stubServer({ "/api/routing": { localSubnets: [], dnsMode: "dns-forwarding", dnsProviders: ["google"] } });
+  it("Traffic page: one page title, the Local network card titles itself once (spec #345 — it lives here since #352)", async () => {
+    stubServer({ "/api/routing": { rules: [], observeDns: false } });
     const { view } = await renderAuthed();
     const c = view.container;
-    act(() => (c.querySelector('[data-page="dns"]') as HTMLButtonElement).click());
-    const page = c.querySelector("#page-dns")!;
-    expect(page.querySelector("h2")?.textContent).toBe("DNS");
-    expect(page.querySelector('[data-apply="next-connect"]')).not.toBeNull();
-    expect(page.querySelector("#save-dns")).not.toBeNull();
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    const page = c.querySelector("#page-routing")!;
+    expect(page.querySelector("h2")?.textContent).toBe("Traffic");
+    expect(headings(page).filter((h) => h === "Local network")).toHaveLength(1); // the card's anchor title, once
+    expect(page.querySelector("#save-local-networks")).not.toBeNull(); // the card keeps its own save (spec #345)
   });
 
   it("Updates panel on Connection: one inline Install, no disclosure/summary and no modal", async () => {
@@ -62,10 +63,10 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
     expect(headings(c.querySelector("#page-logs")!)).not.toContain("Logs");
   });
 
-  it("five-tab nav: each screen names itself once in the strip — Traffic and Devices included", async () => {
+  it("four-tab nav: each screen names itself once in the strip — Traffic and Devices included", async () => {
     const c = await open("connection");
     const labels = [...c.querySelectorAll(".tab-bar button")].map((b) => b.textContent?.replace(/•|new/g, "").trim());
-    expect(labels).toEqual(["Connection", "DNS", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired
+    expect(labels).toEqual(["Connection", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired, #352: DNS retired
     expect(c.querySelector("#page-connection .tab-bar")).toBeNull(); // the strip is the shell's, not a page's — the page's own anchor is its card title
     expect(headings(c.querySelector("#page-connection")!)).toContain("Connection settings"); // multi-card sanity: the settings card still titles
   });

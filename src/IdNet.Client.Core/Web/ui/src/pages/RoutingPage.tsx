@@ -1,7 +1,10 @@
 // The Routing page (Traffic): Traffic rules | DNS observation, with the page head and the policy strip above the
-// sub-tab panels. Plan one-routing-table #283: the Internet filter card and the Local subnets card are gone — a
-// block row and an "ip → local" row are those features now, inside the one table. Every panel stays mounted; only .hidden moves.
+// sub-tab panels. Plan one-routing-table #283: the Internet filter card is gone — a block row is that feature now,
+// inside the one table; the Local network card (spec #345) came back on this page (#352 retired the DNS page it rode
+// on) — a focused editor over the table's `ip → local` rows, below the rules panel, with its own save/discard.
+// Every panel stays mounted; only .hidden moves.
 import DnsObservationPanel from "./routing/DnsObservationPanel";
+import LocalNetworkCard from "./routing/LocalNetworkCard";
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
 import { InlineNotice, NavBar, PageHeader, Section, Stack, SummaryStrip, SummaryTile } from "@idnet/ui";
 import { useClient } from "../client";
@@ -66,6 +69,9 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
             />
             <div id="routing-panel-rules" role="tabpanel" data-routing-panel="rules" aria-labelledby="subtab-rules" className={routingSub === "rules" ? undefined : " hidden"}>
               <TrafficRulesPanel />
+              {/* Spec #345 (kept across #352): the LAN bypass editor below the rules table — its own save/discard,
+                  the card's rows ARE the table's `ip → local` rows. */}
+              <LocalNetworkCard />
             </div>
             <div id="routing-panel-dns" role="tabpanel" data-routing-panel="dns" aria-labelledby="subtab-dns" className={routingSub === "dns" ? undefined : " hidden"}>
               <DnsObservationPanel />

@@ -117,10 +117,10 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     expect(isTrafficDirty(landed)).toBe(false); // server truth: never a drift for the table draft
   });
 
-  it("isAnyRoutingDraftDirty = the table OR the DNS card draft — each flips it alone", () => {
+  it("isAnyRoutingDraftDirty = the table OR the Local network card draft — each flips it alone", () => {
     const clean = store({ rules: [], exitSaved: { rules: [], default: "" } });
     expect(isAnyRoutingDraftDirty(clean)).toBe(false);
-    expect(isAnyRoutingDraftDirty({ ...clean, draftDirty: { ...clean.draftDirty, dns: true } })).toBe(true);
+    expect(isAnyRoutingDraftDirty({ ...clean, draftDirty: { ...clean.draftDirty, localSubnets: true } })).toBe(true);
     expect(isAnyRoutingDraftDirty({ ...clean, rules: [rule("domain", "x", "block", null, "r1")] })).toBe(true);
   });
 
@@ -135,7 +135,7 @@ describe("routing rules table (plan one-routing-table #283)", () => {
   it("routing-settings fills working set AND snapshot with one array and bumps routingRev", () => {
     const b = store({ routingRev: 4 });
     const rows = [rule("domain", "x.com", "gateway", "g", "r1")];
-    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", observeDns: true, dnsMode: "system", dnsProviders: [], transport: "udp" } });
+    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", observeDns: true, transport: "udp" } });
     expect(s.rules).toBe(rows);
     expect(s.exitSaved.rules).toBe(rows); // the array is SHARED until the first edit replaces it
     expect(s.exitDefault).toBe("block");
@@ -177,8 +177,8 @@ describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds 
       expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "stats" });
       history.replaceState(null, "", "/#/logs?q=err"); // …with the console's committed search (the "?…" tail stays in the hash)
       expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "logs" });
-      history.replaceState(null, "", "/#/dns"); // plan #144: DNS is its own page now
-      expect(initStore()).toMatchObject({ page: "dns", diagSub: "checks" });
+      history.replaceState(null, "", "/#/dns"); // #352: the DNS page is retired — the bookmark lands on Connection
+      expect(initStore()).toMatchObject({ page: "connection", diagSub: "checks" });
     } finally {
       history.replaceState(null, "", "/"); // other cases in this file read the hash through initStore too
     }
@@ -251,29 +251,26 @@ describe("update-changed (plan update-push-on-publish)", () => {
 });
 
 describe("draft-dirty registry (plan #74 — the honest unsaved guard)", () => {
-  it("flags each card draft — the DNS form's text, the Local network card's CIDRs (spec #345) — per key", () => {
-    const on = reducer(store(), { type: "draft-dirty", key: "dns", dirty: true });
-    expect(on.draftDirty).toEqual({ dns: true, localSubnets: false });
-    expect(reducer(on, { type: "draft-dirty", key: "dns", dirty: false }).draftDirty).toEqual({ dns: false, localSubnets: false });
-    const ln = reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true });
-    expect(ln.draftDirty).toEqual({ dns: false, localSubnets: true });
+  it("flags the Local network card's CIDR draft (spec #345) — the DNS form's draft left with the page (#352)", () => {
+    const on = reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true });
+    expect(on.draftDirty).toEqual({ localSubnets: true });
+    expect(reducer(on, { type: "draft-dirty", key: "localSubnets", dirty: false }).draftDirty).toEqual({ localSubnets: false });
   });
 
   it("the identical answer is silent — the reducer returns the SAME state, no listeners wake on every keystroke", () => {
     const base = store();
-    expect(reducer(base, { type: "draft-dirty", key: "dns", dirty: false })).toBe(base);
-    const on = reducer(base, { type: "draft-dirty", key: "dns", dirty: true });
-    expect(reducer(on, { type: "draft-dirty", key: "dns", dirty: true })).toBe(on);
+    expect(reducer(base, { type: "draft-dirty", key: "localSubnets", dirty: false })).toBe(base);
+    const on = reducer(base, { type: "draft-dirty", key: "localSubnets", dirty: true });
+    expect(reducer(on, { type: "draft-dirty", key: "localSubnets", dirty: true })).toBe(on);
   });
 
-  it("isAnyRoutingDraftDirty = the rules table OR the DNS card draft — each source flips it alone, all clean clears it", () => {
+  it("isAnyRoutingDraftDirty = the rules table OR the Local network card draft — each source flips it alone, all clean clears it", () => {
     expect(isAnyRoutingDraftDirty(store())).toBe(false);
     const dirtyTraffic = store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }); // no snapshot → differs from the empty saved one
     expect(isTrafficDirty(dirtyTraffic)).toBe(true);
     expect(isAnyRoutingDraftDirty(dirtyTraffic)).toBe(true);
-    expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(true); // table clean, only the DNS card's draft dirty
-    expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(true); // spec #345: the Local network draft flips it alone too
-    expect(isTrafficDirty(reducer(store(), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(false); // …and the table predicate alone stays blind to it
-    expect(isAnyRoutingDraftDirty(reducer(store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(true);
+    expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(true); // table clean, only the Local network card's draft dirty
+    expect(isTrafficDirty(reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(false); // …and the table predicate alone stays blind to it
+    expect(isAnyRoutingDraftDirty(reducer(store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(true);
   });
 });

@@ -594,33 +594,35 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    // ---- DNS egress (plan client-dns-modes / dns-doh-failover-cache / dns-forwarding #135) ---------------------------
+    // ---- DNS egress — fixed since #352 (the keys left the persisted shape) ------------------------------------------------
 
     [Fact]
-    public void Dns_Keys_Read_As_Defaults_Until_Set_And_Roundtrip()
+    public void Dns_Keys_Are_Ignored_On_Load_And_Never_Written_Again()
     {
         var path = TempPath();
         try
         {
+            // #352: DNS egress is FIXED — a file still carrying the retired keys loads as if they were not there…
+            File.WriteAllText(path, """{"DnsMode":"system","DnsProviders":["cloudflare","ftp://nope/"]}""");
             using var r = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // a pre-move file has no DNS keys — the defaults apply…
-            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders); // …the never-set chain (plan dns-doh-failover-cache)
-            r.SetObserveDns(true); // …and an unrelated save must not start writing them (old shape kept)
-            var shape = File.ReadAllText(path);
-            Assert.DoesNotContain("DnsMode", shape);
-            Assert.DoesNotContain("DnsProviders", shape);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode); // …the fixed projection answers…
+            Assert.Equal(["system"], r.DnsProviders); // …the fixed chain — the stored mode and chain never surface.
+            // The self-heal logs what it drops (the spec #352's mitigation). The ring is global and 500 lines deep, so the
+            // phrase is matched over the WHOLE ring — an index mark would go stale (or empty) under parallel test load.
+            Assert.Contains(IdNet.Client.AppLog.Entries(),
+                e => e.Level == IdNet.Core.Logging.LogLevel.Warn && e.Message.Contains("retired DNS egress keys"));
 
-            Assert.Null(r.SetDns("dns-forwarding", ["google", "https://dns.example/dns-query"])); // an ORDERED list of presets and URLs
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
-            Assert.Equal(["google", "https://dns.example/dns-query"], r.DnsProviders);
-            var raw = File.ReadAllText(path); // once set, the keys land in the store's PascalCase shape…
-            Assert.Contains("\"DnsMode\":\"dns-forwarding\"", raw);
-            Assert.Contains("\"DnsProviders\":[\"google\",\"https://dns.example/dns-query\"]", raw);
-            Assert.Contains("\"ObserveDns\":true", raw); // …without disturbing the other slots
+            // …and the next save drops them from the file (the one-shot shape self-heal).
+            Assert.Null(r.MergeRules(null, setDefault: false, defaultRaw: null));
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("DnsMode", raw);
+            Assert.DoesNotContain("DnsProviders", raw);
 
-            using var reloaded = new RoutingSettings(path); // a fresh process reads the same choice back — order kept
+            using var reloaded = new RoutingSettings(path); // the dropped keys stay dropped — and an unrelated save never brings them back
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, reloaded.DnsMode);
-            Assert.Equal(["google", "https://dns.example/dns-query"], reloaded.DnsProviders);
+            Assert.Equal(["system"], reloaded.DnsProviders);
+            r.SetObserveDns(true);
+            Assert.DoesNotContain("DnsMode", File.ReadAllText(path));
         }
         finally
         {
@@ -864,9 +866,6 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetDns("dns-forwarding", ["google"]));
-            Assert.Equal(ClientDnsMode.DnsForwarding, r.DnsMode);
-            Assert.Equal(["google"], r.DnsProviders);
             Assert.Null(r.SetDirect("off"));
             Assert.False(r.Direct);
             Assert.Null(r.SetTransport("tcp"));

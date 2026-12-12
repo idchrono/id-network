@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
@@ -100,11 +100,13 @@ It applies the app groups and the per-domain exit rules (both on Routing → Tra
 | **Full tunnel, target "this device" on Android** | Only the tunnel apps' traffic enters the tunnel at all | The phone restricts the tunnel to the apps of the groups that use the tunnel (`AddAllowedApplication`), so SSH/RDP apps must be in such a group, or they bypass the tunnel entirely (see below). With no app group using the tunnel the connect is a plain full tunnel — every connection goes through it. |
 
 Mesh names resolve wherever the client's own DNS answering reaches: every client answers `*.idnet` from its live
-peer list (desktop: the loopback resolver `127.0.0.1:15353`; Android: the in-tunnel responder), and **system-wide
-resolution requires the `dns-forwarding` DNS mode** — the mode that redirects system DNS through that resolver (Linux
-`IDNETDNS`, macOS active-service DNS override, Windows adapter override) or points the phone's resolver at the tunnel (`AddDnsServer(127.0.0.1)`).
-design — peers are reachable by their overlay IPs only (a desktop's loopback resolver still answers if you query it
-directly) ([client DNS modes](../features/system-dns/client-dns-modes.md)).
+peer list (desktop: the loopback resolver `127.0.0.1:15353`; Android: the in-tunnel responder), and system-wide
+resolution is the FIXED shape since [#352](https://github.com/idchrono/id-network/issues/352): every non-exit session
+redirects system DNS through that resolver (Linux
+`IDNETDNS`, macOS active-service DNS override, Windows adapter override) or points the phone's resolver at the tunnel (`AddDnsServer(127.0.0.1)`) — there is nothing to configure ([client DNS egress](../features/system-dns/client-dns-modes.md)).
+An engine-internal `system` session (the exit-role force, a degrade) leaves system DNS untouched — by design —
+peers are reachable by their overlay IPs only (a desktop's loopback resolver still answers if you query it
+directly).
 
 
 ## Finding peers' addresses
@@ -211,10 +213,10 @@ it). You see the relation as the **LAN** badge in the Devices list; `idnet-clien
    (ping) is dropped by a wildcard *block* even when some ports are allowed — test with an in-range TCP service first
    (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.64.x.y`
-   works but the name doesn't, check that your client's DNS mode is `dns-forwarding` (system-wide `*.idnet` resolution
+   works but the name doesn't, check that the client's session is forwarding — since [#352](https://github.com/idchrono/id-network/issues/352) every non-exit session is (system-wide `*.idnet` resolution
    installed (`iptables -t nat -nL IDNETDNS` on Linux, `networksetup -getdnsservers <active service>` answering the
-   resolver's loopback address on macOS, the adapter DNS lists on Windows; on Android the "Resolve names over DoH"
-   checkbox).
+   resolver's loopback address on macOS, the adapter DNS lists on Windows; on Android the in-tunnel responder the
+   connect bakes).
 5. **Android per-app tunnel**: with Full tunnel's target set to "this device" and app groups using the tunnel, the SSH/RDP
    *app itself* must be in such a group (a node or "follow the Connection page target") — otherwise its traffic never
    enters the tunnel and "can't connect" means "never tunneled". Add the app (Routing → Traffic rules → "+ add app") or pick

@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-27T12:00:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
+  - id: issue-352-fixed-dns-egress
+    resource: https://github.com/idchrono/id-network/issues/352
+    title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the adapter-DNS override is installed for every non-exit session (DNS egress is fixed, there is no mode to opt into)'
   - id: spec-337
     resource: https://github.com/idchrono/id-network/issues/337
     title: 'Network settings reset — Diagnostics → Network settings runs the shared NetworkReset.Run drain (routes, adapter-DNS override, leak guard, leftover probe; the exit-node NAT is a no-op here); the card exists only where the client is elevated, and platform.networkReset / networkResetReason say why not'
@@ -92,7 +95,7 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
 | `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the terminator of the notification loop its own re-carving opens); `NotifyRouteChange2(AF_INET)` watch → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)) |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
-| `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-two-modes) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
+| `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-fixed-egress) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
 | `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + the invoking user's state dir: adapter-DNS snapshot (incl. its loopback marker alias) and the local-exit / DoH-provider / mesh-direct route mirrors — and, elevated and with the service confirmed stopped, the LocalSystem service's state dir too (where a crashed service run left those files, #319; a RUNNING service's dir is never touched — the note names the remedy for once it is down). It NEVER lifts the leak guard: the guard lift is `CleanupLeakGuardDebris()` — the manual `cleanup-routing` command's second call (skipped by its `--keep-leak-guard` flag), which also restores the profile policy from the service's snapshot under the same stopped rule |
 | `IsServiceProcess` | true when this process came through the SCM dispatcher (`--service` → `ServiceRuntime.IsServiceMode`) — the start-time routing drain keys on this rather than on `--config`, which #277 scrubs after the first boot; a plain elevated desktop run is never the service and never drains (#319) |
 
@@ -153,20 +156,18 @@ The marshalled structs (`MIB_IPFORWARD_ROW2`, `MIB_UNICASTIPADDRESS_ROW`, `MIB_I
 against the Windows SDK headers and wireguard-windows' Go types; verified x64/arm64 sizes: SockaddrInet=28, IpAddressPrefix=30,
 unicast row=80 (LUID@32), forward row 2=104, interface row=**168**. Two traps that cost real time — see [Known pitfalls](#known-pitfalls).
 
-## Client DNS (two modes)
+## Client DNS (fixed egress)
 
-Same shared Engine resolver as Linux/macOS on `127.0.0.1:15353`: it answers `*.idnet` from live mesh peers; foreign names
-are the machine-wide [DNS mode](../features/system-dns/client-dns-modes.md) — `system` (default) leaves the host's DNS
-untouched, `dns-forwarding` forwards them through the configured forwarder list (DoH or plain, plan [#135](https://github.com/idchrono/id-network/issues/135)) from this machine's own connection. System-DNS redirection exists on
+Same shared Engine resolver as Linux/macOS on `127.0.0.1:15353`: it answers `*.idnet` from live mesh peers; what happens to foreign names is **FIXED** ([#352](https://github.com/idchrono/id-network/issues/352)) — every non-exit session forwards them out this machine's own connection through **this device's detected DNS servers** (the `system` chain alias alone, expanded at connect into plain :53 forwarders with ordered failover — [client DNS egress](../features/system-dns/client-dns-modes.md)); there is no mode to pick and nothing stored (`routing.json` carries no DNS keys since #352). System-DNS redirection exists on
 Windows as an **adapter-DNS override**, not a packet filter
-([win-dns-override](../features/system-dns/win-dns-override.md)): a session in the `dns-forwarding` mode gets EVERY UP adapter
+([win-dns-override](../features/system-dns/win-dns-override.md)): every forwarding session — since #352, every non-exit session — gets EVERY UP adapter
 that carries a DNS server list pointed at the resolver, written
 via powershell's `Set-DnsClientServerAddress` (the v1 undocumented iphlpapi export is gone — it does not exist on Windows 11
 24H2+) with exact per-adapter snapshot/restore through `dns-override.json`. Adapter DNS entries carry no port, so the
 redirecting resolver binds loopback `:53` — through a fallback chain (`WinResolverBind`: plain `127.0.0.1:53` → `SO_REUSEADDR`
 coexistence → a `127.0.0.54..58` marker alias added via netsh, never the dnscache stub's `127.0.0.53`), and the adapters point
 at whatever address the chain actually holds. Kernel-mode redirection (WFP callout) stays deliberately out of scope; a
-failed install degrades the session to `system` (log line). When ≥1 exit rule is active but observation could not come
+failed install degrades the session to the engine-internal `system` shape (log line). When ≥1 exit rule is active but observation could not come
 up, the log says so plainly (`routing rules inert: …`) and `/api/state` + the Routing page carry the reason.
 
 ## Configuration storage & single instance
@@ -336,7 +337,7 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   identical to access-denied and are called out in the same message.
 - Member-only: joins and full-tunnels its own traffic; it does not act as a mesh exit gateway —
   `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
-- The adapter-DNS override ([Client DNS](#client-dns-two-modes)) keeps narrow platform gaps — the old "one adapter only /
+- The adapter-DNS override ([Client DNS](#client-dns-fixed-egress)) keeps narrow platform gaps — the old "one adapter only /
   static DNS only" limitations are fixed (multi-adapter override, bind-fallback chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user
   manually squatting `127.0.0.54..58` loses the marker-alias fallback (logged at selection); netsh's loopback interface name
   is localized, so on a non-English Windows whose alias adds fail the chain throws loudly instead of aliasing; each adapter

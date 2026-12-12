@@ -486,24 +486,29 @@ public class DiagChecksDnsTests
     [Fact]
     public async Task Doh_FallsBackToRoutingSettings_WithoutEgressProvider()
     {
+        // #352: with no EgressProvider the check falls back to routing.json — and the settings now answer the FIXED
+        // egress: dns-forwarding over the system-only chain, so the alias is probed as what it MEANS: the machine's
+        // detected servers on the plain seam (the same shape the engine expands at connect). No DoH is ever dialled.
         var path = RepoTmpFile($"diag-dns-{Guid.NewGuid():N}.json");
         DiagCheckResult result;
-        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        var probed = new List<System.Net.IPEndPoint>();
+        var handler = new StubHandler(_ => throw new HttpRequestException("the system chain must not probe DoH"));
         using (var routing = new RoutingSettings(path))
         {
-            Assert.Null(routing.SetDns(ClientDnsModes.DnsForwarding, null));
             result = await new DohReachabilityCheck().RunAsync(
-                new DiagContext { Settings = routing, ProbeHandler = handler }, CancellationToken.None);
+                new DiagContext
+                {
+                    Settings = routing,
+                    ProbeHandler = handler,
+                    PlainProbeHandler = (ep, ct) => { lock (probed) { probed.Add(ep); } return Task.FromResult(true); },
+                    Platform = new SystemDnsPlatform([new SystemDnsServer("192.168.1.1", "Wi-Fi")]),
+                }, CancellationToken.None);
         }
 
         File.Delete(path); // leave no scratch behind beyond the dispose
         Assert.Equal(DiagStatus.Pass, result.Status);
-        // never-configured routing.json = the default chain — every provider of it is probed (plan dns-doh-failover-cache;
-        // #139 fans the probes out concurrently, so only the SET of dialled providers is guaranteed, not the order)
-        Assert.Equal(3, handler.RequestedUrls.Count);
-        Assert.Contains(DohProviders.CloudflareUrl, handler.RequestedUrls);
-        Assert.Contains(DohProviders.GoogleUrl, handler.RequestedUrls);
-        Assert.Contains(DohProviders.AdGuardUnfilteredUrl, handler.RequestedUrls);
+        Assert.Equal([new System.Net.IPEndPoint(IPAddress.Parse("192.168.1.1"), 53)], probed); // the detected server, dialled by number
+        Assert.Equal(0, handler.RequestedUrls.Count); // no DoH dial for the alias
     }
 
     /// <summary>A scratch path under the repo's gitignored <c>.tmp/</c> (AGENTS.md convention), located by walking up to the

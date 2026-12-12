@@ -208,11 +208,11 @@ export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   return v;
 }
 
-// The honest unsaved guard (plan #74): the table working set OR a card-local text draft (the DNS form, the Local
-// network card — spec #345) tracked in store.draftDirty differs from the stored truth. A reload silently loses them
-// all — the nav dots and the one beforeunload registration (UnsavedDot) key off this.
+// The honest unsaved guard (plan #74): the table working set OR a card-local text draft (the Local network card —
+// spec #345) tracked in store.draftDirty differs from the stored truth. A reload silently loses them
+// all — the nav dot and the one beforeunload registration (UnsavedDot) key off this.
 export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
-  return isTrafficDirty(s) || s.draftDirty.dns || s.draftDirty.localSubnets;
+  return isTrafficDirty(s) || s.draftDirty.localSubnets;
 }
 
 // The SAVED rows the engine observes DNS names for (plan one-routing-table #283: observation is DERIVED — a live
@@ -363,74 +363,10 @@ export function sortPeers(peers: PeerInfo[], onlineFirst: boolean): PeerInfo[] {
   return [...peers].sort((a, b) => Number(!!b.online) - Number(!!a.online) || peerSortName(a).localeCompare(peerSortName(b)));
 }
 
-// ---- inline DoH / forwarder-entry draft validation (plan 72-state-to-action task 07) ----
-// Client mirrors of the server's acceptance and its EXACT refusal wordings — SetDns
-// (DnsForwarderGrammar) — so a bad draft is flagged under the field with the same text its 400
-// carried, and a save the server would refuse is never sent.
-
-// The custom DoH URL draft (DnsCard): blank defers to the server (it resets to the default preset); anything else must
-// be an https URL — or an http one whose host is a private destination (plan #221) — and the refusal below is SetDns's
-// 400 verbatim.
-// The forwarder entry gate (plan dns-forwarding #135): mirror of the server's DnsForwarderGrammar.TryParseEntry —
-// preset name, the `system` alias (plan system-dns #167), https URL, http URL to a private host (plan #221), or
-// IPv4[:port] (strict dotted quad, not loopback/any, port 1..65535, default 53). The
-// rejection string is the server's 400 wording VERBATIM, copied from IdNet.Core/Dns/DnsForwarderGrammar.cs (task 06) —
-// if that string ever changes, this one changes with it and utils.test.ts pins both.
-const DNS_ENTRY_PRESETS = ["cloudflare", "google", "adguard", "system"];
-const PLAIN_IP_PORT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d+))?$/;
-
-function plainEntryValid(text: string): boolean {
-  // plain = a dotted IPv4 with an optional :port — same shape rules as the server grammar (no abbreviations,
-  // no loopback, no 0.0.0.0, port 1..65535, no trailing bare colon)
-  const m = PLAIN_IP_PORT.exec(text);
-  if (!m) return false;
-  for (let g = 1; g <= 4; g++) if (Number(m[g]) > 255) return false;
-  if (m[1] === "127" || text.startsWith("0.0.0.0")) return false;
-  if (m[5] !== undefined) {
-    const port = Number(m[5]);
-    if (m[5].length > 5 || port < 1 || port > 65535) return false;
-  }
-  return true;
-}
-
-// The private-destination table a plain-http URL may target — the UI mirror of Core's IpPrivacy.IsPrivateHost (plan
-// #221): loopback, RFC1918, link-local, CGNAT (the mesh overlay rides inside it), ::1 and the literal localhost.
-// Hostnames are never resolved, so no hostname is trusted over cleartext — except that one by convention.
-function privateHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[(.*)\]$/, "$1"); // a URL's IPv6 host arrives bracketed
-  if (h === "localhost") return true;
-  if (h === "::1") return true;
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!m) return false; // any other spelling — public literal, hostname, IPv6 — is not a private destination
-  const b = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  if (b.some((x) => x > 255)) return false;
-  return b[0] === 127 || b[0] === 10 || (b[0] === 172 && b[1] >= 16 && b[1] <= 31) || (b[0] === 192 && b[1] === 168) || (b[0] === 169 && b[1] === 254) || (b[0] === 100 && b[1] >= 64 && b[1] <= 127);
-}
-
-function urlEntryValid(text: string): boolean {
-  try {
-    const u = new URL(text);
-    if (u.protocol === "https:") return u.hostname !== ""; // encrypted: any destination
-    return u.protocol === "http:" && u.hostname !== "" && privateHost(u.hostname); // cleartext: LAN/private only (plan #221)
-  } catch {
-    return false;
-  }
-}
-
-export function dnsEntryTransport(entry: string): "DoH" | "DNS" {
-  const t = String(entry || "").trim();
-  if (t.toLowerCase() === "system") return "DNS"; // plan system-dns #167: the alias expands to plain servers — the row chip says DNS
-  return PLAIN_IP_PORT.test(t) ? "DNS" : "DoH"; // shape-only: what the row chip shows; validity is validateDnsEntry's call
-}
-
-export function validateDnsEntry(entry: string): string | null {
-  const t = String(entry || "").trim();
-  if (!t) return null; // empty means "nothing entered" — the row itself never adds it
-  if (DNS_ENTRY_PRESETS.includes(t.toLowerCase())) return null;
-  if (plainEntryValid(t)) return null; // like the server grammar, a plain read wins before the URL read
-  if (urlEntryValid(t)) return null;
-  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`;
-}
+// #352: the forwarder-entry draft validation (DNS_ENTRY_PRESETS / plainEntryValid / privateHost / urlEntryValid /
+// dnsEntryTransport / validateDnsEntry) left with the DNS page — DNS egress is FIXED (a system-only chain the engine
+// expands at connect), there is no entry a user edits, and the server's DnsForwarderGrammar gate no longer answers
+// any UI write.
 
 // ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------
 export const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
@@ -483,18 +419,6 @@ export function dnsObsView(
     + (ups ? ` · via ${ups}` : "");
 
   return { color, head, counters };
-}
-
-export type DnsModeLineView = { text: string; warn: boolean } | null;
-
-// The Connection card's DNS line (plan #102 dedupe): the DoH WARNING only — while the resolver reports no DoH errors there is no line,
-// the DNS tab owns the mode/provider words. When errors exist: count + last message, warn always set (the retired 60 s recency gate
-// hid a still-failing resolver; errorCount only resets with the session). Ported from renderDnsModeLine, halved here.
-export function dnsModeLineView(d: { doH?: { errorCount?: number | null; lastErrorMessage?: string | null } | null } | null | undefined): DnsModeLineView {
-  const doh = d?.doH;
-  const count = (doh?.errorCount || 0) as number;
-  if (!doh || count <= 0) return null;
-  return { text: `dns: ${count} DoH error(s), last: ${doh.lastErrorMessage || "?"}`, warn: true };
 }
 
 // ---- rate history (the sparkline) -----------------------------------------------------------

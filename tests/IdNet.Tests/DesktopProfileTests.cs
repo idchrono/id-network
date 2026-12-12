@@ -178,7 +178,7 @@ public class DesktopProfileTests
             Assert.DoesNotContain("\"DohUrl\"", raw);   // …and the old doh* keys are gone —
             Assert.DoesNotContain("\"DohRoute\"", raw);
             Assert.DoesNotContain("\"DohEnabled\"", raw);
-            Assert.DoesNotContain("\"DnsMode\"", raw);    // DNS egress moved to routing.json (RoutingSettings) too —
+            Assert.DoesNotContain("\"DnsMode\"", raw);    // DNS egress is FIXED since #352 — no profile (and no routing.json) carries a DNS choice
             Assert.DoesNotContain("\"DohProvider\"", raw); // profiles carry no DNS keys at all any more
             Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — every connection is full tunnel now
             Assert.DoesNotContain("LocalSubnets", raw); // LAN bypass moved to routing.json (RoutingSettings) — not a profile field anymore

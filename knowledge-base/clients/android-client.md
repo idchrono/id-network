@@ -1,11 +1,14 @@
 ---
 type: Component
 title: Android client (IdNet.Client.Droid)
-description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel DNS modes, the /__idnet/dl-* blob-download bridge to SAF, and the join-link flow.'
+description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel FIXED DNS egress (#352), the /__idnet/dl-* blob-download bridge to SAF, and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T16:43:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
+  - id: issue-352-fixed-dns-egress
+    resource: https://github.com/idchrono/id-network/issues/352
+    title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the phone''s routing.json carries no DNS keys any more (shared Client.Core stack), every non-exit connect announces dns-forwarding with the system-only chain'
   - id: spec-351
     resource: https://github.com/idchrono/id-network/issues/351
     title: 'Client: one profile per device — a re-join REPLACES the stored profile (the shared import path); the selection/rename/delete routes answer the host''s 404; ConnectBody.ProfileId stays for compatibility and resolves to the one profile'
@@ -232,20 +235,20 @@ The behaviours this page used to document as bespoke service logic are now the s
 
 One deliberate divergence from the old app: when Engine's in-session 10-attempt budget exhausts while the **desire** stands, DesktopApp's desired-state supervisor keeps retrying with capped backoff ([self-update doc covers the supervisor](../features/client-updates/client-self-update.md#restoring-the-connection-across-restarts)) instead of hard-stopping at "press Connect"; each attempt shows in the notification.
 
-## DNS (two modes: dns-forwarding | system)
+## DNS (fixed egress)
 
-Unchanged client-side choice, mirroring [client DNS modes](../features/system-dns/client-dns-modes.md); stored in `routing.json` (`DnsMode`, default `system`; unknown values read as system):
+FIXED client-side since [#352](https://github.com/idchrono/id-network/issues/352), mirroring [client DNS egress](../features/system-dns/client-dns-modes.md) through the SAME shared `RoutingSettings`/`DesktopApp` stack as desktop — the phone's `routing.json` carries NO DNS keys any more (a stored `dnsMode`/`dnsProviders` is ignored on load with ONE Warn naming the drop and vanishes on the next save), and every non-exit connect announces `dns-forwarding` with the **system-only chain** (`["system"]` — this device's detected servers, expanded at connect):
 
-- **`system` (default)** — idnet touches nothing; the phone keeps its resolvers and their :53 rides the tunnel as ordinary traffic.
-- **`dns-forwarding`** — answered ON THE TUNNEL FD by `TunDnsResponder`: its provider list + pin map is the ENGINE's —
+- **`dns-forwarding` — the fixed state, every non-exit session** — answered ON THE TUNNEL FD by `TunDnsResponder`: its provider list + pin map is the ENGINE's —
   `AnnounceConnect` carries the EFFECTIVE mode with the survivor entries and their connect-time pins (plan
   [#137](https://github.com/idchrono/id-network/issues/137)), so the platform pre-resolves nothing itself; a session whose
-  DoH hosts ALL fail pre-resolution arrives as `system` and bakes no `AddDnsServer`, no carrier, no responder (the
+  chain ALL fails pre-resolution (the fixed chain's usual failure: detection answering nothing) arrives as `system` and
+  bakes no `AddDnsServer`, no carrier, no responder (the
   pre-#137 platform-side second policy parked dead hosts on EMPTY pin sets and baked a carrier over a fully dead chain —
   every foreign name SERVFAILed); a forwarding announce with an empty list (never sent today) warns and behaves like
-  system; plain `IPv4[:port]` entries (plan [#135](https://github.com/idchrono/id-network/issues/135)) arrive as endpoints
+  system; plain `IPv4[:port]` entries — since #352 exactly the detected servers' endpoints — arrive as endpoints
   and never guard a host name. Zone names come from the live peer directory; foreign names go through `DnsForwarder` on
-  **protected sockets** — DoH clients and plain UDP clients alike — the ordered list with per-entry breakers + response
+  **protected sockets** — the plain UDP clients over the detected servers alike — the ordered list with per-entry breakers + response
   cache (plans [#131](https://github.com/idchrono/id-network/issues/131)/[#135](https://github.com/idchrono/id-network/issues/135)),
   never a *fallback* plaintext :53 to an OS resolver (the whole list failing answers SERVFAIL). The responder is disposed
   before the node at teardown. The responder also **feeds DNS observation** (plan
@@ -256,11 +259,13 @@ Unchanged client-side choice, mirroring [client DNS modes](../features/system-dn
   an enabled domain row), and zone/pinned answers never fire it. A `system` session builds no responder, so nothing is
   observed and the observation reports itself inert — the same honest posture as a desktop system session. (The domain
   ROWS themselves remain kept-not-applied on Android — banner, not silence.)
+- **`system` — the engine-internal state only** (since #352 no user-reachable path picks it): the exit-node role's force
+  and the degrade target. idnet touches nothing; the phone keeps its resolvers and their :53 rides the tunnel as ordinary traffic.
 - **The loopback ladder** (device finding, findings §Task 05): some devices — proven on Samsung One UI — reject a loopback tunnel DNS server outright (`AddDnsServer("127.0.0.1")` throws `IllegalArgumentException("Bad address")` from `VpnService.check`). The platform tries rung 1 (string overload), then the InetAddress overload, then falls back to carrying the resolver on an **unowned address inside the overlay subnet** (second-to-last host of the session's /prefix — our OWN interface IP never works: the kernel delivers it in-kernel and queries never reach the fd). For that, Core gained `TunIp.TryParseDnsQuery(…, alsoAcceptDestination)` + `TunDnsResponder(carrierAddress:)`: claim queries aimed at the carrier and reply FROM that exact address. Loopback stays the default everywhere else.
 
 ## Configuration storage (shared JSON stores)
 
-All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (transport, dnsMode/dnsProviders (the ordered mixed forwarder list — presets, https URLs, plain `IPv4[:port]` and the live `system` alias expanded at connect, plan [#167](https://github.com/idchrono/id-network/issues/167)), the ONE ordered routing table `Rules` + `Default` — `app` rows carry package names here, desktop-ids on Linux, the table shared across platforms since plan [#283](https://github.com/idchrono/id-network/issues/283)), `access-rules.json`, `port-forwards.json`, `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app row sends apps elsewhere.
+All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (transport, the ONE ordered routing table `Rules` + `Default` — `app` rows carry package names here, desktop-ids on Linux, the table shared across platforms since plan [#283](https://github.com/idchrono/id-network/issues/283); NO DNS keys since [#352](https://github.com/idchrono/id-network/issues/352) — DNS egress is fixed, a stored `DnsMode`/`DnsProviders` is ignored on load and dropped by the next save), `access-rules.json`, `port-forwards.json`, `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app row sends apps elsewhere.
 
 ## Joining a mesh (the one-time join link — still the primary flow)
 

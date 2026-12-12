@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-04T21:38:32+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
   - id: spec-339
     resource: https://github.com/idchrono/id-network/issues/339
@@ -90,7 +90,7 @@ sources:
     title: DataLinkPump (+ DataLinkConn) — the live TCP data-link, its supervisor with capped backoff and the bounded drop-oldest send queue
   - id: control-plane-link
     resource: src/IdNet.Core/Mesh/ControlPlaneLink.cs
-    title: ControlPlaneLink — the control-plane state machine: dial + Noise-IK register with the #250 plane rollback, supervisor (pings, dead-link detection, reconnect), rekey, the heartbeat RTT ring
+    title: 'ControlPlaneLink — the control-plane state machine: dial + Noise-IK register with the #250 plane rollback, supervisor (pings, dead-link detection, reconnect), rekey, the heartbeat RTT ring'
   - id: flow-key
     resource: src/IdNet.Core/Mesh/FlowKey.cs
     title: FlowKey — the IPv4 TCP/UDP 5-tuple handed to the host's app-gateway hook (parsed by IpV4.TryFlow)
@@ -321,7 +321,7 @@ machinery itself stays dormant) → anchored gateway (`_gatewayNodeId`,
 the first seen) → any available → none. The client's target SAVES as the routing table's `Default` and applies at the
 NEXT connect — the session's target is frozen at connect (`Session.ConnectTarget`), so a saved change rides the web UI's
 reconnect banner instead of switching live. DNS does not follow the selection — foreign-name
-egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
+egress is each client's own fixed [DNS egress](../features/system-dns/client-dns-modes.md) (#352). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown in the Connection
 settings card
 (`GET /api/gateways` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android the same SPA

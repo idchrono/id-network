@@ -188,17 +188,16 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector(".tab-bar .page-menu-toggle, .tab-bar [data-menu-page]")).toBeNull();
 
     act(() => t.click());
-    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the firewall one; #351 retired Profiles
+    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the firewall one; #351 retired
+    // Profiles, #352 retired DNS (the menu carries the four live pages)
     expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
       "connection",
-      "dns",
       "routing",
       "firewall",
       "diagnostics",
     ]);
     expect([...root.querySelectorAll("#page-menu li > button")].map((b) => b.textContent?.replace(/•|new/g, "").trim())).toEqual([
       "Connection",
-      "DNS",
       "Traffic",
       "Devices",
       "Diagnostics",
@@ -222,30 +221,30 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector("#app")).toBeNull(); // change token → back to the gate, like #logout
   });
 
-  it("the desktop strip renders the same five items with their labels (plan #124, #351)", async () => {
+  it("the desktop strip renders the same four items with their labels (plan #124, #351, #352)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const strip = view.container.querySelector(".tab-bar") as HTMLElement;
     expect([...strip.querySelectorAll("button")].map((b) => [b.getAttribute("data-page"), b.textContent?.replace(/•|new/g, "").trim()])).toEqual([
       ["connection", "Connection"],
-      ["dns", "DNS"],
       ["routing", "Traffic"],
       ["firewall", "Devices"],
       ["diagnostics", "Diagnostics"],
     ]);
   });
 
-  it("badges ride the page their card lives on: DNS draft dot on DNS, no new chip on Connection", async () => {
+  it("badges ride the page their card lives on: the Local network draft dot on Traffic (#352), no new chip on Connection", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
     expect(root.querySelector('[data-page="connection"] .badge')).toBeNull(); // plan #144: no "new" chip
-    expect(root.querySelector('[data-page="dns"] .dirty-dot')).toBeNull(); // clean until a DNS draft stands
-    act(() => (root.querySelector('[data-page="dns"]') as HTMLButtonElement).click());
-    fireEvent.change(root.querySelector("#dns-mode") as HTMLSelectElement, { target: { value: "dns-forwarding" } });
-    expect(root.querySelector('[data-page="dns"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved DNS or local network settings");
+    expect(root.querySelector('[data-page="routing"] .dirty-dot')).toBeNull(); // clean until a Local network draft stands
+    act(() => (root.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    fireEvent.change(root.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
+    fireEvent.click(root.querySelector("#local-network-add")!);
+    expect(root.querySelector('[data-page="routing"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved local networks");
     act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
-    expect(root.querySelector('[data-menu-page="dns"] .dirty-dot')).not.toBeNull();
+    expect(root.querySelector('[data-menu-page="routing"] .dirty-dot')).not.toBeNull();
   });
 
   it("unsaved Traffic edits: the Traffic item carries the dot; the toggle shows it only while another page is open", async () => {

@@ -7,7 +7,6 @@ import { createStore, initStore, reducer, StoreContext, type ClientStore, type D
 import { ClientContext, type ClientCtx } from "../client";
 import type { Profile, RouteTrace, StateFrame, TempReport, UpdateResponse } from "../types";
 import ConnectionPage from "../pages/ConnectionPage";
-import DnsPage from "../pages/DnsPage";
 import FirewallPage from "../pages/FirewallPage";
 import RoutingPage from "../pages/RoutingPage";
 import DiagnosticsPage from "../pages/DiagnosticsPage";
@@ -49,9 +48,7 @@ const ROUTING = {
   rules: TABLE_ROWS.map((r) => ({ ...r })),
   observeDns: true,
   transport: "udp",
-  dnsMode: "dns-forwarding",
-  dnsProviders: ["cloudflare", "google"],
-} as const;
+} as const; // #352: the dnsMode/dnsProviders keys are gone from the contract — DNS egress is fixed, there is nothing to mirror
 const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
 const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
@@ -153,7 +150,7 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
+function makeStore(page: "connection" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
   const rows = table === "empty" ? [] : TABLE_ROWS.map((r, i) => ({ uid: `u${i}`, ...r }));
   return createStore(reducer, {
     ...initStore(),
@@ -161,9 +158,6 @@ function makeStore(page: "connection" | "dns" | "routing" | "firewall" | "diagno
     ...(diagSub !== undefined && { diagSub }),
     profiles: PROFILES,
     st: { ...STATE, ...rolePatch(role), ...stPatch } as never,
-    dnsMode: "dns-forwarding",
-    dnsProviders: ["cloudflare", "google"],
-    systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the Dns page story shows the detected row
     accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
     portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],
     // plan one-routing-table #283: the composite renders the table with the fixture rows — saved, no draft; the strip's
@@ -250,7 +244,9 @@ export const UpdatePanelAutoUpdateOff: Story = { name: "UpdatePanel — auto-upd
 export const UpdatePanelAutoUpdateOn: Story = { name: "UpdatePanel — auto-update on", render: () => <Providers page="connection" update={AUTO_UPDATE_ON}><UpdatePanel /></Providers> };
 export const UpdatePanelAutoUpdatePinned: Story = { name: "UpdatePanel — auto-update pinned (deploy override)", render: () => <Providers page="connection" update={AUTO_UPDATE_PINNED}><UpdatePanel /></Providers> };
 export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
-// plan one-routing-table #283: the one ordered table — a populated table (direct rows pinned on top) and the empty posture.
+// plan one-routing-table #283: the one ordered table — a populated table (direct rows pinned on top) and the empty
+// posture. Spec #345 (kept across #352): the Local network card rides below the rules table in both — RulesEmpty is
+// also its empty-table posture with the warn line.
 export const RulesTable: Story = { name: "Traffic — one ordered table", render: () => <Providers page="routing" table="full"><RoutingPage hidden={false} /></Providers> };
 export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
@@ -264,14 +260,9 @@ export const DiagnosticsTrace: Story = { name: "Diagnostics — Route trace (no 
 export const DiagnosticsTraceOk: Story = { name: "Diagnostics — Route trace ok", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_OK} /></Providers> };
 export const DiagnosticsTraceProblem: Story = { name: "Diagnostics — Route trace problem", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_PROBLEM} /></Providers> };
 export const DiagnosticsStorage: Story = { name: "Diagnostics — Storage (temp files)", render: () => <Providers page="diagnostics" diagSub="storage"><DiagnosticsPage hidden={false} /></Providers> };
-export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
-export const DnsSettings: Story = { render: () => <Providers page="dns"><DnsPage hidden={false} /></Providers> };
-// Spec #345: the Local network card below the DNS card — DnsSettings shows it populated (the fixture table leads with
-// the `ip → local` rows), this one the empty-table posture with its warn line.
-export const DnsLocalNetworkEmpty: Story = { name: "DNS — Local network (empty table)", render: () => <Providers page="dns" table="empty"><DnsPage hidden={false} /></Providers> };
 
-// Plan #181: the same three surfaces under the exit ROLE — Traffic/DNS whole-page-disabled with banners, Connection with
-// no exit-target picker, forced-system DnsSummary and the accent EXIT NODE hero chip (Traffic in the degraded-NAT shape).
+// Plan #181: the same surfaces under the exit ROLE — Traffic whole-page-disabled with banners (NAT degraded shape) and
+// Connection with no exit-target picker and the accent EXIT NODE hero chip. (#352: the DNS page and its exit-role
+// story left with the page — the exit role's DNS forcing is an engine fact the hero banner already names.)
 export const ExitRoleConnection: Story = { name: "Exit role — Connection", render: () => <Providers page="connection" role="exit"><ConnectionPage hidden={false} /></Providers> };
 export const ExitRoleTraffic: Story = { name: "Exit role — Traffic (NAT degraded)", render: () => <Providers page="routing" role="exit-degraded"><RoutingPage hidden={false} /></Providers> };
-export const ExitRoleDns: Story = { name: "Exit role — DNS", render: () => <Providers page="dns" role="exit"><DnsPage hidden={false} /></Providers> };

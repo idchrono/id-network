@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
@@ -87,7 +87,7 @@ sources:
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on every non-revoked row (never-connected: silent re-mint; joined: a confirmed replacement — #197) + plan #82 "waiting to join" badge on never-seen (everConnected==false) rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), the overlay IP copying on click — the address IS the control (#229 kit .copy-plain), full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
+    title: 'clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on every non-revoked row (never-connected: silent re-mint; joined: a confirmed replacement — #197) + plan #82 "waiting to join" badge on never-seen (everConnected==false) rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), the overlay IP copying on click — the address IS the control (#229 kit .copy-plain), full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid'
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
     title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"; gate + 401 copy composed from ADMIN_TOKEN_TERM (glossary.ts, plan #84)
@@ -180,7 +180,7 @@ sources:
     title: EmbeddedServerNode — the server's one embedded mesh member and the mesh's built-in exit (gateway claim always advertised, IDNET/IDFWD NAT for the process lifetime, effective role claim && approval #213, all non-fatal #334)
   - id: issue-189
     resource: https://github.com/idchrono/id-network/issues/189
-    title: 'Strip the built-in internet exit: the server'"'"'s embedded mesh node loses the gateway role'
+    title: 'Strip the built-in internet exit: the server''s embedded mesh node loses the gateway role'
   - id: program
     resource: src/IdNet.Server/Program.cs
     title: idnet-server wiring — embedded server-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81); startup banner carries the ssh -L tunnel hint line under the web ui line (plan #83)
@@ -240,7 +240,7 @@ await server.DisposeAsync();    // cancels loops, stops listeners
 **Per-client exit-node preference.** A client may send a `select-gateway` control message with its preferred
 exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) so the
 preference survives reconnects and shows in the UI. No reply frame is sent and no DNS follows the selection — each
-client resolves names per its own [DNS mode](../features/system-dns/client-dns-modes.md). The server stays stateless
+client resolves names per its own fixed [DNS egress](../features/system-dns/client-dns-modes.md) (#352). The server stays stateless
 beyond that single field: no per-client routing happens here (the CoordinationServer relays data-plane frames without
 inspecting them; the exit role, when approved, runs in the embedded node, not in this relay path). See
 [node-agent.md](../core/node-agent.md) for the client side of the switch.
@@ -707,7 +707,7 @@ hosts remain supported exits alongside the built-in one.
   above (flush + refill), not treated as debris the built-in exit must step around.
 - **Transport.** **tcp data-link over loopback** (`DataTransport.Tcp`) — its frames ride the link to
   our own server, which relays them like every other member's; no UDP presence on loopback. No new ports: tunneled DNS
-  is just ordinary traffic (client-side [DNS modes](../features/system-dns/client-dns-modes.md)). TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
+  is just ordinary traffic (client-side [DNS egress](../features/system-dns/client-dns-modes.md)). TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
 - **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the node's overlay
   IP (`WebServer.StartMeshListener`; the primary host keeps its own bind, and a wildcard primary bind covers this
   endpoint instead of opening a second socket) — any peer can open the admin UI at

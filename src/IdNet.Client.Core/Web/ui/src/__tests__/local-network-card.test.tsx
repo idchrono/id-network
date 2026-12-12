@@ -1,6 +1,7 @@
-// Spec #345: the Local network card on the DNS page — a focused editor over the `ip → local` rows of the one rules
-// table. The save PUTs the WHOLE table (the card's rows leading, every other row verbatim), re-reads the server
-// truth, and while connected raises reconnect-pending "subnets"; the draft rides the DNS nav's dirty dot.
+// Spec #345: the Local network card on the Traffic page (#352 moved it off the retired DNS page) — a focused editor
+// over the `ip → local` rows of the one rules table. The save PUTs the WHOLE table (the card's rows leading, every
+// other row verbatim), re-reads the server truth, and while connected raises reconnect-pending "subnets"; the draft
+// rides the Traffic nav's dirty dot.
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { persistRoutingPuts, renderAuthed, settle, stubServer } from "./fakeServer";
@@ -17,7 +18,7 @@ const RULES = [
   { id: "d1", kind: "domain", match: "mail\\.", action: "gateway", nodeId: "gw1", enabled: true },
   { id: "a1", kind: "app", match: "org.mozilla.firefox", action: "gateway", nodeId: "gw1", enabled: false },
 ];
-const ROUTING = { rules: RULES, observeDns: false, dnsMode: "system", dnsProviders: [] };
+const ROUTING = { rules: RULES, observeDns: false }; // #352: the dnsMode/dnsProviders keys are gone from the contract
 
 // The Traffic page renders its table against the host's platform + gateway advertisement (rules-table.test.tsx's fixtures) —
 // the external-writer test below drives that page's real save.
@@ -27,9 +28,9 @@ const GATEWAYS = [
   { nodeId: "gw2", name: "amsterdam", overlayIp: "10.0.0.12" },
 ];
 
-async function openDns() {
+async function openTraffic() {
   const { view } = await renderAuthed();
-  fireEvent.click(view.container.querySelector('[data-page="dns"]')!);
+  fireEvent.click(view.container.querySelector('[data-page="routing"]')!);
   return view.container;
 }
 
@@ -41,7 +42,7 @@ const putBody = (fetchMock: ReturnType<typeof stubServer>) =>
 describe("Local network card (spec #345)", () => {
   it("lists the stored ip → local rows and never the other rows", async () => {
     stubServer({ "/api/routing": ROUTING });
-    const c = await openDns();
+    const c = await openTraffic();
     expect(rows(c)).toEqual(["192.168.1.0/24"]);
     expect(card(c).textContent).not.toContain("mail\\.");
     expect(card(c).textContent).not.toContain("firefox");
@@ -49,7 +50,7 @@ describe("Local network card (spec #345)", () => {
 
   it("adds and removes CIDRs on the draft; empty and duplicate adds are refused", async () => {
     stubServer({ "/api/routing": ROUTING });
-    const c = await openDns();
+    const c = await openTraffic();
     const input = c.querySelector<HTMLInputElement>("#local-network-cidr")!;
     const add = c.querySelector<HTMLButtonElement>("#local-network-add")!;
     expect(add.disabled).toBe(true); // empty
@@ -67,7 +68,7 @@ describe("Local network card (spec #345)", () => {
   it("save PUTs the whole table — the card's rows leading, the others verbatim — and re-syncs to the server truth", async () => {
     const fetchMock = stubServer({ "/api/routing": ROUTING });
     persistRoutingPuts(fetchMock, ROUTING);
-    const c = await openDns();
+    const c = await openTraffic();
     fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
     fireEvent.click(c.querySelector("#local-network-add")!);
     fireEvent.click(c.querySelector("#save-local-networks")!);
@@ -93,12 +94,10 @@ describe("Local network card (spec #345)", () => {
         { id: "d1", kind: "domain", match: "mail\\.", action: "gateway", nodeId: "gw1", enabled: true },
       ],
       observeDns: false,
-      dnsMode: "system",
-      dnsProviders: [],
     };
     const fetchMock = stubServer({ "/api/routing": doc });
     persistRoutingPuts(fetchMock, doc);
-    const c = await openDns();
+    const c = await openTraffic();
     expect(rows(c)).toEqual(["192.168.1.0/24", "10.20.0.0/16"]); // a disabled row stays listed — hiding it would let the merge silently drop it
     fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "172.16.0.0/16" } });
     fireEvent.click(c.querySelector("#local-network-add")!);
@@ -117,10 +116,10 @@ describe("Local network card (spec #345)", () => {
   it("save while connected toasts, raises the banner's \"local subnets\" reason and the nav dot lit the dirty draft", async () => {
     const fetchMock = stubServer({ "/api/routing": ROUTING });
     persistRoutingPuts(fetchMock, ROUTING);
-    const c = await openDns(); // the default /api/state frame is connected
+    const c = await openTraffic(); // the default /api/state frame is connected
     fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
     fireEvent.click(c.querySelector("#local-network-add")!);
-    await waitFor(() => expect(c.querySelector('[data-page="dns"] .dirty-dot')).not.toBeNull()); // the dirty draft lights the DNS nav dot
+    await waitFor(() => expect(c.querySelector('[data-page="routing"] .dirty-dot')).not.toBeNull()); // the dirty draft lights the Traffic nav dot (#352: the card lives here now)
     fireEvent.click(c.querySelector("#save-local-networks")!);
     await waitFor(() => expect(c.querySelector(".toast-msg")?.textContent).toBe("local networks saved — applied at the next connect"));
     await waitFor(() => expect(c.querySelector("#reconnect-banner")?.textContent).toContain("local subnets")); // reconnect-pending "subnets" while connected
@@ -134,7 +133,7 @@ describe("Local network card (spec #345)", () => {
         ? { status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: "row 2: not a valid IPv4 CIDR" }) }
         : passthrough(path, init),
     );
-    const c = await openDns();
+    const c = await openTraffic();
     fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "not-a-cidr" } });
     fireEvent.click(c.querySelector("#local-network-add")!);
     fireEvent.click(c.querySelector("#save-local-networks")!);
@@ -143,7 +142,7 @@ describe("Local network card (spec #345)", () => {
     expect((c.querySelector("#save-local-networks") as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("an external writer's save lands the card's draft with the NEW server truth — the Traffic table's save re-syncs it clean", async () => {
+  it("an external writer's save lands the card's draft with the NEW server truth — the rules table's save re-syncs it clean", async () => {
     const fetchMock = stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: GATEWAYS },
       "/api/routing": ROUTING,
@@ -151,20 +150,19 @@ describe("Local network card (spec #345)", () => {
     persistRoutingPuts(fetchMock, ROUTING);
     const { view } = await renderAuthed();
     const c = view.container;
-    fireEvent.click(c.querySelector('[data-page="dns"]')!);
+    fireEvent.click(c.querySelector('[data-page="routing"]')!);
     // dirty the card's draft with an unsaved CIDR — the card-local edit an external save must drop
     fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
     fireEvent.click(c.querySelector("#local-network-add")!);
     expect(rows(c)).toEqual(["192.168.1.0/24", "10.20.0.0/16"]);
-    // the external writer: the Traffic table edits the SAME table and saves — PUT + re-fetch, the routingRev bump re-syncs every card-local draft
-    fireEvent.click(c.querySelector('[data-page="routing"]')!);
+    // the external writer: the rules table ABOVE the card edits the SAME table and saves — PUT + re-fetch, the
+    // routingRev bump re-syncs every card-local draft (both writers live on this one page now, #352)
     const match = c.querySelector<HTMLInputElement>("#routing-table .rr-match")!;
     expect(match.value).toBe("192.168.1.0/24"); // the stored leading row
     fireEvent.change(match, { target: { value: "192.168.5.0/24" } });
     fireEvent.click(c.querySelector("#save-traffic-rules") as HTMLButtonElement);
     await settle();
-    // back on DNS: the card lists the NEW server truth — the externally edited row is present, the card's own draft edit is gone
-    fireEvent.click(c.querySelector('[data-page="dns"]')!);
+    // the card lists the NEW server truth — the externally edited row is present, the card's own draft edit is gone
     await waitFor(() => expect(rows(c)).toEqual(["192.168.5.0/24"]));
     expect((c.querySelector("#save-local-networks") as HTMLButtonElement).disabled).toBe(true); // re-synced clean — the draft dropped
   });

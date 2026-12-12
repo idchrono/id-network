@@ -43,8 +43,8 @@ public sealed record Profile
     // No local-subnet field either: LAN bypass is machine-local routing state, not server configuration — it lives in
     // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile.
 
-    // No DNS fields: where foreign-name lookups go (plan client-dns-modes) is machine-local routing state too — one
-    // choice for every connection this device makes, in RoutingSettings (DnsMode/DohProvider).
+    // No DNS fields: where foreign-name lookups go is machine-local routing state too — and since #352 it is FIXED
+    // (forwarding through this device's detected resolver), not a per-profile or even a stored machine-wide choice.
 }
 
 /// <summary>A profile as the web API shows it (plan per-client-keys): everything but the device's private node key — the API

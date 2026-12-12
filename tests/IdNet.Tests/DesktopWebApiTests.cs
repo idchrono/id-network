@@ -1171,52 +1171,64 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     private const string MacLocalReason = "kernel routing cannot select apps";
 
-    // ---- system DNS in GET /api/routing (plan system-dns #167) --------------------------------------------------------
+    // ---- the retired DNS egress keys (#352: gone from the contract) ---------------------------------------------------
 
     [Fact]
-    public async Task Routing_Get_Reports_Detected_System_Dns()
+    public async Task Routing_Carries_No_Dns_Keys_And_A_Put_Bearing_Them_Is_Ignored_Without_Error()
     {
-        // The DNS page shows the machine's current servers and offers the `system` alias — what the platform
-        // detects now is what connect-time expansion will dial, through this one field.
-        await using var web = new PlatformWeb(new AppNodesPlatform(null,
-            systemDns: [new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")]));
+        // #352: DNS egress is FIXED (every non-exit session forwards through this device's detected resolver) — the
+        // mode/chain left the persisted shape, the detected-servers display left with the DNS page, and the API
+        // answers none of the three keys on GET.
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _));      // no stored choice to mirror…
+            Assert.False(doc.RootElement.TryGetProperty("dnsProviders", out _)); // …no chain…
+            Assert.False(doc.RootElement.TryGetProperty("systemDns", out _));    // …and no detected-servers display (the DNS page is gone)
+        }
 
-        var sys = (await web.GetJsonAsync("/api/routing")).GetProperty("systemDns");
+        // A body still carrying ANY of them is answered 200 and lands NOWHERE — ignored like any unknown field: a valid
+        // mode + chain, a removed name, a garbage entry and a wrong shape alike (the spec #352: "ignored, no error").
+        foreach (var body in new[]
+        {
+            """{"dnsMode":"dns-forwarding","dnsProviders":["cloudflare","google"]}""",
+            """{"dnsMode":"system"}""",
+            """{"dnsMode":"split"}""",
+            """{"dnsMode":"gateway"}""",
+            """{"dnsProviders":["ftp://nope/"]}""",
+            """{"dnsProviders":"google"}""",
+            """{"dnsProviders":["google",7]}""",
+            """{"dnsProviders":[]}""",
+            """{"systemDns":[{"address":"9.9.9.9","source":"injected"}]}""",
+        })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body)).StatusCode);
+        }
 
-        Assert.Equal(2, sys.GetArrayLength());
-        Assert.Equal("192.168.1.1", sys[0].GetProperty("address").GetString());
-        Assert.Equal("Wi-Fi", sys[0].GetProperty("source").GetString());
-        Assert.Equal("8.8.8.8", sys[1].GetProperty("address").GetString());
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _));      // the ignored PUTs changed nothing…
+            Assert.False(doc.RootElement.TryGetProperty("dnsProviders", out _));
+            Assert.False(doc.RootElement.TryGetProperty("systemDns", out _));
+        }
+
+        // A real slot save creates the file — and even THAT save never resurrects the ignored keys.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"observeDns":true}""")).StatusCode);
+        var stored = File.ReadAllText(_routingPath);
+        Assert.DoesNotContain("DnsMode", stored);        // …the store never learned the keys
+        Assert.DoesNotContain("DnsProviders", stored);
     }
 
     [Fact]
-    public async Task Routing_Get_System_Dns_Is_Honest_Empty_Without_Detection()
+    public async Task Routing_Still_Answers_By_Name_For_The_Retired_Doh_Scalar_Keys()
     {
-        // "Could not detect" is an empty array, never a missing key and never a stale value — the SPA renders the notice without an add button.
-        await using var web = new PlatformWeb(new AppNodesPlatform(null));
-
-        var sys = (await web.GetJsonAsync("/api/routing")).GetProperty("systemDns");
-
-        Assert.Equal(JsonValueKind.Array, sys.ValueKind);
-        Assert.Equal(0, sys.GetArrayLength());
-    }
-
-    [Fact]
-    public async Task Routing_Put_Ignores_A_Stored_System_Dns_Key()
-    {
-        // The key is display-only: PUT never reads it (the ordinary unknown-key contract) — settings stay exactly as they were
-        // and the next GET still reports what the PLATFORM sees, not what someone tried to store.
-        await using var web = new PlatformWeb(new AppNodesPlatform(null, systemDns: [new SystemDnsServer("192.168.1.1", "Wi-Fi")]));
-
-        var ok = await web.PutRoutingAsync("""{"systemDns":[{"address":"9.9.9.9","source":"injected"}]}""");
-
-        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
-        var routing = await web.GetJsonAsync("/api/routing");
-        Assert.Equal("system", routing.GetProperty("dnsMode").GetString()); // untouched default
-        Assert.Equal(["cloudflare", "google", "adguard"], routing.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        var sys = routing.GetProperty("systemDns");
-        Assert.Equal("192.168.1.1", sys[0].GetProperty("address").GetString()); // the platform's answer — the injected one never landed
-        Assert.Equal(1, sys.GetArrayLength());
+        // The dohProvider/dohProviders retirement is a SEPARATE, deliberate contract (plan dns-doh-failover-cache):
+        // those keys still answer BY NAME with a 400 — scripts pinned to the old chain API must learn, not no-op.
+        var retired = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"google"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, retired.StatusCode);
+        Assert.Contains("dohProvider is retired", await retired.Content.ReadAsStringAsync());
+        var retiredList = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":["google"]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, retiredList.StatusCode);
+        Assert.Contains("dohProviders is retired", await retiredList.Content.ReadAsStringAsync());
     }
 
     /// <summary>One launchable app — enough for <c>platform.apps</c> to turn true.</summary>
@@ -1494,166 +1506,6 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("error").GetString()));
     }
 
-    // ---- /api/routing: machine-wide DNS egress (plan client-dns-modes) ---------------------------
-
-    [Fact]
-    public async Task Routing_Dns_Slots_Roundtrip_Validate_And_Keep_On_Absent_Keys()
-    {
-        // a fresh machine reads the defaults (a pre-move file has no DNS keys at all) — the default is system
-        // (plan dns-two-mode-unification)
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the ordered chain, always an array (plan dns-doh-failover-cache)
-        }
-
-        // present sets both slots (the Routing page's DNS save shape)… "tunnel-doh" is a removed name now (plan
-        // dns-two-mode-unification), so a valid one carries the round trip instead. The list REPLACES in order.
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"dns-forwarding","dnsProviders":["google","https://dns.example/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["google", "https://dns.example/dns-query"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        // …an absent slot keeps the stored choice — another section's save cannot wipe it…
-        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"rules":[{"id":"l1","kind":"ip","match":"10.0.0.0/8","action":"local"}]}""");
-        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(2, doc.RootElement.GetProperty("dnsProviders").GetArrayLength());
-        }
-
-        // …an EMPTY chain is a legal configured choice…
-        var cleared = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":[]}""");
-        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(0, doc.RootElement.GetProperty("dnsProviders").GetArrayLength());
-        }
-
-        // …and an unknown mode or unresolvable provider is a 400 that leaves nothing half-saved
-        var badMode = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"split"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badMode.StatusCode);
-        Assert.Contains("unknown DNS mode", await badMode.Content.ReadAsStringAsync());
-        var badProvider = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["google","ftp://nope/"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badProvider.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'ftp://nope/'", await badProvider.Content.ReadAsStringAsync());
-        var badShape = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":"google"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badShape.StatusCode);
-        Assert.Contains("dnsProviders must be an array", await badShape.Content.ReadAsStringAsync());
-        var badItem = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["google",7]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badItem.StatusCode);
-        Assert.Contains("must be a string", await badItem.Content.ReadAsStringAsync());
-        // the RETIRED scalar key is refused BY NAME (deliberate deviation from ignore-unknown-keys, plan dns-doh-failover-cache)
-        var retired = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"google"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, retired.StatusCode);
-        Assert.Contains("dohProvider is retired", await retired.Content.ReadAsStringAsync());
-        var retiredList = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":["google"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, retiredList.StatusCode);
-        Assert.Contains("dohProviders is retired — send dnsProviders", await retiredList.Content.ReadAsStringAsync());
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
-            Assert.Equal(0, doc.RootElement.GetProperty("dnsProviders").GetArrayLength()); // …the empty chain from the last good PUT stands
-        }
-
-        // dns-forwarding #135: a plain IPv4 entry is a legal member of the chain…
-        var plainOk = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["192.168.1.1","cloudflare"]}""");
-        Assert.Equal(HttpStatusCode.OK, plainOk.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["192.168.1.1", "cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        // …a hostname is not, and the 400 quotes the entry (nothing half-saved — the good chain stands)
-        var hostEntry = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["dns.example.com"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, hostEntry.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'dns.example.com'", await hostEntry.Content.ReadAsStringAsync());
-
-        // …and the `system` alias (#167) is a legal storable entry over the API, while a near-miss name is refused
-        // with the shared grammar wording (the alias listed among the accepted forms)
-        var aliasOk = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["system","cloudflare"]}""");
-        Assert.Equal(HttpStatusCode.OK, aliasOk.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["system", "cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        var aliasTypo = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["systemx"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, aliasTypo.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'systemx' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", await aliasTypo.Content.ReadAsStringAsync());
-    }
-
-    [Fact]
-    public async Task Routing_Dns_PlainHttp_Entries_Only_For_Private_Destinations() // plan #221
-    {
-        // a baseline chain to protect — so the 400s below prove nothing was saved
-        var baseline = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["cloudflare"]}""");
-        Assert.Equal(HttpStatusCode.OK, baseline.StatusCode);
-
-        // cleartext DoH to a public destination is refused with the shared wording, public IP literal and hostname alike
-        var publicIp = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["http://203.0.113.53/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, publicIp.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'http://203.0.113.53/dns-query' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", await publicIp.Content.ReadAsStringAsync());
-        var publicName = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["cloudflare","http://doh.example/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, publicName.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'http://doh.example/dns-query'", await publicName.Content.ReadAsStringAsync());
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the rejected PUTs left the store untouched
-        }
-
-        // the LAN/overlay/loopback cleartext cases are accepted end-to-end (grammar → settings → API) and stored verbatim,
-        // in order — the engine dials them through the unchanged #135 DoH path
-        var lan = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["http://192.168.1.10:8053/dns-query","http://100.64.0.1/dns-query","http://localhost:8053/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.OK, lan.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["http://192.168.1.10:8053/dns-query", "http://100.64.0.1/dns-query", "http://localhost:8053/dns-query"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        // every already-accepted form passes untouched: an https URL to that very public address, presets, the alias, plain IPv4[:port]
-        var unchanged = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["https://203.0.113.53/dns-query","adguard","system","192.168.1.1:5300"]}""");
-        Assert.Equal(HttpStatusCode.OK, unchanged.StatusCode);
-    }
-
-    [Fact]
-    public async Task Routing_Dns_System_Mode_Roundtrips() // plan client-dns-system-mode
-    {
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"system"}""");
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the provider slot is untouched
-        }
-    }
-
-    [Fact]
-    public async Task Routing_Dns_Removed_Mode_Names_Get_A_400_With_The_Two_Name_Hint() // plan dns-two-mode-unification
-    {
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // a fresh store: the default applies
-        }
-
-        var gateway = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"gateway"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, gateway.StatusCode);
-        Assert.Contains("unknown DNS mode 'gateway' — use dns-forwarding or system", await gateway.Content.ReadAsStringAsync());
-
-        var tunnelDoh = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"tunnel-doh"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, tunnelDoh.StatusCode);
-        Assert.Contains("use dns-forwarding or system", await tunnelDoh.Content.ReadAsStringAsync());
-
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing
-        }
-    }
-
     // ---- /api/routing: the retired route-mode keys (plan route-mode-selector, since removed) ----
 
     [Fact]
@@ -1670,9 +1522,13 @@ public class DesktopWebApiTests : IAsyncLifetime
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
             Assert.False(doc.RootElement.TryGetProperty("routeMode", out _));
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // the body's other slots DID land
+            Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _)); // #352: the DNS key is ignored too — no key at all
         }
-        Assert.False(File.ReadAllText(_routingPath).Contains("RouteMode", StringComparison.Ordinal)); // and the store never learns the key
+        // The ignored keys alone never create routing.json — a real slot save does, and even THAT save carries neither key.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"observeDns":true}""")).StatusCode);
+        var stored = File.ReadAllText(_routingPath);
+        Assert.False(stored.Contains("RouteMode", StringComparison.Ordinal)); // and the store never learns the key
+        Assert.False(stored.Contains("DnsMode", StringComparison.Ordinal));   // …nor the retired DNS one (#352)
     }
 
     [Fact]

@@ -4,8 +4,6 @@ import type { AccessRule, Rule } from "../types";
 import {
   ALL_NODES,
   checkResultLine,
-  dnsEntryTransport,
-  dnsModeLineView,
   fmtDur,
   gatewayStatusLine,
   localEnd,
@@ -17,7 +15,6 @@ import {
   stampOlder,
   trafficSavedMessage,
   unmatchedTargetLabel,
-  validateDnsEntry,
 } from "../utils";
 import { fmtBytes } from "@idnet/ui";
 
@@ -177,28 +174,6 @@ describe("fmtBytes / fmtDur", () => {
   });
 });
 
-describe("dnsModeLineView", () => {
-  // plan #102 dedupe: the line is the DoH warning only — the DNS tab owns the mode/provider words (its plan #92 tests left with them)
-  it("hidden while no DoH errors are reported — mode, provider, pins and port print nowhere here (the parameter type no longer even carries them)", () => {
-    expect(dnsModeLineView(null)).toBeNull();
-    expect(dnsModeLineView({})).toBeNull();
-    expect(dnsModeLineView({ doH: { errorCount: 0 } })).toBeNull();
-    expect(dnsModeLineView({ doH: null })).toBeNull();
-  });
-
-  it("a DoH error is the only content: count + last message, warn set regardless of the error's age", () => {
-    expect(dnsModeLineView({ doH: { errorCount: 2, lastErrorMessage: "timeout" } })).toEqual({
-      text: "dns: 2 DoH error(s), last: timeout",
-      warn: true,
-    });
-    // the retired 60 s recency gate: the view no longer even reads lastErrorAtUtc — any error count warns (it resets with the session)
-    expect(dnsModeLineView({ doH: { errorCount: 1 } })).toEqual({
-      text: "dns: 1 DoH error(s), last: ?",
-      warn: true,
-    });
-  });
-});
-
 describe("gatewayStatusLine", () => {
   it("an active id not in the live list renders gatewayLabel's 12-char short form, never the raw 64-char hex (plan #92 dedupe)", () => {
     const gone64 = "3f7c1e8a9b2d4c6e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"; // a real public-key-hex node id
@@ -207,57 +182,6 @@ describe("gatewayStatusLine", () => {
     expect(line).toBe("routing via 3f7c1e8a9b2d… (?)");
     expect(line).not.toContain(gone64); // the hero/status lines never emit the 64-char token
     expect(gatewayStatusLine({ activeGateway: "gone", gateways })).toBe("routing via gone… (?)"); // short unknown ids get the same form
-  });
-});
-
-// ---- validateDnsEntry (plan dns-forwarding #135) ------------------------------------------------
-// The mirror of IdNet.Core/Dns/DnsForwarderGrammar — the rejection string must stay the server's 400
-// wording VERBATIM (the same string C# DnsForwarderGrammar.Error produces; kept in sync by this pin).
-const GRAMMAR_400 = (entry: string) =>
-  `unknown DNS forwarder '${entry}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`;
-
-describe("validateDnsEntry (plan dns-forwarding #135)", () => {
-  it("accepts presets (any case), https URLs and IPv4[:port] entries", () => {
-    for (const ok of ["cloudflare", "Google", "ADGUARD", "system", "System", "SYSTEM", "https://dns.example/dns-query", "192.168.1.1", "192.168.1.1:5300", "8.8.8.8:53"]) {
-      expect(validateDnsEntry(ok)).toBeNull();
-    }
-    expect(validateDnsEntry("   ")).toBeNull(); // empty means nothing entered, not invalid
-  });
-
-  it("accepts plain-http entries only to private destinations (plan #221)", () => {
-    for (const ok of ["http://192.168.1.10:8053/dns-query", "http://10.0.0.5/dns-query", "http://100.64.0.1/dns-query", "http://127.0.0.1:8053/dns-query", "http://169.254.1.1/dns-query", "http://localhost:8053/dns-query", "http://LOCALHOST/dns-query", "http://[::1]:8053/dns-query"]) {
-      expect(validateDnsEntry(ok)).toBeNull();
-    }
-    for (const bad of ["http://203.0.113.53/dns-query", "http://8.8.8.8/dns-query", "http://2001:4860:4860::8888/dns-query", "http://100.128.0.1/dns-query", "http://172.32.0.1/dns-query", "http://LOCAL.example/dns-query"]) {
-      expect(validateDnsEntry(bad)).toBe(GRAMMAR_400(bad));
-    }
-  });
-
-  it("rejects hostnames and loopback with the server's 400 wording verbatim", () => {
-    expect(validateDnsEntry("dns.example.com")).toBe(GRAMMAR_400("dns.example.com"));
-    expect(validateDnsEntry("127.0.0.1")).toBe(GRAMMAR_400("127.0.0.1"));
-    expect(validateDnsEntry("127.0.0.1:5353")).toBe(GRAMMAR_400("127.0.0.1:5353"));
-    expect(validateDnsEntry("0.0.0.0")).toBe(GRAMMAR_400("0.0.0.0"));
-    expect(validateDnsEntry("10.1")).toBe(GRAMMAR_400("10.1")); // no abbreviated addresses
-    expect(validateDnsEntry("1.2.3.4:0")).toBe(GRAMMAR_400("1.2.3.4:0"));
-    expect(validateDnsEntry("1.2.3.4:65536")).toBe(GRAMMAR_400("1.2.3.4:65536"));
-    expect(validateDnsEntry("1.2.3.4:")).toBe(GRAMMAR_400("1.2.3.4:"));
-    expect(validateDnsEntry("http://clear.example")).toBe(GRAMMAR_400("http://clear.example"));
-  });
-
-  it("reproduces the exact C# grammar text (pinned here, lives in DnsForwarderGrammar.cs)", () => {
-    expect(validateDnsEntry("dns.example.com")).toBe(
-      "unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)",
-    );
-  });
-
-  it("dnsEntryTransport classifies the row chip by shape", () => {
-    expect(dnsEntryTransport("cloudflare")).toBe("DoH");
-    expect(dnsEntryTransport("https://dns.google/dns-query")).toBe("DoH");
-    expect(dnsEntryTransport("192.168.1.1")).toBe("DNS");
-    expect(dnsEntryTransport("192.168.1.1:5300")).toBe("DNS");
-    expect(dnsEntryTransport("system")).toBe("DNS"); // plan system-dns #167: the alias expands to plain servers
-    expect(dnsEntryTransport("System")).toBe("DNS");
   });
 });
 
