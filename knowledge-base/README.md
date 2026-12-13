@@ -65,7 +65,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Platform/      IClientPlatform.cs IClientDiagnostics.cs    # the OS seam: TUN, routing, system DNS, exit-node role (+ read-only doctor probes on Linux/Mac/Win)
   Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs PortForwardStore.cs RoutingSettings.cs
                  UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
-  Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs EgressRefusal.cs IpDomainMap.cs
+  Tunnel/        Engine.cs AppRouting.cs ClientDnsMode.cs DirectEndpointRoutes.cs DohProviderRoutes.cs EgressRefusal.cs IpDomainMap.cs
                  LocalExitRouter.cs   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161, SYN-acknowledging RST #297)
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
   Maintenance/   TempFilesService.cs   # the client's declared debris classes (downloaded updates, exe replace siblings, state-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S3)
