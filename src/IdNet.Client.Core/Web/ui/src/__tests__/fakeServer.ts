@@ -28,9 +28,8 @@ export const RESPONSES: Record<string, unknown> = {
   "/api/profiles": { profiles: [{ id: "p1", name: "home", host: "h", tcpPort: 1, udpPort: 2 }], activeId: "p1" },
   "/api/logs": { lines: "first\nsecond" },
   "/api/stats": { rxBps: 0, txBps: 0, ping: null }, // the control-link RTT (plan client-web-ui-server-ping) — null while idle / before the first pong
-  "/api/routing": { rules: [], observeDns: false },
+  "/api/routing": { rules: [] }, // #353: observeDns left with the capture flag — the wire never carries it
   "/api/access-rules": { rules: [] },
-  "/api/domains": { domains: [] },
   "/api/update": {},
 };
 

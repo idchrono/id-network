@@ -5,7 +5,7 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-21T01:40:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T04:59:11Z }
 sources:
   - id: spec-277
     resource: https://github.com/idchrono/id-network/issues/277
@@ -65,7 +65,7 @@ its files there and the **Windows ACL layer closes the gap instead** (see below)
 options carry the same `UnixCreateMode 0600`); the SQLite logs DB is tightened best-effort (db + `-wal` + `-shm`) at
 open; client `<config dir>/web-token`, `profiles.json`, `settings.json`, `routing.json` (incl. its one-time
 dns-forwarding migration write), `rules.json`, `port-forwards.json`, `stats.json`, `connection-state.json`,
-`update-settings.json`, `captured-domains.json`. `ctl.sock` is chmod'd 0700 right after bind — at the umask default
+`update-settings.json` (the `captured-domains.json` mirror left with the capture surface, #353). `ctl.sock` is chmod'd 0700 right after bind — at the umask default
 any local user could hand the running client an `idnet://` URL.
 
 # Windows: inherited ACLs stripped after every write

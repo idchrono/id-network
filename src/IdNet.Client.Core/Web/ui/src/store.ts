@@ -42,8 +42,7 @@ export interface Store {
   authed: boolean; // gate passed — the app shell is visible (vanilla: #app without .hidden)
   gateError: string; // the gate's <p class="error"> — kept across logout like vanilla (showGate() without an arg leaves it)
   page: PageName;
-  routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>")
-  diagSub: DiagSub; // …and the Diagnostics page's (plan #124), mirrored as "#/diagnostics/<sub>" — gates the logs panel's lazy mount
+  diagSub: DiagSub; // the Diagnostics page's visible sub-tab (plan #124), mirrored as "#/diagnostics/<sub>" — gates the logs panel's lazy mount
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
   profiles: Profile[]; // #351: the device's ONE profile (the server answers a list of at most one) — no selection any more
@@ -54,9 +53,9 @@ export interface Store {
   // known texts into an action; cleared by the next connect attempt and by a state frame showing connected
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
-  observeDns: boolean; // capture flag (plan exit-node-domain-capture) — the table's DNS observation switch
   // #352: dnsMode/dnsProviders/systemDns are gone — DNS egress is FIXED (every non-exit session forwards foreign names
   // through this device's detected resolver); there is no stored choice to mirror and no display left for it.
+  // #353: observeDns is gone — the capture flag retired; observation rides domain-row presence only.
   appBlockReason: string | null; // plan refuse-app-block-on-linux #285: why an `app → block` row is refused HERE (server truth, never PUT) — the rules editor disables the action with it as the hint; null = accepted
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // the table's Default ("" = auto): the Connection page's picker and the table toolbar write the same slot
@@ -70,8 +69,8 @@ export interface Store {
   // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
   draftDirty: Record<DraftDirtyKey, boolean>;
   // The last server truth of the routing table AND its Default (the Save fold of plan one-routing-table #283 carries both on
-  // one PUT) — isTrafficDirty compares against it, discard restores both, and everything that predicts the NEXT connect (the
-  // reconnect banner) or reads what is APPLIED (the DNS-observation row count) uses it, never the draft.
+  // one PUT) — isTrafficDirty compares against it, discard restores both, and everything that predicts the NEXT connect
+  // (the reconnect banner) uses it, never the draft.
   exitSaved: { rules: Rule[]; default: string };
   pendingReconnect: ReconnectReason[]; // next-connect settings saved during the live session; cleared when a session connects
 
@@ -128,28 +127,20 @@ const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
   ["logs", "diagnostics"],
 ]);
 
-// The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
-// A bare "#/routing" means rules — the Traffic rules sub-tab (plan traffic-rules-app-groups merged the old Rules and Apps sub-tabs
-// into it); an unknown sub is invalid like an unknown page.
-export type RoutingSub = "rules" | "dns";
-
-export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns"];
-
-// Retired sub-tab names that still parse, so an old bookmark keeps landing (plan traffic-rules-app-groups: "#/routing/apps" → Traffic
-// rules). A Map, not an object literal: the hash segment is user input and "constructor" must not resolve through the prototype.
-const ROUTING_SUB_ALIASES: ReadonlyMap<string, RoutingSub> = new Map([["apps", "rules"], ["capture", "rules"]]);
-
-// A "#/routing/<sub>" segment → its sub-tab (a current name or a retired alias), else null = not a routing sub at all.
-const routingSubOf = (sub: string): RoutingSub | null =>
-  (ROUTING_SUBS as readonly string[]).includes(sub) ? (sub as RoutingSub) : (ROUTING_SUB_ALIASES.get(sub) ?? null);
+// The Routing page's sub-tabs are RETIRED with #353 (the DNS observation panel left — the page is the rules table), but
+// the hash still parses their names so old bookmarks keep landing on the page: "#/routing/rules" (the bare form's explicit
+// spelling), "#/routing/apps" and "#/routing/capture" (retired earlier, plan traffic-rules-app-groups) and "#/routing/dns"
+// (retired with the panel). Any other second segment under "#/routing" is invalid like an unknown page.
+const RETIRED_ROUTING_SUBS: ReadonlySet<string> = new Set(["rules", "apps", "capture", "dns"]);
 
 // The Logs page has no sub-tabs any more (plan #42 merged Live and Search into one console), but the retired "#/logs/search"
 // segment still parses so an old bookmark or pasted link keeps landing on Logs. LogConsole serializes its committed query
 // after the route ("#/logs?q=…") via replaceState, so the matchers below strip a "?…" tail before matching.
 const LEGACY_LOGS_SUB = "search";
 
-// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it); Routing carries its sub-tab as
-// "#/routing/<sub>" and Diagnostics its "#/diagnostics/<sub>". The retired "#/dns" (#352), "#/updates", "#/profiles",
+// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it); Diagnostics carries its sub-tab as
+// "#/diagnostics/<sub>". Routing's sub-tabs are retired with #353, but their old names still parse ("#/routing/<sub>" —
+// RETIRED_ROUTING_SUBS) so a bookmark lands on the rules view. The retired "#/dns" (#352), "#/updates", "#/profiles",
 // "#/statistics" and "#/logs" bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124 / #351).
 // Anything else — no hash, a typo, a bad or misplaced sub — is null and the caller falls back to the connection
 // page. A trailing "?…" (the console's committed params) is ignored for routing purposes.
@@ -162,25 +153,16 @@ export function pageFromHash(hash: string): PageName | null {
   if (!page) return null;
   const subsOk =
     m[2] === undefined ||
-    (m[1] === "#/routing" && routingSubOf(m[2]) !== null) ||
+    (m[1] === "#/routing" && RETIRED_ROUTING_SUBS.has(m[2])) ||
     (m[1] === "#/diagnostics" && (DIAG_SUBS as readonly string[]).includes(m[2])) ||
-    (m[1] === "#/logs" && m[2] === LEGACY_LOGS_SUB); // only the four pages carry subs (plus the retired logs one), and only the known ones parse
+    (m[1] === "#/logs" && m[2] === LEGACY_LOGS_SUB); // only the pages that carry (or carried) subs parse, and only the known ones
   return subsOk ? page : null;
 }
 
-// The sub-tab a hash selects: its explicit "#/routing/<sub>" value when valid (a retired alias maps to its successor — "apps" is
-// Traffic rules now), else the default "rules" (a bare or other page — callers pair this with pageFromHash, which already rejected
-// any invalid second segment).
-export function routingSubFromHash(hash: string): RoutingSub {
-  const cut = hash.indexOf("?");
-  const m = /^#\/([a-z]+)\/([a-z]+)$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
-  return (m && m[1] === "routing" && routingSubOf(m[2])) || "rules";
-}
-
-// The sub-tab a hash selects for Diagnostics (the diagSubFromHash counterpart of routingSubFromHash): its explicit
-// "#/diagnostics/<sub>" value when valid, the retired "#/statistics" → "stats" and "#/logs" (or "#/logs/search") →
-// "logs" — and "checks" for everything else, including a bare "#/diagnostics", so an old doctor bookmark lands on the
-// checklist. Callers pair this with pageFromHash, which already rejected any invalid second segment.
+// The sub-tab a hash selects for Diagnostics: its explicit "#/diagnostics/<sub>" value when valid, the retired
+// "#/statistics" → "stats" and "#/logs" (or "#/logs/search") → "logs" — and "checks" for everything else, including
+// a bare "#/diagnostics", so an old doctor bookmark lands on the checklist. Callers pair this with pageFromHash, which
+// already rejected any invalid second segment.
 export function diagSubFromHash(hash: string): DiagSub {
   const cut = hash.indexOf("?");
   const m = /^#\/([a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
@@ -191,15 +173,12 @@ export function diagSubFromHash(hash: string): DiagSub {
   return "checks";
 }
 
-// The canonical hash for a view: a sub is written only when it differs from its default, so "#/routing/rules", bare
-// "#/routing" (and likewise "#/diagnostics/checks" vs bare "#/diagnostics") round-trip to the same URL instead of
-// rewriting each other.
-export const pageHash = (page: PageName, routingSub?: RoutingSub, diagSub?: DiagSub): string =>
-  page === "routing" && routingSub && routingSub !== "rules"
-    ? `#/routing/${routingSub}`
-    : page === "diagnostics" && diagSub && diagSub !== "checks"
-      ? `#/diagnostics/${diagSub}`
-      : "#/" + page;
+// The canonical hash for a view: a sub is written only when it differs from its default, so "#/diagnostics/checks" vs
+// bare "#/diagnostics" round-trips to the same URL instead of rewriting itself. Routing has no sub any more (#353) —
+// its canonical form is bare "#/routing"; the retired sub names only ever arrive from an old bookmark (pageFromHash
+// accepts them, this never writes them).
+export const pageHash = (page: PageName, diagSub?: DiagSub): string =>
+  page === "diagnostics" && diagSub && diagSub !== "checks" ? `#/diagnostics/${diagSub}` : "#/" + page;
 
 export function initStore(): Store {
   return {
@@ -208,8 +187,7 @@ export function initStore(): Store {
     // and trusted — so it starts signed in; App bootstraps the session data at mount. Desktop keeps starting at the gate.
     authed: isNativeMode(),
     gateError: "",
-    page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
-    routingSub: routingSubFromHash(location.hash), // …and "#/routing/capture" reopens its Capture sub-tab
+    page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" (or a retired "#/routing/<sub>" bookmark) reopens Routing
     diagSub: diagSubFromHash(location.hash), // …"#/diagnostics/logs" and the retired "#/logs" its logs panel (plan #124)
     connLive: "init",
     profiles: [],
@@ -217,8 +195,8 @@ export function initStore(): Store {
     stats: null,
     rateHistory: [],
     connectError: null,
-    observeDns: false,
     // #352: no dnsMode/dnsProviders/systemDns — DNS egress is fixed, there is nothing to mirror from GET /api/routing.
+    // #353: no observeDns either — the capture flag is retired; observation rides domain-row presence only.
     appBlockReason: null, // plan refuse-app-block-on-linux #285: nothing refused until GET /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "", // auto until routing.json names a Default
@@ -240,7 +218,7 @@ export function initStore(): Store {
 }
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings".
-export type RoutingSettings = Pick<Store, "observeDns" | "transport" | "exitDefault" | "rules"> & {
+export type RoutingSettings = Pick<Store, "transport" | "exitDefault" | "rules"> & {
   // plan refuse-app-block-on-linux #285: the host's block gate reason — optional for the same hand-built-snapshot
   // reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
   appBlockReason?: string | null;
@@ -254,7 +232,7 @@ export type Action =
   | { type: "gate"; message: string } // 401 mid-session: back to the gate, token kept (exactly vanilla's showGate("token rejected …"))
   | { type: "logout" }
   | { type: "clear-gate-error" }
-  | { type: "page"; page: PageName; routingSub?: RoutingSub; diagSub?: DiagSub } // the hash sync passes the parsed subs explicitly; a nav click omits them and keeps the last picks
+  | { type: "page"; page: PageName; diagSub?: DiagSub } // the hash sync passes the parsed sub explicitly; a nav click omits it and keeps the last pick
   | { type: "conn-live"; live: boolean }
   // live state / stats
   | { type: "state-frame"; st: StateFrame }
@@ -264,7 +242,7 @@ export type Action =
   | { type: "profiles"; profiles: Profile[] }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "observeDns" | "transport" | "exitDefault">> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "transport" | "exitDefault">> }
   | { type: "routing-default-persisted"; value: string } // a Default that landed by its own immediate PUT (the Connection page): working set and snapshot move together, so the table draft never sees it as drift (plan one-routing-table #283)
   // the routing table editor (plan one-routing-table #283 — working set; nothing persists until the table's Save).
   // Rows are addressed by their client uid, never by position. The local-prefix law (local rows lead) is kept by
@@ -316,10 +294,9 @@ export function reducer(s: Store, a: Action): Store {
     case "clear-gate-error":
       return { ...s, gateError: "" };
     case "page": {
-      // same tab AND subs (e.g. the hashchange echo of our own write) is silent; a nav click without explicit subs keeps the last picks
-      const routingSub = a.routingSub ?? s.routingSub;
+      // same tab AND sub (e.g. the hashchange echo of our own write) is silent; a nav click without an explicit sub keeps the last pick
       const diagSub = a.diagSub ?? s.diagSub;
-      return a.page === s.page && routingSub === s.routingSub && diagSub === s.diagSub ? s : { ...s, page: a.page, routingSub, diagSub };
+      return a.page === s.page && diagSub === s.diagSub ? s : { ...s, page: a.page, diagSub };
     }
     case "conn-live":
       if (s.restarting && !a.live) return { ...s, connLive: "down", restartSawDown: true }; // the old process went away…
@@ -401,8 +378,8 @@ export function reducer(s: Store, a: Action): Store {
     }
 
     case "discard-exit-edits":
-      // rows AND the Default go back to the last saved table (the Save fold of plan one-routing-table #283; the observation
-      // switch is not part of the working set); fresh uids so no row of the dropped working set keeps its DOM; routingRev stays
+      // rows AND the Default go back to the last saved table (the Save fold of plan one-routing-table #283); fresh uids so no row
+      // of the dropped working set keeps its DOM; routingRev stays
       return { ...s, exitDefault: s.exitSaved.default, rules: s.exitSaved.rules.map((r) => ({ ...r, uid: nextUid() })) };
 
     case "draft-dirty": // the card re-dispatches its comparison on every edit — an unchanged flag stays completely silent

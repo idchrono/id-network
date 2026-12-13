@@ -176,7 +176,6 @@ public sealed class DiagChecksLeakGuardTests
                 Path.Combine(dir, "rules.json"), Path.Combine(dir, "port-forwards.json"), Path.Combine(dir, "routing.json"), platform,
                 Path.Combine(dir, "update-settings.json"), Path.Combine(dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
-            app.Engine.CapturedDomainsPath = Path.Combine(dir, "captured-domains.json");
             app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
             app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
             app.Engine.ProviderHostResolver = _ => [];

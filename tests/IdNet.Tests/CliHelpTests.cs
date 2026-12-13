@@ -2,8 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using IdNet.Client;
 using IdNet.Client.Cli;
-using IdNet.Client.Storage;
-using IdNet.Client.Tunnel;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -143,7 +141,8 @@ public class CliHelpTests : IDisposable
 
         Assert.Equal(0, code);
         Assert.Contains($"usage: {Binary} rules list", output);
-        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", output); // every subverb is named — one command for the whole table (plan one-routing-table #283)
+        Assert.DoesNotContain("observe on|off", output); // the capture subcommands are retired (#353) — every remaining subverb is still named
+        Assert.DoesNotContain("add-from-capture", output);
         Assert.DoesNotContain("--group", output);
         Assert.DoesNotContain("domain rules:", output); // a bare list prints state — none did
         Assert.Equal("", error);
@@ -164,40 +163,5 @@ public class CliHelpTests : IDisposable
         Assert.DoesNotContain("no port forwards", output); // a bare list prints state — none did
         Assert.Equal("", error);
         Assert.False(File.Exists(path));
-    }
-
-    // ---- AC 2: the idempotent add-from-capture no-op counts the domains with no stray '$' -------------------------
-
-    [Fact]
-    public void Rules_AddFromCapture_Idempotent_Rerun_Counts_Domains_Without_A_Dollar_Sign()
-    {
-        // The capture file lives at CapturedDomainsFile.DefaultPath — redirected through the Android seam
-        // (ConfigPaths.OverrideDirectory), the ConfigPathsTests save/restore pattern, so the real config dir is untouched.
-        var prev = ConfigPaths.OverrideDirectory;
-        try
-        {
-            ConfigPaths.OverrideDirectory = _dir;
-            CapturedDomainsFile.Write(CapturedDomainsFile.DefaultPath,
-            [
-                new IpDomainMap.CapturedDomain("one.example", 3, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow),
-                new IpDomainMap.CapturedDomain("two.example", 1, DateTime.UtcNow, DateTime.UtcNow),
-            ]);
-
-            var routing = TempPath("routing-add-from-capture.json");
-            var (firstOut, _, firstCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing)); // the positional nodeId is the gateway the rows name
-            Assert.Equal(0, firstCode);
-            Assert.Contains("+2 rule(s)", firstOut); // both captured domains became rules
-            Assert.Contains("for gateway gw-1", firstOut);
-
-            var (secondOut, _, secondCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing));
-            Assert.Equal(0, secondCode); // an idempotent no-op re-run is still success
-            var line = Assert.Single(secondOut.Split('\n'), l => l.StartsWith("nothing to add", StringComparison.Ordinal));
-            Assert.Contains("all 2 selected domain(s)", line); // the count reads as a count…
-            Assert.DoesNotContain("$", line); // …not "$2" — the literal '$' before {res.Skipped} is gone
-        }
-        finally
-        {
-            ConfigPaths.OverrideDirectory = prev;
-        }
     }
 }

@@ -34,7 +34,6 @@ public sealed class ExitNodePortForwardTests
 
         var engine = new Engine(new NoOpPlatform())
         {
-            CapturedDomainsPath = Path.Combine(dir, "captured-domains.json"),
             DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json"),
             LocalExitStatePath = Path.Combine(dir, "local-exit.json"),
             DnsBindPort = FreeUdpPort(),

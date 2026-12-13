@@ -44,8 +44,7 @@ vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
 vi.mock("../pages/routing/LocalNetworkCard", async (orig) => wrapSelf("localNet", await orig())); // spec #345: the LAN-bypass card lives on the Traffic page since #352 — count its OWN renders
 vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", await orig())); // the Connection page's Updates panel (plan #144) — a stats frame must not wake it either
-vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic rules sub-tab
-vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
+vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic table (#353 retired the sub-tab strip around it)
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
 // #351: the profile card replaced the profile table — count the card's OWN renders so the isolation assertions below stay honest
 vi.mock("../pages/connection/ProfileCard", async (orig) => {
@@ -99,8 +98,7 @@ describe("render isolation", () => {
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, dns: { mode: "doh", forwardedQueries: 5, capturedDomainCount: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // allowed: it renders stats
-    expect(count("dnsObs")).toBeGreaterThan(0); // allowed — and proves the card counters do see card renders
-    expect(count("rulesPanel")).toBe(0); // plan one-routing-table #283: the rules editor ignores stats frames
+    expect(count("rulesPanel")).toBe(0); // plan one-routing-table #283: the rules editor ignores stats frames — #353: a dns slice included (the DNS-observation panel that used to read it is retired)
   });
 
   it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile card", async () => {

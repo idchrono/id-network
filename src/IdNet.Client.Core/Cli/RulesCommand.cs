@@ -7,8 +7,7 @@ namespace IdNet.Client.Cli;
 /// <summary>The one-shot <c>rules</c> command (plan one-routing-table #283): manages the ONE ordered routing table in
 /// the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms,
 /// so no reconnect is needed. It replaces <c>exit-rules</c> and <c>internet-filter</c>: <c>list | add | move | enable |
-/// disable | remove | default | test</c> are the row operations; the observe-only capture keeps its home here as
-/// <c>observe on|off</c> and <c>add-from-capture</c> (the capture feature survives — it only feeds the table).</summary>
+/// disable | remove | default | test</c> are the row operations.</summary>
 internal static class RulesCommand
 {
     private const string Usage = """
@@ -18,8 +17,6 @@ internal static class RulesCommand
                              | enable <ruleId> | disable <ruleId> | remove <ruleId>
                              | default <nodeId>|local|block|clear
                              | test [--app <id>] [--domain <name>] [--ip <addr>]
-                             | observe on|off
-                             | add-from-capture <nodeId|local> [--all|--domain a,b]
                Rules are evaluated in list order, first match wins; local rows must stay first (the kernel applies
                them before the flow rules). Edits hot-reload into a running instance — no reconnect.
         """;
@@ -35,7 +32,6 @@ internal static class RulesCommand
             case "list":
                 {
                     Console.WriteLine($"default: {(store.Default is null ? "(auto — the ordinary exit pick)" : store.Default)}");
-                    Console.WriteLine($"observe: {(store.ObserveDns ? "on" : "off")}");
                     var rows = store.Rules;
                     if (rows.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
                     CliOutput.PrintTable(["ID", "KIND", "MATCH", "ACTION", "ROW"],
@@ -68,7 +64,7 @@ internal static class RulesCommand
                     if (RoutingSettings.ParseKind(kind) is null) { Console.Error.WriteLine($"kind must be app, domain or ip — “{kind}” is not one"); return 2; }
                     if (kind == "gateway") { Console.Error.WriteLine("kind must be app, domain or ip — “gateway” is an action, not a kind"); return 2; }
 
-                    if (kind == "app" && action == "block" && appBlockReason is { Length: > 0 }) { Console.Error.WriteLine($"error: {appBlockReason}"); return 1; } // plan refuse-app-block-on-linux #285: the store never sees a row this host cannot enforce — the same reason the API answers 400 (add-from-capture only ever creates domain rows, so it needs no gate)
+                    if (kind == "app" && action == "block" && appBlockReason is { Length: > 0 }) { Console.Error.WriteLine($"error: {appBlockReason}"); return 1; } // plan refuse-app-block-on-linux #285: the store never sees a row this host cannot enforce — the same reason the API answers 400
 
                     var rows = store.Rules.ToList();
                     var row = new RoutingSettings.RuleRecord(Guid.NewGuid().ToString("N"), kind, match, action, nodeId);
@@ -192,72 +188,6 @@ internal static class RulesCommand
                         RouteActionKind.Block => $"→ block — refused ({row}) — {what}",
                         _ => $"→ auto — the ordinary exit pick ({what})",
                     });
-                    return 0;
-                }
-
-            case "observe":
-                {
-                    if (args.Length < 3 || args[2] is not ("on" or "off")) { Console.Error.WriteLine("observe wants: observe on|off"); return 2; }
-                    store.SetObserveDns(args[2] == "on");
-                    Console.WriteLine($"observe: {(args[2] == "on" ? "on — every resolved domain is captured even with no domain row" : "off — observation follows domain rows")}");
-                    return 0;
-                }
-
-            case "add-from-capture":
-                {
-                    // plan exit-node-domain-capture: bulk-import the captured round of this machine's last session —
-                    // the table took over the rule shape, the capture file and this bulk path did not change.
-                    if (args.Length < 3) { Console.Error.WriteLine("add-from-capture wants: add-from-capture <nodeId|local> [--all|--domain a,b]"); return 2; }
-                    var nodeIdArg = args[2];
-                    var all = false;
-                    string? domainList = null;
-                    for (var i = 3; i < args.Length; i++)
-                    {
-                        if (args[i] == "--all") { all = true; }
-                        else if (args[i] == "--domain" && i + 1 < args.Length) { domainList = args[++i]; }
-                        else { Console.Error.WriteLine($"unknown flag: {args[i]}"); return 2; }
-                    }
-
-                    if (all == (domainList is not null)) { Console.Error.WriteLine("exactly one of --all or --domain a,b is required"); return 2; }
-
-                    var captured = CapturedDomainsFile.Read(CapturedDomainsFile.DefaultPath); // the running instance mirrors its session's registry here
-                    if (captured.Count == 0) { Console.Error.WriteLine($"error: no capture list at {CapturedDomainsFile.DefaultPath} — connect with 'rules observe on' and run the app first"); return 1; }
-
-                    var wanted = all ? captured.Select(c => c.Domain).ToList()
-                        : domainList!.Split(',').Select(s => s.Trim().TrimEnd('.').ToLowerInvariant()).Where(s => s.Length > 0).Distinct().ToList(); // normalized like every name the client observes
-                    var known = new HashSet<string>(captured.Select(c => c.Domain), StringComparer.Ordinal);
-                    wanted = wanted.Where(d => { if (known.Contains(d)) { return true; } Console.Error.WriteLine($"warning: '{d}' is not in the capture list — skipped"); return false; }).ToList();
-
-                    // The suggested pattern comes from the ONE shared generator, so UI, file and rules can never disagree.
-                    var rows = store.Rules.ToList();
-                    var existing = rows.Where(r => r.Kind == "domain").Select(r => r.Match).ToHashSet(StringComparer.Ordinal);
-                    var added = 0;
-                    var skipped = 0;
-                    // 'local' is the sentinel for this machine's own internet — those captures become LOCAL rows (kernel
-                    // carve-outs), never gateway rows naming a node called "local" (the store refuses that shape)
-                    var (rowAction, rowNode) = nodeIdArg == Gateway.Local ? ("local", (string?)null) : ("gateway", (string?)nodeIdArg);
-                    foreach (var domain in wanted)
-                    {
-                        var pattern = DomainRulePatterns.For(domain);
-                        if (existing.Add(pattern))
-                        {
-                            rows.Add(new RoutingSettings.RuleRecord(Guid.NewGuid().ToString("N"), "domain", pattern, rowAction, rowNode));
-                            added++;
-                        }
-                        else
-                        {
-                            skipped++;
-                        }
-                    }
-
-                    if (added == 0)
-                    {
-                        Console.WriteLine($"nothing to add — all {skipped} selected domain(s) already have a rule with the same pattern");
-                        return 0; // an idempotent no-op re-run is still success: nothing was wrong, there was just nothing new
-                    }
-
-                    if (store.MergeRules(rows, setDefault: false, defaultRaw: null) is { } err) { Console.Error.WriteLine($"error: {err}"); return 1; }
-                    Console.WriteLine($"+{added} rule(s) {(nodeIdArg == Gateway.Local ? "→ local (this machine's own internet)" : $"for gateway {nodeIdArg}")}{(skipped > 0 ? $", skipped {skipped} already covered" : "")} — a running instance picks this up without reconnect");
                     return 0;
                 }
 

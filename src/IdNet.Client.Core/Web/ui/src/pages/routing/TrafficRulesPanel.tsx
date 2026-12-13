@@ -1,18 +1,17 @@
-// The Routing page's Traffic rules sub-tab — ONE ordered table (plan one-routing-table #283). Every routing mechanism
+// The Routing page's Traffic rules panel — ONE ordered table (plan one-routing-table #283). Every routing mechanism
 // the client has is a row here: app / domain / ip matchers, gateway / local / block actions, first match wins in the
 // order you see. The editor has three parts: the pinned DIRECT group (rows whose action is `local` — the OS applies
 // "off the tunnel" before any tunnel code runs, so the store keeps them leading and the group says so), the flow rows
-// below it, and the toolbar: "+ add row" buttons, the Default selector (the fall-through every unmatched packet takes),
-// the Observe DNS switch (the capture the domain rows steer by, plan exit-node-domain-capture), and a dry-run test box
-// (domain and/or ip → the winning row, POST /api/routing/check — advisory, never a gate on save).
+// below it, and the toolbar: "+ add row" buttons, the Default selector (the fall-through every unmatched packet takes)
+// and a dry-run test box (domain and/or ip → the winning row, POST /api/routing/check — advisory, never a gate on save).
+// (#353 retired the Observe DNS switch with the capture surface — observation rides the domain rows themselves.)
 //
-// One Save / Discard bar for the whole sub-tab: the ROWS and the Default are a draft (isTrafficDirty → the dirty class
-// on save, the discard confirm, the nav dot via UnsavedDot); only the observation switch writes immediately, like the
-// card it came from. Save is ONE PUT /api/routing { rules, default? } validated atomically — `default` present only when
-// the select moved — a 400 writes nothing and keeps the draft. A debounced useRoutingCheck outlines rows the server
-// rejects, keyed by client uid, and answers the test box. On hosts without per-destination routing the domain/ip rows
-// are kept, not applied (the page-level #routing-inert banner says why; app rows still steer the membership) — the
-// editor stays usable, exactly like the old Apps card.
+// One Save / Discard bar for the whole panel: the ROWS and the Default are a draft (isTrafficDirty → the dirty class
+// on save, the discard confirm, the nav dot via UnsavedDot). Save is ONE PUT /api/routing { rules, default? } validated
+// atomically — `default` present only when the select moved — a 400 writes nothing and keeps the draft. A debounced
+// useRoutingCheck outlines rows the server rejects, keyed by client uid, and answers the test box. On hosts without
+// per-destination routing the domain/ip rows are kept, not applied (the page-level #routing-inert banner says why; app
+// rows still steer the membership) — the editor stays usable, exactly like the old Apps card.
 import { useMemo, useState } from "react";
 import {
   ApplyBadge,
@@ -34,7 +33,6 @@ import {
   useConfirm,
 } from "@idnet/ui";
 import { useClient } from "../../client";
-import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import {
@@ -197,26 +195,6 @@ function DefaultPicker() {
   );
 }
 
-// Observation is DERIVED on the server (an enabled domain row starts the capture hot); this switch adds the explicit
-// wish to capture without domain rows too, optimistically.
-function ObserveSwitch() {
-  const s = useStore((x) => ({ observeDns: x.observeDns }), shallowEqual);
-  const toggle = useOptimisticRoutingFlag("observeDns", "observeDns", (on) => (on ? "DNS observation on — names are captured" : "DNS observation off — domain rows still capture while they stand"));
-  return (
-    <span className="tb-item">
-      <Switch
-        size="sm"
-        id="routing-observe-dns"
-        ariaLabel="observe DNS"
-        checked={s.observeDns}
-        title="capture resolved names even without domain rows — the DNS observation panel lists them"
-        onChange={(on) => void toggle(on)}
-      />{" "}
-      <label htmlFor="routing-observe-dns">Observe DNS</label>
-    </span>
-  );
-}
-
 export default function TrafficRulesPanel() {
   const { d, saveTrafficRules, api } = useClient();
   const ask = useConfirm();
@@ -259,7 +237,7 @@ export default function TrafficRulesPanel() {
   const discard = async () => {
     const ok = await ask({
       title: "Discard unsaved routing rows?",
-      message: "Every row — added, edited, moved, switched — and the Default go back to the last saved table; the observation switch keeps its current value.",
+      message: "Every row — added, edited, moved, switched — and the Default go back to the last saved table.",
       confirmLabel: "discard",
       danger: true,
     });
@@ -268,7 +246,7 @@ export default function TrafficRulesPanel() {
 
   return (
     <>
-      {/* card-head unification (kit SectionHead): title left, the sub-tab's only save / discard right */}
+      {/* card-head unification (kit SectionHead): title left, the table's only save / discard right */}
       <SectionHead
         id="traffic-rules-bar"
         title={<>Traffic rules <ApplyBadge kind="on-save" /></>}
@@ -296,7 +274,6 @@ export default function TrafficRulesPanel() {
         <Button id="add-rule-domain" variant="ghost" onClick={() => d({ type: "rule-add", kind: "domain" })}>+ domain row</Button>
         <Button id="add-rule-ip" variant="ghost" onClick={() => d({ type: "rule-add", kind: "ip" })}>+ ip row</Button>
         <DefaultPicker />
-        <ObserveSwitch />
       </GridToolbar>
 
       <GridToolbar className="er-test" id="rules-test">

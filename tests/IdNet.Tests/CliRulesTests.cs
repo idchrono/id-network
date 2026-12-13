@@ -5,7 +5,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan one-routing-table #283 — the one <c>rules</c> command over the shared routing file: list/add/move/
-/// enable/disable/remove/default/test plus the capture helpers (observe, add-from-capture). Driven through the real
+/// enable/disable/remove/default/test. Driven through the real
 /// entry point with Console captured (the <c>CliHelpTests</c> pattern), always against a redirected temp store — a
 /// missing store seeds the one LAN row in memory and writes nothing until the first accepted edit. Serialized in
 /// engine-session: this captures the process-wide Console.</summary>
@@ -77,7 +77,6 @@ public class CliRulesTests : IDisposable
         Assert.Equal(0, code);
         Assert.Equal("", e);
         Assert.Contains("default: (auto — the ordinary exit pick)", o);
-        Assert.Contains("observe: off", o);
         Assert.Contains("192.168.1.0/24", o); // the seed LAN row is listed in file order…
         Assert.Contains("local", o); // …and its action reads plainly
         Assert.False(File.Exists(path)); // a read never seeds the file
@@ -341,23 +340,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("is this device, not a node", err);
     }
 
-    // ---- observe + the ordering law --------------------------------------------------------------------------------
-
-    [Fact]
-    public void Observe_On_Off_Persists_The_Capture_Flag()
-    {
-        var path = TempPath("observe");
-        var (o, e, code) = Run(path, "observe", "on");
-        Assert.Equal(0, code);
-        Assert.Contains("observe: on — every resolved domain is captured even with no domain row", o);
-        Assert.Contains("\"ObserveDns\":true", File.ReadAllText(path));
-
-        (_, _, code) = Run(path, "observe", "off");
-        Assert.Equal(0, code);
-        Assert.DoesNotContain("\"ObserveDns\"", File.ReadAllText(path)); // off is the absence of the key
-        (_, e, code) = Run(path, "observe", "maybe");
-        Assert.Equal(2, code);
-    }
+    // ---- the ordering law -------------------------------------------------------------------------------------------
 
     [Fact]
     public void A_Local_Row_Appended_Behind_A_Flow_Row_Is_Refused_Naming_The_Row()

@@ -1,8 +1,8 @@
-// Plan exit-node-role honesty (#181), task 06 (re-pinned for plan one-routing-table #283): under the exit ROLE the whole
-// Traffic page is informational — one disabled fieldset (#routing-role-gate) contains EVERY interactive control of both
-// sub-tabs (the sub-tab strip, the rule table, the test box, the Observe switch), and the banner names --exit-node, the
-// restart-to-leave path and (when exitNat.ok is false) the recorded NAT reason. With the role off the page renders exactly
-// as before: no banner, gate not disabled, controls live.
+// Plan exit-node-role honesty (#181), task 06 (re-pinned for plan one-routing-table #283, #353): under the exit ROLE the
+// whole Traffic page is informational — one disabled fieldset (#routing-role-gate) contains EVERY interactive control of
+// the page (the rule table, the test box, the Local network card — the sub-tab strip left with #353), and the banner
+// names --exit-node, the restart-to-leave path and (when exitNat.ok is false) the recorded NAT reason. With the role off
+// the page renders exactly as before: no banner, gate not disabled, controls live.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { persistRoutingPuts, renderAuthed, settle, stubServer } from "./fakeServer";
@@ -53,12 +53,10 @@ describe("Traffic page under the exit role", () => {
     expect(gate.hasAttribute("disabled")).toBe(true);
 
     const all = controls(c);
-    expect(all.length).toBeGreaterThan(10); // both sub-tabs mounted: sub-tabs, the table's rows, the test box — not an empty assertion
-    expect(all.some((el) => el.id === "subtab-rules")).toBe(true);
-    expect(all.some((el) => el.id === "subtab-dns")).toBe(true);
+    expect(all.length).toBeGreaterThan(10); // the table's rows, the test box, the Local network card — not an empty assertion
     expect(all.some((el) => el.id === "add-rule-domain")).toBe(true);
     expect(all.some((el) => el.id === "routing-default-select")).toBe(true);
-    expect(all.some((el) => el.id === "routing-observe-dns")).toBe(true);
+    expect(all.some((el) => el.id === "test-domain")).toBe(true);
     for (const el of all) expect(gate.contains(el)).toBe(true); // nothing interactive escaped the gate
   });
 
@@ -73,10 +71,9 @@ describe("Traffic page under the exit role", () => {
     expect(c.querySelector("#page-routing .inline-notice.warn")).toBeNull();
     const gate = c.querySelector("#routing-role-gate") as HTMLFieldSetElement;
     expect(gate.hasAttribute("disabled")).toBe(false);
-    // and the page still works: the Observe switch flips on click (no gate interference), PUTting the flag
-    const sw = c.querySelector<HTMLButtonElement>("#routing-observe-dns")!;
-    expect(gate.contains(sw)).toBe(true);
-    await act(async () => void sw.click());
-    expect(sw.getAttribute("aria-checked")).toBe("true");
+    // and the page still works: a fresh domain row lands in the table (no gate interference)
+    const before = c.querySelectorAll("#page-routing [id^='rule-row-']").length;
+    await act(() => (c.querySelector("#add-rule-domain") as HTMLButtonElement).click());
+    expect(c.querySelectorAll("#page-routing [id^='rule-row-']")).toHaveLength(before + 1);
   });
 });

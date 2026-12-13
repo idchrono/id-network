@@ -4,7 +4,7 @@ title: 'Client DNS egress (fixed: forwarding through this device''s resolver)'
 description: 'DNS egress is FIXED (#352): every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the #167 alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T03:36:10Z }
 sources:
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
@@ -41,7 +41,7 @@ sources:
     title: 'System DNS as a live forwarder entry: the `system` chain alias + connect-time expansion, IClientPlatform.DetectSystemDns on every OS — since #352 the alias IS the whole chain'
   - id: issue-160-dns-observation
     resource: https://github.com/idchrono/id-network/issues/160
-    title: 'Android: DNS observation feeding IpDomainMap — TunDnsResponder gains onForwardedAnswer, AnnounceConnect carries the sink, the record gate reads the combined wish live'
+    title: 'Android: DNS observation feeding IpDomainMap — TunDnsResponder gains onForwardedAnswer, AnnounceConnect carries the sink, the record gate reads the wish live'
   - id: plan-144
     resource: https://github.com/idchrono/id-network/issues/144
     title: 'Client web UI: rebuild the SPA with Storybook primitives'
@@ -293,11 +293,10 @@ detected servers left with the DNS page (#352) — detection now lives at the en
      or whose redirection still fails after those retries, flips THIS session to `system` (`DegradeToSystem`) — the
      provider routes are disposed, their IPs handed back to the local-exit router, and the matrix re-runs once
      (`EnsureLocalDns` loops at most two passes). Reconnect to retry forwarding.
-4. **Observation composes** ([exit routing](../exit-routing/exit-node-domain-routing.md),
-   [capture mode](../exit-routing/domain-capture-mode.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
-   whenever the policy wishes observation — the routing table's wish, the observe flag OR an enabled domain row
-   (`RoutePolicy.ObservesDns` since [#283](https://github.com/idchrono/id-network/issues/283)) — in a Full-tunnel
-   (non-exit-node) session (`RulesApply`), read live, so flipping rows/capture needs no rebuild and no second
+4. **Observation composes** ([exit routing](../exit-routing/exit-node-domain-routing.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
+   whenever the policy wishes observation — ≥1 enabled `domain` row
+   (`RoutePolicy.ObservesDns` since [#283](https://github.com/idchrono/id-network/issues/283); [#353](https://github.com/idchrono/id-network/issues/353) retired the observe flag that could wish with zero rows, so the [capture mode](../exit-routing/domain-capture-mode.md) feature is gone) — in a Full-tunnel
+   (non-exit-node) session (`RulesApply`), read live, so flipping rows needs no rebuild and no second
    resolver. Since #160 Android's in-tunnel responder feeds THE SAME map — its answers reach it through the sink
    carried by `AnnounceConnect`. Observation is **forwarder-fed only** on every platform; since #352 every
    non-exit session HAS a forwarding resolver (the fixed state), so observation needs no mode flip to start — only
@@ -481,7 +480,7 @@ On failure the session **degrades to `system`** — `DegradeToSystem` flips the 
 - `DNS mode 'system' — this machine's lookups are not forwarded or observed` — an engine-internal state's reason since #352: a session whose effective mode is `system` WITHOUT a recorded redirect failure. No user-reachable path lands there any more (every non-exit session connects forwarding; a degrade names its failing layer instead; an exit-node session records no reason at all) — the wording stays pinned because the engine's matrix still carries the state and the tests drive it directly.
 - A resolver that could not bind or a zone-only session keeps its own reason (on macOS the bind ladder's `loopback :53 is taken on every alias — tried: …` reaches the degrade line; Windows keeps its bind chain, upstream capture empty).
 
-`ObservationInertReason` is null when observation is live or when no rule asked for it (observe-only capture with zero domain rows stays silent). It reaches the 1 Hz stats frame's `dns.observationActive` / `dns.observationInertReason`, the once-per-apply `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` warn line, and the Routing page's amber panel, which prints the layer words with no layout change. The route trace reads the same two fields, and the doctor's `system-dns-path` reads them on a session that still reports `dns-forwarding` — a session already degraded to `system` is skipped there and surfaced by `doh-reachability`, with the layer word riding `observationInertReason` ([diagnostics](../observability/diagnostics-doctor.md), [route trace](../observability/route-trace.md)).
+`ObservationInertReason` is null when observation is live or when no rule asked for it (a table with zero enabled domain rows stays silent). It reaches the 1 Hz stats frame's `dns.observationActive` / `dns.observationInertReason`, the once-per-apply `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` warn line, and — since #353 retired the Routing page's amber panel — the doctor's `system-dns-path` verdict and the Route trace's observation facts, which print the layer words. The route trace reads the same two fields, and the doctor's `system-dns-path` reads them on a session that still reports `dns-forwarding` — a session already degraded to `system` is skipped there and surfaced by `doh-reachability`, with the layer word riding `observationInertReason` ([diagnostics](../observability/diagnostics-doctor.md), [route trace](../observability/route-trace.md)).
 
 # Verification
 
@@ -564,8 +563,8 @@ macOS multiple resolvers, Windows multi-NIC, an Android 12+ phone and an Android
 - **A degraded/exit-role `system` session's trade-offs** (the engine-internal state): `*.idnet` names do not resolve
   system-wide (no split-DNS / NRPT / `/etc/resolver/idnet`) — reach peers by overlay IP; domain rows go inert with
   the dedicated reason `DNS mode 'system' — this machine's lookups are not forwarded or observed` (once-per-apply
-  `routing rules inert: …` line, `ObservationInertReason`, the Routing page's amber label; observe-only capture with
-  zero domain rows stays silent); lookups are the OS resolvers' plaintext :53 — encrypted to the exit node inside the
+  `routing rules inert: …` line, `ObservationInertReason`, the doctor's `system-dns-path` verdict (the Routing page's
+  amber label left with #353; a table with zero domain rows stays silent); lookups are the OS resolvers' plaintext :53 — encrypted to the exit node inside the
   tunnel in TUN-default, but in the clear from there (or from this machine in LOCAL-default). Since #352 no
   user-reachable path picks this state — it arrives only by the exit role's force or a degrade — and an exit-node
   session records no inert reason at all (no rule applies to its own traffic).

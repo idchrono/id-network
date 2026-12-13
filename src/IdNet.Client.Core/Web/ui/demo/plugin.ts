@@ -18,7 +18,7 @@
 // heartbeat entry lands in the log store, where the Logs page's follow poll (GET /api/logs) picks it up — no SSE `log` frame (plan #42).
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
 // copy that resets on restart. GET /api/apps answers only on a platform with an app list.
-// Plan one-routing-table #283: PUT /api/routing speaks the table — {rules?, default?, observeDns?, transport?} with the
+// Plan one-routing-table #283: PUT /api/routing speaks the table — {rules?, default?, transport?} with the
 // per-key tri-state (absent keeps); the rows are validated with RoutingApi's and RoutingSettings'
 // own wording (kind/action/match shape, the ip-row law, the direct-before-flow order, one row per app, the
 // Default-local×block law, the platform's app rows) and a bad table is a 400 that writes nothing; new rows get ids.
@@ -338,11 +338,9 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "DELETE /api/port-forwards/:id":
       s.portForwards = s.portForwards.filter((f) => f.id !== id);
       return [200, {}];
-    case "GET /api/domains":
-      return [200, { domains: s.domains }];
-    case "POST /api/domains/:id": // /api/domains/clear
-      s.domains = [];
-      return [200, {}];
+    // #353: GET /api/domains and POST /api/domains/clear are gone with the capture surface — they fall through to the
+    // 404 default below, the fixture's unreachable-area answer. The real host without DomainsApi is not one answer: GET 404
+    // from the SPA catch-all, POST 405 empty-body — its documented unknown-route answer for non-GETs (#351 ProfilesApi precedent).
     case "GET /api/logs":
       return url.search ? pagedLogs(url.searchParams, s.logs) : [200, { lines: s.logs.map(logText).join("\n") }];
     case "GET /api/update":

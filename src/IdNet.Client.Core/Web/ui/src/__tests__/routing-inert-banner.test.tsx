@@ -1,8 +1,8 @@
 // Plan #74 (Routing dedupe + hierarchy flip) against the real App wiring and store: the inert reason shows ONCE on the Routing page —
-// the page-level #routing-inert banner. Pinned here: a host without per-destination routing has exactly one inert line across
-// both (always-mounted) routingSub panels, with zero #app-groups-inert / #exit-rules-inert / #dns-obs-inert copies (the retired
-// per-section hints), and a capable host shows none of them; the sub-tab
-// Section renders ABOVE the collapsed Local subnets card.
+// the page-level #routing-inert banner. Pinned here: a host without per-destination routing has exactly one inert line on the
+// page (#353: the sub-tab strip is gone — the page is the rules table), with zero #app-groups-inert / #exit-rules-inert /
+// #dns-obs-inert copies (the retired per-section hints), and a capable host shows none of them; the policy strip renders
+// ABOVE the rules table, the table ABOVE the Local network card.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -35,21 +35,13 @@ async function openRouting(state: Record<string, unknown>, rt: Record<string, un
 }
 
 describe("Routing page: one inert banner (plan #74)", () => {
-  it("a host without per-destination routing: exactly ONE inert line across all three sub-tabs, zero per-section copies", async () => {
+  it("a host without per-destination routing: exactly ONE inert line on the page, zero per-section copies", async () => {
     const c = await openRouting(connected({ platform: ANDROID }));
-    const check = () => {
-      const page = c.querySelector("#page-routing")!;
-      expect(page.querySelectorAll("#routing-inert")).toHaveLength(1);
-      expect(OLD_IDS.filter((id) => page.querySelector(id))).toEqual([]);
-      // the hint text itself occurs exactly once in the page — no section repeats it in any wording
-      expect((page.textContent || "").split(ANDROID_WHY).length - 1).toBe(1);
-    };
-    check(); // Traffic rules, the default sub
-    for (const sub of ["dns", "rules"]) {
-      act(() => (c.querySelector(`#subtab-${sub}`) as HTMLButtonElement).click()); // the panels stay mounted — sweep every view
-      await settle();
-      check();
-    }
+    const page = c.querySelector("#page-routing")!;
+    expect(page.querySelectorAll("#routing-inert")).toHaveLength(1);
+    expect(OLD_IDS.filter((id) => page.querySelector(id))).toEqual([]);
+    // the hint text itself occurs exactly once in the page — no section repeats it in any wording
+    expect((page.textContent || "").split(ANDROID_WHY).length - 1).toBe(1);
   });
 
   it("a capable host (control): no banner anywhere", async () => {
@@ -59,12 +51,12 @@ describe("Routing page: one inert banner (plan #74)", () => {
     expect(OLD_IDS.filter((id) => page.querySelector(id))).toEqual([]);
   });
 
-  it("the traffic policy strip renders above the sub-tab strip (plan one-routing-table #283)", async () => {
+  it("the traffic policy strip renders above the rules table (plan one-routing-table #283)", async () => {
     const c = await openRouting(connected());
     const page = c.querySelector("#page-routing")!;
     const strip = page.querySelector(".ui-summary-strip")!;
-    const subtabs = c.querySelector("#subtab-rules")!.closest("section")!;
-    expect(strip.compareDocumentPosition(subtabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // strip first, editor below
+    const table = page.querySelector("#routing-table")!;
+    expect(strip.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // strip first, editor below
     expect(page.textContent).toContain("by block rows"); // the Refused tile speaks the block-row law
   });
 });

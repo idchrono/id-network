@@ -46,9 +46,8 @@ const TABLE_ROWS = [
 ] as const;
 const ROUTING = {
   rules: TABLE_ROWS.map((r) => ({ ...r })),
-  observeDns: true,
   transport: "udp",
-} as const; // #352: the dnsMode/dnsProviders keys are gone from the contract — DNS egress is fixed, there is nothing to mirror
+} as const; // #352: the dnsMode/dnsProviders keys are gone from the contract — DNS egress is fixed, there is nothing to mirror; #353: observeDns left with the capture flag
 const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
 const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };

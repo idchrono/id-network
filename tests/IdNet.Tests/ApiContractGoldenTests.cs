@@ -178,7 +178,7 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task Routing_Put_Full_Golden() // plan one-routing-table #283: the ONE table, kinds/actions/rows in order + the default
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"rules":[{"kind":"ip","match":"192.168.0.0/24","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gw-a"},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block","enabled":false}],"default":"gw-def","observeDns":true,"transport":"tcp","dnsMode":"dns-forwarding","dnsProviders":["cloudflare"]}"""));
+            """{"rules":[{"kind":"ip","match":"192.168.0.0/24","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gw-a"},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block","enabled":false}],"default":"gw-def","transport":"tcp","dnsMode":"dns-forwarding","dnsProviders":["cloudflare"]}"""));
 
     [Fact]
     public async Task Routing_Disabled_Row_Golden() // plan one-routing-table #283: a disabled row rides the table (enabled:false), never applied
@@ -212,16 +212,6 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task RoutingCheck_No_Domain_Golden()
         => await CaptureAsync("routing-check-no-domain", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check", """{"rules":[{"kind":"domain","match":"*","action":"block"}]}"""));
-
-    // ---- captured domains ------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task Domains_Empty_Golden()
-        => await CaptureAsync("domains-empty", HttpMethod.Get, "/api/domains", fx => fx.SendAsync(HttpMethod.Get, "/api/domains"));
-
-    [Fact]
-    public async Task Domains_Clear_Golden()
-        => await CaptureAsync("domains-clear", HttpMethod.Post, "/api/domains/clear", fx => fx.SendAsync(HttpMethod.Post, "/api/domains/clear"));
 
     // ---- import ------------------------------------------------------------------------------------------
 
@@ -650,7 +640,6 @@ public sealed class ApiContractGoldenTests
                 Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
             // Keep every engine-side state file out of the real user config dir (the DesiredConnectionStateTests discipline):
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => []; // no network, no local resolver in this test

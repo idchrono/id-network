@@ -4,7 +4,7 @@ title: Windows adapter-DNS override (system DNS redirection)
 description: 'Windows system-DNS redirection: every up DNS-carrying adapter pointed at the resolver''s loopback address via Set-DnsClientServerAddress, with a :53 bind-fallback chain, per-adapter snapshot/restore and crash recovery.'
 tags: [core, net, dns, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T03:36:10Z }
 sources:
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
@@ -48,7 +48,7 @@ Per-domain exit routing observes what this machine resolves — which requires s
 
 # Inert rules are never silent
 
-When the observation wish is ON (an enabled domain row or the observe flag) but an apply ends without observation — upstream capture empty (zone-only), the bind chain exhausted, or redirection not installed after its retries — the Engine logs `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` **once per apply**, and `DnsObservationStatus` carries `ObservationActive` + `ObservationInertReason` (stats frame + `/api/state`; the Routing page shows an amber `routing rules inert — <reason>` label). Observe-only capture (zero domain rows) never warns — zone-only is its intended state. Mechanism: [exit-node domain routing](../exit-routing/exit-node-domain-routing.md).
+When the observation wish is ON (≥1 enabled `domain` row — #353 retired the observe flag that could wish with zero rows) but an apply ends without observation — upstream capture empty (zone-only), the bind chain exhausted, or redirection not installed after its retries — the Engine logs `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` **once per apply**, and `DnsObservationStatus` carries `ObservationActive` + `ObservationInertReason` (stats frame + `/api/state`; the doctor's `system-dns-path` fails with the reason — the Routing page's amber label left with #353). A table with no enabled domain row never warns — zone-only is its intended state. Mechanism: [exit-node domain routing](../exit-routing/exit-node-domain-routing.md).
 
 # Dependencies & scope
 

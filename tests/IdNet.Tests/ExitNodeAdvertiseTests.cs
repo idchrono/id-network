@@ -23,7 +23,6 @@ public sealed class ExitNodeAdvertiseTests
         var platform = new ExitRolePlatform();
         var engine = new Engine(platform)
         {
-            CapturedDomainsPath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-{Guid.NewGuid():N}.json"),
             DohProviderRoutesStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-doh-{Guid.NewGuid():N}.json"),
             LocalExitStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-le-{Guid.NewGuid():N}.json"),
             DnsBindPort = FreeUdpPort(), // the role forces system DNS — no resolver work, but keep off the real client port

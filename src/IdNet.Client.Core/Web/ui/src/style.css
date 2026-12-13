@@ -37,8 +37,8 @@ fieldset.role-gate:disabled { opacity: .72; }
 .status.err { color: var(--err); }
 /* .hint / details.hint rules live in @idnet/ui's ui.css P1-atoms zone (kit Hint); .toggle-line in its forms zone (kit SettingLine) */
 .section h3 { margin: var(--s4) 0 var(--s2); }
-/* .section.inset is the bordered sub-panel inside a card (#dns-obs, #capture) — the kit Section's inset (plan #66 task 12); its one client hook: */
-.section.inset .toggle-line { margin-bottom: var(--s3); }
+/* #353: the .section.inset client hook (margin under a toggle-line) left with the DNS-observation panel — its one inset
+   user; the kit Section keeps the inset variant itself (ui.css carries the chrome). */
 
 /* ---- status hero (top of the Connection page) ---- */
 .hero-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
@@ -110,9 +110,7 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
   .capture-bar { grid-template-columns: minmax(180px, 1fr) auto auto; row-gap: var(--s1); } /* the medium belt: filter | sort | target on the line, the note + add button flow to the second — the flex-wrap behaviour this bar had, on grid tracks */
 }
 
-/* the DNS-observation panel (#dns-obs): the health dot's colour stays inline — it is the one dynamic value */
-#dns-obs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
-#dns-obs-recent { margin-top: var(--s2); white-space: pre-line; }
+/* #353: the DNS-observation panel's #dns-obs-dot / #dns-obs-recent rules left with the panel. */
 
 /* ---- toasts — every toast rule (the #toasts/.toast/.toast.err shell + entry animation AND the flex/count/close
    parts the kit Toasts renders) lives in @idnet/ui's ui.css since plan #66 P5; only the client-only extras stay:

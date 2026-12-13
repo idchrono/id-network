@@ -283,7 +283,6 @@ public sealed class ClientDnsModesTests
         var lookups = new List<string>();
         var engine = new Engine(platform)
         {
-            CapturedDomainsPath = TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = TempFile(),
             LocalExitStatePath = TempFile(),
@@ -780,7 +779,7 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public async Task Doh_Answers_Feed_Observation_When_Capture_Is_Wished()
+    public async Task Doh_Answers_Feed_Observation_When_A_Domain_Row_Is_Stored()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -788,20 +787,20 @@ public sealed class ClientDnsModesTests
         Directory.CreateDirectory(dir);
         var settings = new RoutingSettings(Path.Combine(dir, "routing.json"));
         var platform = new RecordingPlatform();
-        var engine = NewEngine(platform, TempFile(), out var handler, Path.Combine(dir, "captured-domains.json"));
+        var engine = NewEngine(platform, TempFile(), out _);
         try
         {
-            engine.ExitRouting = settings.Policy; // flag off first: DoH resolves, nothing is captured
+            // #353: an enabled domain row IS the observation wish — no flag to flip; the DoH resolver records from
+            // the first answer and the count rides the status (the list surface is retired).
+            Assert.Null(settings.MergeRules([new RoutingSettings.RuleRecord("d1", "domain", "^captured[.]", "block", Enabled: true)], false, null));
+            engine.ExitRouting = settings.Policy;
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
-            await QueryAsync(engine.DnsStatus!.Port, "unseen.example");
-            Assert.Empty(engine.CapturedDomains);
+            Assert.True(engine.DnsStatus!.ObservationActive); // the stored row arms the session
 
-            Assert.Null(settings.SetObserveDns(true)); // observe-only capture: the SAME resolver now feeds the map — no rebuild
             var port = engine.DnsStatus!.Port;
-            await WaitUntilAsync(() => engine.ExitRouting is { ObservesDns: true }, cts.Token);
             await QueryAsync(port, "captured.example");
-            await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "captured.example"), cts.Token);
+            await WaitUntilAsync(() => engine.DnsStatus!.CapturedDomainCount >= 1, cts.Token);
             Assert.Equal("doh", engine.DnsStatus!.Mode);
             Assert.Equal(1, platform.Count("dns-redirect")); // installed once — observation composes instead of duplicating
             await engine.DisconnectAsync();
@@ -1278,13 +1277,12 @@ public sealed class ClientDnsModesTests
 
     // ---- helpers ----------------------------------------------------------------------------------------------------------
 
-    private static Engine NewEngine(IClientPlatform platform, string routesState, out FakeProvider handler, string? capturePath = null)
+    private static Engine NewEngine(IClientPlatform platform, string routesState, out FakeProvider handler)
     {
         var provider = new FakeProvider();
         handler = provider;
         return new Engine(platform)
         {
-            CapturedDomainsPath = capturePath ?? TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = routesState,
             LocalExitStatePath = TempFile(), // never the real client state dir
@@ -1299,7 +1297,6 @@ public sealed class ClientDnsModesTests
         // plan dns-doh-failover-cache: the multi-provider shape of NewEngine — one scripted endpoint per provider URL.
         var engine = new Engine(platform)
         {
-            CapturedDomainsPath = TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = TempFile(),
             LocalExitStatePath = TempFile(),

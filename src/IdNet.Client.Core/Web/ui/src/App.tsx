@@ -18,7 +18,7 @@ import StaleBuildFlag from "./components/StaleBuildFlag";
 import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream, type EventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, TRACE_STATUSES, TRACE_STEPS, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
+import { StoreContext, TOKEN_KEY, TRACE_STATUSES, TRACE_STEPS, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
   AccessRule,
   PageName,
@@ -77,8 +77,8 @@ function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
     .filter((r) => r && (RULE_KINDS as readonly string[]).includes(r.kind) && (RULE_ACTIONS as readonly string[]).includes(r.action))
     .map((r) => ({ uid: nextUid(), id: r.id || "", kind: r.kind, match: r.match || "", action: r.action, nodeId: r.nodeId ?? null, enabled: r.enabled !== false })); // uid is client-only — stripped again on save
   return {
-    observeDns: data.observeDns === true,
     // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed, there is nothing to mirror.
+    // #353: observeDns is gone too — the capture flag retired; observation rides domain-row presence only.
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
     appBlockReason: typeof data.appBlockReason === "string" && data.appBlockReason ? data.appBlockReason : null, // plan refuse-app-block-on-linux #285: the block gate's reason, read-only — absent / empty reads as "accepted", like the server's null
     exitDefault: data.default || "", // plan one-routing-table #283: the table's Default — absent / null reads as auto
@@ -93,7 +93,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -313,31 +313,32 @@ export default function App() {
     return () => window.removeEventListener("idnet-shell-message", onShellMessage);
   }, [toast, refreshProfiles]);
 
-  // ---- tab (+ Routing/Diagnostics sub-tab) <-> location.hash ---------------------------------------------------
-  // A tab switch writes "#/<page>" (or "#/routing/<sub>", "#/diagnostics/<sub>") as a new history entry, so Back returns to
+  // ---- tab (+ Diagnostics sub-tab) <-> location.hash ---------------------------------------------------
+  // A tab switch writes "#/<page>" (or "#/diagnostics/<sub>") as a new history entry, so Back returns to
   // the previous view; the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The
-  // default subs keep the bare forms — rules never rewrites "#/routing" and checks never rewrites "#/diagnostics".
+  // default sub keeps the bare form — checks never rewrites "#/diagnostics". Routing has no sub any more (#353): its
+  // canonical form is bare "#/routing", and a retired "#/routing/<sub>" bookmark is rewritten in place to it.
   useEffect(() => {
-    const h = pageHash(s.page, s.routingSub, s.diagSub);
+    const h = pageHash(s.page, s.diagSub);
     // A "?…" tail is the console's committed query on this exact view — leave such a hash alone (never strip a live
     // search); every other mismatch writes the canonical form.
     if (location.hash === h || location.hash.split("?")[0] === h) return;
-    // Another spelling of THIS view (a retired "#/routing/apps" or "#/logs/search" bookmark — plans traffic-rules-app-groups,
-    // #42 —, an explicit "#/routing/rules", or since plan #124 the collapsed tabs' old "#/dns", "#/updates", "#/statistics"
-    // and "#/logs" bookmarks) is rewritten in place: a push would leave a dead Back step landing on the same view. Its "?…"
-    // tail (a legacy "#/logs?q=…" link's query) is kept, so the console's committed search survives the rewrite.
+    // Another spelling of THIS view (a retired "#/routing/capture" or "#/logs/search" bookmark — #353, #42 —, or since
+    // plan #124 the collapsed tabs' old "#/dns", "#/updates", "#/statistics" and "#/logs" bookmarks) is rewritten in
+    // place: a push would leave a dead Back step landing on the same view. Its "?…" tail (a legacy "#/logs?q=…" link's
+    // query) is kept, so the console's committed search survives the rewrite.
     const parsed = pageFromHash(location.hash);
-    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash), diagSubFromHash(location.hash)) === h;
+    const sameView = parsed !== null && pageHash(parsed, diagSubFromHash(location.hash)) === h;
     const cut = location.hash.indexOf("?");
     if (parsed && !sameView) location.hash = h;
     else history.replaceState(null, "", location.pathname + location.search + h + (sameView && cut >= 0 ? location.hash.slice(cut) : ""));
-  }, [s.page, s.routingSub, s.diagSub]);
+  }, [s.page, s.diagSub]);
 
-  // Back/Forward (or a hand-edited hash) switches the tab and the Routing/Diagnostics sub-tabs; an unknown hash — including
+  // Back/Forward (or a hand-edited hash) switches the tab and the Diagnostics sub-tab; an unknown hash — including
   // an unknown sub — falls back to connection like any other unknown page.
   useEffect(() => {
     const onHash = () =>
-      d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash), diagSub: diagSubFromHash(location.hash) });
+      d({ type: "page", page: pageFromHash(location.hash) ?? "connection", diagSub: diagSubFromHash(location.hash) });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [d]);

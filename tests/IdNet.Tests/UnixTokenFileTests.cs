@@ -36,7 +36,6 @@ public class UnixTokenFileTests : IAsyncLifetime
             Path.Combine(_dir, "rules.json"), Path.Combine(_dir, "port-forwards.json"), Path.Combine(_dir, "routing.json"),
             new LoopbackPlatform(), Path.Combine(_dir, "update-settings.json"), Path.Combine(_dir, "connection-state.json"));
         // Keep every engine-side state file out of the real user config dir (the ApiContractGoldenTests discipline).
-        _app.Engine.CapturedDomainsPath = Path.Combine(_dir, "captured-domains.json");
         _app.Engine.DohProviderRoutesStatePath = Path.Combine(_dir, "doh-routes.json");
         _app.Engine.LocalExitStatePath = Path.Combine(_dir, "local-exit.json");
         _app.Engine.ProviderHostResolver = _ => []; // no network, no local resolver in this test

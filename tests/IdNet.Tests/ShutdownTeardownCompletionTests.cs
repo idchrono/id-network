@@ -101,7 +101,6 @@ public sealed class ShutdownTeardownCompletionTests
         var platform = new RecordingPlatform();
         var engine = new Engine(platform)
         {
-            CapturedDomainsPath = TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = TempFile(),
             LocalExitStatePath = TempFile(), // never the real client state dir

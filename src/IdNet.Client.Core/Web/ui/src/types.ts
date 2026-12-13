@@ -177,16 +177,8 @@ export interface StatsFrame {
   exitPing?: { lastMs?: number | null; avgMs?: number | null; jitterMs?: number | null; atUtc?: string | null; nodeId?: string | null } | null;
 }
 
-// Live session's capture registry (plan exit-node-domain-capture), newest first.
-export interface CapturedDomain {
-  domain: string;
-  count: number;
-  firstSeenUtc: string;
-  lastSeenUtc: string;
-  suggestedPattern: string; // narrow rule for just this name + its subdomains
-  domainGroup: string; // registrable-domain family key (Public Suffix List, server-computed)
-  groupSuggestedPattern: string; // ONE parent-domain rule covering the whole family
-}
+// #353: the CapturedDomain wire type (GET /api/domains' rows) left with the capture surface — the registry/API is
+// gone; the stats frame's dns slice keeps capturedDomainCount / recent for the doctor and RouteTrace evidence.
 
 export interface PortRange {
   start: number;
@@ -258,9 +250,10 @@ export interface RoutingCheckRes {
 export interface RoutingResponse {
   rules?: WireRule[] | null; // plan one-routing-table #283: the ONE ordered table — a retired-shape file reads as []
   default?: string | null; // the fall-through: missing / null reads as auto; else "local" / "block" / a node id
-  observeDns?: boolean | null; // missing key reads as off
   // #352: the dnsMode/dnsProviders/systemDns keys are GONE from the contract — DNS egress is FIXED (every non-exit
   // session forwards through this device's detected resolver); a body still bearing them is ignored, GET never carries them.
+  // #353: observeDns is GONE the same way — the capture flag retired (observation rides domain-row presence); a body
+  // still bearing it is ignored, GET never carries it.
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   // plan refuse-app-block-on-linux #285: why this host REFUSES an `app → block` row at save (the platform's block gate — on Linux
   // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display: GET carries it, PUT never

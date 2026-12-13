@@ -108,7 +108,7 @@ public static class CliUsage
         (false, "rules …", ["manage the ONE ordered routing table (~/.config/idnet/routing.json):"]),
         (true, "list",
         [
-            "show the default, the capture flag and the rows in the order they apply;",
+            "show the default and the rows in the order they apply;",
             "a running instance hot-reloads this file automatically",
         ]),
         (true, "add <app|domain|ip> <match> <local|block|gateway[:nodeId]> [--before ruleId]",
@@ -124,17 +124,6 @@ public static class CliUsage
         [
             "answer one probe against the saved table: which row wins and where that",
             "sends the traffic (gateway id, local, block, or the ordinary exit pick)",
-        ]),
-        (true, "observe on|off",
-        [
-            "capture mode: run DNS observation even with ZERO domain rows, so a fresh device",
-            "can start capturing; nothing is routed by it until you add rows (list cleared each connect)",
-        ]),
-        (true, "add-from-capture <nodeId|local> [--all|--domain a,b]",
-        [
-            "one domain row per captured domain — pattern matches that domain + its",
-            "subdomains only; idempotent re-runs; 'local' rows leave the tunnel (this",
-            "machine's own internet), any nodeId sends its match to that gateway",
         ]),
         (false, "port-forwards …",
         [

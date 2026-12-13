@@ -150,7 +150,6 @@ public sealed class EngineConnectFailureTests
 
     private static Engine NewEngine() => new(new RecordingPlatform())
     {
-        CapturedDomainsPath = Path.Combine(Path.GetTempPath(), $"idnet-connectfail-{Guid.NewGuid():N}.json"), // ConnectCore flushes a fresh capture round here — never the real client state dir
     };
 
     /// <summary>Records kernel-facing calls minimally (the DesiredConnectionStateTests pattern): loopback TUN pair so a session can start; everything else is a no-op because none of it runs before registration fails.</summary>

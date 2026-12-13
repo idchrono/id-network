@@ -42,7 +42,8 @@ public class CliUsageTests
         Assert.Contains("add <app|domain|ip> <match> <local|block|gateway[:nodeId]> [--before ruleId]", block);
         Assert.Contains("move <ruleId> up|down|before <targetId>", block);
         Assert.Contains("test [--app id] [--domain name] [--ip addr]", block);
-        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", block);
+        Assert.DoesNotContain("observe on|off", block); // the capture subcommands are retired (#353)
+        Assert.DoesNotContain("add-from-capture", block);
         Assert.DoesNotContain("exit-rules", Usage);
         Assert.DoesNotContain("internet-filter", Usage);
     }
