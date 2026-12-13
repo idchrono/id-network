@@ -18,7 +18,7 @@ namespace IdNet.Tests;
 /// zero-rule state always did. Also covers the inert diagnostics (plan windows-exit-rules-dns-observation): observation
 /// not running without a wish never logs "routing rules inert".</summary>
 [Collection("engine-session")] // AppLog is process-wide and this class COUNTS its lines (NewLines diffs) — every Engine-constructing test class shares the collection so no concurrent engine can log "routing rules inert" into a count window
-public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
+public sealed class DnsWishIntegrationTests : IAsyncDisposable
 {
     // One class on purpose: xunit serializes methods of a single test class, and these share Engine.LocalDnsPort.
 
@@ -97,7 +97,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         await using var fx = MeshServerFixture.Create();
 
-        var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-wish-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var baseline = LogBaseline();
         try
@@ -109,7 +109,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
             try
             {
                 engine.ExitRouting = settings.Policy;
-                var (cfg, _) = fx.Mint(name: "capture-client");
+                var (cfg, _) = fx.Mint(name: "wish-client");
                 Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null))); // positional — see the helper above for the shape
 
                 await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);

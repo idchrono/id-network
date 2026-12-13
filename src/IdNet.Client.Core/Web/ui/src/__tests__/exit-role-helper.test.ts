@@ -30,6 +30,7 @@ describe("exitRoleBanner", () => {
     expect(b).toContain("WITHOUT --exit-node");
     expect(b).toContain("no toggle");
     expect(b).not.toContain("FAILED"); // a clean NAT adds no degradation sentence
+    expect(b).not.toContain("DNS observation"); // #357: the banner names no retired surface
   });
 
   it("folds in the NAT degradation with the recorded reason", () => {

@@ -18,7 +18,7 @@ namespace IdNet.Tests;
 /// along as additive metadata only. Driven end-to-end through a real Engine on a recording platform — dead control port (socket error),
 /// silent listener that accepts but never answers (register timeout) and a live CoordinationServer dropping the handshake of an unknown key,
 /// a revoked device or a config with the wrong server key (rejection).</summary>
-[Collection("engine-session")] // runs a real Engine that logs to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts lines there
+[Collection("engine-session")] // runs a real Engine that logs to the process-wide AppLog — serialized with DnsWishIntegrationTests, which counts lines there
 public sealed class EngineConnectFailureTests
 {
     /// <summary>A refused dial is transient: ConnectFailed fires once with Fatal=false and whatever text today's stringification already

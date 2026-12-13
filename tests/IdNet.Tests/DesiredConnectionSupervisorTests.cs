@@ -22,7 +22,7 @@ namespace IdNet.Tests;
 /// ports for deterministic transient failures (refused dial), an in-process CoordinationServer that "comes back" on reserved ports for the
 /// self-heal-until-Connected proof, and a live server rejecting an unregistered identity for the fatal class. The injected ~ms/1 s backoff
 /// schedules keep every test off production's capped-30 s curve.</summary>
-[Collection("engine-session")] // runs real Engines that log to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts lines there (same reason as EngineConnectFailureTests)
+[Collection("engine-session")] // runs real Engines that log to the process-wide AppLog — serialized with DnsWishIntegrationTests, which counts lines there (same reason as EngineConnectFailureTests)
 public sealed class DesiredConnectionSupervisorTests
 {
     /// <summary>The incident scenario end-to-end: a start-up restore whose registration fails transiently against a dead port self-heals by itself.
