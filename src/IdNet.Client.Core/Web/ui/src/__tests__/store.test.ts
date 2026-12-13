@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { initStore, reducer, type Store } from "../store";
 import type { PeerInfo, Rule, StateFrame } from "../types";
-import { isAnyRoutingDraftDirty, isTrafficDirty, wireRules } from "../utils";
+import { isTrafficDirty, wireRules } from "../utils";
 
 // plan one-routing-table #283: one ordered rule table — the uid defaults off the id + match so expectations can name a row
 const rule = (kind: Rule["kind"], match: string, action: Rule["action"], nodeId: string | null = null, id = "", enabled = true): Rule => ({
@@ -117,13 +117,6 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     expect(isTrafficDirty(landed)).toBe(false); // server truth: never a drift for the table draft
   });
 
-  it("isAnyRoutingDraftDirty = the table OR the Local network card draft — each flips it alone", () => {
-    const clean = store({ rules: [], exitSaved: { rules: [], default: "" } });
-    expect(isAnyRoutingDraftDirty(clean)).toBe(false);
-    expect(isAnyRoutingDraftDirty({ ...clean, draftDirty: { ...clean.draftDirty, localSubnets: true } })).toBe(true);
-    expect(isAnyRoutingDraftDirty({ ...clean, rules: [rule("domain", "x", "block", null, "r1")] })).toBe(true);
-  });
-
   it("wireRules: trims the match, nodeId rides ONLY gateway rows, enabled is always sent", () => {
     const w = wireRules([rule("domain", "  a.com  ", "gateway", "gwA", "r1", false), rule("domain", "x.io", "block", null, "r2")]);
     expect(w).toEqual([
@@ -132,15 +125,14 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     ]);
   });
 
-  it("routing-settings fills working set AND snapshot with one array and bumps routingRev", () => {
-    const b = store({ routingRev: 4 });
+  it("routing-settings fills working set AND snapshot with one array", () => {
+    const b = store();
     const rows = [rule("domain", "x.com", "gateway", "g", "r1")];
     const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", transport: "udp" } });
     expect(s.rules).toBe(rows);
     expect(s.exitSaved.rules).toBe(rows); // the array is SHARED until the first edit replaces it
     expect(s.exitDefault).toBe("block");
     expect(s.exitSaved.default).toBe("block"); // the Default snapshot rides the same server truth (the Save fold, plan one-routing-table #283)
-    expect(s.routingRev).toBe(5);
   });
 });
 
@@ -232,37 +224,12 @@ describe("update-changed (plan update-push-on-publish)", () => {
   it("bumps the monotonic updateRev counter — UpdatePanel refetches /api/update on it", () => {
     const base = store({ updateRev: 7 });
     expect(reducer(base, { type: "update-changed" }).updateRev).toBe(8); // an SSE "update" frame → the card's fetch effect re-runs…
-    expect(reducer(reducer(base, { type: "update-changed" }), { type: "update-changed" }).updateRev).toBe(9); // …every frame counts (routingRev precedent)
+    expect(reducer(reducer(base, { type: "update-changed" }), { type: "update-changed" }).updateRev).toBe(9); // …every frame counts
   });
 
   it("starts at zero and touches nothing else", () => {
     const s = reducer(store(), { type: "update-changed" });
     expect(s.updateRev).toBe(1);
     expect({ ...s, updateRev: 0 }).toEqual({ ...store(), updateRev: 0 }); // the bump is the ONLY field that moves — no unrelated slice resets
-  });
-});
-
-describe("draft-dirty registry (plan #74 — the honest unsaved guard)", () => {
-  it("flags the Local network card's CIDR draft (spec #345) — the DNS form's draft left with the page (#352)", () => {
-    const on = reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true });
-    expect(on.draftDirty).toEqual({ localSubnets: true });
-    expect(reducer(on, { type: "draft-dirty", key: "localSubnets", dirty: false }).draftDirty).toEqual({ localSubnets: false });
-  });
-
-  it("the identical answer is silent — the reducer returns the SAME state, no listeners wake on every keystroke", () => {
-    const base = store();
-    expect(reducer(base, { type: "draft-dirty", key: "localSubnets", dirty: false })).toBe(base);
-    const on = reducer(base, { type: "draft-dirty", key: "localSubnets", dirty: true });
-    expect(reducer(on, { type: "draft-dirty", key: "localSubnets", dirty: true })).toBe(on);
-  });
-
-  it("isAnyRoutingDraftDirty = the rules table OR the Local network card draft — each source flips it alone, all clean clears it", () => {
-    expect(isAnyRoutingDraftDirty(store())).toBe(false);
-    const dirtyTraffic = store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }); // no snapshot → differs from the empty saved one
-    expect(isTrafficDirty(dirtyTraffic)).toBe(true);
-    expect(isAnyRoutingDraftDirty(dirtyTraffic)).toBe(true);
-    expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(true); // table clean, only the Local network card's draft dirty
-    expect(isTrafficDirty(reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(false); // …and the table predicate alone stays blind to it
-    expect(isAnyRoutingDraftDirty(reducer(store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }), { type: "draft-dirty", key: "localSubnets", dirty: true }))).toBe(true);
   });
 });

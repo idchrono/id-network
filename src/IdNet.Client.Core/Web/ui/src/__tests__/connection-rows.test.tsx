@@ -21,7 +21,7 @@ afterEach(() => {
 
 const PLATFORM = { name: "Linux", apps: true, localExit: true };
 const connected = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] };
-const routing = { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } };
+const routing = { rules: [] };
 
 async function boot(overrides: Record<string, unknown> = {}) {
   stubServer({ "/api/state": connected, "/api/routing": routing, ...overrides });

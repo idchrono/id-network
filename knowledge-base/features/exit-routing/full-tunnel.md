@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T04:59:11Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T12:47:45Z }
 sources:
+  - id: issue-358-local-network-card-retirement
+    resource: https://github.com/idchrono/id-network/issues/358
+    title: 'Remove the Local network card from the Traffic page — the rules table inherits its next-connect signal'
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
     title: 'Client: fixed DNS egress — the session-shape settings at connect are transport alone; DNS egress is fixed and re-applied at every connect'
@@ -837,8 +840,10 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     the save also rides the shell's reconnect banner (#347 — the live-select route is gone, the session's
     target is frozen at connect).
   - A next-connect setting saved mid-session rides the reconnect banner, whose reasons are **DNS, exit node, local subnets
-    and transport** in a fixed order (`RECONNECT_REASON_LABEL`); a table edit raises it only when the `default` slot moved —
-    the rows hot-swap live (#347).
+    and transport** in a fixed order (`RECONNECT_REASON_LABEL`); a table edit raises it when the `default` slot moved
+    (#347) or the EFFECTIVE `ip → local` row set moved (#358 — the kernel carve-out freezes at connect; the enabled rows
+    compared as a SET of matches, so a reorder among them moves no carve-out and stays silent) — flow-row edits
+    hot-swap live.
 - **Web UI — Routing page** (bare `#/routing` — #353 retired the sub-tabs; the DNS-observation panel left with the
   capture surface): the retired second segments (`rules`, `apps`, `capture`, `dns` — `RETIRED_ROUTING_SUBS`) still parse and land on the rules table (no dead Back step), and the one inert state this page has — a host without per-destination routing (`platform.localExit === false`) — states its reason ONCE in a page-level `#routing-inert` banner at the top of the page (plan #74; the per-section hint copies are gone).
   - **Traffic rules** (`TrafficRulesPanel`): the ONE table. ONE bar `#traffic-rules-bar` — h2 "Traffic rules" with the
@@ -881,13 +886,16 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     [#321](https://github.com/idchrono/id-network/issues/321) item 21 deleted Capture's add-only PUT): ONE
     `PUT /api/routing { rules, default? }` (`default` only when the picker moved it); draft rows go out with their
     client ids (`id: ""` where the store must mint one). One toast (`trafficSavedMessage`): "routing table saved — rows
-    apply live" / "routing table saved — applies at the next connect" where `localExit === false`. A 400 keeps the draft,
+    apply live" / "routing table saved — applies at the next connect" where `localExit === false`. While connected, a
+    save whose EFFECTIVE `ip → local` row set moved ALSO dispatches reconnect-pending `subnets` (#358's inherited
+    next-connect signal — the banner lists "local subnets"; idle stays silent, the reducer's gate). A 400 keeps the draft,
     paints `rule #N` on the row and leaves Save enabled.
   - **Unsaved.** `isTrafficDirty` (rows compared by id + kind + match + action + nodeId + enabled AND ORDER against the
     saved table — never by client uids — plus the Default) drives the bar, the Routing nav dot ("unsaved traffic rules")
-    and the `beforeunload` guard — since plan #74 the guard covers EVERY routing draft: the DNS card draft rides the
-    store's `draftDirty` registry and the combined `isAnyRoutingDraftDirty` predicate drives dot + guard (a DNS-only draft
-    dots the DNS nav item; registration stays in exactly one place); Discard (its confirm names "Every row — added,
+    and the `beforeunload` guard — the rules-table draft is the ONE routing draft since [#358](https://github.com/idchrono/id-network/issues/358)
+    retired the card-local draft registry (the store's `draftDirty` / the `draft-dirty` action / `DraftDirtyKey` /
+    `isAnyRoutingDraftDirty`; the DNS card left with #352, the Local network card with #358), and the registration stays
+    in exactly one place (`UnsavedDot`); Discard (its confirm names "Every row — added,
     edited, moved, switched — and the default") restores rows and the Default together.
   - Domain and ip rows and the check box are enabled on every host that routes per destination.
     `routingInertHint(platform?)` (the only hint in `pages/connection/routingInert.ts`) grays the row controls only on a

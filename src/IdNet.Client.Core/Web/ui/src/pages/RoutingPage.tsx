@@ -1,9 +1,8 @@
 // The Routing page (Traffic): the ONE rules table, with the page head and the policy strip above it. Plan
-// one-routing-table #283: the Internet filter card is gone — a block row is that feature now, inside the one table;
-// the Local network card (spec #345) rides this page (#352 retired the DNS page it rode on) — a focused editor over
-// the table's `ip → local` rows, below the rules panel, with its own save/discard. #353 retired the DNS observation
-// sub-tab with the capture surface — the page is the rules table only, no sub-tab NavBar.
-import LocalNetworkCard from "./routing/LocalNetworkCard";
+// one-routing-table #283: the Internet filter card is gone — a block row is that feature now, inside the one table.
+// Spec #358 retired the Local network card (spec #345, kept across #352): the `ip → local` rows are edited in the ONE
+// table and via the CLI, and the table's save inherited the card's next-connect signal. #353 retired the DNS
+// observation sub-tab with the capture surface — the page is the rules table only, no sub-tab NavBar.
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
 import { InlineNotice, PageHeader, Section, Stack, SummaryStrip, SummaryTile } from "@idnet/ui";
 import { exitRoleBanner } from "./connection/exitRole";
@@ -50,9 +49,6 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
             {inertHint && <p id="routing-inert" className="dim hint">{inertHint}</p>}
             <Section>
               <TrafficRulesPanel />
-              {/* Spec #345 (kept across #352): the LAN bypass editor below the rules table — its own save/discard,
-                  the card's rows ARE the table's `ip → local` rows. */}
-              <LocalNetworkCard />
             </Section>
           </Stack>
         </fieldset>

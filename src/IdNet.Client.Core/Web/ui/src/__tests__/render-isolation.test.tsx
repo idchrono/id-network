@@ -42,7 +42,6 @@ vi.mock("../pages/RoutingPage", async (orig) => wrap("routing", await orig()));
 vi.mock("../pages/FirewallPage", async (orig) => wrap("firewall", await orig()));
 vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig())); // Diagnostics sub-panels since plan #124 — the wrappers still count their commits
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
-vi.mock("../pages/routing/LocalNetworkCard", async (orig) => wrapSelf("localNet", await orig())); // spec #345: the LAN-bypass card lives on the Traffic page since #352 — count its OWN renders
 vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", await orig())); // the Connection page's Updates panel (plan #144) — a stats frame must not wake it either
 vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic table (#353 retired the sub-tab strip around it)
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
@@ -86,7 +85,6 @@ describe("render isolation", () => {
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
     expect(count("logs")).toBe(0);
     expect(count("firewall")).toBe(0);
-    expect(count("localNet")).toBe(0); // #352: a stats frame must not commit the Traffic page's LAN-bypass card either
     expect(count("updates")).toBe(0);
   });
 

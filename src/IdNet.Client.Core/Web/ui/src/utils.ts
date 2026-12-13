@@ -208,13 +208,6 @@ export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   return v;
 }
 
-// The honest unsaved guard (plan #74): the table working set OR a card-local text draft (the Local network card —
-// spec #345) tracked in store.draftDirty differs from the stored truth. A reload silently loses them
-// all — the nav dot and the one beforeunload registration (UnsavedDot) key off this.
-export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
-  return isTrafficDirty(s) || s.draftDirty.localSubnets;
-}
-
 // The ONE toast after a table save (plan one-routing-table #283). Rows apply to the live session at once — except
 // on a host without per-destination routing (localExit false: Android, Windows without WFP), where the table rides
 // the NEXT connect (Android bakes the apps-only tunnel at Establish).

@@ -4,8 +4,11 @@ title: 'Client DNS egress (fixed: forwarding through this device''s resolver)'
 description: 'DNS egress is FIXED (#352): every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the #167 alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T03:36:10Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T12:47:45Z }
 sources:
+  - id: issue-358-local-network-card-retirement
+    resource: https://github.com/idchrono/id-network/issues/358
+    title: 'Remove the Local network card from the Traffic page — the rules table inherits its next-connect signal'
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
     title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the mode choice leaves the persisted shape, the forwarder build always expands the system alias, redirection is always armed for a forwarding session, the DNS page/nav item is gone and the LAN-bypass editor moves to the Traffic page'
@@ -105,9 +108,6 @@ sources:
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
     title: SPA utils — the DNS-mode helpers (dnsModeLineView, validateDnsEntry/dnsEntryTransport) left with the DNS page (#352); the routing-draft + reconnect-reason helpers stay
-  - id: ui-local-network-card
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/LocalNetworkCard.tsx
-    title: The LAN-bypass editor over the table's leading `ip → local` rows (spec #345) — on the Traffic page since #352 (moved off the retired DNS page), with its own save/discard and a next-connect ApplyBadge
   - id: tunresponder
     resource: src/IdNet.Core/Dns/TunDnsResponder.cs
     title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, DnsForwarder over protected sockets, per-provider pin map — entry hosts only, plain entries never guard names, no UDP fallback)
@@ -464,9 +464,10 @@ Diagnostics; `#/dns` redirects to `#/connection`). The mode/chain words survive 
 facts the operator did not choose: the route trace's session block and the diagnostic report (the doctor's
 `doh-reachability` probes the FIXED chain — the detected servers — and `system-dns-path` proves the redirect;
 [diagnostics](../observability/diagnostics-doctor.md), [route trace](../observability/route-trace.md)). The
-LAN-bypass editor the DNS page carried (spec [#345](https://github.com/idchrono/id-network/issues/345)) lives on
-the Traffic page below the rules table as the **Local network** card (its own save/discard, a next-connect
-ApplyBadge — [control-center-shell](../client-web-ui/control-center-shell.md)).
+LAN-bypass editor the DNS page carried (spec [#345](https://github.com/idchrono/id-network/issues/345)) moved to the
+Traffic page with #352 and was retired there by [#358](https://github.com/idchrono/id-network/issues/358): the Traffic
+page is the rules table only, and its `ip → local` rows (the LAN bypass) are edited in that ONE table — whose save
+inherited the card's next-connect `subnets` signal ([control-center-shell](../client-web-ui/control-center-shell.md), [routing settings](../exit-routing/routing-settings.md)).
 
 # Observation contract (#312, macOS proof revised by #322)
 

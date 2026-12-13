@@ -244,8 +244,8 @@ export const UpdatePanelAutoUpdateOn: Story = { name: "UpdatePanel — auto-upda
 export const UpdatePanelAutoUpdatePinned: Story = { name: "UpdatePanel — auto-update pinned (deploy override)", render: () => <Providers page="connection" update={AUTO_UPDATE_PINNED}><UpdatePanel /></Providers> };
 export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 // plan one-routing-table #283: the one ordered table — a populated table (direct rows pinned on top) and the empty
-// posture. Spec #345 (kept across #352): the Local network card rides below the rules table in both — RulesEmpty is
-// also its empty-table posture with the warn line.
+// posture. Spec #358 retired the Local network card that used to ride below both — the page is the rules table only,
+// and RulesEmpty is the empty-table posture.
 export const RulesTable: Story = { name: "Traffic — one ordered table", render: () => <Providers page="routing" table="full"><RoutingPage hidden={false} /></Providers> };
 export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
