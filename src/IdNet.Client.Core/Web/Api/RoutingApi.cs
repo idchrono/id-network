@@ -86,15 +86,8 @@ internal static class RoutingApi
                 if (body.ContainsKey("dohProvider")) { return ApiResponse.Err("dohProvider is retired — send dnsProviders instead (a one-element chain resets it to one provider)", ApiStatus.BadRequest); }
                 if (body.ContainsKey("dohProviders")) { return ApiResponse.Err("dohProviders is retired — send dnsProviders (the chain kept its meaning, only the name moved)", ApiStatus.BadRequest); }
 
-                // The observe-only capture flag (plan exit-node-domain-capture): a plain bool, written before the
-                // table so a table-shaped 400 never leaves the flag half-set.
-                bool? observe = null;
-                if (body.TryGetPropertyValue("observeDns", out var ob) && ob is not null)
-                {
-                    if (ob.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False)) { return ApiResponse.Err("observeDns must be true or false", ApiStatus.BadRequest); }
-
-                    observe = ob.GetValue<bool>();
-                }
+                // #353: the observeDns flag (plan exit-node-domain-capture) is RETIRED — ignored without error
+                // (observation rides domain-row presence; an old UI or script sending the key changes nothing).
 
                 // The one table (plan one-routing-table #283): `rules` present → wholesale replace, absent → keep;
                 // `default` follows the same tri-state (present sets — null/"" clears to auto; absent keeps). Row
@@ -173,15 +166,14 @@ internal static class RoutingApi
 
                 // ---- every slot validated; now persist them ----
                 // Each store setter re-validates its own slot and the slots land in this order — transport, direct, DNS,
-                // observation first, the ONE table (rows + default) LAST as one all-or-nothing merge. A later slot can
+                // then the ONE table (rows + default) LAST as one all-or-nothing merge. A later slot can
                 // still be refused after earlier ones wrote: every slot written by then is already valid stored state.
                 if (transport is not null) { app.Routing.SetTransport(transport); }
 
                 if (direct is not null) { app.Routing.SetDirect(direct); }
 
                 // #352: dnsMode/dnsProviders are ignored — nothing to persist (the parse block above no longer reads them).
-
-                if (observe is { } on) { app.Routing.SetObserveDns(on); }
+                // #353: observeDns is ignored too — nothing to persist.
 
                 if (rules is not null || setDefault)
                 {
@@ -357,10 +349,10 @@ internal static class RoutingApi
         };
         if (app.Routing.Default is { } def) { state["default"] = def; } // "auto" is the ABSENCE of the key — a null member would emit a literal null
         state["appBlockReason"] = app.Engine.Platform.AppBlockUnsupported; // plan refuse-app-block-on-linux #285: why an app→block row is refused HERE (null = accepted) — the SPA disables the action with this hint, the appExitNodesReason pattern on the table's own surface
-        state["observeDns"] = app.Routing.ObserveDns; // capture flag; a pre-feature file reads as false (observation follows domain-row presence)
         state["transport"] = RoutingSettings.TransportName(app.Routing.Transport); // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
         // #352: the dnsMode/dnsProviders/systemDns keys are gone — DNS egress is fixed (forwarding through this device's
         // detected resolver), there is no stored choice to mirror and no UI display left for the detected servers.
+        // #353: the observeDns key is gone — observation rides domain-row presence; there is no stored flag to mirror.
         return Task.FromResult(ApiResponse.Ok(state));
     }
 

@@ -1,7 +1,7 @@
 // Deterministic demo data for the client SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 40+ char
 // names, 28 peers (online/offline/blocked), a routing table whose rows span the gateways (one row under an offline gateway), a disabled app row,
-// captured-domain families, a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
+// a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
 // Plan one-routing-table #283: `IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist` seeds the one ordered table into the
 // routing fixture (default: blacklist — the empty posture, a table of steer/block rows, and the block-by-Default
@@ -9,7 +9,6 @@
 import type {
   AccessRule,
   AppEntry,
-  CapturedDomain,
   DropEntry,
   PeerInfo,
   PlatformInfo,
@@ -40,7 +39,6 @@ export interface DemoState {
   apps: AppEntry[]; // GET /api/apps — answered only while st.platform.apps (404 elsewhere, like a host without an app inventory)
   accessRules: AccessRule[];
   portForwards: PortForward[];
-  domains: CapturedDomain[];
   update: UpdateResponse;
   logs: DemoLogEntry[];
   temp: TempReport; // GET /api/temp — the Diagnostics → Storage inventory; POST clean zeroes it (spec #237 S3)
@@ -277,35 +275,6 @@ function makePeers(): PeerInfo[] {
   }));
 }
 
-function makeCaptured(): CapturedDomain[] {
-  const fam: [string, string[]][] = [
-    ["googlevideo.com", ["rr1---sn-4g5e6nzz.googlevideo.com", "rr4---sn-ab5l6nrz.googlevideo.com", "rr2---sn-q4fl6n6s.googlevideo.com"]],
-    [
-      "example-content-delivery-network-provider.net",
-      ["assets-eu-west-1-production.static.example-content-delivery-network-provider.net", "img-cache-07.example-content-delivery-network-provider.net"],
-    ],
-    ["github.com", ["github.com", "api.github.com", "codeload.github.com", "objects-origin.githubusercontent-mirror.github.com"]],
-    ["some-vendor-telemetry.io", ["telemetry.some-vendor-telemetry.io"]],
-    ["bbc.co.uk", ["www.bbc.co.uk", "session.bbc.co.uk"]],
-  ];
-  const out: CapturedDomain[] = [];
-  let n = 0;
-  for (const [group, members] of fam)
-    for (const domain of members) {
-      n++;
-      out.push({
-        domain,
-        count: 3 + ((n * 37) % 410),
-        firstSeenUtc: ago(3600 + n * 611),
-        lastSeenUtc: ago(n * 13),
-        suggestedPattern: pat(domain),
-        domainGroup: group,
-        groupSuggestedPattern: pat(group),
-      });
-    }
-  return out.sort((a, b) => (a.lastSeenUtc < b.lastSeenUtc ? 1 : -1)); // newest first, like the server
-}
-
 function makeLogs(peers: PeerInfo[]): DemoLogEntry[] {
   const out: DemoLogEntry[] = [];
   for (let i = 0; i < 300; i++) {
@@ -416,9 +385,9 @@ export function createDemoState(platformKey = "linux"): DemoState {
     routing: {
       rules,
       default: tableKey === "whitelist" ? "block" : "", // the whitelist posture refuses everything unmatched; auto (= absent on the wire) otherwise
-      observeDns: true,
       // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed (every non-exit
       // session forwards through this device's detected resolver); nothing to mirror, nothing to display.
+      // #353: observeDns is gone too — the capture flag retired; observation rides domain-row presence only.
       transport: "udp",
       // plan refuse-app-block-on-linux #285: every demo host answers GET /api/routing's `appBlockReason` with exactly what its real
       // platform gate answers — Linux cgroup-v2 names the kernel split, cgroup v1/hybrid keeps its no-app-list gate reason, Android 8–9
@@ -450,7 +419,6 @@ export function createDemoState(platformKey = "linux"): DemoState {
       { id: "f3", listenPort: 5432, targetIp: "10.20.4.17", targetPort: 5432 },
       { id: "f4", listenPort: 32400, targetIp: "192.168.1.50", targetPort: 32400 },
     ],
-    domains: makeCaptured(),
     update: demoUpdate(),
     logs: makeLogs(peers),
     temp: demoTemp(),
@@ -497,9 +465,9 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       forwardedQueries: 18_211 + t,
       failedForwards: 14,
       mappedNames: 1_204,
-      capturedDomainCount: s.domains.length,
+      // #353: capturedDomainCount / recent left with the capture surface — the wire frame still carries them (the engine's
+      // observation status keeps the count for the doctor/RouteTrace evidence), but no UI reads them any more.
       upstreams: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
-      recent: s.domains.slice(0, 8).map((d, i) => ({ domain: d.domain, firstIp: `142.250.${74 + i}.${(i * 37) % 255}`, atUtc: d.lastSeenUtc })),
       dnsMode: "dns-forwarding",
       dnsProviders: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       dnsPinned: [["1.1.1.1", "1.0.0.1"], ["8.8.8.8", "8.8.4.4"]],

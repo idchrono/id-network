@@ -11,14 +11,12 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan exit-node-domain-capture at the engine level: a real CoordinationServer + LoopbackTun behind a
-/// recording platform (no root needed) drives an actual Engine session. With the two-mode DNS matrix (plan
-/// dns-two-mode-unification) the observe-only upstream-capture plumbing is gone — capture is fed exclusively by DoH
-/// answers (covered end-to-end in ClientDnsModesTests.Doh_Answers_Feed_Observation_When_Capture_Is_Wished) — so these
-/// tests pin what remains: zero-rules-without-observe leaves the kernel untouched, an observe-only wish with zero rules
-/// stays zone-only and quiet (the intended state, not a fault), and the observe-only wish never changes gateway selection.
-/// Also covers the inert diagnostics (plan windows-exit-rules-dns-observation): observation not running without a wish
-/// never logs "routing rules inert".</summary>
+/// <summary>The DNS-wish plumbing at the engine level (#353 retired the observe-only capture surface): a real
+/// CoordinationServer + LoopbackTun behind a recording platform (no root needed) drives an actual Engine session.
+/// These tests pin what remains: zero domain rows leave the kernel untouched and stay quiet (no "routing rules inert"
+/// fault — nothing was asked for), and a zero-rules policy with a persisted default steers egress exactly like the
+/// zero-rule state always did. Also covers the inert diagnostics (plan windows-exit-rules-dns-observation): observation
+/// not running without a wish never logs "routing rules inert".</summary>
 [Collection("engine-session")] // AppLog is process-wide and this class COUNTS its lines (NewLines diffs) — every Engine-constructing test class shares the collection so no concurrent engine can log "routing rules inert" into a count window
 public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
 {
@@ -94,7 +92,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
     [Fact]
     public async Task Zero_Rules_No_Observe_Installs_No_Redirection()
     {
-        // The zero-kernel-changes guard (acceptance #1): with the flag OFF and no rules, nothing new touches this machine —
+        // The zero-kernel-changes guard (acceptance #1): with no domain rows and no app rows, nothing new touches this machine —
         // a zone-only local resolver for mesh DNS, NO system-DNS redirection.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         await using var fx = MeshServerFixture.Create();
@@ -105,10 +103,9 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         try
         {
             var platform = new RecordingPlatform();
-            var settings = new RoutingSettings(Path.Combine(dir, "routing.json")); // fresh file: flag off by default…
-            Assert.False(settings.ObserveDns);                                     // …and zero rules — the pre-feature state
+            var settings = new RoutingSettings(Path.Combine(dir, "routing.json")); // fresh file: zero rules…
 
-            var engine = new Engine(platform) { CapturedDomainsPath = Path.Combine(dir, "captured-domains.json"), DnsBindPort = TakeFreeUdpPort() }; // same port discipline as the helper above
+            var engine = new Engine(platform) { DnsBindPort = TakeFreeUdpPort() }; // same port discipline as the helper above
             try
             {
                 engine.ExitRouting = settings.Policy;
@@ -130,44 +127,6 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         finally { try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ } }
     }
 
-    [Fact]
-    public async Task Observe_Only_Zero_Rules_Zone_Only_Never_Logs_Inert()
-    {
-        // Nothing asked to steer traffic: observe-only capture with ZERO rules leaves the resolver zone-only — the intended
-        // state, so it must not be reported (or logged) as a fault. (The observe flag OFF with zero rules is the same verdict
-        // — see Zero_Rules_No_Observe_Installs_No_Redirection.)
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create();
-
-        var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        var baseline = LogBaseline();
-        try
-        {
-            var platform = new RecordingPlatform();
-            var settings = new RoutingSettings(Path.Combine(dir, "routing.json"));
-            Assert.Null(settings.SetObserveDns(true)); // observe on, zero rules ⇒ WantsObservation without RuleCount
-            var engine = new Engine(platform) { CapturedDomainsPath = Path.Combine(dir, "captured-domains.json"), DnsBindPort = TakeFreeUdpPort() };
-            try
-            {
-                engine.ExitRouting = settings.Policy;
-                Assert.False(settings.Policy.Plan().HasDomainRows); // plan one-routing-table #283: zero rules steering by name — only the seed LAN row stands, and it is not a domain row
-                var (cfg, _) = fx.Mint(name: "capture-client");
-                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null))); // plan full-tunnel-app-domain-rules: observe-only capture runs in every full-tunnel session
-
-                await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "zone-only" }, cts.Token, 20_000);
-                Assert.False(engine.DnsStatus!.ObservationActive);       // inactive, but…
-                Assert.Null(engine.DnsStatus.ObservationInertReason);    // …not a fault: no rule wanted observation
-                Assert.Equal(0, platform.Count("dns-redirect"));         // zone-only is never redirected to
-                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("routing rules inert"));
-
-                await engine.DisconnectAsync();
-            }
-            finally { try { engine.Shutdown(); } catch { /* best effort */ } settings.Dispose(); }
-        }
-        finally { try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ } }
-    }
-
     /// <summary>AppLog is process-wide and other test classes run in parallel, so every log assertion here is scoped to the
     /// lines this test added (the house pattern from AutoUpdatePathTests).</summary>
     private static string[] LogBaseline() => AppLog.Snapshot().Split('\n');
@@ -179,10 +138,11 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Observe_Only_Policy_Selects_Gateways_Exactly_Like_Today()
+    public async Task Zero_Rules_Policy_Selects_Gateways_Exactly_Like_Today()
     {
-        // Acceptance #1 at the mesh level: an observe-only policy (zero rules + a persisted default) must steer egress EXACTLY as
-        // today's zero-rule state does — unmapped traffic to the default gateway, nothing else. The wish never touches the pick path.
+        // The default-selection guard (#353 retired the observe-only flag, but the zero-rule state it used to mimic is now
+        // the ONLY fresh-machine state): a zero-rule policy with a persisted default must steer egress EXACTLY as the
+        // zero-rule state always did — unmapped traffic to the default gateway, nothing else.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await using var fx = MeshServerFixture.Create();
 
@@ -199,11 +159,10 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         var (gw1, _, col1) = await StartGatewayAsync(fx, cts.Token); // the default exit…
         var (gw2, _, col2) = await StartGatewayAsync(fx, cts.Token); // …and a second one that must receive NOTHING here
 
-        var policy = new RoutePolicy([], gw1.NodeIdHex, observeDns: true); // observe-only + the persisted default — the realistic fresh-machine state
-        Assert.True(policy.ObservesDns);                             // it WISHES observation…
-        Assert.Equal(0, policy.RuleCount);                           // …while expressing no per-destination opinion at all
+        var policy = new RoutePolicy([], gw1.NodeIdHex);             // zero rules + the persisted default — the fresh-machine state (#353: no observe flag)
+        Assert.Equal(0, policy.RuleCount);                           // …expressing no per-destination opinion at all
 
-        var domains = new IpDomainMap();                             // nothing observed yet (capture records history; with zero rules there is nothing to match)
+        var domains = new IpDomainMap();                             // nothing observed yet (with zero rules there is nothing to match)
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with
         {
@@ -216,15 +175,15 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, cts.Token, 8_000); // both gateways in the directory before any pick can resolve them
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped-observe-only", src: client.OverlayIp));
+        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped-zero-rules", src: client.OverlayIp));
         var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (!col1.Has("unmapped-observe-only") && DateTime.UtcNow < deadline)
+        while (!col1.Has("unmapped-zero-rules") && DateTime.UtcNow < deadline)
         {
             await Task.Delay(50).WaitAsync(cts.Token);
         }
 
-        Assert.True(col1.Has("unmapped-observe-only"), "the default gateway must receive unmapped egress exactly as today"); // the wish changed nothing about selection
-        Assert.False(col2.Has("unmapped-observe-only"));                                                            // …and it leaked nowhere else
+        Assert.True(col1.Has("unmapped-zero-rules"), "the default gateway must receive unmapped egress exactly as today"); // the zero-rule state changed nothing about selection
+        Assert.False(col2.Has("unmapped-zero-rules"));                                                            // …and it leaked nowhere else
     }
 
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)

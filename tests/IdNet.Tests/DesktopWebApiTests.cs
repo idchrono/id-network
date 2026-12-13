@@ -99,14 +99,23 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Captured_Domains_Endpoint_Is_Live_Without_A_Session()
+    public async Task Domains_Endpoint_Is_Gone_After_The_Capture_Retirement()
     {
-        // No session → an empty list (item shape incl. domainGroup/groupSuggestedPattern is pinned by CapturedDomainsProjectionTests).
+        // #353: the captured-domains surface is retired — the path is no longer registered, so it answers 404
+        // (the token check never even runs: there is no route left to authorize against).
         var res = await SendAsync(HttpMethod.Get, "/api/domains");
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        Assert.Equal(0, doc.RootElement.GetProperty("domains").GetArrayLength());
-        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/domains")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await UnauthAsync(HttpMethod.Get, "/api/domains")).StatusCode);
+
+        // The spec's AC #2 literally says the retired area "answers 404" — that wording matches the GET surface above and the
+        // Android dispatcher. On desktop a non-GET on an unregistered path hits the GET-only SPA catch-all and answers the host's
+        // standing unknown-route answer instead: 405 MethodNotAllowed + empty body (#53/#351 precedents: the retired update-source
+        // routes in UpdateWebApiTests, the retired profile routes below). Auth never runs (no endpoint to authorize against), so
+        // the unauth variant mirrors the GET pair. The area is gone either way.
+        var cleared = await SendAsync(HttpMethod.Post, "/api/domains/clear");
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, cleared.StatusCode);
+        Assert.Empty(await cleared.Content.ReadAsStringAsync()); // nothing ran, nothing persisted, no body in the answer
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await UnauthAsync(HttpMethod.Post, "/api/domains/clear")).StatusCode);
     }
 
     [Fact]
@@ -1188,6 +1197,9 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         // A body still carrying ANY of them is answered 200 and lands NOWHERE — ignored like any unknown field: a valid
         // mode + chain, a removed name, a garbage entry and a wrong shape alike (the spec #352: "ignored, no error").
+        // #353's retired observeDns flag (plan exit-node-domain-capture) rides the same contract — observation rides
+        // domain-row presence, so a PUT bearing the key changes nothing: the value the old routing-put-full golden
+        // body carried, and a wrong shape alike.
         foreach (var body in new[]
         {
             """{"dnsMode":"dns-forwarding","dnsProviders":["cloudflare","google"]}""",
@@ -1199,6 +1211,8 @@ public class DesktopWebApiTests : IAsyncLifetime
             """{"dnsProviders":["google",7]}""",
             """{"dnsProviders":[]}""",
             """{"systemDns":[{"address":"9.9.9.9","source":"injected"}]}""",
+            """{"observeDns":true}""",
+            """{"observeDns":"garbage"}""",
         })
         {
             Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body)).StatusCode);
@@ -1209,13 +1223,15 @@ public class DesktopWebApiTests : IAsyncLifetime
             Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _));      // the ignored PUTs changed nothing…
             Assert.False(doc.RootElement.TryGetProperty("dnsProviders", out _));
             Assert.False(doc.RootElement.TryGetProperty("systemDns", out _));
+            Assert.False(doc.RootElement.TryGetProperty("observeDns", out _));   // …nor the retired capture flag (#353)
         }
 
         // A real slot save creates the file — and even THAT save never resurrects the ignored keys.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"observeDns":true}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"udp"}""")).StatusCode);
         var stored = File.ReadAllText(_routingPath);
         Assert.DoesNotContain("DnsMode", stored);        // …the store never learned the keys
         Assert.DoesNotContain("DnsProviders", stored);
+        Assert.DoesNotContain("ObserveDns", stored);    // …nor the retired capture flag (#353)
     }
 
     [Fact]
@@ -1525,7 +1541,7 @@ public class DesktopWebApiTests : IAsyncLifetime
             Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _)); // #352: the DNS key is ignored too — no key at all
         }
         // The ignored keys alone never create routing.json — a real slot save does, and even THAT save carries neither key.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"observeDns":true}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"udp"}""")).StatusCode);
         var stored = File.ReadAllText(_routingPath);
         Assert.False(stored.Contains("RouteMode", StringComparison.Ordinal)); // and the store never learns the key
         Assert.False(stored.Contains("DnsMode", StringComparison.Ordinal));   // …nor the retired DNS one (#352)

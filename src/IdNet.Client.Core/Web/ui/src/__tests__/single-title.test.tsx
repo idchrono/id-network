@@ -38,7 +38,7 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
   });
 
   it("Traffic page: one page title, the Local network card titles itself once (spec #345 — it lives here since #352)", async () => {
-    stubServer({ "/api/routing": { rules: [], observeDns: false } });
+    stubServer({ "/api/routing": { rules: [] } });
     const { view } = await renderAuthed();
     const c = view.container;
     act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());

@@ -41,7 +41,6 @@ public sealed class DisconnectStateFrameTests
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
 
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => [];

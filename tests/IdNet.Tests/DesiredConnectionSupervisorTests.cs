@@ -386,7 +386,6 @@ public sealed class DesiredConnectionSupervisorTests
                 Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"), desiredReconnectBackoff); // the 9th ctor param: tests never wait on production's capped-30 s curve
 
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");   // keep every engine-side state file out of the real user config dir (same discipline as DesiredConnectionStateTests)
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => []; // failed DoH pre-resolution → gateway-served DNS: no network, no local resolver in this test

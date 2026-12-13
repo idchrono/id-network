@@ -8,7 +8,6 @@ import {
   gatewayStatusLine,
   localEnd,
   normalizeRules,
-  observedRowCount,
   parsePortSpecs,
   peerDefaultAction,
   routingCheckBody,
@@ -60,21 +59,6 @@ describe("routing check body + the result line (POST /api/routing/check)", () =>
     expect(checkResultLine({ rowIndex: null, action: "auto", nodeId: null }, "", gws)).toBe("no row → auto (first available)");
     expect(checkResultLine({ rowIndex: null, action: "block", nodeId: null }, "block", gws)).toBe("no row → block — refuse");
     expect(unmatchedTargetLabel("gw1", gws)).toBe("frankfurt");
-  });
-});
-
-describe("observedRowCount (the DNS capture's derived reason)", () => {
-  it("counts only ENABLED DOMAIN rows of the SAVED table", () => {
-    const saved = {
-      rules: [
-        { ...trow("domain", "a", "gateway", "g"), id: "1" },
-        { ...trow("domain", "b", "gateway", "g"), id: "2", enabled: false },
-        { ...trow("ip", "c", "local"), id: "3" },
-        { ...trow("app", "d", "gateway", "g"), id: "4" },
-      ],
-    };
-    expect(observedRowCount(saved)).toBe(1);
-    expect(observedRowCount({ rules: [] })).toBe(0);
   });
 });
 

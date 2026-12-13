@@ -1,5 +1,5 @@
 // The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
-// every page (+ Routing's and Diagnostics' sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
+// every page (+ Diagnostics' sub-tabs; #353 retired Routing's) with data that gives each table at least one row: (a) every <table> is a card table
 // (`rt`) with explicit ARIA roles — display:block in compact drops native table semantics; (b) every td carries a data-label equal to
 // its column's header text (the card's label; "" for header-less action/checkbox columns; .rt-section group/family rows exempt);
 // (c) a button with no visible text names itself through a .btn-label (shown in compact card action rows) or an aria-label.
@@ -38,19 +38,6 @@ const SEED = {
   },
   "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }] },
   "/api/port-forwards": { forwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }] },
-  "/api/domains": {
-    domains: [
-      {
-        domain: "www.example.com",
-        count: 3,
-        firstSeenUtc: "2026-01-01T00:00:00Z",
-        lastSeenUtc: "2026-01-01T00:05:00Z",
-        suggestedPattern: "(?:^|\\.)www\\.example\\.com$",
-        domainGroup: "example.com",
-        groupSuggestedPattern: "(?:^|\\.)example\\.com$",
-      },
-    ],
-  },
   "/api/stats": {
     rxBps: 0,
     txBps: 0,
@@ -108,7 +95,7 @@ function checkButtons(root: HTMLElement, where: string) {
   }
 }
 
-/** Signs in on SEED and visits every page (+ Routing's sub-tabs), running `check` at each stop; returns the root. */
+/** Signs in on SEED and visits every page (+ Diagnostics' sub-tabs; #353 retired Routing's), running `check` at each stop; returns the root. */
 async function sweep(check: (root: HTMLElement, where: string) => void): Promise<HTMLElement> {
   stubServer(SEED);
   const { view } = await renderAuthed();
@@ -117,9 +104,9 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
     click(root, `[data-page="${page}"]`);
     await settle();
     // plan one-routing-table #283: nothing to unfold — every row of the one table renders with its action trio
-    const subs = page === "routing" ? ["rules", "dns"] : page === "diagnostics" ? ["checks", "stats", "logs"] : [];
+    const subs = page === "diagnostics" ? ["checks", "stats", "logs"] : []; // #353: Routing carries no sub-tabs any more
     for (const sub of subs) {
-      click(root, `[data-${page === "diagnostics" ? "diag" : "routing"}-sub="${sub}"]`);
+      click(root, `[data-diag-sub="${sub}"]`);
       await settle();
       check(root, `${page}/${sub}`);
     }

@@ -1,6 +1,6 @@
 // Characterization tests for the store reducer — they pin CURRENT behavior so later refactors have a safety net.
 import { beforeEach, describe, expect, it } from "vitest";
-import { initStore, reducer, routingSubFromHash, type Store } from "../store";
+import { initStore, reducer, type Store } from "../store";
 import type { PeerInfo, Rule, StateFrame } from "../types";
 import { isAnyRoutingDraftDirty, isTrafficDirty, wireRules } from "../utils";
 
@@ -135,24 +135,16 @@ describe("routing rules table (plan one-routing-table #283)", () => {
   it("routing-settings fills working set AND snapshot with one array and bumps routingRev", () => {
     const b = store({ routingRev: 4 });
     const rows = [rule("domain", "x.com", "gateway", "g", "r1")];
-    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", observeDns: true, transport: "udp" } });
+    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", transport: "udp" } });
     expect(s.rules).toBe(rows);
     expect(s.exitSaved.rules).toBe(rows); // the array is SHARED until the first edit replaces it
     expect(s.exitDefault).toBe("block");
     expect(s.exitSaved.default).toBe("block"); // the Default snapshot rides the same server truth (the Save fold, plan one-routing-table #283)
-    expect(s.observeDns).toBe(true);
     expect(s.routingRev).toBe(5);
   });
 });
 
-describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds the Diagnostics sub-tab)", () => {
-  it("the retired #/routing/apps lands on Traffic rules; a page switch keeps the picked sub", () => {
-    expect(routingSubFromHash("#/routing/apps")).toBe("rules");
-    expect(routingSubFromHash("#/routing/capture")).toBe("rules"); // plan #144: the retired Capture sub-tab falls back
-    const s = reducer(store({ page: "connection", routingSub: "dns" }), { type: "page", page: "routing" });
-    expect(s).toMatchObject({ page: "routing", routingSub: "dns" });
-  });
-
+describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds the Diagnostics sub-tab; #353 retired Routing's)", () => {
   it("the page action carries diagSub; an omitted sub keeps the last pick — nav away and back reopens the same panel", () => {
     let s = reducer(store(), { type: "page", page: "diagnostics", diagSub: "logs" }); // hashchange passes the parsed sub explicitly…
     expect(s).toMatchObject({ page: "diagnostics", diagSub: "logs" });
@@ -162,11 +154,11 @@ describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds 
     expect(s.diagSub).toBe("logs"); // …so returning lands back on Logs, not on the bare checks default
   });
 
-  it("the hashchange echo of our own write stays silent — equal page + subs return the same state", () => {
+  it("the hashchange echo of our own write stays silent — equal page + sub return the same state", () => {
     const s0 = store({ page: "diagnostics", diagSub: "stats" });
-    expect(reducer(s0, { type: "page", page: "diagnostics", diagSub: "stats", routingSub: s0.routingSub })).toBe(s0); // no rewrite loop
-    const s1 = store({ page: "routing", routingSub: "dns" });
-    expect(reducer(s1, { type: "page", page: "routing", routingSub: "dns", diagSub: "checks" })).toBe(s1); // same rule for the routing sub
+    expect(reducer(s0, { type: "page", page: "diagnostics", diagSub: "stats" })).toBe(s0); // no rewrite loop
+    const s1 = store({ page: "routing" });
+    expect(reducer(s1, { type: "page", page: "routing", diagSub: "checks" })).toBe(s1); // same rule for the bare routing page (#353: no routing sub any more)
   });
 
   it("initStore seeds page + diagSub from the hash — sub forms and the retired bookmarks (plan #124)", () => {

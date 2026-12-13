@@ -18,7 +18,7 @@ const RULES = [
   { id: "d1", kind: "domain", match: "mail\\.", action: "gateway", nodeId: "gw1", enabled: true },
   { id: "a1", kind: "app", match: "org.mozilla.firefox", action: "gateway", nodeId: "gw1", enabled: false },
 ];
-const ROUTING = { rules: RULES, observeDns: false }; // #352: the dnsMode/dnsProviders keys are gone from the contract
+const ROUTING = { rules: RULES }; // #352: the dnsMode/dnsProviders keys are gone; #353: observeDns left with the capture flag
 
 // The Traffic page renders its table against the host's platform + gateway advertisement (rules-table.test.tsx's fixtures) —
 // the external-writer test below drives that page's real save.
@@ -93,7 +93,6 @@ describe("Local network card (spec #345)", () => {
         { id: "l2", kind: "ip", match: "10.20.0.0/16", action: "local", nodeId: null, enabled: true },
         { id: "d1", kind: "domain", match: "mail\\.", action: "gateway", nodeId: "gw1", enabled: true },
       ],
-      observeDns: false,
     };
     const fetchMock = stubServer({ "/api/routing": doc });
     persistRoutingPuts(fetchMock, doc);

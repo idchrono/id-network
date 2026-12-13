@@ -215,12 +215,6 @@ export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draft
   return isTrafficDirty(s) || s.draftDirty.localSubnets;
 }
 
-// The SAVED rows the engine observes DNS names for (plan one-routing-table #283: observation is DERIVED — a live
-// session only runs the capture while an enabled domain row exists). Feeds the DNS-observation panel's count.
-export function observedRowCount(saved: { rules: readonly Rule[] }): number {
-  return saved.rules.filter((r) => r.enabled && r.kind === "domain").length;
-}
-
 // The ONE toast after a table save (plan one-routing-table #283). Rows apply to the live session at once — except
 // on a host without per-destination routing (localExit false: Android, Windows without WFP), where the table rides
 // the NEXT connect (Android bakes the apps-only tunnel at Establish).
@@ -367,59 +361,9 @@ export function sortPeers(peers: PeerInfo[], onlineFirst: boolean): PeerInfo[] {
 // dnsEntryTransport / validateDnsEntry) left with the DNS page — DNS egress is FIXED (a system-only chain the engine
 // expands at connect), there is no entry a user edits, and the server's DnsForwarderGrammar gate no longer answers
 // any UI write.
-
-// ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------
-export const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
-
-// ---- DNS-observation views (plan exit-node-domain-rules / client-dns-modes) -------------------
-export interface DnsObsView {
-  color: string; // css var() — the dot's background, as in app.js
-  head: string;
-  counters: string;
-}
-
-// The "is it actually observing?" panel on the Routing page. Ported from renderDnsObs (the DOM parts became return values).
-export function dnsObsView(
-  d: { mode?: string | null; port?: number | null; redirectInstalled?: boolean; forwardedQueries?: number | null; failedForwards?: number | null; mappedNames?: number | null; capturedDomainCount?: number | null; upstreams?: string[] | null; observationInertReason?: string | null } | null | undefined,
-  observeDns: boolean,
-  ruleCount: number,
-): DnsObsView | null {
-  if (!d) return null; // no session / resolver not running
-
-  let color: string, head: string;
-  if (d.mode === "doh") {
-    // The DoH resolver IS the observation path when rules/capture are on — one resolver, no second forwarder.
-    const observing = observeDns || ruleCount > 0;
-    color = d.redirectInstalled ? (observing ? "var(--accent)" : "var(--dim)") : "var(--warn)";
-    head = !d.redirectInstalled ? "DoH resolver up, but system DNS is NOT redirected through it — check the log"
-      : observing ? `observing — system DNS resolved over DoH via local resolver :${d.port}` + ((d.forwardedQueries || 0) > 0 ? "" : " · no answers seen yet")
-      : `not observing — no active rules (DoH resolver :${d.port})`;
-  } else if (d.mode === "forwarding" && d.redirectInstalled) {
-    color = "var(--accent)";
-    const modeNote = observeDns && ruleCount === 0 ? " · observe-only capture — no rules yet" : ""; // same plumbing, nothing routed by it
-    head = `observing — system DNS captured via local resolver :${d.port}` + ((d.forwardedQueries || 0) > 0 ? "" : " · no answers seen yet") + modeNote;
-  } else if (d.mode === "forwarding") {
-    color = "var(--warn)"; // the plumbing half that can silently fail: forwarding up, but nothing is being sent to it
-    head = "resolver forwards, but system DNS is NOT redirected through it — check the log for the IDNETDNS install step";
-  } else if (d.observationInertReason) {
-    color = "var(--warn)"; // domain rows are active but nothing is being observed (plan windows-exit-rules-dns-observation) — the engine's own words, so this panel and the log agree
-    head = `routing rules inert — ${d.observationInertReason}`;
-  } else if (observeDns) {
-    color = "var(--warn)"; // capture was asked for but the resolver never went forwarding — usually no readable upstreams on this machine
-    head = `observe-only capture is ON, but the local resolver is not forwarding yet (zone-only :${d.port}) — check the log`;
-  } else {
-    color = "var(--dim)"; // zone-only resolver: no active rules and no observe flag, so there is deliberately nothing to observe
-    head = `not observing — no active rules (zone-only resolver :${d.port})`;
-  }
-
-  const ups = (d.upstreams || []).join(", ");
-  const counters =
-    `forwarded ${d.forwardedQueries ?? 0} · failed ${d.failedForwards ?? 0} · mapped names ${d.mappedNames ?? 0}` +
-    ((d.capturedDomainCount || 0) > 0 ? ` · captured domains ${d.capturedDomainCount}` : "") // the badge without a list fetch
-    + (ups ? ` · via ${ups}` : "");
-
-  return { color, head, counters };
-}
+// #353: the DNS-observation view (dnsObsView / DnsObsView), the captured-domains render cap and observedRowCount left
+// with the panel — the capture surface is retired; the stats frame's dns slice (capturedDomainCount included) still
+// rides the wire for the doctor/RouteTrace evidence, the UI just no longer words it.
 
 // ---- rate history (the sparkline) -----------------------------------------------------------
 export const RATE_HISTORY_CAP = 60; // one sample per 1 Hz stats frame — the last minute

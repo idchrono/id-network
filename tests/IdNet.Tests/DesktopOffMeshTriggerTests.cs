@@ -262,7 +262,6 @@ public sealed class DesktopUpdateSourceSessionTests
                 updateCheckInterval: TimeSpan.FromHours(6), // no timer fire inside a test: every check below is event-driven
                 manifestFetcher: manifest is null ? null : url => { Fetched.Enqueue(url); return Task.FromResult(manifest(url)); });
             App.Updates.RidProvider = () => "linux-x64";
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json"); // keep engine-side state out of the real user config dir
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => [];

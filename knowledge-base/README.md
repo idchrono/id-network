@@ -64,8 +64,8 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Diagnostics/   DiagModels.cs IDiagCheck.cs DiagContext.cs DiagRunner.cs DiagSuite.cs Checks/ Trace/   # layered doctor checks (features/observability/diagnostics-doctor.md); Trace/: RouteTracer + records, host/probe seams, report builder (features/observability/route-trace.md)
   Platform/      IClientPlatform.cs IClientDiagnostics.cs    # the OS seam: TUN, routing, system DNS, exit-node role (+ read-only doctor probes on Linux/Mac/Win)
   Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs PortForwardStore.cs RoutingSettings.cs
-                 CapturedDomainsFile.cs UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
-  Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs EgressRefusal.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
+                 UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
+  Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs EgressRefusal.cs DomainRulePatterns.cs IpDomainMap.cs
                  LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161, SYN-acknowledging RST #297)
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
   Maintenance/   TempFilesService.cs   # the client's declared debris classes (downloaded updates, exe replace siblings, state-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S3)

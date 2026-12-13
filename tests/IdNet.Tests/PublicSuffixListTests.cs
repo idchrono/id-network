@@ -1,8 +1,4 @@
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using IdNet.Client.Tunnel;
-using IdNet.Client.Web;
-using IdNet.Client.Web.Api;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -91,55 +87,5 @@ public class PublicSuffixListTests
         Assert.Equal("b.test.ck", psl.RegistrableDomain("a.b.test.ck"));
         Assert.Equal("www.ck", psl.RegistrableDomain("a.www.ck"));
         Assert.Equal("x.foo.bar", psl.RegistrableDomain("y.x.foo.bar")); // only the first token of a line is the rule
-    }
-}
-
-/// <summary>Plan captured-domains-grouping: every <c>GET /api/domains</c> item carries its family key and the family rule,
-/// both from the shared helpers — what the UI shows is exactly what lands in routing.json.</summary>
-public class CapturedDomainsProjectionTests
-{
-    [Fact]
-    public void Items_Carry_Domain_Group_And_Group_Pattern_From_The_Shared_Generator()
-    {
-        var t = new DateTime(2026, 10, 6, 12, 0, 0, DateTimeKind.Utc);
-        var items = DomainsApi.Project(
-        [
-            new IpDomainMap.CapturedDomain("api.example.co.uk", 1, t, t.AddSeconds(3)),
-            new IpDomainMap.CapturedDomain("mail.google.com", 4, t, t.AddSeconds(2)),
-            new IpDomainMap.CapturedDomain("www.google.com", 2, t, t.AddSeconds(1)),
-        ]).ToList();
-
-        Assert.Equal(["api.example.co.uk", "mail.google.com", "www.google.com"], items.Select(i => i.Domain)); // server order kept
-        Assert.Equal(["example.co.uk", "google.com", "google.com"], items.Select(i => i.DomainGroup));
-        foreach (var i in items)
-        {
-            Assert.Equal(DomainRulePatterns.For(i.Domain), i.SuggestedPattern);          // today's narrow pattern, unchanged
-            Assert.Equal(DomainRulePatterns.For(i.DomainGroup), i.GroupSuggestedPattern); // the family rule: same generator on the key
-        }
-        Assert.Equal("(?:^|\\.)google\\.com$", items[1].GroupSuggestedPattern);
-
-        var family = new Regex(items[1].GroupSuggestedPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); // compiled like RoutePolicy's domain rows do
-        foreach (var n in new[] { "mail.google.com", "www.google.com", "google.com", "new.cdn.google.com" })
-        {
-            Assert.Matches(family, n); // the whole tree, even names not captured yet
-        }
-
-        Assert.DoesNotMatch(family, "notgoogle.com");
-    }
-
-    [Fact]
-    public void Wire_Shape_Is_CamelCase_With_Both_New_Fields()
-    {
-        var item = DomainsApi.Project([new IpDomainMap.CapturedDomain("mail.google.com", 1, DateTime.UtcNow, DateTime.UtcNow)]).Single();
-        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(item, ApiResults.Json)); // the exact options the endpoint writes with
-        var root = doc.RootElement;
-        Assert.Equal("mail.google.com", root.GetProperty("domain").GetString());
-        Assert.Equal("google.com", root.GetProperty("domainGroup").GetString());
-        Assert.Equal("(?:^|\\.)google\\.com$", root.GetProperty("groupSuggestedPattern").GetString());
-        Assert.Equal("(?:^|\\.)mail\\.google\\.com$", root.GetProperty("suggestedPattern").GetString());
-        foreach (var f in new[] { "count", "firstSeenUtc", "lastSeenUtc" })
-        {
-            Assert.True(root.TryGetProperty(f, out _), f);
-        }
     }
 }

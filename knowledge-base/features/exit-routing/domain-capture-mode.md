@@ -3,9 +3,12 @@ type: Domain
 title: Domain capture mode (observe-only DNS + bulk rules)
 description: Turn on DNS observation with zero domain rows, record every resolved domain for the session, and create routing-table rows in one shot from what was captured.
 tags: [client, tunnel, dns, gateway]
-status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+status: deprecated
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T03:36:10Z }
 sources:
+  - id: issue-353-remove-capture
+    resource: https://github.com/idchrono/id-network/issues/353
+    title: 'Client: remove DNS observation/capture — observeDns flag, domains API, capture CLI (the capture feature this doc describes is retired; observation now rides domain-row presence only)'
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
     title: 'Client: fixed DNS egress — every non-exit session has a forwarding resolver, so observation needs no mode flip to start'
@@ -52,6 +55,8 @@ sources:
     resource: https://github.com/idchrono/id-network/issues/321
     title: 'Minor findings sweep item 21 — the capture table unmounted since plan #144 (CaptureTable, its add-only save addSelectedToRules + rules-add-saved, the capture selection slices and family helpers) removed from the SPA; GET /api/domains stays for the CLI'
 ---
+
+> **Retired (#353).** The capture feature this document describes is gone end to end: the `observeDns` flag (routing.json + `PUT /api/routing`), the `GET /api/domains` / `POST /api/domains/clear` API, the captured-domains disk mirror, and the `rules observe` / `rules add-from-capture` CLI left with it, together with the Traffic page's DNS-observation sub-tab. Decision-11 semantics are the only behaviour now: observation runs while ≥1 **enabled `domain` row** exists — there is no observe-only mode. What survives is the observation plumbing itself (`IpDomainMap`, `Engine.DnsObservationStatus`, the doctor's `system-dns-path`, the RouteTrace `ObservedDomains` facts). Current behaviour lives in [routing settings](routing-settings.md) (the persisted shape) and [exit-node domain routing](exit-node-domain-routing.md) (the observation concept). The text below is historical.
 
 # Purpose
 

@@ -61,7 +61,7 @@ public sealed class FullTunnelEngineTests
 
             // The router exists: an observed name under a local rule gets its bypass route.
             await QueryAsync(engine.DnsStatus.Port, "direct.example");
-            await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "direct.example"), cts.Token);
+            await WaitUntilAsync(() => engine.DnsStatus!.CapturedDomainCount >= 1, cts.Token); // #353: the count rides the status — the list surface is retired
             await WaitUntilAsync(() => platform.Count($"add-direct {Answer}") == 1, cts.Token);
 
             // A policy hot reload re-applies for a full-tunnel session.
@@ -628,7 +628,7 @@ public sealed class FullTunnelEngineTests
             // Observed names under a local rule and a node rule: no per-destination carve-out either way — the node decides per flow.
             await QueryAsync(engine.DnsStatus.Port, "direct.example");
             await QueryAsync(engine.DnsStatus.Port, "mail.example");
-            await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "direct.example") && engine.CapturedDomains.Any(d => d.Domain == "mail.example"), cts.Token);
+            await WaitUntilAsync(() => engine.DnsStatus!.CapturedDomainCount >= 2, cts.Token); // #353: the count rides the status — the list surface is retired
             await Task.Delay(300, cts.Token); // the router applies on the map's Changed event — give a wrong add the chance to happen
             Assert.Equal(0, platform.Count("add-direct"));
             Assert.Equal(0, platform.Count("add-tunnel"));
@@ -812,7 +812,6 @@ public sealed class FullTunnelEngineTests
 
     private static Engine NewEngine(RecordingPlatform platform, string localExitState) => new(platform)
     {
-        CapturedDomainsPath = TempFile(),
         DnsBindPort = TakeFreeUdpPort(),
         DohProviderRoutesStatePath = TempFile(),
         LocalExitStatePath = localExitState, // never the real client state dir
@@ -877,7 +876,6 @@ public sealed class FullTunnelEngineTests
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.DnsBindPort = TakeFreeUdpPort();

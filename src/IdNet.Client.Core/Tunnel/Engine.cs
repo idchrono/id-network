@@ -92,8 +92,6 @@ public sealed class Engine
         // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation and whether this
         // session installed the system-DNS redirection.
         public IpDomainMap? Domains;
-        /// <summary>The capture registry's disk mirror for one-shot CLI readers (plan exit-node-domain-capture): debounced ≤1 write/s while resolving, final flush at teardown.</summary>
-        public DomainCaptureLog? Capture;
         public ResolverKind DnsKind;       // what the CURRENT local resolver is built as (hot-swap marker)
         public bool DnsRedirectInstalled;
         /// <summary>Whether the installed redirection was proven BEHAVIOURALLY (spec #312) — on macOS a fresh query sent to
@@ -263,10 +261,6 @@ public sealed class Engine
     public PortForwardStore? Forwards { get; set; }
 
     private RoutePolicy? _exitRouting;
-
-    /// <summary>Where each session mirrors its capture registry for one-shot CLI readers (plan exit-node-domain-capture).
-    /// Null = the client state directory default; tests point it at a temp file so the suite never touches real config.</summary>
-    public string? CapturedDomainsPath { get; set; }
 
     /// <summary>The loopback port this engine's local resolver binds (plan server-controlled-dns). Production keeps
     /// <see cref="LocalDnsPort"/> — tests point it at a free port so the suite never collides with a running client.</summary>
@@ -569,7 +563,7 @@ public sealed class Engine
                 AnsweredLocal: c.AnsweredLocal,
                 MappedNames: s.Domains?.LiveNameCount ?? 0,
                 Recent: s.Domains?.Recent ?? [],
-                CapturedDomainCount: s.Domains?.CaptureCount ?? 0, // the capture badge (plan exit-node-domain-capture) — no list fetch needed for it
+                CapturedDomainCount: s.Domains?.CaptureCount ?? 0, // the observed-name count rides the stats frame (#353 kept the count, retired the list surface) — no list fetch needed for it
                 DnsMode: s.DnsMode.ToWire(),
                 DnsProviders: s.DnsMode.IsForwarding() ? (s.DohProviders ?? []).Select(ps => ps.Url).ToList() : null,
                 DnsPinned: !s.DnsMode.IsForwarding() ? [] : (s.DohProviders ?? []).Select(ps => (IReadOnlyList<string>)ps.Pins.Select(ip => ip.ToString()).ToList()).ToList(),
@@ -642,41 +636,6 @@ public sealed class Engine
             var r = s.Node.ExitRtt;
             return r is null ? null : new ExitRttStatus(r.LastMs, r.AvgMs, r.JitterMs, r.AtUtc, r.NodeIdHex);
         }
-    }
-
-    /// <summary>The active session's full captured-domain registry, most-recently-seen first (plan exit-node-domain-capture):
-    /// what GET /api/domains serves. Empty when idle or nothing has resolved yet.</summary>
-    public IReadOnlyList<IpDomainMap.CapturedDomain> CapturedDomains
-    {
-        get
-        {
-            Session? s;
-            lock (_gate)
-            {
-                s = _session;
-            }
-
-            return s is null || s.TornDown ? [] : (s.Domains?.CapturedDomains() ?? []);
-        }
-    }
-
-    /// <summary>Empties the active session's capture registry AND its disk mirror without reconnect (the UI/CLI Clear action):
-    /// a fresh round starts immediately. No-op when idle.</summary>
-    public void ClearCapturedDomains()
-    {
-        Session? s;
-        lock (_gate)
-        {
-            s = _session;
-        }
-
-        if (s is null || s.TornDown)
-        {
-            return;
-        }
-
-        try { s.Domains?.ClearCapture(); } catch { /* already gone */ }
-        try { s.Capture?.FlushNow(); } catch { /* best effort — the in-memory clear stands either way */ } // mirror the empty round to disk for CLI readers
     }
 
     // ---- Route trace (spec #300): read-only pass-throughs to the live session ----------------------------------------
@@ -947,9 +906,6 @@ public sealed class Engine
             // delegate (no policy wired) leaves the pick path byte-identical to before this feature existed. The default is
             // applied through this same hook on every connect/reconnect; _preferredGatewayNodeId stays untouched so a runtime
             // UI selection remains a distinct override that clears back to rules/default.
-            // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
-            var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
-            captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
             // Only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the ONE table to
             // the node — an exit-node one keeps the plain selection pick order. Plan one-routing-table #283: ONE hook — the
             // node walks the rows with its own liveness check and its own tail; this session's IP→domain map (hot reloads and
@@ -1050,7 +1006,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), ConnectTarget = connectTarget, RuleHooks = routeFor is not null, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), ConnectTarget = connectTarget, RuleHooks = routeFor is not null, UpdateHandler = updateHandler, Domains = domains, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
                     ExitNat = null; // #181: a new session supersedes the last one's exit-NAT outcome (a full-tunnel session carries none)
                 }
@@ -1061,7 +1017,7 @@ public sealed class Engine
                 cts.Cancel();
                 try { node.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
                 tun.Dispose();
-                try { captureLog.Dispose(); domains.Dispose(); } catch { /* best effort — the losing side of a connect race */ } // its fresh round never becomes live: drop both, keep the file as cleared above
+                try { domains.Dispose(); } catch { /* best effort — the losing side of a connect race */ } // its observation map never becomes live
                 return "already connected or connecting — disconnect first";
             }
             ControlLinkReconnectAttempt = 0; // #339 F1: the scalar describes THIS session's link — LinkRestored never fires for a session torn down while its link is down, so a new session installs it at zero rather than inheriting the last outage's number
@@ -1312,26 +1268,23 @@ public sealed class Engine
         // An exit-node forwards other members' traffic out its physical NIC — it never full-tunnels itself, so domain
         // routing does not apply to its local flows and the resolver stays zone-only: stored rules, observation wishes
         // and the DNS mode are ALL ignored — observe/useDoh stay off, the resolver is forced zone-only and
-        // wantRedirect follows from the kind. Observation follows the routing
-        // wish (plan exit-node-domain-capture): ≥1 rule as before, OR observe-on with zero rules — which keeps the same
-        // plumbing while expressing no routing opinion at all (empty candidates = byte-identical pick path). The doh
+        // wantRedirect follows from the kind. Observation follows the routing wish (#353 retired the observe-only
+        // flag): an enabled domain row is the wish — empty candidates = byte-identical pick path. The doh
         // kind waits for DnsRoutingReady: nothing is redirected before routing exists.
         // Plan client-dns-system-mode: a 'system' session touches no DNS at all — observation is forced off (zone-only,
         // nothing redirected), while the routing wish still feeds the inert diagnosis below.
-        // Observation (and with it observe-only capture and the inert diagnosis) belongs to rule-applying
+        // Observation (and with it the inert diagnosis) belongs to rule-applying
         // sessions only — plan full-tunnel-app-domain-rules: every full-tunnel session; RulesApply excludes the exit-node one.
-        var wished = s.Params.RulesApply && ExitRouting is { ObservesDns: true }; // plan one-routing-table #283: the flag OR an enabled domain row
+        var wished = s.Params.RulesApply && ExitRouting is { ObservesDns: true }; // decision 11: an enabled domain row (#353 retired the flag)
         var systemMode = s.DnsMode == ClientDnsMode.System;
         var observe = wished && !systemMode;
         var useDoh = s.Params.RulesApply && s.DnsMode.IsForwarding() && s.DohProviders is { Count: > 0 } && s.DnsRoutingReady;
         var kind = useDoh ? ResolverKind.Doh : ResolverKind.ZoneOnly;
-        var observeOnly = observe && (ExitRouting is not { } op || (!op.Plan().HasDomainRows && !op.Plan().HasAppRows)); // capture mode: recording names, none of them steers anything yet (plan one-routing-table #283)
         var wantRedirect = kind != ResolverKind.ZoneOnly;
         // Plan windows-exit-rules-dns-observation (step 5): rules that can never match must not be silent. "Inert" = the
         // policy WISHES observation for ≥1 rule, yet this apply ends without a resolver that observes anything — zone-only
         // ('system', or a session whose doh resolver could not be built), a resolver that could not bind, or a redirecting
-        // resolver nothing was redirected to. Observe-only capture (zero rules) is deliberately excluded: nothing there
-        // steers traffic, so a zone-only resolver is the intended state rather than a fault worth warning about.
+        // resolver nothing was redirected to.
         // Gated on DnsRoutingReady exactly like the doh kind above: until routing is up the resolver's shape is
         // provisional, and a provisional shape must not cry "inert" — the apply right after routing exists (still within
         // the same connect) is the one that decides.
@@ -1437,7 +1390,7 @@ public sealed class Engine
                 s.DnsKind = kind;
                 AppLog.Info(kind switch
                 {
-                    ResolverKind.Doh => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh, foreign names via DoH through {string.Join(", ", (s.DohProviders ?? []).Select(ps => ps.Host))} in order (straight out this machine's own connection; no plain-UDP fallback)" + (observe ? observeOnly ? " · observe-only capture for rule creation — no rules active" : " · answers feed per-domain exit routing" : ""),
+                    ResolverKind.Doh => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh, foreign names via DoH through {string.Join(", ", (s.DohProviders ?? []).Select(ps => ps.Host))} in order (straight out this machine's own connection; no plain-UDP fallback)" + (observe ? " · answers feed per-domain exit routing" : ""),
                     _ when systemMode => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh only, nothing points at it; system DNS untouched (mode system)",
                     _ => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)",
                 });
@@ -2411,8 +2364,6 @@ public sealed class Engine
                 try { if (Forwards is { } f && s.ForwardsChangedHandler is { } fh) { f.Changed -= fh; } } catch { /* never subscribed */ } // plan port-forwarding: exact-delegate rule, BEFORE the dispose — a racing Changed event must not apply onto a disposed relay
                 try { s.Forwards?.Dispose(); s.Forwards = null; } catch { /* already gone */ } // plan port-forwarding: the listeners close with the session — FailAsync, Disconnect, Stop, the reconnect unwind and the pump's finally all reach THIS single point
 
-                try { s.Capture?.FlushNow(); } catch { /* best effort */ } // plan exit-node-domain-capture: final snapshot of this round for CLI readers BEFORE the registry goes away…
-                try { s.Capture?.Dispose(); s.Capture = null; } catch { /* already gone */ }  // …then stop mirroring (unsubscribes from the map)
                 try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
                 _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side — removes whatever global rule this session's mode installed
                 if (s.Params.ExitNode)

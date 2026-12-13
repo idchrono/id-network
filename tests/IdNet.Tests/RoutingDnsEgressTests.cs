@@ -103,7 +103,6 @@ public sealed class RoutingDnsEgressTests
 
     private static Engine NewEngine(FilterPlatform platform, bool socketMarkEscapes = true) => new(platform)
     {
-        CapturedDomainsPath = TempFile(),
         DnsBindPort = TakeFreeUdpPort(),
         DohProviderRoutesStatePath = TempFile(),
         LocalExitStatePath = TempFile(),
