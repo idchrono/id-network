@@ -15,26 +15,25 @@ import type {
   RuleKind,
   StateFrame,
   StatsFrame,
-  SystemDnsServer,
   TraceProgressStatus,
   TraceProgressStep,
 } from "./types";
 import { nextUid, normalizeRules, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
-// Why a reconnect is due: a next-connect setting saved while connected — DNS egress, the local networks or the route
-// mode (the last one is derived from the live session vs the stored mode, see reconnectReasons in utils.ts).
+// Why a reconnect is due: a next-connect setting saved while connected — the local networks or the route mode (the
+// route mode is derived from the live session vs the stored mode, see reconnectReasons in utils.ts).
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
-export type ReconnectReason = "dns" | "exit-node" | "subnets" | "transport"; // "exit-node" is spec #347 (the target freezes at connect); "subnets" returns with the Local network card (spec #345 — #283 retired it with the LAN list)
+export type ReconnectReason = "dns" | "exit-node" | "subnets" | "transport"; // "exit-node" is spec #347 (the target freezes at connect); "subnets" the Local network card (spec #345); "dns" stays as vocabulary — DNS egress is FIXED since #352, nothing saves a DNS change any more
 
-// Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the DNS card's
-// mode/provider form and the Local network card's CIDR list (spec #345). Each card compares its draft against the
+// Plan #74 (honest unsaved guard): the card-local text draft a reload would silently lose — the Local network card's
+// CIDR list (spec #345; the DNS card's draft left with the page, #352). The card compares its draft against the
 // stored truth and dispatches "draft-dirty" with the outcome; the registry is pure UI state (never sent, never persisted),
-// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns — both drafts live on the
-// DNS page, so both ride that nav item's dot (DnsUnsavedDot).
-export type DraftDirtyKey = "dns" | "localSubnets";
+// the draft itself stays card-local. The key picks the nav tab whose dot the flag owns — the Local network card lives on
+// the Traffic page, so it rides that nav item's dot (UnsavedDot).
+export type DraftDirtyKey = "localSubnets";
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
@@ -56,9 +55,8 @@ export interface Store {
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
   observeDns: boolean; // capture flag (plan exit-node-domain-capture) — the table's DNS observation switch
-  dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
-  dnsProviders: string[]; // plan dns-doh-failover-cache: ordered DoH provider chain (preset names / custom https URLs) — tried in order
-  systemDns: SystemDnsServer[]; // plan system-dns #167: this machine's detected DNS servers — a read-only display of the DNS page (server truth), never a working set, never PUT
+  // #352: dnsMode/dnsProviders/systemDns are gone — DNS egress is FIXED (every non-exit session forwards foreign names
+  // through this device's detected resolver); there is no stored choice to mirror and no display left for it.
   appBlockReason: string | null; // plan refuse-app-block-on-linux #285: why an `app → block` row is refused HERE (server truth, never PUT) — the rules editor disables the action with it as the hint; null = accepted
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // the table's Default ("" = auto): the Connection page's picker and the table toolbar write the same slot
@@ -66,7 +64,7 @@ export interface Store {
   // a draft until the table's Save writes it; local rows lead the flow rows (normalizeRules keeps the draft legal while editing).
   rules: Rule[];
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
-  // moments app.js re-rendered the routing / DNS / LAN cards) — page drafts re-sync on it
+  // moments app.js re-rendered the routing / LAN cards) — page drafts re-sync on it
   // Plan #74: the card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
   // (UnsavedDot: nav dot + the one beforeunload registration) reads them together with isTrafficDirty; the cards keep
   // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
@@ -101,7 +99,7 @@ export interface Store {
   traceLive: Partial<Record<TraceProgressStep, TraceProgressStatus>>;
 }
 
-export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "diagnostics"]; // nav order — plan #144's views minus Profiles (#351); Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
+export const PAGES: readonly PageName[] = ["connection", "routing", "firewall", "diagnostics"]; // nav order — plan #144's views minus Profiles (#351) and minus DNS (#352 — DNS egress is fixed, the page is retired); Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
 
 // The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
 // "checks" is the default), Route trace (spec #300: a URL really requested through the live session, desktop-only — the
@@ -118,12 +116,14 @@ export const TRACE_STEPS: readonly TraceProgressStep[] = ["dns", "route", "probe
 export const TRACE_STATUSES: readonly TraceProgressStatus[] = ["running", "pass", "warn", "fail", "skip"];
 
 // Retired page ids that still parse, so old bookmarks keep landing: "#/updates" moved onto the Connection page,
-// "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" is its own page again (plan #144); "#/profiles"
-// retired with the multi-profile surface (#351) onto Connection. A Map, not an object literal: the
-// hash segment is user input and "constructor" must not resolve through the prototype.
+// "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" retired with the DNS page (#352 — DNS egress is
+// fixed, nothing to choose) onto Connection; "#/profiles" retired with the multi-profile surface (#351) onto
+// Connection. A Map, not an object literal: the hash segment is user input and "constructor" must not resolve
+// through the prototype.
 const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
   ["updates", "connection"],
   ["profiles", "connection"],
+  ["dns", "connection"],
   ["statistics", "diagnostics"],
   ["logs", "diagnostics"],
 ]);
@@ -149,7 +149,7 @@ const routingSubOf = (sub: string): RoutingSub | null =>
 const LEGACY_LOGS_SUB = "search";
 
 // The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it); Routing carries its sub-tab as
-// "#/routing/<sub>" and Diagnostics its "#/diagnostics/<sub>". The retired "#/dns", "#/updates", "#/profiles",
+// "#/routing/<sub>" and Diagnostics its "#/diagnostics/<sub>". The retired "#/dns" (#352), "#/updates", "#/profiles",
 // "#/statistics" and "#/logs" bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124 / #351).
 // Anything else — no hash, a typo, a bad or misplaced sub — is null and the caller falls back to the connection
 // page. A trailing "?…" (the console's committed params) is ignored for routing purposes.
@@ -218,15 +218,13 @@ export function initStore(): Store {
     rateHistory: [],
     connectError: null,
     observeDns: false,
-    dnsMode: "system",
-    dnsProviders: ["cloudflare", "google", "adguard"], // the never-configured chain, mirrored from the server default
-    systemDns: [], // plan system-dns #167: nothing detected until GET /api/routing says otherwise
+    // #352: no dnsMode/dnsProviders/systemDns — DNS egress is fixed, there is nothing to mirror from GET /api/routing.
     appBlockReason: null, // plan refuse-app-block-on-linux #285: nothing refused until GET /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "", // auto until routing.json names a Default
     rules: [], // plan one-routing-table #283: an empty table — everything falls to the Default
     routingRev: 0,
-    draftDirty: { dns: false, localSubnets: false },
+    draftDirty: { localSubnets: false },
     exitSaved: { rules: [], default: "" },
     pendingReconnect: [],
     accessRules: [],
@@ -242,11 +240,9 @@ export function initStore(): Store {
 }
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings".
-export type RoutingSettings = Pick<Store, "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "rules"> & {
-  // plan system-dns #167: the detected servers — App's routingSettingsFrom ALWAYS carries them; optional for the same
-  // hand-built-snapshot reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
-  systemDns?: SystemDnsServer[];
-  // plan refuse-app-block-on-linux #285: the host's block gate reason — same optional-snapshot discipline as systemDns above.
+export type RoutingSettings = Pick<Store, "observeDns" | "transport" | "exitDefault" | "rules"> & {
+  // plan refuse-app-block-on-linux #285: the host's block gate reason — optional for the same hand-built-snapshot
+  // reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
   appBlockReason?: string | null;
 };
 
@@ -268,7 +264,7 @@ export type Action =
   | { type: "profiles"; profiles: Profile[] }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault">> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "observeDns" | "transport" | "exitDefault">> }
   | { type: "routing-default-persisted"; value: string } // a Default that landed by its own immediate PUT (the Connection page): working set and snapshot move together, so the table draft never sees it as drift (plan one-routing-table #283)
   // the routing table editor (plan one-routing-table #283 — working set; nothing persists until the table's Save).
   // Rows are addressed by their client uid, never by position. The local-prefix law (local rows lead) is kept by

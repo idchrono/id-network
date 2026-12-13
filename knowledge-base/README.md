@@ -10,9 +10,9 @@ always-on **embedded mesh node** (device `server`) — the admin UI's overlay ho
 gateway claim on every registration and, once the operator approves its device record ([#213](https://github.com/idchrono/id-network/issues/213)),
 forwards and MASQUERADEs full-tunnel members' traffic out the server host. External `idnet-client-linux --exit-node`
 hosts remain supported exits; a coordination-only server is an unapproved `server` record (the role goes inert, the
-host plumbing stays). DNS is client-side: every
-device resolves the `<name>.default.idnet` zone itself and chooses how foreign names leave ([client DNS
-modes](features/system-dns/client-dns-modes.md)).
+host plumbing stays). DNS is client-side and FIXED ([#352](https://github.com/idchrono/id-network/issues/352)): every
+device resolves the `<name>.default.idnet` zone itself and forwards foreign names through **this device's detected DNS
+servers** ([client DNS egress](features/system-dns/client-dns-modes.md)).
 
 > This knowledge base describes the code as implemented in this repository. Where something is an MVP simplification or
 > not yet built, it says so explicitly — do not assume production features that aren't documented here.

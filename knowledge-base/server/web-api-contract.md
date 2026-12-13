@@ -5,7 +5,7 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
@@ -728,8 +728,7 @@ instead of being silently replaced.
 ### The /api/dns area — REMOVED (fully; plan dns-two-mode-unification)
 
 The server no longer serves or configures DNS at all: the mesh's names are resolved client-side (each client
-answers `*.idnet` from its own directory view and, in the `dns-forwarding` mode, forwards foreign names through the configured forwarder list (DoH or plain) from
-its own connection — [client DNS modes](../features/system-dns/client-dns-modes.md)). Both the former
+answers `*.idnet` from its own directory view and, since [#352](https://github.com/idchrono/id-network/issues/352), forwards foreign names out its own connection through **this device's detected DNS servers** — fixed egress, nothing configured — [client DNS egress](../features/system-dns/client-dns-modes.md)). Both the former
 listener-management endpoints (`GET/PUT /api/dns`, `<data>/dns.json`) and the successor state are gone — `404`/`405`
 like the networks area; the `Dns` capability bit and every DNS field/push left the wire too.
 
@@ -1233,7 +1232,7 @@ on the desktop, in-tunnel responder on Android), with the same name semantics th
 - **Collisions**: the server suffixes the later joiner's directory name with a short node id at registration
   (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
 - **Offline = NXDOMAIN** (the lease may already be reused).
-- Foreign names never touch the server: they are forwarded over DoH by the client's own resolver in the
-  `dns-forwarding` mode (mixed DoH/plain list, plan [#135](https://github.com/idchrono/id-network/issues/135); no automatic plaintext fallback) — see
-  [client DNS modes](../features/system-dns/client-dns-modes.md) and
+- Foreign names never touch the server: they are forwarded by the client's own resolver through this device's
+  detected DNS servers (fixed egress since [#352](https://github.com/idchrono/id-network/issues/352); no automatic plaintext fallback) — see
+  [client DNS egress](../features/system-dns/client-dns-modes.md) and
   [server.md](server.md#embedded-mesh-node-embeddedservernode).

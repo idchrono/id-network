@@ -4,8 +4,11 @@ title: macOS network-service DNS override (system DNS redirection; the pf rdr is
 description: 'The macOS form of system-DNS redirection: the session resolver holds loopback :53 (127.0.0.1, else 127.0.0.2–127.0.0.9) and the ACTIVE network service''s DNS server list is pointed at it through networksetup for the session — snapshot first to dns-override.json, restored on teardown, on a failed install and by cleanup-routing — and the install is proven by a fresh name resolved through the system resolver. The pf rdr anchor that did this before #312 is retired; only an older build''s leftover is flushed.'
 tags: [core, macos, dns, net]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T02:24:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
+  - id: issue-352-fixed-dns-egress
+    resource: https://github.com/idchrono/id-network/issues/352
+    title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the override is installed for every forwarding session, which since #352 is every non-exit session'
   - id: issue-322
     resource: https://github.com/idchrono/id-network/issues/322
     title: 'macOS: serve the session resolver on loopback:53 and point the system DNS at it so domain rows see real traffic — the active-service DNS override, the dns-override.json crash snapshot, the system-resolver proof, and the retirement of the pf rdr'
@@ -50,8 +53,9 @@ moved, the observation ring filled with real names, and a saved `domain` row ans
 
 A network service's DNS server list carries **no per-server port** — every app asks `<server>:53` — so a redirecting
 session's resolver must hold loopback **:53** ([MacResolverBind](#the-bind-ladder-macresolverbind)). The override is
-installed only while a session in the `dns-forwarding` [client DNS mode](client-dns-modes.md) runs a DoH resolver
-(`SetupDnsRedirect` / `SetupDnsRedirectWithPlainEscape`, which now do the same thing on macOS); it is restored on
+installed while a forwarding session runs ([`dns-forwarding`](client-dns-modes.md) — since [#352](https://github.com/idchrono/id-network/issues/352)
+every non-exit session, so the install is always armed; `SetupDnsRedirect` / `SetupDnsRedirectWithPlainEscape`, which
+now do the same thing on macOS); it is restored on
 disconnect, on a failed apply, and by `cleanup-routing` after a crash, from a state file written before anything changed.
 
 **The pf form it replaced is retired.** [#312](https://github.com/idchrono/id-network/issues/312) proved with pf alone
@@ -145,7 +149,7 @@ override's loopback address would loop. The engine therefore expands `system` at
 override exists), and `MacPlatform.DetectSystemDns` keeps it truthful afterwards:
 
 - while `dns-override.json` yields any recorded server, that snapshot stands in for the live answer (a later read — a
-  re-apply, the DNS page's detected row — sees the real servers, not `127.0.0.1`), attributed to the service they belong
+  re-apply, the doctor's alias probe — sees the real servers, not `127.0.0.1`), attributed to the service they belong
   to and filtered through the forwarder grammar; a service with no static servers contributes nothing (its DHCP servers
   were never ours to name);
 - without a record, the live `scutil --dns` answer is filtered of the override's own `127.0.0.1`..`127.0.0.9` markers

@@ -24,13 +24,6 @@
     ],
     "appBlockReason": "choosing an exit node per app is not available on this platform — and a “block” row for an app needs exactly that flow identity",
     "observeDns": false,
-    "transport": "udp",
-    "dnsMode": "system",
-    "dnsProviders": [
-      "cloudflare",
-      "google",
-      "adguard"
-    ],
-    "systemDns": []
+    "transport": "udp"
   }
 }

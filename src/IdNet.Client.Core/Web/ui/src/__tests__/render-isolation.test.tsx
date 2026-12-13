@@ -2,8 +2,8 @@
 // are pushed through the real App wiring. Every page is wrapped in a <Profiler> that counts its commits (the page AND
 // everything under it); the heavy routing cards count their OWN render calls (a card's children are not the card). A
 // `stats` frame must not re-render pages or cards that don't render stats (the rules table included). Plan
-// exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: the card's DNS line
-// must not drag the picker into its renders, and a state frame the picker follows must not re-render the card.
+// exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: a
+// state frame the picker follows must not re-render the card.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -42,7 +42,7 @@ vi.mock("../pages/RoutingPage", async (orig) => wrap("routing", await orig()));
 vi.mock("../pages/FirewallPage", async (orig) => wrap("firewall", await orig()));
 vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig())); // Diagnostics sub-panels since plan #124 — the wrappers still count their commits
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
-vi.mock("../pages/dns/DnsCard", async (orig) => wrapSelf("dns", await orig())); // plan #124: the two cards moved back onto Connection — their isolation coverage moved with them
+vi.mock("../pages/routing/LocalNetworkCard", async (orig) => wrapSelf("localNet", await orig())); // spec #345: the LAN-bypass card lives on the Traffic page since #352 — count its OWN renders
 vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", await orig())); // the Connection page's Updates panel (plan #144) — a stats frame must not wake it either
 vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic rules sub-tab
 vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
@@ -87,7 +87,7 @@ describe("render isolation", () => {
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
     expect(count("logs")).toBe(0);
     expect(count("firewall")).toBe(0);
-    expect(count("dns")).toBe(0); // plan #124: a stats frame must not commit the two cards moved onto Connection either
+    expect(count("localNet")).toBe(0); // #352: a stats frame must not commit the Traffic page's LAN-bypass card either
     expect(count("updates")).toBe(0);
   });
 
@@ -185,16 +185,6 @@ describe("render isolation", () => {
     await settle();
     act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, exitPing }));
     expect(view.container.querySelector("#hero-exit-ping")).toBeNull();
-  });
-
-  it("a stats frame that changes the Connection card's DNS line does not re-render the exit-node picker inside it", async () => {
-    const { view, es } = await renderAuthed();
-    expect(view.container.querySelector("#settings-card #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in settings
-    act(() => es.emit("stats", { rxBps: 1, dns: { doH: { errorCount: 1, lastErrorMessage: "refused" } } }));
-    reset();
-    act(() => es.emit("stats", { rxBps: 2, dns: { doH: { errorCount: 3, lastErrorMessage: "timeout" } } })); // plan #102: the line is the DoH warning — an error frame moves it…
-    expect(view.container.querySelector("#dns-summary .mini-warn")?.textContent).toContain("3 DoH error(s), last: timeout"); // …the summary line did change…
-    expect(count("exitNode")).toBe(0);
   });
 
   it("a state frame re-renders the exit-node picker, not the Connection card or the profile card", async () => {

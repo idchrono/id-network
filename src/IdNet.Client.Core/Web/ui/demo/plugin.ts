@@ -18,8 +18,8 @@
 // heartbeat entry lands in the log store, where the Logs page's follow poll (GET /api/logs) picks it up — no SSE `log` frame (plan #42).
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
 // copy that resets on restart. GET /api/apps answers only on a platform with an app list.
-// Plan one-routing-table #283: PUT /api/routing speaks the table — {rules?, default?, observeDns?, transport?, dnsMode?,
-// dnsProviders?} with the per-key tri-state (absent keeps); the rows are validated with RoutingApi's and RoutingSettings'
+// Plan one-routing-table #283: PUT /api/routing speaks the table — {rules?, default?, observeDns?, transport?} with the
+// per-key tri-state (absent keeps); the rows are validated with RoutingApi's and RoutingSettings'
 // own wording (kind/action/match shape, the ip-row law, the direct-before-flow order, one row per app, the
 // Default-local×block law, the platform's app rows) and a bad table is a 400 that writes nothing; new rows get ids.
 // The retired slots — exitNodes, internetFilter, localSubnets, the two section switches, groups, appGroups — answer 400

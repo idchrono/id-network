@@ -596,8 +596,8 @@ public sealed class DesktopApp
                 p.NodeKeyHex, p.Network,
                 string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
                 ExitNode: ExitNode, LocalSubnets: Routing.Policy.Plan().DirectCidrs, // plan one-routing-table #283: the LEADING local rows are the kernel carve-outs
-                                                                                     // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
-                DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
+                                                                                     // #352: DNS egress is FIXED — Routing's fixed projections read dns-forwarding + the system-only chain;
+                DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // every non-exit session forwards foreign names through this device's detected resolver (expanded at connect)
                                                                                    // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
                 Transport: TransportOverride ?? Routing.Transport,
                 // Plan lan-direct #178: the LAN direct policy — CLI --direct wins, else routing.json (never set → on).

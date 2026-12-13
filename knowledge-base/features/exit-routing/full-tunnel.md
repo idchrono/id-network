@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-04T21:38:32+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
+  - id: issue-352-fixed-dns-egress
+    resource: https://github.com/idchrono/id-network/issues/352
+    title: 'Client: fixed DNS egress — the session-shape settings at connect are transport alone; DNS egress is fixed and re-applied at every connect'
   - id: issue-317
     resource: https://github.com/idchrono/id-network/issues/317
     title: 'Routing: stay authoritative on a routing.json write failure, refuse "this device" over block rows, normalize table words'
@@ -110,7 +113,7 @@ sources:
     title: RulesApply => !ExitNode — every non-exit-node session applies the rules
   - id: caps
     resource: src/IdNet.Client.Core/App/HostCapabilities.cs
-    title: AppRoutes (TunnelApps → node id or "", LocalApps), IAppSplitTunnel.AppRoutesProvider, IAppFlowGateways (kernel echo: node or null), IAppLocalEgress
+    title: 'AppRoutes (TunnelApps → node id or "", LocalApps), IAppSplitTunnel.AppRoutesProvider, IAppFlowGateways (kernel echo: node or null), IAppLocalEgress'
   - id: membership
     resource: src/IdNet.Client.Core/App/AppVpnMembership.cs
     title: Android tunnel membership — Allowed (apps-only tunnel) or Disallowed ("this device" apps), never both
@@ -220,8 +223,7 @@ mode/lists are retired keys ([routing settings](routing-settings.md)).
 
 The rows and the `Default` are stored and persist across every change; the table hot-reloads into a live session row
 by row (the compiled policy is swapped in place — see [exit-node domain routing](exit-node-domain-routing.md#how-it-works)
-only for the DNS plumbing, everything else applies on the next packet). Settings that shape the SESSION SHAPE (DNS mode,
-transport) are read at **connect time**; a live session keeps what it connected with.
+only for the DNS plumbing, everything else applies on the next packet). Settings that shape the SESSION SHAPE (transport) are read at **connect time**; a live session keeps what it connected with. DNS egress is no longer such a setting — since [#352](https://github.com/idchrono/id-network/issues/352) it is FIXED (every non-exit session forwards foreign names through this device's detected resolver; [client DNS egress](../system-dns/client-dns-modes.md)) and is re-applied at every connect.
 
 # The rule order in Full tunnel
 
@@ -332,8 +334,7 @@ A platform that can do only part of the order applies that part:
   the amber banner instead of the Routing page (plan #74); the Default picker's "this device (direct)" option is
   hidden (`localTargetOffered`).
 
-The DNS mode (`system` / `dns-forwarding`, [client DNS modes](../system-dns/client-dns-modes.md)) is an independent
-machine-wide choice, untouched by how the traffic is routed.
+DNS egress is FIXED since [#352](https://github.com/idchrono/id-network/issues/352) — every non-exit session forwards foreign names through this device's detected resolver ([client DNS egress](../system-dns/client-dns-modes.md)) — an independent machine-wide fact, untouched by how the traffic is routed, and there is nothing to choose.
 
 # Storage
 
@@ -396,9 +397,10 @@ exists** (UI or API) to flip it mid-run; leaving the role means restarting the c
   `PfNat.Remove`), and toggling on re-converges through the existing idempotent setup. The Linux uninstaller runs the
   same teardown plus the sysctl drop-in removal with its `ip_forward` revert
   ([install and update](../client-updates/install-service.md)).
-- The SPA keys its honesty off the process flag (role, not OS): Traffic and DNS pages render disabled under a one-line
-  banner, the exit-target picker disappears, the hero chip reads `EXIT NODE`, and the DNS summary reports the forced
-  `system` mode — see [control-center shell](../client-web-ui/control-center-shell.md).
+- The SPA keys its honesty off the process flag (role, not OS): the Traffic page renders disabled under a one-line
+  banner (the DNS page and its DNS summary left with [#352](https://github.com/idchrono/id-network/issues/352) — the
+  exit role forces the engine-internal `system` shape anyway), the exit-target picker disappears, and the hero chip
+  reads `EXIT NODE` — see [control-center shell](../client-web-ui/control-center-shell.md).
 
 # Engine gating
 
@@ -774,13 +776,14 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 # Interface
 
 - **Web API.** `GET /api/routing` returns `rules: [{ id, kind, match, action, nodeId?, enabled }]` (the whole table,
-  disabled rows included), `default` (OMITTED while auto), `observeDns`, `dnsMode`, `dnsProviders`, `transport`, plus the
-  display-only `systemDns?` — and nothing else: the `exitNodes` / `internetFilter` / `localSubnets` / section-switch slots
+  disabled rows included), `default` (OMITTED while auto), `observeDns`, `transport`, plus
+  nothing else — and NO DNS slots since [#352](https://github.com/idchrono/id-network/issues/352) (the old `dnsMode` /
+  `dnsProviders` / `systemDns` keys are gone: DNS egress is fixed); the `exitNodes` / `internetFilter` / `localSubnets` / section-switch slots
   are gone. `PUT` per-key tri-state:
   - `rules`: a present array replaces the whole table (`[]` clears, absent / null keeps); every row shape-check, the
     action matrix, both order laws and the unique-id rule answer `rule #N: …` 400s and a 400 writes nothing;
   - `default`: present sets — `null` / `""` clears to auto — absent keeps; a node id is not checked against a live mesh;
-  - `observeDns` / `dnsMode` / `dnsProviders` / `transport` as before; the retired `routeMode` / `fullTunnel` keys stay
+  - `observeDns` / `transport` as before; `dnsMode` / `dnsProviders` are IGNORED WITHOUT ERROR (#352 — an old UI or script sending them changes nothing); the retired `routeMode` / `fullTunnel` keys stay
     silently-ignored ghosts, **but a body naming a retired POLICY key is refused BY NAME, not dropped**:
     `exitNodes is retired — the rules table (rows + default) is the routing policy now`, `internetFilter is retired — a
     “block” row in the rules table is the refusal now`, `localSubnets is retired — an “ip → local” row in the rules table is

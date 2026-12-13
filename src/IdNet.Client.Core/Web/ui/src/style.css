@@ -30,26 +30,8 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 /* Plan exit-node-role honesty (#181): a disabled exit-role gate dims the whole surface to the house off-level (.72, as
    .policy-card.off) — entries stay readable while the page is clearly inert. */
 fieldset.role-gate:disabled { opacity: .72; }
-#dns-provider-url { margin-top: var(--s2); }
-
-/* transport chip per saved entry (plan dns-forwarding #135): DoH presets/URLs vs plain IPv4 forwarders, same pill shape,
-   tinted by kind — token colors only, like every other status pill on the page. */
-.dns-entry-chip {
-  flex: 0 0 auto;
-  padding: 0 var(--s2);
-  border: 1px solid var(--border-soft, #333);
-  border-radius: 8px;
-  font-size: 11px;
-  line-height: 16px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.dns-entry-chip.doh {
-  color: var(--accent, #7aa2ff);
-}
-.dns-entry-chip.plain {
-  color: var(--ok, #4ec97a);
-}
+/* #352: the DNS page's input/chip rules retired with the page — #dns-provider-url and the transport chip
+   (.dns-entry-chip + .doh/.plain, plan dns-forwarding #135) have no surface any more: DNS egress is fixed. */
 .status { font-size: 15px; margin: var(--s1) 0 0; }
 .status.ok { color: var(--accent); }
 .status.err { color: var(--err); }
@@ -243,12 +225,8 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   .profiles-empty { grid-template-columns: minmax(0, 1fr); } /* #351: the one-profile onboarding stacks on phones — the two-column copy|action grid overflowed the viewport at 390 px (the max-content copy column squeezed the CTA) */
 }
 
-/* ---- plan #144: DNS page summary ---- */
-.dns-summary-mode { margin: var(--s2) 0; font-size: 12.5px; }
-.dns-summary-chain { display: flex; gap: var(--s1); flex-wrap: wrap; }
-.dns-summary-chain .badge { border: 1px solid var(--line); background: var(--bg); padding: var(--s1) var(--s2); }
-.dns-page-chain { margin-top: var(--s4); }
-.dns-provider-name { display: inline-flex; align-items: center; gap: var(--s1); min-width: 0; }
+/* #352: the plan #144 DNS page summary rules retired with DnsSummary/DnsPage — .dns-summary-mode,
+   .dns-summary-chain (+ .badge), .dns-page-chain and .dns-provider-name have no surface any more. */
 
 /* ---- plan #144: Connection two-column composition and hero-owned primary action ---- */
 .connection-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
@@ -262,8 +240,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   .connection-grid .col-main { order: 2; }
   .connection-grid .profile-select-card { order: 1; }
   .connection-grid .col-side { order: 2; }
-  .connection-grid #dns-summary { order: 3; }
-  .connection-grid .update-panel { order: 4; }
+  .connection-grid .update-panel { order: 4; } /* #352: the order-3 #dns-summary slot left with the DNS card */
 }
 @media (max-width: 599.98px) {
   body:has(#page-connection:not(.hidden)) #toasts { bottom: var(--s3); }

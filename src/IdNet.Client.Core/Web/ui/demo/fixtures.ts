@@ -417,9 +417,8 @@ export function createDemoState(platformKey = "linux"): DemoState {
       rules,
       default: tableKey === "whitelist" ? "block" : "", // the whitelist posture refuses everything unmatched; auto (= absent on the wire) otherwise
       observeDns: true,
-      dnsMode: "dns-forwarding",
-      dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
-      systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the DNS page's detected row renders in demo
+      // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed (every non-exit
+      // session forwards through this device's detected resolver); nothing to mirror, nothing to display.
       transport: "udp",
       // plan refuse-app-block-on-linux #285: every demo host answers GET /api/routing's `appBlockReason` with exactly what its real
       // platform gate answers — Linux cgroup-v2 names the kernel split, cgroup v1/hybrid keeps its no-app-list gate reason, Android 8–9

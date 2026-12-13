@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-06T02:11:21+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
+  - id: issue-352-fixed-dns-egress
+    resource: https://github.com/idchrono/id-network/issues/352
+    title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the DNS override is installed for every forwarding session, which since #352 is every non-exit session'
   - id: spec-349
     resource: https://github.com/idchrono/id-network/issues/349
     title: 'Client web UI: "Disconnect & restore internet" gives no feedback and does not verifiably lift the macOS leak-guard block — the guard anchor''s `Remove` now reads the kernel back and reports the VERIFIED result (`bool`: gone for sure vs the OS may still hold); an unverified removal is never a silent restoration'
@@ -140,7 +143,7 @@ shared host.
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect (every consumer session is one) |
 | `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape route off the CURRENT physical gateway before every control re-dial (reads `route -n get default` — never the /1-poisoned server lookup; no-op unless a full-tunnel escape stands); `SCNetworkReachability` watch on a background run-loop → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)). Since #322 each event first calls `ReapplyDnsOverride()` — the DNS override moves to the service that now carries the default route, and the old one gets its servers back — before the host reacts |
-| `SetupDnsRedirect` / `TeardownDnsRedirect` / `DnsRedirectUsesSystemResolver` | the **active network service's DNS override** (`MacDnsOverride`, `true` for `DnsRedirectUsesSystemResolver`): while a `dns-forwarding` session runs, the resolver holds loopback `:53` (`MacResolverBind`) and the service's server list points at it, snapshotted to `dns-override.json` and restored on teardown; no `/etc/pf.conf` write, no pf rule (see below). `SetupDnsRedirectWithPlainEscape` is the same install — the plain-escape pf pair is retired with the `rdr` |
+| `SetupDnsRedirect` / `TeardownDnsRedirect` / `DnsRedirectUsesSystemResolver` | the **active network service's DNS override** (`MacDnsOverride`, `true` for `DnsRedirectUsesSystemResolver`): while a forwarding session runs (since [#352](https://github.com/idchrono/id-network/issues/352) DNS egress is fixed, so every non-exit session is one), the resolver holds loopback `:53` (`MacResolverBind`) and the service's server list points at it, snapshotted to `dns-override.json` and restored on teardown; no `/etc/pf.conf` write, no pf rule (see below). `SetupDnsRedirectWithPlainEscape` is the same install — the plain-escape pf pair is retired with the `rdr` |
 | `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` loads the `PfNat` rules into `com.apple/000.idnet-nat` (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
 | `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
 | `IAppSplitTunnel` | `AppSplitUnsupported` null, `Inventory` = `MacAppInventory`, `AppRoutesProvider` stored for the flow resolver ([app groups](#app-groups-app-identity-and-the-local-relay)) |
@@ -228,16 +231,16 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
 ## DNS (resolver on loopback:53, the active service's DNS pointed at it)
 
 The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engine.LocalDnsPort`) that answers
-`*.idnet` from the live mesh peers. What happens to every other name is the machine-wide
-[client DNS mode](../features/system-dns/client-dns-modes.md):
-
-- **`system` (default)** — the resolver stays zone-only and the host's DNS is untouched; `*.idnet` answers only if
-  you query the loopback resolver directly.
-- **`dns-forwarding`** — the resolver forwards foreign names out of this machine's own connection (pinned DoH entries,
-  no plain-UDP fallback), and macOS has no iptables. Since [#322](https://github.com/idchrono/id-network/issues/322) the
-  redirect is the shape Windows uses — **the system resolver is pointed at us** — because that is the only thing
-  mDNSResponder obeys: it resolves through the active network service's DNS servers, not through loopback, so the old pf
-  `rdr` (even an attached one) never saw ordinary lookups ([pf-dns-redirect](../features/system-dns/pf-dns-redirect.md)):
+`*.idnet` from the live mesh peers. What happens to every other name is **FIXED**
+([#352](https://github.com/idchrono/id-network/issues/352)): every non-exit session forwards foreign names out this
+machine's own connection through **this device's detected DNS servers** — the `system` chain alias alone, expanded at
+connect into plain :53 forwarders (ordered failover, no plaintext fallback to an OS resolver of our own choosing;
+[client DNS egress](../features/system-dns/client-dns-modes.md)) — and the redirect below is **always armed** for the
+session (it used to be the `dns-forwarding` mode's opt-in; the `system` state survives only as the engine-internal
+exit-role force and degrade target). macOS has no iptables. Since [#322](https://github.com/idchrono/id-network/issues/322) the
+redirect is the shape Windows uses — **the system resolver is pointed at us** — because that is the only thing
+mDNSResponder obeys: it resolves through the active network service's DNS servers, not through loopback, so the old pf
+`rdr` (even an attached one) never saw ordinary lookups ([pf-dns-redirect](../features/system-dns/pf-dns-redirect.md)):
 
   - **The resolver holds loopback `:53`.** A network service's DNS list has no per-server port — apps always ask
     `<server>:53` — so `Engine.EnsureLocalDns` binds the session resolver at `MacResolverBind`'s first free address:
@@ -501,7 +504,8 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   relay, issue [#19](https://github.com/idchrono/id-network/issues/19)) and waits for the macOS 26 host acceptance before
   the `AppLocalUnsupported` gate flips.
 - No menu-bar status item; management is the web UI.
-- The DNS override is installed only while the DNS mode is `dns-forwarding` and a DoH resolver runs; it is restored on
+- The DNS override is installed for every forwarding session — since [#352](https://github.com/idchrono/id-network/issues/352)
+  that is every non-exit session, DNS egress being fixed — and restored on
   disconnect, on a failed apply and by `cleanup-routing` from `dns-override.json`. All nine loopback aliases must be free
   for a resolver to exist at `:53` — if they are not, no DNS is changed and the session degrades with the named reason —
   see [DNS](#dns-resolver-on-loopback53-the-active-services-dns-pointed-at-it).

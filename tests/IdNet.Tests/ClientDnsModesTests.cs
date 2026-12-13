@@ -70,12 +70,12 @@ public sealed class ClientDnsModesTests
         Assert.Null(ClientDnsModes.TryParse("gateway"));
         Assert.Null(ClientDnsModes.TryParse("split"));
         Assert.Null(ClientDnsModes.TryParse("direct-doh")); // the retired name (plan dns-forwarding #135) is unknown to the strict parse…
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("tunnel-doh")); // old stored values read as the new default
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("gateway"));
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("split"));
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("direct-doh")); // …and reads as system tolerantly — like any removed name, nothing resolves it (#134)
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault(null));
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.Default);
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("tunnel-doh")); // #352: old stored values read as the FIXED default — every session forwards through this device's resolver
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("gateway"));
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("split"));
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("direct-doh")); // …and reads as forwarding tolerantly — like any removed name, nothing resolves it (#134, now #352)
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault(null));
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.Default); // #352: the fixed mode — the choice is retired, the constant only feeds the tolerant parses
     }
 
     // ---- DnsServer: no plaintext fallback ---------------------------------------------------------------------------------
@@ -1125,6 +1125,31 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
+    public async Task Sole_System_Alias_With_Detection_Forwards_Through_The_Detected_Servers() // #352
+    {
+        // The FIXED egress (#352): every non-exit session connects with the system-only chain — the session's
+        // forwarders ARE this machine's detected servers, in place, dialed by number. This is the exact shape
+        // DesktopApp passes for every profile now; the mechanism itself is #167's alias expansion.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform { SystemDns = [new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")] };
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(),
+            _ => throw new InvalidOperationException("plain entries are dialed by number — no hostname resolution anywhere"));
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["system"])); // the fixed chain — nothing else
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            var established = platform.Established!;
+            Assert.Equal(ClientDnsMode.DnsForwarding, established.Mode); // survivors exist — no degrade
+            Assert.Equal(["192.168.1.1", "8.8.8.8"], established.Providers.Select(p => p.Entry)); // the detected servers, in place
+            Assert.All(established.Providers, p => Assert.NotNull(p.Endpoint)); // every one rides the dial-by-number path
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsProviders: ["192.168.1.1", "8.8.8.8"] }, cts.Token, 15_000);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
     public async Task System_Detection_Runs_Once_Per_Connect()
     {
         // One snapshot per connect: a second alias in the chain re-expands the SAME list and dedupe leaves no second dial.
@@ -1191,8 +1216,9 @@ public sealed class ClientDnsModesTests
     [Fact]
     public async Task Null_Provider_Chain_At_Connect_Pins_The_Default_Chain()
     {
-        // #138: a never-configured (null) list reads DohProviders.DefaultProviders — the cloudflare, google, adguard chain,
-        // the same shape RoutingSettings.DnsProviders returns when never set.
+        // #138: a never-configured (null) list reads DohProviders.DefaultProviders — the cloudflare, google, adguard chain.
+        // (#352: this is the engine's defensive default now — RoutingSettings.DnsProviders answers the fixed ["system"]
+        // projection and never the unset shape, so only a directly-built ConnectParams reaches this path.)
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();

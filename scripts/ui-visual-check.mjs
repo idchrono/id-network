@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Plan #146 visual checklist: capture the five client views at desktop and phone widths from the demo
-// server (Profiles retired with #351). Requires Google Chrome and a running demo:
+// Plan #146 visual checklist: capture the four client views at desktop and phone widths from the demo
+// server (Profiles retired with #351, DNS with #352). Requires Google Chrome and a running demo:
 //   npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort
 //   node scripts/ui-visual-check.mjs
 // Plan internet-filter #161 env knobs (deterministic per-state captures from an env-switched demo — the state itself
 // comes from IDNET_UI_DEMO_FILTER / IDNET_UI_DEMO_PLATFORM of the RUNNING demo, this only picks what lands where):
-//   UI_VIEWS=routing,connection   capture only these views (default: all six; "storage" navigates the sub-hash #/diagnostics/storage — spec #237 S3)
+//   UI_VIEWS=routing,connection   capture only these views (default: all four; "storage" navigates the sub-hash #/diagnostics/storage — spec #237 S3)
 //   UI_SHOT_SUFFIX=filter-all     write <view>-<size>-filter-all.png instead of overwriting the default captures
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 const base = process.env.UI_DEMO_URL || "http://localhost:5201";
 const out = join(process.cwd(), ".tmp", "docs", "design", "146-control-center");
-const views = (process.env.UI_VIEWS || "connection,dns,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
+const views = (process.env.UI_VIEWS || "connection,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
 // A view name may ride a sub-tab hash (spec #237 S3): "storage" captures Diagnostics → Storage at #/diagnostics/storage.
 const VIEW_HASH = { storage: "diagnostics/storage" };
 const suffix = process.env.UI_SHOT_SUFFIX ? (process.env.UI_SHOT_SUFFIX.startsWith("-") ? process.env.UI_SHOT_SUFFIX : `-${process.env.UI_SHOT_SUFFIX}`) : "";

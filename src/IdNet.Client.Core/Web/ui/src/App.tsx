@@ -10,11 +10,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
-import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
-import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
+import UnsavedDot from "./components/UnsavedDot";
 import StaleBuildFlag from "./components/StaleBuildFlag";
 import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
@@ -30,7 +29,6 @@ import type {
   RoutingResponse,
   StateFrame,
   StatsFrame,
-  SystemDnsServer,
 } from "./types";
 import {
   ALL_NODES,
@@ -45,14 +43,14 @@ import {
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. Plan #144 rebuilt the shell into first-level views — Connection, DNS, Traffic, Devices,
-// Diagnostics (Profiles retired with #351) — keeping the routing/firewall ids for deep links. The unsaved-changes dots ride their
-// cards' page: DNS carries the DNS draft dot, Traffic the routing drafts' dot — in both forms. Each badge is its own store
-// subscriber (UnsavedDot / DnsUnsavedDot), so the shell and its selectors never touch those slices.
+// label + badge and never the attrs. Plan #144 rebuilt the shell into first-level views — Connection, Traffic, Devices,
+// Diagnostics (Profiles retired with #351, DNS with #352 — DNS egress is fixed, nothing to choose) — keeping the
+// routing/firewall ids for deep links. The unsaved-changes dot rides its card's page: Traffic the routing drafts' dot
+// (the Local network card lives there too, spec #345). Each badge is its own store subscriber (UnsavedDot), so the
+// shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
-  { id: "connection", label: "Connection" }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page; #351: the device's one profile lives here too
-  { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
-  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules draft (plan #74/#144 — the Local network draft rides the DNS dot, spec #345)
+  { id: "connection", label: "Connection" }, // plan #124: the Updates card moved back onto Connection — its badge warns from every page; #351: the device's one profile lives here too
+  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local network drafts (plan #74/#144, spec #345)
   { id: "firewall", label: "Devices" },
   { id: "diagnostics", label: "Diagnostics" }, // checks · route trace · stats · logs · storage as its sub-tabs (plan #124, spec #300, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
@@ -80,9 +78,7 @@ function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
     .map((r) => ({ uid: nextUid(), id: r.id || "", kind: r.kind, match: r.match || "", action: r.action, nodeId: r.nodeId ?? null, enabled: r.enabled !== false })); // uid is client-only — stripped again on save
   return {
     observeDns: data.observeDns === true,
-    dnsMode: data.dnsMode || "system",
-    dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
-    systemDns: Array.isArray(data.systemDns) ? data.systemDns.filter((x): x is SystemDnsServer => !!x && typeof x.address === "string" && typeof x.source === "string") : [], // plan system-dns #167: read-only display — a missing/garbage key reads as "not detected"
+    // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed, there is nothing to mirror.
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
     appBlockReason: typeof data.appBlockReason === "string" && data.appBlockReason ? data.appBlockReason : null, // plan refuse-app-block-on-linux #285: the block gate's reason, read-only — absent / empty reads as "accepted", like the server's null
     exitDefault: data.default || "", // plan one-routing-table #283: the table's Default — absent / null reads as auto
@@ -531,7 +527,6 @@ export default function App() {
               <ReconnectBanner />
 
               <ConnectionPage hidden={s.page !== "connection"} />
-              <DnsPage hidden={s.page !== "dns"} />
               <RoutingPage hidden={s.page !== "routing"} />
               <FirewallPage hidden={s.page !== "firewall"} />
               <DiagnosticsPage hidden={s.page !== "diagnostics"} />

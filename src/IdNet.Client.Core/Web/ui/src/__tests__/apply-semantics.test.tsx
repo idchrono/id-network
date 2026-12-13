@@ -128,11 +128,11 @@ describe("in the app", () => {
     const c = view.container;
     const badgesIn = (el: Element | null | undefined) => [...(el?.querySelectorAll(".apply-badge") ?? [])].map((b) => b.getAttribute("data-apply"));
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
-    expect(badgesIn(c.querySelector("#page-dns"))).toEqual(["next-connect"]); // DNS page head
+    expect(badgesIn(c.querySelector("#local-network-card"))).toEqual(["next-connect"]); // the Local network card's own head (spec #345 — it lives on Traffic since #352)
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the one table's single Save bar (plan one-routing-table #283)
     expect(badgesIn(c.querySelector("#gateway-select")?.parentElement)).toEqual(["next-connect"]); // the Exit node picker's row — static now (spec #347: the target applies at the next connect)
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(4); // nothing else carries one (the Local subnets card and the section switches retired with it)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(4); // nothing else carries one (the DNS page head left with the page, #352)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -141,13 +141,15 @@ describe("in the app", () => {
     }
   });
 
-  it("saving DNS while connected shows the banner on every page; a new session clears it", async () => {
+  it("saving the Local network card while connected shows the banner on every page; a new session clears it", async () => {
     const { view, es } = await renderAuthed();
     const c = view.container;
     expect(c.querySelector("#reconnect-banner")).toBeNull();
-    act(() => (c.querySelector("#save-dns") as HTMLButtonElement).click());
+    fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
+    fireEvent.click(c.querySelector("#local-network-add")!);
+    act(() => (c.querySelector("#save-local-networks") as HTMLButtonElement).click());
     await settle();
-    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("settings changed — reconnect to apply (DNS)");
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("settings changed — reconnect to apply (local subnets)");
     act(() => (c.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click()); // any other page — Logs became a Diagnostics sub-panel (plan #124)
     expect(c.querySelector("#reconnect-banner")).not.toBeNull(); // shell-level, not per page
     act(() => es.emit("state", { state: "connecting", status: "connecting", peers: [] }));
@@ -276,7 +278,9 @@ describe("in the app", () => {
   it("the banner's Reconnect disconnects, waits for the drop and connects", async () => {
     const { view, es } = await renderAuthed();
     const c = view.container;
-    act(() => (c.querySelector("#save-dns") as HTMLButtonElement).click()); // a next-connect setting on the DNS page (the Local subnets card is gone — plan one-routing-table #283)
+    fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
+    fireEvent.click(c.querySelector("#local-network-add")!);
+    act(() => (c.querySelector("#save-local-networks") as HTMLButtonElement).click()); // a next-connect setting on the Local network card (spec #345, #352)
     await settle();
     act(() => (c.querySelector("#reconnect-now") as HTMLButtonElement).click());
     await settle();

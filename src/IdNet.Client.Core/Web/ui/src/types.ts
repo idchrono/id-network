@@ -1,10 +1,11 @@
 // Wire shapes of the local REST/SSE surface (/api/*) as consumed by this UI. Ported 1:1 from what app.js read;
 // the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
 
-// The five pages of the shell (plan #144, minus Profiles with #351): ids and the "#/routing" / "#/firewall" hashes
-// survived — the labels are Traffic and Devices; DNS is its own page (it leaves with #352), Statistics/Logs are
-// Diagnostics sub-tabs. "#/profiles" is a retired bookmark that lands on Connection (store.ts LEGACY_PAGES).
-export type PageName = "connection" | "dns" | "routing" | "firewall" | "diagnostics";
+// The four pages of the shell (plan #144, minus Profiles with #351 and minus DNS with #352 — DNS egress is fixed, the
+// page is retired): ids and the "#/routing" / "#/firewall" hashes survived — the labels are Traffic and Devices;
+// Statistics/Logs are Diagnostics sub-tabs. "#/dns" is a retired bookmark that lands on Connection (store.ts
+// LEGACY_PAGES), "#/profiles" likewise (#351).
+export type PageName = "connection" | "routing" | "firewall" | "diagnostics";
 
 export interface Profile {
   id: string;
@@ -252,27 +253,18 @@ export interface RoutingCheckRes {
   match?: RoutingCheckMatch | null;
 }
 
-// One detected system DNS server (plan system-dns #167): the address the machine's OS uses today + a human source label.
-export interface SystemDnsServer {
-  address: string;
-  source: string;
-}
-
 // GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — the
 // `data.x || …` / `!== false` / `=== true` chain of App's refreshRoutingSettings.
 export interface RoutingResponse {
   rules?: WireRule[] | null; // plan one-routing-table #283: the ONE ordered table — a retired-shape file reads as []
   default?: string | null; // the fall-through: missing / null reads as auto; else "local" / "block" / a node id
   observeDns?: boolean | null; // missing key reads as off
-  dnsMode?: "dns-forwarding" | "system" | string | null; // missing key reads as "system"
-  dnsProviders?: string[] | null; // plan dns-doh-failover-cache: the ordered provider chain — missing / non-array reads as the defaults
-  // plan system-dns #167: this machine's CURRENT DNS servers as the platform detects them — display-only (GET carries
-  // it, PUT never reads it; the `system` alias itself travels inside dnsProviders). Missing key reads as [].
-  systemDns?: SystemDnsServer[] | null;
+  // #352: the dnsMode/dnsProviders/systemDns keys are GONE from the contract — DNS egress is FIXED (every non-exit
+  // session forwards through this device's detected resolver); a body still bearing them is ignored, GET never carries them.
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   // plan refuse-app-block-on-linux #285: why this host REFUSES an `app → block` row at save (the platform's block gate — on Linux
-  // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display like systemDns: GET carries it, PUT
-  // never sends it; the rules editor disables the block action for app rows with it as the hint.
+  // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display: GET carries it, PUT never
+  // sends it; the rules editor disables the block action for app rows with it as the hint.
   appBlockReason?: string | null;
 }
 

@@ -118,7 +118,7 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
 
   return (
     <>
-      {/* the status keeps its mono look (like #dns-mode-line); the other two are plain dim hint lines.
+      {/* the status keeps its mono look; the other two are plain dim hint lines.
           The hero's #hero-exit carries the exit line whenever heroExitLine shows it (any target) — no second copy here (plan #101). */}
       {!heroShowsLive && (
         <p id="gateway-status" className="dim hint mono">
