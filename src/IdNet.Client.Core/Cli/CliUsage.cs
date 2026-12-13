@@ -97,14 +97,6 @@ public static class CliUsage
             "counters incl. receiveErrors, last doctor run, platform probes, warn/error",
             "log tail) to stdout or FILE — hand it to a human or an AI agent as-is",
         ]),
-        (false, "access-rules …", ["manage per-peer allow/block rules (~/.config/idnet/access-rules.json):"]),
-        (true, "list", ["show the current rules"]),
-        (true, "add <nodeId|*> allow|block [--ports 22,80-90]",
-        [
-            "\"*\" covers every peer — exact-node rules outrank it; e.g. --ports 22,80-90",
-            "(default: all ports); a running instance hot-reloads this file automatically",
-        ]),
-        (true, "remove <ruleId|nodeId>", ["drop one rule by id — or every rule for that node"]),
         (false, "rules …", ["manage the ONE ordered routing table (~/.config/idnet/routing.json):"]),
         (true, "list",
         [
@@ -125,15 +117,6 @@ public static class CliUsage
             "answer one probe against the saved table: which row wins and where that",
             "sends the traffic (gateway id, local, block, or the ordinary exit pick)",
         ]),
-        (false, "port-forwards …",
-        [
-            "manage port forwards (~/.config/idnet/port-forwards.json) — a running",
-            "instance hot-reloads this file and reconciles the listeners without reconnect:",
-        ]),
-        (true, "list", ["show the current forwards: id, listen port, target"]),
-        (true, "add <listenPort> <targetIp> <targetPort>", ["forward a local TCP port to a target host/port"]),
-        (true, "update <id> [--listen N] [--ip X] [--port N]", ["change one or more fields of an existing forward"]),
-        (true, "remove <id|listenPort>", ["drop one forward by id — or by its listen port"]),
     ];
 
     /// <summary>One row: the command (binary-prefixed at the top level, indented for sub-verbs) with its first

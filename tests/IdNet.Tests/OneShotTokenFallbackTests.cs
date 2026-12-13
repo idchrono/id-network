@@ -33,7 +33,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
     {
         // Every store path explicit (the ManageCliTests discipline): the fixture never reads or writes the real config dir.
         _app = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"),
-            Path.Combine(_dir, "rules.json"), Path.Combine(_dir, "port-forwards.json"), Path.Combine(_dir, "routing.json"),
+            Path.Combine(_dir, "routing.json"),
             updateSettingsPath: Path.Combine(_dir, "update-settings.json"),
             connectionStatePath: Path.Combine(_dir, "connection-state.json"));
     }

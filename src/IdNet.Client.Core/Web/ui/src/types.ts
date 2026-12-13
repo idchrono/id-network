@@ -2,10 +2,11 @@
 // the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
 
 // The four pages of the shell (plan #144, minus Profiles with #351 and minus DNS with #352 — DNS egress is fixed, the
-// page is retired): ids and the "#/routing" / "#/firewall" hashes survived — the labels are Traffic and Devices;
-// Statistics/Logs are Diagnostics sub-tabs. "#/dns" is a retired bookmark that lands on Connection (store.ts
-// LEGACY_PAGES), "#/profiles" likewise (#351).
-export type PageName = "connection" | "routing" | "firewall" | "diagnostics";
+// page is retired): the ids and the "#/routing" / "#/devices" hashes — #361 renamed the Devices page's id from
+// "firewall" to "devices" (the page is a pure peer list now; an old "#/firewall" bookmark lands on it through
+// store.ts's LEGACY_PAGES); the labels are Traffic and Devices; Statistics/Logs are Diagnostics sub-tabs. "#/dns" is
+// a retired bookmark that lands on Connection (store.ts LEGACY_PAGES), "#/profiles" likewise (#351).
+export type PageName = "connection" | "routing" | "devices" | "diagnostics";
 
 export interface Profile {
   id: string;
@@ -165,7 +166,7 @@ export interface StatsFrame {
     txPackets?: number | null;
     sessions?: number | null;
     controlDrops?: number | null;
-    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / accessBlocked / spoofedSource / refusedFilter (plan internet-filter #161 — the active refusals, the Internet filter card's counter)
+    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / spoofedSource / refusedFilter (plan internet-filter #161 — the active refusals, the Internet filter card's counter; #361: accessBlocked left with the per-peer access rules)
   } | null;
   drops?: DropEntry[] | null;
   dns?: DnsObsFrame | null;
@@ -179,26 +180,8 @@ export interface StatsFrame {
 
 // #353: the CapturedDomain wire type (GET /api/domains' rows) left with the capture surface — the registry/API is
 // gone; the stats frame's dns slice keeps capturedDomainCount / recent for the doctor and RouteTrace evidence.
-
-export interface PortRange {
-  start: number;
-  end: number;
-}
-
-// GET/POST/PUT /api/port-forwards (plan port-forwarding) — one listen→target relay rule, exactly PortForwardRule on the wire.
-export interface PortForward {
-  id: string;
-  listenPort: number;
-  targetIp: string;
-  targetPort: number;
-}
-
-export interface AccessRule {
-  id: string;
-  nodeId: string;
-  action: "allow" | "block";
-  ports?: PortRange[] | null; // empty/absent = all ports (wildcard)
-}
+// #361: the PortRange / PortForward / AccessRule wire types left with the per-peer access rules and the port
+// forwards — every port to every peer is open, there is nothing left to describe on the wire.
 
 // One row of the routing table (plan one-routing-table #283): kind says WHAT the row matches by,
 // match the value (app id / domain regex / CIDR), action WHERE the packet goes; a gateway action names its

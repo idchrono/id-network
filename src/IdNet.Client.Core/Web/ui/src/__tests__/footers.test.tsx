@@ -59,34 +59,16 @@ describe("client modal footers follow the C5 contract (plan #125)", () => {
     expect(box.querySelector("p.error")).toBeNull(); // no error prop → no reserved line
   });
 
-  it("firewall add-rule modal: cancel first, primary add last, reserved #ar-error line", async () => {
-    const c = await boot("/#/firewall");
-    act(() => (c.querySelector("#add-access-rule") as HTMLButtonElement).click());
-    const { box, buttons } = footer("access-rule modal");
-    expect(buttons.map((b) => b.id)).toEqual(["ar-cancel", "ar-save"]);
-    expect(buttons[buttons.length - 1].classList.contains("primary")).toBe(true);
-    expect(box.querySelector("p.error#ar-error")).not.toBeNull();
-  });
-
   it("useConfirm dialog (kit footer): cancel first, the confirming action LAST", async () => {
-    // #351: the real-app danger confirm is the firewall's access-rule delete now (the profile delete retired with it)
-    stubServer({ "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block" }] } });
-    history.replaceState(null, "", "/#/firewall");
+    // #361: the real-app danger confirm is the Statistics panel's "clear" now (the firewall's access-rule delete retired
+    // with the rules) — same kit dialog, same contract: cancel first, the danger action last.
+    history.replaceState(null, "", "/#/diagnostics/stats");
     const { view } = await renderAuthed();
     await settle();
-    const del = view.container.querySelector('#access-rules button[title="delete this access rule"]') as HTMLButtonElement;
-    act(() => del.click());
+    const clear = view.container.querySelector("#stats-clear") as HTMLButtonElement;
+    act(() => clear.click());
     const { buttons } = footer("useConfirm dialog");
     expect(buttons.map((b) => b.id)).toEqual(["confirm-cancel", "confirm-ok"]);
-    expect(buttons[buttons.length - 1].classList.contains("danger")).toBe(true); // the delete is a danger action
-  });
-
-  it("port-forward modal: cancel first, primary add last, reserved #pf-error line", async () => {
-    const c = await boot("/#/firewall");
-    act(() => (c.querySelector("#add-port-forward") as HTMLButtonElement).click());
-    const { box, buttons } = footer("port-forward modal");
-    expect(buttons.map((b) => b.id)).toEqual(["pf-cancel", "pf-save"]);
-    expect(buttons[buttons.length - 1].classList.contains("primary")).toBe(true);
-    expect(box.querySelector("p.error#pf-error")).not.toBeNull();
+    expect(buttons[buttons.length - 1].classList.contains("danger")).toBe(true); // the reset is a danger action
   });
 });

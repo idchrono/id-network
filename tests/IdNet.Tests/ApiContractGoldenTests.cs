@@ -269,109 +269,14 @@ public sealed class ApiContractGoldenTests
     public async Task LogsDownload_Empty_Window_Golden()
         => await CaptureTextAsync("logs-download-empty-window", HttpMethod.Get, "/api/logs/download" + PastWindow, fx => fx.SendAsync(HttpMethod.Get, "/api/logs/download" + PastWindow));
 
-    // ---- peers + access rules ------------------------------------------------------------------------------
+    // ---- peers ------------------------------------------------------------------------------------------
 
     [Fact]
     public async Task Peers_Idle_Golden()
         => await CaptureAsync("peers-idle", HttpMethod.Get, "/api/peers", fx => fx.SendAsync(HttpMethod.Get, "/api/peers"));
 
-    [Fact]
-    public async Task AccessRules_Empty_Golden()
-        => await CaptureAsync("access-rules-empty", HttpMethod.Get, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Get, "/api/access-rules"));
-
-    [Fact]
-    public async Task AccessRule_Missing_Node_Golden()
-        => await CaptureAsync("access-rule-missing-node", HttpMethod.Post, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Post, "/api/access-rules", new { action = "allow" }));
-
-    [Fact]
-    public async Task AccessRule_Bad_Action_Golden()
-        => await CaptureAsync("access-rule-bad-action", HttpMethod.Post, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "aa", action = "permit" }));
-
-    [Fact]
-    public async Task AccessRule_Add_Golden()
-        => await CaptureAsync("access-rule-add", HttpMethod.Post, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Post, "/api/access-rules",
-            new { nodeId = "aabbcc", action = "block", ports = new[] { new { start = 80, end = 90 } } }));
-
-    [Fact]
-    public async Task AccessRule_Duplicate_Golden()
-        => await CaptureAsync("access-rule-duplicate", HttpMethod.Post, "/api/access-rules", async fx =>
-        {
-            var body = new { nodeId = "aabbcc", action = "block", ports = (object[])[] };
-            await fx.SendAsync(HttpMethod.Post, "/api/access-rules", body);
-            return await fx.SendAsync(HttpMethod.Post, "/api/access-rules", body); // the store rejects an identical rule with 409
-        });
-
-    [Fact]
-    public async Task AccessRule_Put_Flip_Golden()
-        => await CaptureAsync("access-rule-put-flip", HttpMethod.Put, "/api/access-rules/{id}", async fx =>
-        {
-            var made = await fx.SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "aabbcc", action = "block" });
-            var id = JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement.GetProperty("rule").GetProperty("id").GetString();
-            return await fx.SendAsync(HttpMethod.Put, $"/api/access-rules/{id}", new { action = "allow" });
-        });
-
-    [Fact]
-    public async Task AccessRule_Put_Unknown_Golden()
-        => await CaptureAsync("access-rule-put-unknown", HttpMethod.Put, "/api/access-rules/nope", fx => fx.SendAsync(HttpMethod.Put, "/api/access-rules/nope", new { action = "allow" }));
-
-    [Fact]
-    public async Task AccessRule_Delete_Unknown_Golden()
-        => await CaptureAsync("access-rule-delete-unknown", HttpMethod.Delete, "/api/access-rules/nope", fx => fx.SendAsync(HttpMethod.Delete, "/api/access-rules/nope"));
-
-    // ---- port forwards ---------------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task PortForwards_Empty_Golden()
-        => await CaptureAsync("port-forwards-empty", HttpMethod.Get, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Get, "/api/port-forwards"));
-
-    [Fact]
-    public async Task PortForward_Missing_Fields_Golden()
-        => await CaptureAsync("port-forward-missing-fields", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { }));
-
-    [Fact]
-    public async Task PortForward_Add_Golden()
-        => await CaptureAsync("port-forward-add", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
-            new { listenPort = 9001, targetIp = "10.0.0.5", targetPort = 8080 }));
-
-    // Issue #191: loopback is a valid target — a rule may expose a local-only service (the client web UI on
-    // 127.0.0.1:8788) to mesh peers. The shape is the same as port-forward-add; the pinned value is the accepted 127.0.0.1.
-    [Fact]
-    public async Task PortForward_Add_Loopback_Golden()
-        => await CaptureAsync("port-forward-add-loopback", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
-            new { listenPort = 8788, targetIp = "127.0.0.1", targetPort = 8788 }));
-
-    [Fact]
-    public async Task PortForward_Duplicate_Listen_Golden()
-        => await CaptureAsync("port-forward-duplicate-listen", HttpMethod.Post, "/api/port-forwards", async fx =>
-        {
-            await fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 9001, targetIp = "10.0.0.5", targetPort = 8080 });
-            return await fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 9001, targetIp = "10.0.0.6", targetPort = 1 });
-        });
-
-    [Fact]
-    public async Task PortForward_Put_Empty_Body_Golden()
-        => await CaptureAsync("port-forward-put-empty-body", HttpMethod.Put, "/api/port-forwards/{id}", async fx =>
-        {
-            var id = await AddForwardAsync(fx, 9001);
-            return await fx.SendAsync(HttpMethod.Put, $"/api/port-forwards/{id}", new { }); // nothing to update — the CLI-parity 400
-        });
-
-    [Fact]
-    public async Task PortForward_Put_Collision_Golden()
-        => await CaptureAsync("port-forward-put-collision", HttpMethod.Put, "/api/port-forwards/{id}", async fx =>
-        {
-            var first = await AddForwardAsync(fx, 9001);
-            await AddForwardAsync(fx, 9002);
-            return await fx.SendAsync(HttpMethod.Put, $"/api/port-forwards/{first}", new { listenPort = 9002 });
-        });
-
-    [Fact]
-    public async Task PortForward_Put_Unknown_Golden()
-        => await CaptureAsync("port-forward-put-unknown", HttpMethod.Put, "/api/port-forwards/nope", fx => fx.SendAsync(HttpMethod.Put, "/api/port-forwards/nope", new { targetPort = 1 }));
-
-    [Fact]
-    public async Task PortForward_Delete_Unknown_Golden()
-        => await CaptureAsync("port-forward-delete-unknown", HttpMethod.Delete, "/api/port-forwards/nope", fx => fx.SendAsync(HttpMethod.Delete, "/api/port-forwards/nope"));
+    // #361: the access-rules and port-forwards goldens left with the routes — every port to every peer is open,
+    // and the 404 the unregistered routes answer is pinned in DesktopWebApiTests (the spec's AC).
 
     // ---- self update ------------------------------------------------------------------------------------------
 
@@ -604,13 +509,6 @@ public sealed class ApiContractGoldenTests
         Assert.Equal(File.ReadAllText(file), actual);
     }
 
-    /// <summary>A port forward straight through the API; returns its generated id for chained scenarios.</summary>
-    private static async Task<string> AddForwardAsync(Fixture fx, int listenPort)
-    {
-        var made = await fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort, targetIp = "10.0.0.5", targetPort = 8080 });
-        return JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement.GetProperty("rule").GetProperty("id").GetString()!;
-    }
-
     private static StringContent Content(object body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
     private static string GoldenDir()
@@ -637,7 +535,7 @@ public sealed class ApiContractGoldenTests
         {
             Dir = Directory.CreateTempSubdirectory("idnet-golden-").FullName;
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
+                Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
             // Keep every engine-side state file out of the real user config dir (the DesiredConnectionStateTests discipline):
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");

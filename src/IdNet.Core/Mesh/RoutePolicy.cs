@@ -5,7 +5,7 @@ using IdNet.Core.Protocol;
 namespace IdNet.Core.Mesh;
 
 // plan one-routing-table #283: the enums, records and the compiled policy live in IdNet.Core so
-// MeshNode never depends on Client.Core (the same placement rule as PeerAccessPolicy).
+// MeshNode never depends on Client.Core (the same placement rule as the engine's policy objects).
 
 /// <summary>What a routing row matches: a per-app id (Android package / Linux desktop id), a
 /// destination-domain regex fed by DNS observation, or an IPv4 CIDR judged from the packet alone.</summary>
@@ -101,8 +101,7 @@ public sealed record RoutingPlan(
 /// evaluated by ONE query API — <see cref="Matches"/> answers every row matching a
 /// <see cref="RouteQuery"/> in file order (a caller with liveness of its own, like
 /// <see cref="MeshNode"/>, walks them; <see cref="Effective"/> answers the plain "where does this go"
-/// question). Same hot-swap shape as <see cref="PeerAccessPolicy"/> / the retired
-/// <c>ExitRoutingPolicy</c>: one immutable snapshot (rows, compiled regexes/CIDRs, the memoized
+/// question). Same hot-swap shape as the retired <c>ExitRoutingPolicy</c>: one immutable snapshot (rows, compiled regexes/CIDRs, the memoized
 /// <see cref="Plan"/>) swapped atomically via <see cref="Volatile"/>, a content fingerprint so an
 /// equivalent re-set is silent, and <see cref="Changed"/> on real change — a live session sees an
 /// edit on its next packet without reconnect. Invalid rows never reach a policy in production: the

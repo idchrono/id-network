@@ -89,7 +89,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
             var first = app.ImportConfig(Cfg("a", "c-1", nodeKey: new string('1', 64)).ToJson());
             var second = app.ImportConfig(Cfg("b", "c-2", nodeKey: new string('2', 64)).ToJson()); // a different device — replaces, does not join
 
@@ -107,7 +107,7 @@ public class DesktopProfileTests
     [Fact]
     public void Connect_With_No_Profiles_Asks_For_An_Import()
     {
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
         Assert.Equal("no profile — import a config first", app.RequestConnect());
         Assert.Equal("no profile — import a config first", app.RequestConnect(""));
         Assert.Equal("no profile — import a config first", app.RequestConnect("x")); // #351: an unknown id resolves to the ONE profile — an empty store refuses either way
@@ -122,7 +122,7 @@ public class DesktopProfileTests
     {
         // Plan per-client-keys: the server's static public key replaced the PSK as the profile's connect prerequisite — the
         // session handshake cannot start without it, so connect refuses up front and points at the fix (a fresh import).
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
         var p = app.AddProfile(new Profile
         {
             Name = "office",
@@ -246,7 +246,7 @@ public class DesktopProfileTests
     {
         // Plan server-controlled-dns: an OLD one-time config that still carries "dns" imports fine (unknown
         // field ignored) — the profile simply has no resolver settings; the server delivers DNS now.
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
         var json = JsonSerializer.Serialize(new
         {
             server = "192.0.2.50",
@@ -271,7 +271,7 @@ public class DesktopProfileTests
     {
         // #351 AC4: profileId is a compatibility seam — a stale id resolves to the ONE stored profile (the refusal
         // below quotes THAT profile's name, proving the resolution); only an empty store refuses outright.
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
         app.AddProfile(new Profile
         {
             Name = "office",
@@ -291,7 +291,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
             var first = app.ImportConfig(Cfg("office-pc", "c-1").ToJson());
             var second = app.ImportConfig(Cfg("renamed", "c-1").ToJson()); // same clientId, new display name
             Assert.Equal(first.Id, second.Id);
@@ -312,7 +312,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
             var keyA = new string('1', 64);
             var keyB = new string('2', 64);
             var imported = app.ImportConfig(Cfg("office-pc", "c-1", serverPub: keyA).ToJson());
@@ -330,7 +330,7 @@ public class DesktopProfileTests
     // ---- plan #53: downloadsUrl is gone from configs AND from profiles — imports ignore it, announcements feed the source ---------
 
     private static DesktopApp UpgradedApp(string profiles, string updates) =>
-        new(profiles, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: updates,
+        new(profiles, connectionStatePath: TempPath(), updateSettingsPath: updates,
             manifestFetcher: _ => Task.FromResult<string?>(null)); // the start-of-life check must not leave the machine
 
     [Fact]

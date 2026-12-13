@@ -10,7 +10,7 @@ import { Input } from "./Input";
 // so the markup stays byte-identical to the inline rows it replaces. `bare` drops the wrapper div
 // for lines that live INSIDE a .field — the ProxyPage radio pair and the device-check list render
 // label.inline without a .check around them. For the client's `.toggle-line` rows use SettingLine;
-// for a checkbox under a plain .field label (the FirewallPage "all nodes" line) use Field + Input.
+// for a checkbox under a plain .field label use Field + Input.
 export interface CheckboxProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "className"> {
   type?: "checkbox" | "radio"; // the idiom's checkbox by default; the ProxyPage pair passes radio
   className?: string; // app-side extras on the .check row wrapper (on the label when `bare`)

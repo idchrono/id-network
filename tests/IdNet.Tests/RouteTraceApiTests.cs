@@ -24,7 +24,7 @@ public sealed class RouteTraceApiTests : IDisposable
     private DesktopApp NewApp(IClientPlatform? platform = null)
     {
         var app = new DesktopApp(Path.Combine(_dir, $"profiles{_apps.Count}.json"), Path.Combine(_dir, $"stats{_apps.Count}.json"),
-            Path.Combine(_dir, $"rules{_apps.Count}.json"), Path.Combine(_dir, $"pf{_apps.Count}.json"), Path.Combine(_dir, $"routing{_apps.Count}.json"),
+            Path.Combine(_dir, $"routing{_apps.Count}.json"),
             platform, Path.Combine(_dir, $"update{_apps.Count}.json"), Path.Combine(_dir, $"conn{_apps.Count}.json"));
         _apps.Add(app);
         return app;

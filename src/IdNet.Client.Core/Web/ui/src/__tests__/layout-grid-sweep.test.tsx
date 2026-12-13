@@ -88,10 +88,9 @@ describe("layout-grid sweep (plan #125 C6)", () => {
 
 const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true }, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] };
 const ROUTING = { rules: [] };
-const FIREWALL = { enabled: true, defaultAction: "deny", profileCount: 0, ruleCount: 0, profiles: [], apps: [] };
 
 async function boot(hash: string) {
-  stubServer({ "/api/state": STATE, "/api/routing": ROUTING, "/api/firewall": FIREWALL });
+  stubServer({ "/api/state": STATE, "/api/routing": ROUTING });
   history.replaceState(null, "", hash);
   const { view } = await renderAuthed();
   await settle();
@@ -126,7 +125,7 @@ function alignmentViolations(root: Element): string[] {
 }
 
 describe("markup sweep — no unaligned label/control rows survive (plan #125 AC5)", () => {
-  it("connection, routing (the rules table) and firewall render every labelled control inside a contract wrapper", async () => {
+  it("connection, routing (the rules table) and devices render every labelled control inside a contract wrapper", async () => {
     const routing = await boot("/#/routing"); // #353: the page is the rules table — no sub-tabs to sweep
     const rv = alignmentViolations(routing);
     if (rv.length) throw new Error("routing: " + rv.join(" | "));
@@ -134,8 +133,8 @@ describe("markup sweep — no unaligned label/control rows survive (plan #125 AC
     const conn = await boot("/#/connection");
     expect(alignmentViolations(conn)).toEqual([]);
     cleanup();
-    const fw = await boot("/#/firewall");
-    expect(alignmentViolations(fw)).toEqual([]);
+    const dev = await boot("/#/devices");
+    expect(alignmentViolations(dev)).toEqual([]);
   });
 
   it("the kit rule texts the migration rests on are pinned (ui.css, responsive.css, themes.css)", () => {

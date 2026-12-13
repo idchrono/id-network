@@ -1,6 +1,6 @@
 // The app shell + the wiring that used to be app.js's bottom half: the token gate flow (enter/logout), the SSE
 // connection (connectSse ported onto an effect — EventSource's native reconnect, plus a probed backoff once the browser
-// gives up, is the "reconnecting…" logic), the access-rules poll (every 10 s), and the shared thunks
+// gives up, is the "reconnecting…" logic), and the shared thunks
 // every page calls through the ClientContext. All pages stay mounted and switch via the .hidden class, exactly like the
 // old DOM — so page-local drafts and the log buffer survive navigation. The store lives OUTSIDE React state (createStore):
 // the context carries only stable members, and each page subscribes to its own slices via useStore — so a 1 Hz stats
@@ -11,7 +11,7 @@ import { createApi } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
 import RoutingPage from "./pages/RoutingPage";
-import FirewallPage from "./pages/FirewallPage";
+import DevicesPage from "./pages/DevicesPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
 import UnsavedDot from "./components/UnsavedDot";
 import StaleBuildFlag from "./components/StaleBuildFlag";
@@ -20,10 +20,8 @@ import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream, type EventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, TRACE_STATUSES, TRACE_STEPS, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
-  AccessRule,
   PageName,
   PeerInfo,
-  PortForward,
   ProfileListResponse,
   Rule,
   RoutingResponse,
@@ -31,11 +29,9 @@ import type {
   StatsFrame,
 } from "./types";
 import {
-  ALL_NODES,
   isTrafficDirty,
   nextUid,
   normalizeRules,
-  peerDefaultAction,
   trafficSavedMessage,
   wireRules,
   RECONNECT_REASON_LABEL,
@@ -45,13 +41,14 @@ import {
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
 // label + badge and never the attrs. Plan #144 rebuilt the shell into first-level views — Connection, Traffic, Devices,
 // Diagnostics (Profiles retired with #351, DNS with #352 — DNS egress is fixed, nothing to choose) — keeping the
-// routing/firewall ids for deep links. The unsaved-changes dot rides the Traffic item — the rules table's draft is the
+// routing/devices ids for deep links (#361 renamed the Devices page's id from "firewall" to "devices"; old
+// "#/firewall" bookmarks land on it through store.ts's LEGACY_PAGES). The unsaved-changes dot rides the Traffic item — the rules table's draft is the
 // only one left (#358 retired the Local network card that rode here too). Each badge is its own store subscriber
 // (UnsavedDot), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
   { id: "connection", label: "Connection" }, // plan #124: the Updates card moved back onto Connection — its badge warns from every page; #351: the device's one profile lives here too
   { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules draft (plan #74/#144; #358 retired the Local network card's)
-  { id: "firewall", label: "Devices" },
+  { id: "devices", label: "Devices" },
   { id: "diagnostics", label: "Diagnostics" }, // checks · route trace · stats · logs · storage as its sub-tabs (plan #124, spec #300, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
 
@@ -143,24 +140,6 @@ export default function App() {
     }
   }, [api, d, getState]);
 
-  const refreshAccessRules = useCallback(async () => {
-    try {
-      const data = await api<{ rules?: AccessRule[] }>("/api/access-rules");
-      d({ type: "access-rules", rules: data.rules || [] });
-    } catch {
-      /* silent — the poll must never toast */
-    }
-  }, [api, d]);
-
-  const refreshPortForwards = useCallback(async () => {
-    try {
-      const data = await api<{ forwards?: PortForward[] }>("/api/port-forwards");
-      d({ type: "port-forwards", forwards: data.forwards || [] });
-    } catch {
-      /* silent — like refreshAccessRules, the poll must never toast */
-    }
-  }, [api, d]);
-
   const doConnect = useCallback(async () => {
     const p = getState().profiles[0]; // #351: the store holds the device's ONE profile — there is nothing to pick
     if (!p) return;
@@ -210,34 +189,6 @@ export default function App() {
     [api, toast, refreshRoutingSettings, getState, d],
   );
 
-  // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
-  // messy state (none / several wildcard rules) down to a single fresh rule. When the block comes only from an
-  // all-nodes "*" rule the peer owns no wildcard — unblocking must materialize a per-peer allow exception instead.
-  const togglePeerAccess = useCallback(
-    async (nodeId: string) => {
-      const st0 = getState();
-      const eff = peerDefaultAction(st0.accessRules, nodeId);
-      const want = eff === "block" ? "allow" : "block";
-      try {
-        const wildcards = st0.accessRules.filter((r) => r.nodeId.toLowerCase() === nodeId.toLowerCase() && !(r.ports && r.ports.length));
-        if (wildcards.length === 1) {
-          await api("/api/access-rules/" + encodeURIComponent(wildcards[0].id), { method: "PUT", body: JSON.stringify({ action: want }) });
-        } else {
-          for (const r of wildcards) await api("/api/access-rules/" + encodeURIComponent(r.id), { method: "DELETE" }).catch(() => {});
-          // allow is the default — materialize a rule when blocking, or when unblocking under an all-nodes "*" wildcard that still decides this peer
-          const starStillBlocks = want === "allow" && st0.accessRules.some((r) => String(r.nodeId || "").trim() === ALL_NODES && !(r.ports && r.ports.length) && r.action === "block"); // Block wins ties among "*" wildcards, so any block decides
-          if (want === "block" || starStillBlocks)
-            await api("/api/access-rules", { method: "POST", body: JSON.stringify({ nodeId, action: want }) }); // the allow POST is the per-peer exception under a "*" block
-        }
-        await refreshAccessRules();
-        toast(want === "block" ? "peer blocked (direct traffic)" : "peer unblocked");
-      } catch (e) {
-        toast((e as Error).message, true);
-      }
-    },
-    [api, toast, refreshAccessRules, getState],
-  );
-
   // the clipboard mechanics live in @idnet/ui's copyText (plan #66 P1: clipboard API + off-screen textarea/execCommand
   // fallback for plain-http contexts); this thunk keeps only the toast either way.
   const copyText = useCallback(
@@ -261,10 +212,8 @@ export default function App() {
       .then((dd) => d({ type: "stats", stats: dd }))
       .catch(() => {});
     void refreshRoutingSettings();
-    void refreshAccessRules();
-    void refreshPortForwards();
-    // the access-rules poll + SSE start in their effects keyed on authed
-  }, [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules, refreshPortForwards]);
+    // the SSE link starts in its effect keyed on authed
+  }, [api, d, refreshProfiles, refreshRoutingSettings]);
 
   // The candidate token signs the session's requests at once, but reaches localStorage only once the host accepted it (spec
   // #321 item 20): a mistyped token or a stale ?token= link must not overwrite the token stored by an earlier sign-in. A
@@ -456,13 +405,6 @@ export default function App() {
     };
   }, [s.authed, api, d]);
 
-  // Access rules can change out-of-band (the CLI edits the same file) — keep the view fresh (app.js's 10 s poll).
-  useEffect(() => {
-    if (!s.authed) return;
-    const t = setInterval(() => void refreshAccessRules(), 10000);
-    return () => clearInterval(t);
-  }, [s.authed, refreshAccessRules]);
-
   // Built only from stable members (the store's methods, the api/toast singletons, thunks whose deps are all stable) — the
   // value never changes after mount, so no context consumer re-renders through it.
   const ctx = useMemo<ClientCtx>(
@@ -473,12 +415,9 @@ export default function App() {
       toast,
       refreshProfiles,
       refreshRoutingSettings,
-      refreshAccessRules,
-      refreshPortForwards,
       doConnect,
       reconnect,
       saveTrafficRules,
-      togglePeerAccess,
       copyText,
     }),
     [
@@ -488,12 +427,9 @@ export default function App() {
       toast,
       refreshProfiles,
       refreshRoutingSettings,
-      refreshAccessRules,
-      refreshPortForwards,
       doConnect,
       reconnect,
       saveTrafficRules,
-      togglePeerAccess,
       copyText,
     ],
   );
@@ -547,7 +483,7 @@ export default function App() {
 
               <ConnectionPage hidden={s.page !== "connection"} />
               <RoutingPage hidden={s.page !== "routing"} />
-              <FirewallPage hidden={s.page !== "firewall"} />
+              <DevicesPage hidden={s.page !== "devices"} />
               <DiagnosticsPage hidden={s.page !== "diagnostics"} />
 
               <Toasts toasts={toasts} onDismiss={dismissToast} />

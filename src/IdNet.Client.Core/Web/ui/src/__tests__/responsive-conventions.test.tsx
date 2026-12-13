@@ -15,9 +15,9 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "routing", "firewall", "diagnostics"]; // plan #144's pages minus Profiles (#351) and DNS (#352)
+const PAGES = ["connection", "routing", "devices", "diagnostics"]; // plan #144's pages minus Profiles (#351) and DNS (#352); #361 renamed the firewall id onto devices
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
-const TABLES = ["peers", "access-rules", "port-forwards", "drops"]; // Traffic rules are RuleGroup cards now
+const TABLES = ["peers", "drops"]; // #361: the access-rules and port-forwards tables left with the features; Traffic rules are RuleGroup cards
 
 const SEED = {
   "/api/state": {
@@ -36,8 +36,6 @@ const SEED = {
       { id: "a1", kind: "app", match: "firefox.desktop", action: "gateway", nodeId: "gw1", enabled: true },
     ],
   },
-  "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }] },
-  "/api/port-forwards": { forwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }] },
   "/api/stats": {
     rxBps: 0,
     txBps: 0,
@@ -191,7 +189,7 @@ describe("responsive conventions", () => {
     const root = await sweep(() => {});
     const peers = root.querySelector("#peers");
     expect(peers?.classList.contains("rt"), "#peers is an rt card table").toBe(true);
-    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its name+ip columns and block action clipped at 768 px").toBe(true);
+    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its name+ip columns clip at 768 px").toBe(true);
 
     let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the kit
     let css = "";

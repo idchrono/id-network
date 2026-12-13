@@ -18,10 +18,6 @@ export interface ClientCtx {
   refreshProfiles: () => Promise<Profile[]>;
   /** GET /api/routing → canonicalized working set (refreshRoutingSettings). */
   refreshRoutingSettings: () => Promise<void>;
-  /** GET /api/access-rules (silent — the poll must never toast). */
-  refreshAccessRules: () => Promise<void>;
-  /** GET /api/port-forwards (silent, like refreshAccessRules — plan port-forwarding). */
-  refreshPortForwards: () => Promise<void>;
   /** POST /api/connect with the one stored profile (toasts on failure). */
   doConnect: () => Promise<void>;
   /** The reconnect banner: POST /api/disconnect → wait until no longer connected → doConnect, ~20 s overall. true = connect issued. */
@@ -30,8 +26,6 @@ export interface ClientCtx {
    *  + a re-fetch for minted ids, validated atomically — a 400 writes nothing and keeps the draft. A moved Default also
    *  feeds the reconnect banner (spec #347). true = saved. */
   saveTrafficRules: () => Promise<boolean>;
-  /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
-  togglePeerAccess: (nodeId: string) => Promise<void>;
   /** Clipboard write through @idnet/ui's copyText (clipboard API + execCommand fallback) + toast. `what` names a bulky
    *  payload in the toast ("copied: 400 log line(s)") instead of echoing the text itself. */
   copyText: (text: string, what?: string) => Promise<void>;

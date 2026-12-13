@@ -874,7 +874,7 @@ public sealed class FullTunnelEngineTests
             Platform = platform;
             Dir = Directory.CreateTempSubdirectory("idnet-fulltunnel-").FullName;
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), platform,
+                Path.Combine(Dir, "routing.json"), platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");

@@ -1,5 +1,5 @@
 // The accessible Modal (Escape, autofocus, focus trap, focus restore, dialog ARIA) and the promise-based useConfirm —
-// standalone, then through the real App (delete access rule) — plus a source scan: no native confirm dialog call is left.
+// standalone, then through the real App (Statistics "clear") — plus a source scan: no native confirm dialog call is left.
 // Spec #321 item 19: a confirm opened over another dialog owns the keyboard — only the topmost open dialog handles Tab/Escape.
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
@@ -114,25 +114,25 @@ describe("useConfirm", () => {
     expect(await askAndAnswer(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }))).toHaveBeenCalledWith(false);
   });
 
-  it("guards delete access rule in the real app: cancel sends nothing, confirm sends the DELETE", async () => {
-    // #351: the real-app confirm target moved off the retired profile delete — a firewall access rule is the app's
-    // danger confirm now (same useConfirm contract: cancel first, the danger action last)
-    const fetchMock = stubServer({ "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block" }] } });
-    history.replaceState(null, "", "/#/firewall");
+  it("guards statistics clear in the real app: cancel sends nothing, confirm sends the POST", async () => {
+    // #361: the real-app confirm target moved off the retired access-rule delete — the Statistics panel's "clear" is the
+    // app's danger confirm now (same useConfirm contract: cancel first, the danger action last)
+    const fetchMock = stubServer();
+    history.replaceState(null, "", "/#/diagnostics/stats");
     const { view } = await renderAuthed();
     await settle();
-    const deletes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE");
-    const del = () => view.container.querySelector('#access-rules button[title="delete this access rule"]') as HTMLButtonElement;
+    const posts = () => fetchMock.mock.calls.filter(([path, init]) => String(path).includes("/api/stats/clear") && init?.method === "POST");
+    const clear = () => view.container.querySelector("#stats-clear") as HTMLButtonElement;
 
-    act(() => del().click());
+    act(() => clear().click());
     await act(async () => $("confirm-cancel").click());
     await settle();
-    expect(deletes()).toHaveLength(0);
+    expect(posts()).toHaveLength(0);
 
-    act(() => del().click());
+    act(() => clear().click());
     await act(async () => $("confirm-ok").click());
     await settle();
-    expect(deletes().map(([path]) => path)).toEqual(["/api/access-rules/ar1"]);
+    expect(posts()).toHaveLength(1);
   });
 });
 

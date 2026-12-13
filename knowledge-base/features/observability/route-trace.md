@@ -4,7 +4,7 @@ title: Route trace (Diagnostics → Route trace)
 description: 'Request one http(s) URL through the live desktop session and show the path its packets took — the resolver that answered, the kernel layer and table row that decided, the exit node the engine really used (one-shot flow tap) against the prediction from the packet path''s own walk, whether the site answered, whether DNS observation is proven, and whether the mapping predates the trace''s own lookup (mappedBefore); POST /api/diag/trace, SSE trace-progress, a secret-free Markdown report, the SPA sub-tab.'
 tags: [diagnostics, routing, dns, web-api, ui, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: issue-312
     resource: https://github.com/idchrono/id-network/issues/312
@@ -138,7 +138,7 @@ Before the walk, the tracer checks **observation** (#312): when the table has at
 
 `Engine.ArmFlowTap(ip, port, ttl)` → `MeshNode.ArmFlowTap(dest, destPort, ttl)` returns an `IFlowTap`. Only **one tap** exists at a time: arming while another is live throws `InvalidOperationException`, and the tracer records that as a problem. The tap disarms on `Dispose` or after its TTL, which is the 10 s probe budget plus 5 s, so late answers still count. The flow key is the destination, the destination port and the source port that the probe binds with `BindSourcePort`. Until a port is bound, nothing matches.
 
-- **Outbound.** `OnTunPacketAsync` asks `TapOutbound(span)` for each TUN packet. When the tap is disarmed this costs one volatile read of a null field: no parse and no allocation, which an allocation test pins. On a match the tap counts the packet and records the engine's **first** verdict for the flow: `peer` (with the node it was sent to — an exit node or a mesh member), `reflected` (handed to the local-egress sink), `refused` (a block row or default, or a member's access rules) or `no-route`.
+- **Outbound.** `OnTunPacketAsync` asks `TapOutbound(span)` for each TUN packet. When the tap is disarmed this costs one volatile read of a null field: no parse and no allocation, which an allocation test pins. On a match the tap counts the packet and records the engine's **first** verdict for the flow: `peer` (with the node it was sent to — an exit node or a mesh member), `reflected` (handed to the local-egress sink), `refused` (a block row or default) or `no-route`.
 - **Inbound.** The inbound delivery path (`OnData`) calls `TapInbound(packet)` right before the TUN write, which counts the flow's answers.
 - `FlowTapResult(Verdict, NodeId, PacketsOut, PacketsIn)` stays readable after the tap disarms. It is null when the engine never saw an outbound packet of the flow.
 

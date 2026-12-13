@@ -26,7 +26,7 @@ const LAN_STATE = {
 async function openDevices() {
   stubServer({ "/api/state": LAN_STATE });
   const { view } = await renderAuthed();
-  fireEvent.click(view.container.querySelector<HTMLElement>('[data-page="firewall"]')!);
+  fireEvent.click(view.container.querySelector<HTMLElement>('[data-page="devices"]')!);
   await settle();
   return view;
 }

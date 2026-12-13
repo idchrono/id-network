@@ -44,7 +44,7 @@ public sealed class LeakGuardLifecycleTests
             }
 
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
 
@@ -71,7 +71,7 @@ public sealed class LeakGuardLifecycleTests
         /// the new app's start-time reconcile sees exactly what a real service restart sees.</summary>
         public DesktopApp Restart() =>
             new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
 

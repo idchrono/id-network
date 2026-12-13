@@ -43,8 +43,6 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         _configDir = Path.Combine(_tmp, "config");
         _app = new DesktopApp(
             profilesPath: Path.Combine(_tmp, "profiles.json"),
-            accessRulesPath: Path.Combine(_tmp, "rules.json"),
-            portForwardsPath: Path.Combine(_tmp, "forwards.json"),
             routingPath: Path.Combine(_tmp, "routing.json"),
             updateSettingsPath: Path.Combine(_tmp, "update-settings.json"));
         // The machine settings document exactly where ClientHost opens it (ConfigPaths.File("settings.json")) — here under a temp dir.

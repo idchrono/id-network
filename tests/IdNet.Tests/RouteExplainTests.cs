@@ -173,7 +173,7 @@ public sealed class RouteExplainTests
 
         // The packet path's counters (the wire counters move on their own with the control-plane chatter).
         static object PacketCounters(TrafficStats t) =>
-            (t.TunTxPackets, t.DropNoPeer, t.DropNoExit, t.DropUnroutable, t.DropAccessBlocked, t.RefusedFilterBlocked);
+            (t.TunTxPackets, t.DropNoPeer, t.DropNoExit, t.DropUnroutable, t.RefusedFilterBlocked); // #361: DropAccessBlocked left with the per-peer access rules
 
         var statsBefore = PacketCounters(client.GetTrafficStats());
         var affinityBefore = client.FragmentAffinityCount;

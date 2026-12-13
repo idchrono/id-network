@@ -29,7 +29,6 @@ export const RESPONSES: Record<string, unknown> = {
   "/api/logs": { lines: "first\nsecond" },
   "/api/stats": { rxBps: 0, txBps: 0, ping: null }, // the control-link RTT (plan client-web-ui-server-ping) — null while idle / before the first pong
   "/api/routing": { rules: [] }, // #353: observeDns left with the capture flag — the wire never carries it
-  "/api/access-rules": { rules: [] },
   "/api/update": {},
 };
 
@@ -294,7 +293,7 @@ export const settle = () => act(async () => void (await new Promise((r) => setTi
 export async function renderAuthed() {
   const view = render(createElement(App));
   await waitFor(() => expect(view.container.querySelector("#app")).not.toBeNull());
-  await settle(); // the post-entry fetches (stats, routing, access rules, update) land
+  await settle(); // the post-entry fetches (stats, routing, update) land
   expect(FakeEventSource.last).not.toBeNull();
   return { view, es: FakeEventSource.last! };
 }

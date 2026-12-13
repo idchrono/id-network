@@ -25,35 +25,6 @@ public static class IpV4
         return new IPAddress(pkt.Slice(16, 4));
     }
 
-    /// <summary>The destination transport port of an IPv4 TCP/UDP packet (for per-peer access rules). Null for
-    /// everything else — ICMP and raw IP carry no ports, and a non-first fragment carries no transport header at all
-    /// (it rode in the first fragment; what sits at the port offset is payload), so only wildcard-port rules can ever match them.</summary>
-    public static int? DstPort(ReadOnlySpan<byte> pkt)
-    {
-        if (pkt.Length < 20 || (pkt[0] >> 4) != 4)
-        {
-            return null; // IPv4 only, same gate as Destination
-        }
-
-        var ihl = ((int)(pkt[0] & 0x0F)) * 4;
-        if (ihl < 20 || pkt.Length < ihl + 4)
-        {
-            return null;      // no room for the transport header's port fields
-        }
-
-        if (pkt[9] is not (6 or 17))
-        {
-            return null;              // TCP / UDP only
-        }
-
-        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0)
-        {
-            return null;  // fragment offset non-zero -> ports not present in this fragment
-        }
-
-        return (pkt[ihl + 2] << 8) | pkt[ihl + 3];             // dstPort sits at bytes 2-3 of the transport header
-    }
-
     /// <summary>The flow an IPv4 TCP/UDP packet belongs to (plan traffic-rules-app-groups): protocol, both addresses as
     /// big-endian <see cref="uint"/>s (see <see cref="FlowKey"/>) and both ports, read behind the header's real length (IHL —
     /// options are skipped). Allocation-free: it runs per packet while an app-gateway hook is wired. False for everything

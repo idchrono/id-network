@@ -16,7 +16,7 @@ public sealed record CachedPeer(
 
 /// <summary>The persisted directory: own assignment (the TUN keeps its address across an outage) plus the members (plan
 /// lan-direct #178). Written atomically (tmp + rename) with owner-only mode after every directory change to
-/// <c>&lt;config dir&gt;/mesh-cache.json</c> — the access-rules.json write pattern; a cache is a hint, never authority:
+/// <c>&lt;config dir&gt;/mesh-cache.json</c>; a cache is a hint, never authority:
 /// the next successful registration replaces it wholesale.</summary>
 public sealed record CachedDirectory(
     [property: JsonPropertyName("OverlayIp")] string? OverlayIp,

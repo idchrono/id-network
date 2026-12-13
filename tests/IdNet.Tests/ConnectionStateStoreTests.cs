@@ -36,7 +36,7 @@ public class ConnectionStateStoreTests
 
         if (!OperatingSystem.IsWindows())
         {
-            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // the conventional 0600 of UpdateSettings/AccessRuleStore
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // the conventional 0600 of UpdateSettings
         }
 
         var fresh = new ConnectionStateStore(path); // a fresh instance (the restarted process) reads what was written

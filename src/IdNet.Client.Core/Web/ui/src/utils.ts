@@ -1,6 +1,6 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
 import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
-import type { AccessRule, PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
+import type { PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not a mesh node
@@ -224,101 +224,21 @@ export function reconnectReasons(s: Pick<Store, "st" | "pendingReconnect">): Rec
   return (["dns", "exit-node", "subnets", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
 }
 
-// ---- access rules ---------------------------------------------------------------------------
-export const ALL_NODES = "*"; // sentinel nodeId meaning "every mesh peer" (plan access-rules-all-nodes) — public-key hex ids are [0-9a-f], so "*" can never collide
-
-// Display text for an all-nodes rule target (table badge, modal).
-export function allNodesLabel(): string {
-  return "ALL NODES";
-}
-
-export function fmtPorts(ports: PortRangeLike[] | null | undefined): string {
-  if (!ports || !ports.length) return "all";
-  return ports.map((r) => (r.start === r.end ? String(r.start) : r.start + "-" + r.end)).join(", ");
-}
-
-type PortRangeLike = { start: number; end: number };
-
-// The peer's default (all-ports) access state, mirroring PeerAccessPolicy.Evaluate for portless traffic (dstPort = null):
-// an exact-node rule always outranks an all-nodes "*" one regardless of action; within equal scope Block wins ties. A range
-// rule never applies to portless traffic — those are managed in the table below. No applicable rule = allowed.
-export function peerDefaultAction(accessRules: AccessRule[], nodeId: string): "allow" | "block" {
-  let bestScope = -1; // matcher scope priority: 0 = all-nodes "*", 1 = exact node id
-  let blocked = false;
-  for (const r of accessRules) {
-    const rid = String(r.nodeId || "");
-    let scope: number;
-    if (rid.toLowerCase() === String(nodeId).toLowerCase()) scope = 1;
-    else if (rid.trim() === ALL_NODES) scope = 0; // trim-tolerant, as the matcher is for hand-edited files
-    else continue;
-    if (r.ports && r.ports.length) continue; // portless traffic never matches a range rule
-    if (scope > bestScope || (scope === bestScope && r.action === "block")) {
-      blocked = r.action === "block"; // lexicographic scope, Block wins ties at equal specificity
-      bestScope = scope;
-    }
-  }
-  return blocked ? "block" : "allow";
-}
-
-// Parses the access-rule ports field ("22, 80-90"): comma-separated ports and ranges → {start,end}[]; throws with a message on bad input.
-export function parsePortSpecs(raw: string): PortRangeLike[] | null {
-  if (!raw) return null; // empty = all ports (wildcard rule)
-  return raw.split(",").map((s) => s.trim()).filter(Boolean).map((part) => {
-    const m = part.match(/^(\d+)(?:-(\d+))?$/);
-    if (!m) throw new Error("bad port spec: " + part);
-    const a = parseInt(m[1], 10), b =m[2] ? parseInt(m[2], 10) : a;
-    if (a > 65535 || b > 65535) throw new Error("port out of range: " + part);
-    return { start: Math.min(a, b), end: Math.max(a, b) };
-  });
-}
-
-// ---- port forwards (plan port-forwarding) -----------------------------------------------------
-// Client-side validation mirroring the API's messages exactly (PortForwardsEndpoints / PortForwardStore), so the modal
-// shows the SAME words the server would have returned — and never POSTs a body it can reject.
-
-export interface PortForwardDraft {
-  listenPort: string;
-  targetIp: string;
-  targetPort: string;
-}
-
-// One port field: required, integer, 1..65535 — the same words the API's "listen port must be in 1-65535" /
-// "target port must be in 1-65535" errors use.
-export function validateForwardPort(raw: string, label: "listen port" | "target port"): string {
-  const t = raw.trim();
-  if (!t) return `${label} is required`;
-  const n = Number(t);
-  if (!Number.isInteger(n) || n < 1 || n > 65535) return `${label} must be in 1-65535`;
-  return "";
-}
-
-// The target IP: required, IPv4 shape (four dotted 0..255 octets) — mirrors the API's "target IP must be IPv4".
-export function validateForwardIp(raw: string): string {
-  const t = raw.trim();
-  if (!t) return "target ip is required";
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(t);
-  if (!m || [m[1], m[2], m[3], m[4]].some((o) => +o > 255)) return "target IP must be IPv4";
-  return "";
-}
-
-// All three fields at once → "" when the draft is valid, else the first error (field order: listen, ip, target port).
-export function validatePortForward(d: PortForwardDraft): string {
-  return validateForwardPort(d.listenPort, "listen port") || validateForwardIp(d.targetIp) || validateForwardPort(d.targetPort, "target port");
-}
-
-// The table's "→ target" cell: host:port, the same text a row's delete confirm quotes.
-export const fmtForwardTarget = (f: { targetIp: string; targetPort: number }): string => `${f.targetIp}:${f.targetPort}`;
-
-// ---- firewall peer list (search / chips / sort, persisted client-side only) -------------------
-export type PeerChip = "all" | "online" | "blocked";
+// ---- devices peer list (search / chips / sort, persisted client-side only) ----------------------
+// #361: the access-rule helpers (ALL_NODES / allNodesLabel / fmtPorts / parsePortSpecs / peerDefaultAction) and the
+// port-forward helpers (PortForwardDraft / validateForwardPort / validateForwardIp / validatePortForward /
+// fmtForwardTarget) left with the rules and the forwards — every port to every peer is open; the chip set is
+// all/online and the "blocked" chip went with them.
+export type PeerChip = "all" | "online";
 export interface PeerView {
   query: string; // case-insensitive substring over name, overlay IP and dns name
-  chip: PeerChip; // blocked = the peer's default (all-ports) action is block — the same verdict the row's toggle shows
+  chip: PeerChip;
   onlineFirst: boolean; // off = the server's order
 }
 export const PEER_VIEW_KEY = "idnet.client.peerView";
 
-// A stored view, tolerant of a missing/garbled value (falls back field by field to the defaults).
+// A stored view, tolerant of a missing/garbled value (falls back field by field to the defaults). A stored "blocked"
+// chip (retired with #361's rules) degrades to "all".
 export function parsePeerView(raw: string | null): PeerView {
   let v: Partial<PeerView> = {};
   try {
@@ -328,16 +248,15 @@ export function parsePeerView(raw: string | null): PeerView {
   }
   return {
     query: typeof v.query === "string" ? v.query : "",
-    chip: v.chip === "online" || v.chip === "blocked" ? v.chip : "all",
+    chip: v.chip === "online" ? v.chip : "all",
     onlineFirst: v.onlineFirst === true,
   };
 }
 
-export function filterPeers(peers: PeerInfo[], accessRules: AccessRule[], view: Pick<PeerView, "query" | "chip">): PeerInfo[] {
+export function filterPeers(peers: PeerInfo[], view: Pick<PeerView, "query" | "chip">): PeerInfo[] {
   const q = view.query.trim().toLowerCase();
   return peers.filter((p) => {
     if (view.chip === "online" && !p.online) return false;
-    if (view.chip === "blocked" && peerDefaultAction(accessRules, p.nodeId) !== "block") return false;
     return !q || [p.name, p.overlayIp, p.dnsName].some((f) => String(f || "").toLowerCase().includes(q));
   });
 }

@@ -32,11 +32,6 @@ const string Usage = """
                                          web ui (--web-port/--web-token as for peers); prints a LAYER/CHECK/STATUS/
                                          DETAIL table with hints under failures; exit 0 = no failing check, 1 = any
                                          fail or unreachable; --json prints the raw report body
-       idnet-client-mac access-rules …             manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
-         list                               show the current rules
-         add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
-                                            hot-reloads this file automatically
-         remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
        idnet-client-mac rules …                manage the ONE ordered routing table (~/.config/idnet/routing.json):
          list                             show the domain rules switch, the default, groups + rules (switched-off ones marked "(off)"); a running instance hot-reloads this file automatically
          on|off                           switch the domain rules on/off (off keeps every group and rule, not applied); a running client in full tunnel applies it live — enable|disable are aliases

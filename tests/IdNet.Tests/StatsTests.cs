@@ -30,8 +30,8 @@ public class StatsTests : IDisposable
 
     private static TrafficStats Ts(long txBytes = 0, long rxBytes = 0, long txPkts = 0, long rxPkts = 0,
         long udpTx = 0, long udpRx = 0, long noPeer = 0, long noExit = 0, long unroutable = 0,
-        long queueOverflow = 0, long authFailed = 0, long stale = 0, long accessBlocked = 0, long spoofed = 0) =>
-        new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, accessBlocked, spoofed);
+        long queueOverflow = 0, long authFailed = 0, long stale = 0, long spoofed = 0) => // #361: accessBlocked left the record with the per-peer access rules
+        new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, spoofed);
 
     private static Engine.SessionInfo Session(DateTime at = default) =>
         new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true);
@@ -285,7 +285,8 @@ public class StatsTests : IDisposable
     }
 
     /// <summary>A stats.json written before the inbound anti-spoofing counter existed has no "spoofedSource" in its
-    /// drop breakdown: it must still load (the counter reads 0) with every other cumulative drop restored.</summary>
+    /// drop breakdown: it must still load (the counter reads 0) with every other cumulative drop restored. #361: the
+    /// file's "accessBlocked" key is inert the same way — the counter left with the per-peer access rules.</summary>
     [Fact]
     public void An_Old_Stats_File_Without_SpoofedSource_Still_Loads()
     {
@@ -301,7 +302,7 @@ public class StatsTests : IDisposable
         var c = store.Snapshot().Cumulative;
         Assert.Equal(10, c.TxBytes);
         Assert.Equal(4, c.Sessions);
-        Assert.Equal(new StatsDrops(5, 6, 7, 8, 9, 10, 11, SpoofedSource: 0), c.Drops);
+        Assert.Equal(new StatsDrops(5, 6, 7, 8, 9, 10, SpoofedSource: 0), c.Drops); // the stale accessBlocked key is ignored, not restored
     }
 
     [Fact]

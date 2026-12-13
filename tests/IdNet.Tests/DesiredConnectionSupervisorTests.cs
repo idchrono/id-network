@@ -383,7 +383,7 @@ public sealed class DesiredConnectionSupervisorTests
             Dir = Directory.CreateTempSubdirectory("idnet-desired-supervisor-").FullName;
             Platform = new RecordingPlatform(); // CreateTun records every call — the supervisor's observability of "an attempt really happened" (the DesiredConnectionStateTests probe)
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"), desiredReconnectBackoff); // the 9th ctor param: tests never wait on production's capped-30 s curve
 
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");

@@ -7,7 +7,7 @@ namespace IdNet.Client.Droid;
 
 /// <summary>The app-wide host bootstrap (plan android-web-ui-parity task 06): roots every Client.Core store in the
 /// app-private files dir through task 01's <see cref="ConfigPaths.OverrideDirectory"/> seam, and owns THE one
-/// <see cref="DesktopApp"/> instance — profiles/routing/access-rules/port-forwards/stats/update stores all come wired
+/// <see cref="DesktopApp"/> instance — profiles/routing/stats/update stores all come wired
 /// by its constructor; Kestrel and Cli specifics are desktop-only and deliberately absent here.
 /// Deliberately free of Activity types: whichever component starts first (the VpnService or a shell) calls
 /// <see cref="Init"/>, every other one reaches the same object through <see cref="App"/>.</summary>

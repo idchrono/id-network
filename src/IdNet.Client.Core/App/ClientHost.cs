@@ -82,9 +82,9 @@ public static class ClientHost
                         : "full-tunnel routing rules and any system-DNS redirection left behind removed.");
                     return 0;
 
-                // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) -----------------
-                // One-shot commands: `peers` reads the RUNNING instance's web API, `access-rules` edits the shared rule
-                // file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms.
+                // ---- mesh peers (#361: the per-peer access control left with the rules) ----------------------
+                // One-shot commands: `peers` reads the RUNNING instance's web API (the `access-rules` editor
+                // retired with #361 — every port to every peer is open, there is no rule file left to edit).
 
                 case "peers": return await PeersCommand.RunAsync(args, o.Binary);
                 // Diagnostics (plan diagnostics-doctor-page): one-shot checklist through the running instance's POST /api/diag/run.
@@ -94,11 +94,8 @@ public static class ClientHost
                 case "status": return await StatusCommand.RunAsync(args, o.Binary);
                 case "connect": return await ConnectCommand.RunAsync(args, o.Binary);
                 case "disconnect": return await DisconnectCommand.RunAsync(args, o.Binary);
-                case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
                 // The one routing table (plan one-routing-table #283): edits the shared routing file — a running instance hot-reloads it; verdicts flip on the next packet.
                 case "rules": return RulesCommand.Run(args, o.Binary, o.Platform.AppBlockUnsupported); // the platform's block gate travels to `add` (plan refuse-app-block-on-linux #285)
-                // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
-                case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
                 // spec #215: install this binary as the OS service / update the installed one in place, and remove it.
                 // Dispatched before the host starts: the installer must work on a machine where nothing is running, with
@@ -410,7 +407,7 @@ public static class ClientHost
                 AppLog.Error($"teardown did not complete within {TeardownGrace.TotalSeconds:0}s — exiting with the route/DNS/leak-guard teardown still running (its unfinished kernel changes outlive this process; a service start routing drain or manual cleanup-routing will retry them)");
             }
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
-            app.Dispose();          // stop the access-rules file watcher (plan mesh-inter-device-access)
+            app.Dispose();          // stop the routing file watcher (plan exit-node-domain-rules)
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)
             AppLog.DetachStore(); // drain + close the store writer so every line up to here is persisted before exit.
             done.TrySetResult();

@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
@@ -75,14 +75,14 @@ but the operating system.
 | protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
 | Wintun adapter (P/Invoke), IP Helper routing rows | `IdNet.Core` (`Tun/WinTun.cs`, `Net/WinNetConfig.cs`) | pure Win32 glue, unit-tested off-Windows through the route-list builders and refusal paths |
 | system-DNS redirection (adapter override + `:53` bind chain) | `IdNet.Core` (`Net/WinDnsOverride.cs`, `Net/WinResolverBind.cs`) | same discipline: live flows behind injectable seams (enumeration, registry read, external-tool exec, bind probe), pure parts tested anywhere ([concept](../features/system-dns/win-dns-override.md)) |
-| profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` / `-mac` |
+| profiles, `Engine` state machine, stats, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` / `-mac` |
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | single-instance channel (named pipe) | `IdNet.Client.Core` (`WinInstanceChannel`, behind `IInstanceChannel`) | Unix keeps its UDS implementation in the same file family |
 | client state dir resolution | `IdNet.Client.Core` (`ConfigPaths`) | `%LOCALAPPDATA%\idnet` on Windows, XDG-aware `~/.config/idnet` elsewhere — one helper for all stores + the instance channel |
 | `WinPlatform` + `Program.cs` (usage text, binary name, `--service` routing) | `src/IdNet.Client.Windows` | the entire Windows-specific surface; `ServiceRuntime.cs` adds the SCM dispatcher glue |
 
 `ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()))` **is** the program:
-one-shot commands (`cleanup-routing`, `peers`, `access-rules …`), single instance, service mode, web UI and shutdown all
+one-shot commands (`cleanup-routing`, `peers`, `rules …`), single instance, service mode, web UI and shutdown all
 come from the shared host. `--service` is the installer's machine-facing flag (binPath = `"<exe>" --service`) — it routes
 into the SCM dispatcher and is deliberately absent from the user-facing usage text.
 
@@ -172,7 +172,7 @@ up, the log says so plainly (`routing rules inert: …`) and `/api/state` + the 
 
 ## Configuration storage & single instance
 
-All per-machine state lives under **`%LOCALAPPDATA%\idnet\`** (`profiles.json`, `routing.json`, `access-rules.json`,
+All per-machine state lives under **`%LOCALAPPDATA%\idnet\`** (`profiles.json`, `routing.json`,
 `stats.json`) — resolved by the shared `ConfigPaths` helper (XDG-aware `~/.config/idnet` on Unix). A profile is credential
 material, same as everywhere else. Note: a **LocalSystem service resolves `%LOCALAPPDATA%` to**
 `C:\Windows\System32\config\systemprofile\AppData\Local\idnet` — that's where the service instance keeps its state (the

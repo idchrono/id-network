@@ -66,8 +66,7 @@ public class ProfileUpdateKeyTests
             var profile = ProfileStore.FromClientConfig(cfg with { TcpPort = Fx.Server.TcpPort, UdpPort = Fx.Server.UdpPort });
             ProfileStore.Save([profile], profile.Id, ProfilesPath);
 
-            App = new DesktopApp(ProfilesPath, Path.Combine(Dir, "stats.json"), Path.Combine(Dir, "rules.json"),
-                Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), new LoopbackPlatform(),
+            App = new DesktopApp(ProfilesPath, Path.Combine(Dir, "stats.json"), Path.Combine(Dir, "routing.json"), new LoopbackPlatform(),
                 updateSettingsPath: Path.Combine(Dir, "update-settings.json"), connectionStatePath: Path.Combine(Dir, "connection-state.json"),
                 updateCheckInterval: TimeSpan.FromHours(6)); // no timer fires inside a test
             Assert.Null(App.RequestConnect());

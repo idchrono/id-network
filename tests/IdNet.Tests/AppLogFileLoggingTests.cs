@@ -695,7 +695,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     {
         if (_http is null)
         {
-            _app = new DesktopApp(_profilesPath, accessRulesPath: _profilesPath + "-rules", routingPath: _profilesPath + "-routing", updateSettingsPath: _profilesPath + "-updates"); // temp paths — keep the test off ~/.config/idnet
+            _app = new DesktopApp(_profilesPath, routingPath: _profilesPath + "-routing", updateSettingsPath: _profilesPath + "-updates"); // temp paths — keep the test off ~/.config/idnet
             _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app));
             _web.Start();
             _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };

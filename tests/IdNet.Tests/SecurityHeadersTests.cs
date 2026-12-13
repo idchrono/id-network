@@ -40,9 +40,7 @@ public sealed class SecurityHeadersTests : IAsyncLifetime
         var tmp = Path.Combine(_root, "client");
         _clientApp = new DesktopApp(
             tmp + "-profiles.json",
-            accessRulesPath: tmp + "-rules.json",
             routingPath: tmp + "-routing.json",
-            portForwardsPath: tmp + "-forwards.json",
             updateSettingsPath: tmp + "-update-settings.json");
         _client = new ClientWeb(new ClientWebOptions("127.0.0.1", 0, ClientToken, _clientApp));
         _client.Start();

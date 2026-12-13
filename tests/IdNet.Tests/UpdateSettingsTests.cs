@@ -37,7 +37,7 @@ public class UpdateSettingsTests
 
         if (!OperatingSystem.IsWindows())
         {
-            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // the conventional 0600 of RoutingSettings/AccessRuleStore
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // the conventional 0600 of RoutingSettings
         }
 
         Assert.True(new UpdateSettings(path).AutoUpdate); // a fresh instance reads what was written…

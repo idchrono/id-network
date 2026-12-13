@@ -29,7 +29,7 @@
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PlatformInfo, PortForward, Profile, RouteTrace, WireRule } from "../src/types";
+import type { PlatformInfo, Profile, RouteTrace, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -312,35 +312,12 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     }
     case "GET /api/apps": // the app inventory — only where the platform has one (the real route is not registered elsewhere)
       return s.st.platform?.apps === true ? [200, { apps: s.apps }] : [404, { error: "demo: this platform has no app list" }];
-    case "GET /api/access-rules":
-      return [200, { rules: s.accessRules }];
-    case "POST /api/access-rules": {
-      const rule = { ...(b as unknown as AccessRule), id: mint("a") };
-      s.accessRules.push(rule);
-      return [200, { rule }];
-    }
-    case "PUT /api/access-rules/:id":
-      s.accessRules = s.accessRules.map((r) => (r.id === id ? { ...r, ...(b as Partial<AccessRule>), id } : r));
-      return [200, {}];
-    case "DELETE /api/access-rules/:id":
-      s.accessRules = s.accessRules.filter((r) => r.id !== id);
-      return [200, {}];
-    case "GET /api/port-forwards":
-      return [200, { forwards: s.portForwards }];
-    case "POST /api/port-forwards": {
-      const forward = { ...(b as unknown as PortForward), id: mint("f") };
-      s.portForwards.push(forward);
-      return [200, { forward }];
-    }
-    case "PUT /api/port-forwards/:id":
-      s.portForwards = s.portForwards.map((f) => (f.id === id ? { ...f, ...(b as Partial<PortForward>), id } : f));
-      return [200, {}];
-    case "DELETE /api/port-forwards/:id":
-      s.portForwards = s.portForwards.filter((f) => f.id !== id);
-      return [200, {}];
     // #353: GET /api/domains and POST /api/domains/clear are gone with the capture surface — they fall through to the
     // 404 default below, the fixture's unreachable-area answer. The real host without DomainsApi is not one answer: GET 404
     // from the SPA catch-all, POST 405 empty-body — its documented unknown-route answer for non-GETs (#351 ProfilesApi precedent).
+    // #361: GET/POST/PUT/DELETE /api/access-rules and /api/port-forwards are gone with the per-peer access rules
+    // and the port forwards — every port to every peer is open, there is no rule file left to edit. They fall
+    // through to the 404 default below, exactly like the real host's unregistered routes.
     case "GET /api/logs":
       return url.search ? pagedLogs(url.searchParams, s.logs) : [200, { lines: s.logs.map(logText).join("\n") }];
     case "GET /api/update":

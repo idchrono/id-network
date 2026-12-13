@@ -6,7 +6,6 @@ public sealed record TrafficStats(
     long TunTxBytes, long TunRxBytes, long TunTxPackets, long TunRxPackets,
     long UdpTxBytes, long UdpRxBytes,
     long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions,
-    long DropAccessBlocked, // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
     long DropSpoofedSource = 0, // inbound: the inner source is not one the sending peer may use (InboundSourcePolicy) — appended, so additive
     long RefusedFilterBlocked = 0); // a block row refused it (plan internet-filter #161, one-routing-table #283) — NOT a silent drop: the host answers with an active TCP RST / ICMP admin-prohibited
 
@@ -21,7 +20,6 @@ internal sealed class TrafficCounters
     private long _dropNoPeer, _dropNoExit;             // packets with nowhere to go (stale overlay IP / no exit node)
     private long _dropUnroutable, _dropQueueOverflow;  // split-mode foreign destination / OutQueue full (drop-oldest)
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
-    private long _dropAccessBlocked;                   // per-peer access rules said no
     private long _dropSpoofedSource;                   // inbound source-IP anti-spoofing said no
     private long _refusedFilterBlocked;                // a block row refused it, the sink answered (plan internet-filter #161)
     private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
@@ -59,9 +57,6 @@ internal sealed class TrafficCounters
 
     /// <summary>A session was torn down as stale — keepalives went unanswered (a coarse link-quality signal).</summary>
     public void NoteStaleSession() => Interlocked.Increment(ref _staleSessions);
-
-    /// <summary>Dropped by per-peer access rules (plan mesh-inter-device-access) — silent by design.</summary>
-    public void DropAccessBlocked() => Interlocked.Increment(ref _dropAccessBlocked);
 
     /// <summary>Dropped on receive: the decrypted packet's source is not one its sending peer may use (<see cref="InboundSourcePolicy"/>).</summary>
     public void DropSpoofedSource() => Interlocked.Increment(ref _dropSpoofedSource);
@@ -124,5 +119,5 @@ internal sealed class TrafficCounters
         Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
         Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
         Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions),
-        Interlocked.Read(ref _dropAccessBlocked), Interlocked.Read(ref _dropSpoofedSource), Interlocked.Read(ref _refusedFilterBlocked));
+        Interlocked.Read(ref _dropSpoofedSource), Interlocked.Read(ref _refusedFilterBlocked));
 }
