@@ -32,7 +32,7 @@ import type {
 } from "./types";
 import {
   ALL_NODES,
-  isAnyRoutingDraftDirty,
+  isTrafficDirty,
   nextUid,
   normalizeRules,
   peerDefaultAction,
@@ -45,12 +45,12 @@ import {
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
 // label + badge and never the attrs. Plan #144 rebuilt the shell into first-level views — Connection, Traffic, Devices,
 // Diagnostics (Profiles retired with #351, DNS with #352 — DNS egress is fixed, nothing to choose) — keeping the
-// routing/firewall ids for deep links. The unsaved-changes dot rides its card's page: Traffic the routing drafts' dot
-// (the Local network card lives there too, spec #345). Each badge is its own store subscriber (UnsavedDot), so the
-// shell and its selectors never touch those slices.
+// routing/firewall ids for deep links. The unsaved-changes dot rides the Traffic item — the rules table's draft is the
+// only one left (#358 retired the Local network card that rode here too). Each badge is its own store subscriber
+// (UnsavedDot), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
   { id: "connection", label: "Connection" }, // plan #124: the Updates card moved back onto Connection — its badge warns from every page; #351: the device's one profile lives here too
-  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local network drafts (plan #74/#144, spec #345)
+  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules draft (plan #74/#144; #358 retired the Local network card's)
   { id: "firewall", label: "Devices" },
   { id: "diagnostics", label: "Diagnostics" }, // checks · route trace · stats · logs · storage as its sub-tabs (plan #124, spec #300, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
@@ -86,6 +86,19 @@ function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
   };
 }
 
+// Spec #358 (the Local network card's inherited next-connect signal): the carve-out a connect installs is the ENABLED
+// `ip → local` rows' CIDRs (RoutePolicy.Plan().DirectCidrs — a disabled row cuts nothing, the kernel cannot see it), so
+// a table save raises reconnect-pending "subnets" only when that EFFECTIVE set moves. Compared as a SET of matches —
+// the enabled flag decides membership, position does not — so a reorder among the local rows (which moves no carve-out)
+// stays silent, exactly like the #347 Default-move check it mirrors.
+const effectiveLocalCidrs = (rules: readonly Rule[]): string[] =>
+  [...new Set(rules.filter((r) => r.kind === "ip" && r.action === "local" && r.enabled).map((r) => r.match.trim()))].sort();
+
+const localSetMoved = (draft: readonly Rule[], saved: readonly Rule[]): boolean => {
+  const a = effectiveLocalCidrs(draft), b = effectiveLocalCidrs(saved);
+  return a.length !== b.length || a.some((m, i) => m !== b[i]);
+};
+
 export default function App() {
   const [store] = useState(() => createStore(reducer, initStore())); // created once — its identity never changes
   const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null); // NavBar's portal target (plan #60): the ☰ compact form renders into the header, byte-identical to the old PageMenu position
@@ -93,7 +106,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isTrafficDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -166,7 +179,10 @@ export default function App() {
   // The Traffic table's WHOLE-DRAFT save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing,
   // validated atomically server-side (a 400 caused by any row writes nothing). The Default rides this same PUT — present
   // only when the toolbar's select moved (AC4); a moved Default is ALSO a next-connect change (spec #347: the session's
-  // target freezes at connect), so the save feeds the shell's reconnect banner while a session runs — the rows stay hot.
+  // target freezes at connect), so the save feeds the shell's reconnect banner while a session runs. Spec #358: the rows
+  // are not ALL hot either — the `ip → local` LAN-bypass rows are the kernel's connect-time carve-out (the Local network
+  // card that raised this signal is retired; the table's save inherited it), so a save whose effective local-row set
+  // moved feeds the banner the same way — the toast stays trafficSavedMessage, the banner is the next-connect channel.
   // The Connection page's picker writes its pick immediately, and that write merges into the draft via
   // `routing-default-persisted` so it never reads as unsaved drift here. Re-fetch so new rows carry their minted ids and
   // the snapshot becomes the server truth.
@@ -176,11 +192,13 @@ export default function App() {
       // AC4 (plan one-routing-table #283): Save is ONE PUT /api/routing — `default` is present only when the select moved,
       // so an untouched Default keeps the wire shape of the old rows-only save.
       const defaultMoved = (st.exitDefault ?? "") !== (st.exitSaved.default ?? "");
+      const localMoved = localSetMoved(st.rules, st.exitSaved.rules); // #358: the inherited next-connect signal
       const body: { rules: unknown; default?: string | null } = { rules: wireRules(st.rules) };
       if (defaultMoved) body.default = st.exitDefault === "" ? null : st.exitDefault;
       try {
         await api("/api/routing", { method: "PUT", body: JSON.stringify(body) });
         if (defaultMoved) d({ type: "reconnect-pending", reason: "exit-node" }); // #347: the banner only counts while connected (the reducer's gate)
+        if (localMoved) d({ type: "reconnect-pending", reason: "subnets" }); // #358: same pattern — the banner lists "local subnets"
         toast(trafficSavedMessage(st.st.platform));
         await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids (and the snapshot becomes the server truth)
         return true;
@@ -510,7 +528,7 @@ export default function App() {
                 onSelect={(id) => d({ type: "page", page: id as PageName })}
                 ariaLabel="pages"
                 menu={{
-                  dirty: s.anyDraftDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere (plan #74: any draft, not just the traffic rules)
+                  dirty: s.anyDraftDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere (plan #74: the honest unsaved guard)
                   footer: (
                     <>
                       <span>{version}<StaleBuildFlag /></span>

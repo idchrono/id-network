@@ -1,6 +1,6 @@
-// Plan exit-node-role honesty (#181), task 06 (re-pinned for plan one-routing-table #283, #353): under the exit ROLE the
+// Plan exit-node-role honesty (#181), task 06 (re-pinned for plan one-routing-table #283, #353, #358): under the exit ROLE the
 // whole Traffic page is informational — one disabled fieldset (#routing-role-gate) contains EVERY interactive control of
-// the page (the rule table, the test box, the Local network card — the sub-tab strip left with #353), and the banner
+// the page (the rule table, the test box — the Local network card left with #358, the sub-tab strip with #353), and the banner
 // names --exit-node, the restart-to-leave path and (when exitNat.ok is false) the recorded NAT reason. With the role off
 // the page renders exactly as before: no banner, gate not disabled, controls live.
 import { act, cleanup } from "@testing-library/react";
@@ -53,7 +53,7 @@ describe("Traffic page under the exit role", () => {
     expect(gate.hasAttribute("disabled")).toBe(true);
 
     const all = controls(c);
-    expect(all.length).toBeGreaterThan(10); // the table's rows, the test box, the Local network card — not an empty assertion
+    expect(all.length).toBeGreaterThan(10); // the table's rows, the test box — not an empty assertion
     expect(all.some((el) => el.id === "add-rule-domain")).toBe(true);
     expect(all.some((el) => el.id === "routing-default-select")).toBe(true);
     expect(all.some((el) => el.id === "test-domain")).toBe(true);

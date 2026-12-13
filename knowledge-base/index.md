@@ -29,7 +29,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Feature: client web UI (`features/client-web-ui/`)
 
-* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Four-view shared SPA after #144 (the Profiles page retired by #351 — the device's one profile renders as a static ProfileCard on Connection; the DNS page retired by #352 — DNS egress is fixed and the LAN-bypass editor moved to Traffic): two-column Connection, an always-visible inline Updates panel with the desktop auto-update switch (#183), Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
+* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Four-view shared SPA after #144 (the Profiles page retired by #351 — the device's one profile renders as a static ProfileCard on Connection; the DNS page retired by #352 — DNS egress is fixed; the Local network card retired by #358 — the Traffic page is the rules table only): two-column Connection, an always-visible inline Updates panel with the desktop auto-update switch (#183), Traffic without Capture/Advertised LANs or a Local network card, and the @idnet/ui primitives/stories behind it.
 
 ## Feature: server web UI (`features/server-web-ui/`)
 

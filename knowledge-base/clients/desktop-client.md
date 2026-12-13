@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T04:59:11Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T12:47:45Z }
 sources:
+  - id: issue-358-local-network-card-retirement
+    resource: https://github.com/idchrono/id-network/issues/358
+    title: 'Remove the Local network card from the Traffic page — the rules table inherits its next-connect signal'
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
     title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the mode/chain leave routing.json and GET/PUT /api/routing, the DNS card/page leave the SPA, redirection is always armed for a forwarding session'
@@ -209,7 +212,7 @@ sources:
     title: app shell, stable ClientCtx thunks, SSE wiring, reconnect banner / unsaved dot / restart overlay
   - id: web-ui-cards
     resource: src/IdNet.Client.Core/Web/ui/src/pages
-    title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/* incl. LocalNetworkCard.tsx since #352, pages/updates/UpdatePanel.tsx — Updates is a card on the Connection page and Statistics/Logs are Diagnostics sub-panels, plan #124 (the DnsPage/UpdatesPage wrappers were deleted; #352 retired the DNS card with the DNS egress fix); #72 added the empty/idle states #dns-obs-empty (retired with #353) + #stats-empty, the AddRuleModal dry-run gate, the CIDR inline validation and the named access-rule delete confirm)
+    title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/* — the ONE rules table since #353, the Local network card that rode here since #352 retired by #358 — pages/updates/UpdatePanel.tsx — Updates is a card on the Connection page and Statistics/Logs are Diagnostics sub-panels, plan #124 (the DnsPage/UpdatesPage wrappers were deleted; #352 retired the DNS card with the DNS egress fix); #72 added the empty/idle states #dns-obs-empty (retired with #353) + #stats-empty, the AddRuleModal dry-run gate, the CIDR inline validation and the named access-rule delete confirm)
   - id: web-ui-rules-panel
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
     title: 'TrafficRulesPanel — Routing → Traffic rules: the ONE ordered table (plan #283) — pinned Direct band (kit RuleGroup/RuleMember), row editors + move/switch/delete, Default picker, check box, one Save / discard bar'
@@ -230,7 +233,7 @@ sources:
     title: 'the device''s ONE profile (#351) — static ProfileCard (#profile-card: name, host:port, In use / Next connect / server-key badges) + the #reimport-cfg door; replaces the retired Profiles page / ProfileSelect / ProfileModal'
   - id: web-ui-routing-page
     resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
-    title: Routing page composition — page head, policy strip, the ONE rules table (TrafficRulesPanel) and the Local network card below it; #353 retired the sub-tab NavBar (the DNS-observation panel left with the capture surface)
+    title: Routing page composition — page head, policy strip and the ONE rules table (TrafficRulesPanel); #353 retired the sub-tab NavBar (the DNS-observation panel left with the capture surface) and #358 the Local network card below the table
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
     title: page-layout CSS + client-only extras — design tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule (base/type, gate, header, table, card/modal, toasts) in packages/ui/src/ui.css; what is left is client geometry (button.big, the hero, statistics, diagnostics, the wide-screen Firewall grid, the id-specific compact block — its --connect-bar-h 60 px FALLBACK plus the measured override, plan #92, and since plan #98 its shrinkable bar items + appearance/ellipsis trio + drawn themed chevron — and the always-wrapping .capture-bar filter row) with zero rules byte-identical to the kit sheets or the server SPA
@@ -642,7 +645,7 @@ resets the ladder — the header indicator goes back to "live" instead of saying
 
 ### SPA architecture (`Web/ui/src`)
 
-> **Current shell (#144, Updates panel since #183, one profile since #351, DNS page retired since #352):** four first-level views — Connection, Traffic, Devices, Diagnostics — with a two-column Connection page (settings left; Profile/Updates right), an always-visible inline Updates panel (state line + `check`, `Install` while an offer stands) and no Capture/Advertised-LANs UI. [#351](https://github.com/idchrono/id-network/issues/351) retired the fifth view — the Profiles page: the device's ONE profile renders as a static ProfileCard on Connection (name + `Re-import config`). [#352](https://github.com/idchrono/id-network/issues/352) retired the DNS view — DNS egress is FIXED (forwarding through this device's detected resolver; nothing to configure) — and the page's **Local network** card (spec [#345](https://github.com/idchrono/id-network/issues/345)) moved to the Traffic page below the rules table: a focused editor over the routing table's leading `ip → local` rows, the LAN bypass, with its own save (see [routing-settings](../features/exit-routing/routing-settings.md#behavior)). The per-plan narrative below predates #144 where it says four tabs, a profiles table, DNS/Updates cards on Connection, Capture/Advertised LANs, or a fixed connect dock; the current structure is documented in [control-center-shell](../features/client-web-ui/control-center-shell.md).
+> **Current shell (#144, Updates panel since #183, one profile since #351, DNS page retired since #352):** four first-level views — Connection, Traffic, Devices, Diagnostics — with a two-column Connection page (settings left; Profile/Updates right), an always-visible inline Updates panel (state line + `check`, `Install` while an offer stands) and no Capture/Advertised-LANs UI. [#351](https://github.com/idchrono/id-network/issues/351) retired the fifth view — the Profiles page: the device's ONE profile renders as a static ProfileCard on Connection (name + `Re-import config`). [#352](https://github.com/idchrono/id-network/issues/352) retired the DNS view — DNS egress is FIXED (forwarding through this device's detected resolver; nothing to configure) — and the page's **Local network** card (spec [#345](https://github.com/idchrono/id-network/issues/345)) moved to the Traffic page below the rules table; [#358](https://github.com/idchrono/id-network/issues/358) retired the card itself — the Traffic page is the rules table only, and the LAN-bypass `ip → local` rows are edited in that ONE table, whose save inherited the card's next-connect `subnets` signal (see [routing-settings](../features/exit-routing/routing-settings.md#behavior)). The per-plan narrative below predates #144 where it says four tabs, a profiles table, DNS/Updates cards on Connection, Capture/Advertised LANs, or a fixed connect dock; the current structure is documented in [control-center-shell](../features/client-web-ui/control-center-shell.md).
 
 - **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52); nav strips [#57](https://github.com/idchrono/id-network/issues/57) + [#60](https://github.com/idchrono/id-network/issues/60); full adoption [#66](https://github.com/idchrono/id-network/issues/66)).** The app is one of three
   npm workspaces of the root `package.json` (with the server SPA and `packages/ui`) — deps install once at the repo
@@ -740,7 +743,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
    empty dialog still closes). **Zero-profile state** (plan #20, #351): `#profile-label` shows its "no profile yet" placeholder (the bar has no selector any more), `#toggle` is disabled ("import a config first") unless a session is up — a live
    session can still be disconnected — and the profile slot gives way to `#profiles-empty` — the page's **single first-run onboarding block**: the "No profile yet" heading, where the config comes from ("Import the one-time config the server's web UI generates for this device.") and the one `#profiles-empty-import` "import config"
    CTA opening the same `ImportModal` (the `.conn-settings` lines wait for the first profile too). The UI demo shows it with `IDNET_UI_DEMO_PROFILES=none`; the Updates panel (`pages/updates/UpdatePanel.tsx`) mounts directly on the Connection page (its own tab-page existed between plan web-ui-dns-updates-pages and plan [#124](https://github.com/idchrono/id-network/issues/124); the DNS card that used to mount here left with #352); `pages/routing/` is the ONE rules-table page since #353 —
-  **Traffic rules** (`TrafficRulesPanel`) with the **Local network** card below it; the DNS-observation sub-tab
+  **Traffic rules** (`TrafficRulesPanel`) only; the **Local network** card that rode below it left with [#358](https://github.com/idchrono/id-network/issues/358), the DNS-observation sub-tab
   (`DnsObservationPanel`) left with the capture surface, and the retired `#/routing/apps` / `#/routing/capture` /
   `#/routing/dns` / `#/routing/rules` hashes still parse and land on the table. Since plan [#283](https://github.com/idchrono/id-network/issues/283) the whole policy is ONE
   surface: the panel's toolbar (`+ app row` / `+ domain row` / `+ ip row` — `#add-rule-app|domain|ip` —, the Default
@@ -782,11 +785,11 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
   (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire every 15 s
   regardless of inbound control traffic (#306), the sample stays fresh even on a session busy with constant traffic.
-- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from the kit `ApplyBadge` (`@idnet/ui` since #66 P3; `data-apply` + per-kind classes stay as CSS/test hooks) — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers: `live` (auto-update), `next connect` (transport, DNS card, and — static since
+- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from the kit `ApplyBadge` (`@idnet/ui` since #66 P3; `data-apply` + per-kind classes stay as CSS/test hooks) — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers: `live` (auto-update), `next connect` (transport, and — static since
   [#347](https://github.com/idchrono/id-network/issues/347) — the Connection page's Exit node picker: the target saves and
   applies at the next connect), `on save` (the Traffic rules draft — the ordered `rules` rows AND the toolbar's Default select, folded into the one Save since plan [#283](https://github.com/idchrono/id-network/issues/283) AC4: a Save PUT carries `default` only when the select moved, mirroring `routing-settings.md`; the Connection page's target picker PUTs `{default}` on the spot, but the live session keeps its FROZEN target until the next connect — #347: the rows stay hot, the default slot does not move mid-session)). Saving a next-connect setting while connected
   records a reconnect reason; the `ReconnectBanner` in `App.tsx` — the kit `Banner` strip (`role="status"`) plus the app's reasons and action — then shows "settings changed — reconnect to apply (…)" listing
-  the reasons in a fixed order (`DNS`, `exit node`, `local subnets`, `transport` — `subnets` returned with the Local network card, spec [#345](https://github.com/idchrono/id-network/issues/345)) with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
+  the reasons in a fixed order (`DNS`, `exit node`, `local subnets`, `transport` — `subnets` raised by the rules table's save when the EFFECTIVE `ip → local` row set moved, spec [#345](https://github.com/idchrono/id-network/issues/345)'s LAN bypass; the Local network card that raised it until then was retired by [#358](https://github.com/idchrono/id-network/issues/358), the table's save inherited the signal) with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
   connect, ~20 s deadline); the banner renders only while connected and clears when the next session connects.
 - **Unsaved traffic rules.** `isTrafficDirty` (memoized) compares the working table draft — the `rules` rows and the
   toolbar's Default select — with the last loaded/saved snapshot `exitSaved` (AC4's fold: a moved select dirties the bar;
@@ -796,15 +799,19 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   rules bar's `#save-traffic-rules` is highlighted (it is disabled while nothing is dirty), its **discard**
   (`#discard-traffic-rules`, kit confirm) restores the snapshot whole (`discard-exit-edits` re-keys fresh uids),
   `components/UnsavedDot.tsx` puts a `•` ("unsaved traffic rules") on the Traffic nav button and a `beforeunload`
-  guard warns before leaving the page. Since plan #74 the guard covers EVERY routing draft: the remaining card-local
-  draft — the DNS card — registers its state in the store's `draftDirty` registry (a `draft-dirty` action, kept on
-  every edit / re-sync / save; #283 folded the CIDR cards into the table, so `DraftDirtyKey` is `"dns"` alone) and
-  `utils.ts` `isAnyRoutingDraftDirty` (= `isTrafficDirty` or any flag) drives the dot and the guard — a DNS-only
-  draft dots the **Connection** nav item instead (the DNS card lives there since plan #124), and `beforeunload`
-  stays registered in exactly one place (`UnsavedDot`). The Save bar's save (`saveTrafficRules`) PUTs the draft —
+  guard warns before leaving the page. The rules-table draft is the ONE draft the guard tracks: plan #74's card-local
+  draft registry is gone — the DNS card left with #352, the Local network card with
+  [#358](https://github.com/idchrono/id-network/issues/358), and with it the store's `draftDirty` registry, the
+  `draft-dirty` action, `DraftDirtyKey` and `utils.ts` `isAnyRoutingDraftDirty`; `isTrafficDirty` alone drives the dot
+  and the guard, the dot names only "traffic rules", and `beforeunload` stays registered in exactly one place
+  (`UnsavedDot`). The Save bar's save (`saveTrafficRules`) PUTs the draft —
   `{rules: wireRules(draft)}` (ids kept, client uids stripped, the row's own `enabled` flag) plus `default` only when the
   select moved (AC4's fold, matching `routing-settings.md`) — and on success re-keys the draft to the server-minted ids from the 200 body; a save the server rejects
-  (a law the client did not pre-check, a host refusal) surfaces its message in a toast and keeps the draft.
+  (a law the client did not pre-check, a host refusal) surfaces its message in a toast and keeps the draft. While
+  connected, a save whose EFFECTIVE `ip → local` row set moved (the enabled rows compared as a SET of matches — a
+  reorder among them moves no carve-out and stays silent) ALSO raises reconnect-pending `subnets` (#358's inherited
+  next-connect signal — the kernel carve-out freezes at connect; #347's Default-move check is its pattern, the reducer
+  counts only while connected); the toast stays `trafficSavedMessage`, the banner is the channel.
   [full tunnel](../features/exit-routing/full-tunnel.md) has the apply rules. The Capture card's add-only "add selected to
   the table" path (`addSelectedToRules` + `rules-add-saved`, plan #71) was deleted with its unmounted card in spec
   [#321](https://github.com/idchrono/id-network/issues/321) item 21 — the Save bar is the table's one write path ([routing settings](../features/exit-routing/routing-settings.md)).

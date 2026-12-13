@@ -233,16 +233,15 @@ describe("NavBar in the client App", () => {
     ]);
   });
 
-  it("badges ride the page their card lives on: the Local network draft dot on Traffic (#352), no new chip on Connection", async () => {
-    stubServer();
+  it("badges ride the page their card lives on: the traffic-rules draft dot on Traffic, no new chip on Connection", async () => {
+    stubServer({ "/api/routing": { rules: [{ id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true }] } });
     const { view } = await renderAuthed();
     const root = view.container;
     expect(root.querySelector('[data-page="connection"] .badge')).toBeNull(); // plan #144: no "new" chip
-    expect(root.querySelector('[data-page="routing"] .dirty-dot')).toBeNull(); // clean until a Local network draft stands
+    expect(root.querySelector('[data-page="routing"] .dirty-dot')).toBeNull(); // clean until a table draft stands
     act(() => (root.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
-    fireEvent.change(root.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
-    fireEvent.click(root.querySelector("#local-network-add")!);
-    expect(root.querySelector('[data-page="routing"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved local networks");
+    fireEvent.change(root.querySelector<HTMLInputElement>("#routing-table .rr-match")!, { target: { value: "x\\.com" } }); // the one table's draft edit — plan one-routing-table #283
+    expect(root.querySelector('[data-page="routing"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved traffic rules"); // #358: the rules table is the ONLY draft the dot names
     act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
     expect(root.querySelector('[data-menu-page="routing"] .dirty-dot')).not.toBeNull();
   });

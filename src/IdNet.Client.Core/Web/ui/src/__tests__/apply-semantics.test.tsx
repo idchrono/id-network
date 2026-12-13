@@ -8,7 +8,7 @@ import { runReconnect } from "../reconnect";
 import { createStore, initStore, reducer, type Store } from "../store";
 import type { StateFrame } from "../types";
 import { reconnectReasons } from "../utils";
-import { renderAuthed, settle, stubServer } from "./fakeServer";
+import { persistRoutingPuts, renderAuthed, settle, stubServer } from "./fakeServer";
 
 const connected: StateFrame = { state: "connected", status: "connected", peers: [] };
 const idle: StateFrame = { state: "idle", status: "idle", peers: [] };
@@ -24,7 +24,7 @@ describe("pendingReconnect", () => {
     let s = reducer(store({ st: connected }), { type: "reconnect-pending", reason: "dns" });
     s = reducer(s, { type: "reconnect-pending", reason: "transport" });
     s = reducer(s, { type: "reconnect-pending", reason: "dns" });
-    expect(s.pendingReconnect).toEqual(["dns", "transport"]); // spec #345: "subnets" returns with the Local network card — its own test below
+    expect(s.pendingReconnect).toEqual(["dns", "transport"]); // spec #345/#358: "subnets" is the LAN-bypass vocabulary — the table's save raises it when the local rows move, its own test below
     s = reducer(s, { type: "reconnect-pending", reason: "exit-node" });
     s = reducer(s, { type: "reconnect-pending", reason: "exit-node" });
     expect(s.pendingReconnect).toEqual(["dns", "transport", "exit-node"]); // spec #347: the frozen target's own reason, deduped like the rest
@@ -46,7 +46,7 @@ describe("pendingReconnect", () => {
     expect(reconnectReasons(base)).toEqual(["dns"]);
     expect(reconnectReasons({ ...base, st: idle })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
-    expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "subnets", "dns"] })).toEqual(["dns", "subnets", "transport"]); // spec #345: "subnets" back between them
+    expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "subnets", "dns"] })).toEqual(["dns", "subnets", "transport"]); // spec #345/#358: "subnets" (the LAN-bypass rows) between them
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "exit-node", "dns"] })).toEqual(["dns", "exit-node", "transport"]); // spec #347: "exit-node" between dns and subnets
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "subnets", "dns", "exit-node"] })).toEqual(["dns", "exit-node", "subnets", "transport"]);
   });
@@ -128,11 +128,10 @@ describe("in the app", () => {
     const c = view.container;
     const badgesIn = (el: Element | null | undefined) => [...(el?.querySelectorAll(".apply-badge") ?? [])].map((b) => b.getAttribute("data-apply"));
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
-    expect(badgesIn(c.querySelector("#local-network-card"))).toEqual(["next-connect"]); // the Local network card's own head (spec #345 — it lives on Traffic since #352)
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the one table's single Save bar (plan one-routing-table #283)
     expect(badgesIn(c.querySelector("#gateway-select")?.parentElement)).toEqual(["next-connect"]); // the Exit node picker's row — static now (spec #347: the target applies at the next connect)
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(4); // nothing else carries one (the DNS page head left with the page, #352)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(3); // nothing else carries one (the Local network card's head left with the card, #358; the DNS page head with the page, #352)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -141,21 +140,94 @@ describe("in the app", () => {
     }
   });
 
-  it("saving the Local network card while connected shows the banner on every page; a new session clears it", async () => {
+  it("saving the table whose ip → local rows moved while connected shows the banner on every page; a new session clears it", async () => {
+    const initial = { rules: [{ id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true }] };
+    fetchMock = stubServer({ "/api/routing": initial });
+    const getDoc = persistRoutingPuts(fetchMock, initial);
     const { view, es } = await renderAuthed();
     const c = view.container;
     expect(c.querySelector("#reconnect-banner")).toBeNull();
-    fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
-    fireEvent.click(c.querySelector("#local-network-add")!);
-    act(() => (c.querySelector("#save-local-networks") as HTMLButtonElement).click());
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
-    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("settings changed — reconnect to apply (local subnets)");
+    fireEvent.click(c.querySelector("#add-rule-ip")!); // a fresh ip row opens as `local` — the Direct group (the LAN bypass stays a table row, #358)
+    fireEvent.change(c.querySelector("#routing-table .rr-match")!, { target: { value: "10.20.0.0/16" } }); // the new local row lands at the head (local rows lead)
+    act(() => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
+    await settle();
+    const puts = fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
+    expect(puts).toHaveLength(1); // the table's ONE PUT — no second writer
+    expect(puts[0]!.rules[0]).toMatchObject({ id: "", kind: "ip", match: "10.20.0.0/16", action: "local", nodeId: null, enabled: true }); // the new local row rides the PUT with "" — the store mints
+    const stored = getDoc().rules as { id?: string }[];
+    expect(stored[0]!.id).toMatch(/^m\d+$/); // and the row returns with its minted id
+    expect([...c.querySelectorAll("#routing-table .rr-match")].map((e) => (e as HTMLInputElement).value)).toContain("10.20.0.0/16"); // the re-read lists it back
+    expect((c.querySelector("#save-traffic-rules") as HTMLButtonElement).disabled).toBe(true); // re-synced clean against the server truth
+    expect(document.body.textContent).toContain("routing table saved"); // the toast stays the table's own (trafficSavedMessage)
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("settings changed — reconnect to apply (local subnets)"); // #358: the inherited next-connect signal — the kernel carve-out freezes at connect
     act(() => (c.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click()); // any other page — Logs became a Diagnostics sub-panel (plan #124)
     expect(c.querySelector("#reconnect-banner")).not.toBeNull(); // shell-level, not per page
     act(() => es.emit("state", { state: "connecting", status: "connecting", peers: [] }));
     act(() => es.emit("state", { state: "connected", status: "connected", peers: [] }));
     await settle();
     expect(c.querySelector("#reconnect-banner")).toBeNull();
+  });
+
+  it("a table save whose effective local-row set did NOT move raises nothing — a reorder among the local rows moves no carve-out", async () => {
+    fetchMock = stubServer({
+      "/api/routing": {
+        rules: [
+          { id: "l1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+          { id: "l2", kind: "ip", match: "10.20.0.0/16", action: "local", nodeId: null, enabled: true },
+          { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
+        ],
+      },
+    });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    expect(c.querySelector("#reconnect-banner")).toBeNull();
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    await settle();
+    act(() => (c.querySelector('#rules-direct button[aria-label="move row down"]') as HTMLButtonElement).click()); // swap the two local rows — the SET is unchanged, and the order is not the carve-out (#358's risk pin)
+    act(() => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click()); // the draft IS dirty (order is match priority) — the save happens…
+    await settle();
+    expect(fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT")).toHaveLength(1); // …and writes the table…
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // …but the effective local set never moved — no "subnets" reason, no banner
+  });
+
+  it("a duplicate ip → local row's multiplicity change raises nothing — the carve-out is a SET, duplicates collapse (#358)", async () => {
+    fetchMock = stubServer({
+      "/api/routing": {
+        rules: [
+          { id: "l1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+          { id: "l2", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+          { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
+        ],
+      },
+    });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    expect(c.querySelector("#reconnect-banner")).toBeNull();
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    await settle();
+    const dupRow = c.querySelectorAll("#routing-table [id^='rule-row-']")[1]; // the second of the two identical local rows (local rows lead)
+    act(() => (dupRow.querySelector('[role="switch"]') as HTMLButtonElement).click()); // one copy goes off — the effective SET {192.168.1.0/24} is unchanged (the kernel sees a CIDR once)
+    act(() => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click()); // the draft IS dirty (a row switched off) — the save happens…
+    await settle();
+    expect(fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT")).toHaveLength(1); // …and writes the table…
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // …but the deduped local-row set never moved — no "subnets" reason, no banner (#358: compared as a SET of matches)
+  });
+
+  it("an idle client's local-row save toasts but keeps the banner away — the reducer's gate", async () => {
+    cleanup();
+    stubServer({ "/api/routing": ROUTING, "/api/state": { state: "idle", status: "idle", peers: [] } });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    await settle();
+    fireEvent.click(c.querySelector("#add-rule-ip")!);
+    fireEvent.change(c.querySelector("#routing-table .rr-match")!, { target: { value: "10.20.0.0/16" } });
+    act(() => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
+    await settle();
+    expect(document.body.textContent).toContain("routing table saved"); // the save + toast stay unconditional
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // idle: the next connect applies it anyway
   });
 
   it("the Transport selector reads routing.json, PUTs the choice and feeds the banner mid-session", async () => {
@@ -278,10 +350,13 @@ describe("in the app", () => {
   it("the banner's Reconnect disconnects, waits for the drop and connects", async () => {
     const { view, es } = await renderAuthed();
     const c = view.container;
-    fireEvent.change(c.querySelector("#local-network-cidr")!, { target: { value: "10.20.0.0/16" } });
-    fireEvent.click(c.querySelector("#local-network-add")!);
-    act(() => (c.querySelector("#save-local-networks") as HTMLButtonElement).click()); // a next-connect setting on the Local network card (spec #345, #352)
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
+    fireEvent.click(c.querySelector("#add-rule-ip")!); // raise the banner through the INHERITED signal (#358): a local-row move, saved
+    fireEvent.change(c.querySelector("#routing-table .rr-match")!, { target: { value: "10.20.0.0/16" } });
+    act(() => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
+    await settle();
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("local subnets");
     act(() => (c.querySelector("#reconnect-now") as HTMLButtonElement).click());
     await settle();
     const posted = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([p]) => p);
@@ -324,6 +399,6 @@ describe("in the app", () => {
     await settle();
     expect(dot()).toBeNull();
     expect(save().classList.contains("dirty")).toBe(false);
-    expect(c.querySelector("#reconnect-banner")).toBeNull(); // a rows-only save (the Default untouched) never feeds the banner — spec #347
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // a flow-row edit moves no local-row set and the Default is untouched — the banner gets no reason (#347, #358)
   });
 });

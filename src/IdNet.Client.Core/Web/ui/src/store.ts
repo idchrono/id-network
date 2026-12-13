@@ -21,19 +21,12 @@ import type {
 import { nextUid, normalizeRules, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
-// Why a reconnect is due: a next-connect setting saved while connected — the local networks or the route mode (the
-// route mode is derived from the live session vs the stored mode, see reconnectReasons in utils.ts).
+// Why a reconnect is due: a next-connect setting saved while connected — the table's Default, the LAN-bypass rows or
+// the data-plane transport (see reconnectReasons in utils.ts).
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
-export type ReconnectReason = "dns" | "exit-node" | "subnets" | "transport"; // "exit-node" is spec #347 (the target freezes at connect); "subnets" the Local network card (spec #345); "dns" stays as vocabulary — DNS egress is FIXED since #352, nothing saves a DNS change any more
-
-// Plan #74 (honest unsaved guard): the card-local text draft a reload would silently lose — the Local network card's
-// CIDR list (spec #345; the DNS card's draft left with the page, #352). The card compares its draft against the
-// stored truth and dispatches "draft-dirty" with the outcome; the registry is pure UI state (never sent, never persisted),
-// the draft itself stays card-local. The key picks the nav tab whose dot the flag owns — the Local network card lives on
-// the Traffic page, so it rides that nav item's dot (UnsavedDot).
-export type DraftDirtyKey = "localSubnets";
+export type ReconnectReason = "dns" | "exit-node" | "subnets" | "transport"; // "exit-node" is spec #347 (the target freezes at connect); "subnets" the rules table's `ip → local` rows (spec #345's LAN bypass — the card that raised it was retired by #358, the table's save inherited the signal: the kernel carve-out freezes at connect); "transport" is plan tcp-data-transport; "dns" stays as vocabulary — DNS egress is FIXED since #352, nothing saves a DNS change any more
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
@@ -62,12 +55,6 @@ export interface Store {
   // Plan one-routing-table #283: the ONE ordered table — every routing mechanism is a row here. {uid,id,kind,match,action,nodeId,enabled};
   // a draft until the table's Save writes it; local rows lead the flow rows (normalizeRules keeps the draft legal while editing).
   rules: Rule[];
-  routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
-  // moments app.js re-rendered the routing / LAN cards) — page drafts re-sync on it
-  // Plan #74: the card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
-  // (UnsavedDot: nav dot + the one beforeunload registration) reads them together with isTrafficDirty; the cards keep
-  // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
-  draftDirty: Record<DraftDirtyKey, boolean>;
   // The last server truth of the routing table AND its Default (the Save fold of plan one-routing-table #283 carries both on
   // one PUT) — isTrafficDirty compares against it, discard restores both, and everything that predicts the NEXT connect
   // (the reconnect banner) uses it, never the draft.
@@ -84,7 +71,7 @@ export interface Store {
   restartSawDown: boolean;
 
   updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates panel refetches /api/update
-  // on it instead of waiting for its 10 s poll (the routingRev counter precedent, kept apart because updates are machine-wide, not per-profile)
+  // on it instead of waiting for its 10 s poll (kept apart, because an update is machine-wide — not a per-profile thing)
 
   // Diagnostics (plan diagnostics-doctor-page task 08): a "diag-progress" SSE frame marks a doctor run active wherever it was
   // started (this tab's button or the CLI), and diagLive accumulates each check's latest terminal status so the page flips rows
@@ -201,8 +188,6 @@ export function initStore(): Store {
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "", // auto until routing.json names a Default
     rules: [], // plan one-routing-table #283: an empty table — everything falls to the Default
-    routingRev: 0,
-    draftDirty: { localSubnets: false },
     exitSaved: { rules: [], default: "" },
     pendingReconnect: [],
     accessRules: [],
@@ -252,9 +237,6 @@ export type Action =
   | { type: "rule-remove"; uid: string }
   | { type: "rule-move"; uid: string; dir: -1 | 1 } // swap with the neighbour inside the SAME group only; a no-op at the Direct boundary and at the ends
   | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved.rules) — the other routing drafts are untouched
-  // Plan #74: one card-local draft's "differs from the stored truth" flag — dispatched by its card on every edit,
-  // re-sync and save; the identical answer is silent (no listener wakes). The drafts themselves never move here.
-  | { type: "draft-dirty"; key: DraftDirtyKey; dirty: boolean }
   // apply semantics
   | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
   // access rules
@@ -325,7 +307,7 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, stats: a.stats, rateHistory: pushRateSample(s.rateHistory, { rx: a.stats.rxBps || 0, tx: a.stats.txBps || 0 }) };
 
     case "profiles":
-      return { ...s, profiles: a.profiles, routingRev: s.routingRev + 1 }; // app.js's refreshProfiles re-rendered the routing page too
+      return { ...s, profiles: a.profiles };
 
     case "routing-settings":
       return {
@@ -333,7 +315,6 @@ export function reducer(s: Store, a: Action): Store {
         ...a.settings,
         // working set + snapshot share the array until the first edit replaces it; the Default snapshot rides the same truth
         exitSaved: { rules: a.settings.rules, default: a.settings.exitDefault },
-        routingRev: s.routingRev + 1,
       };
     case "routing-patch":
       return { ...s, ...a.patch };
@@ -379,12 +360,8 @@ export function reducer(s: Store, a: Action): Store {
 
     case "discard-exit-edits":
       // rows AND the Default go back to the last saved table (the Save fold of plan one-routing-table #283); fresh uids so no row
-      // of the dropped working set keeps its DOM; routingRev stays
+      // of the dropped working set keeps its DOM; the saved snapshot itself stays untouched
       return { ...s, exitDefault: s.exitSaved.default, rules: s.exitSaved.rules.map((r) => ({ ...r, uid: nextUid() })) };
-
-    case "draft-dirty": // the card re-dispatches its comparison on every edit — an unchanged flag stays completely silent
-      if (s.draftDirty[a.key] === a.dirty) return s;
-      return { ...s, draftDirty: { ...s.draftDirty, [a.key]: a.dirty } };
 
     case "reconnect-pending":
       if (s.st.state !== "connected" || s.pendingReconnect.includes(a.reason)) return s; // idle: the next connect applies it anyway
@@ -400,7 +377,7 @@ export function reducer(s: Store, a: Action): Store {
     case "restart-dismiss":
       return s.restarting ? { ...s, restarting: null, restartSawDown: false } : s;
 
-    case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump (routingRev precedent)
+    case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump
       return { ...s, updateRev: s.updateRev + 1 };
 
     case "diag-progress": // tiny {checkId,status} frame — merge the flip; any frame means SOME run is in flight until its report lands

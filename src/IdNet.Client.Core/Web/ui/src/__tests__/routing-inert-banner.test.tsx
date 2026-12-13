@@ -1,8 +1,8 @@
 // Plan #74 (Routing dedupe + hierarchy flip) against the real App wiring and store: the inert reason shows ONCE on the Routing page —
 // the page-level #routing-inert banner. Pinned here: a host without per-destination routing has exactly one inert line on the
-// page (#353: the sub-tab strip is gone — the page is the rules table), with zero #app-groups-inert / #exit-rules-inert /
-// #dns-obs-inert copies (the retired per-section hints), and a capable host shows none of them; the policy strip renders
-// ABOVE the rules table, the table ABOVE the Local network card.
+// page (#353: the sub-tab strip is gone — the page is the rules table; #358: the Local network card is gone too), with zero
+// #app-groups-inert / #exit-rules-inert / #dns-obs-inert copies (the retired per-section hints), and a capable host shows none
+// of them; the policy strip renders above the rules table.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -20,8 +20,7 @@ const OLD_IDS = ["#app-groups-inert", "#exit-rules-inert", "#dns-obs-inert"];
 
 const connected = (extra: Record<string, unknown> = {}) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM_ALL, gateways: GATEWAYS, ...extra });
 const routing = (extra: Record<string, unknown> = {}) => ({
-  localSubnets: [],
-  exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] },
+  rules: [],
   ...extra,
 });
 
