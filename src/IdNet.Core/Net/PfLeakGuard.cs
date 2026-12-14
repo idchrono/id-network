@@ -56,13 +56,13 @@ public static class PfLeakGuard
     }
 
     /// <summary>The fragments the kernel's anchor dump must contain for the guard to count as armed: the catch-all deny,
-    /// the broadcast allow (comments and tables do not survive into the ruleset), and the tunnel pass when a session has one.</summary>
+    /// the input pass and loopback pass (comments, tables and CIDR allow rules do not survive intact into the ruleset —
+    /// the pf ruleset optimizer folds destination CIDR passes into an automatic table), and the tunnel pass when a
+    /// session has one.</summary>
     internal static IReadOnlyList<string> GuardSignatures(GuardPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        // macOS 27's pfctl prints a host address without the /32 (`to 255.255.255.255 flags …`); prefix-matching the bare
-        // address accepts both that dialect and macOS 26's `to 255.255.255.255/32`.
-        var signatures = new List<string> { DenySignature, "to 255.255.255.255" };
+        var signatures = new List<string> { DenySignature, "pass in quick all", "pass out quick on lo0" };
         if (policy.TunnelInterface is { Length: > 0 } tun)
         {
             signatures.Add($"on {tun}");

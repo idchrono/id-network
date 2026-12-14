@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using Xunit;
 using IdNet.Core.Net;
 
@@ -84,6 +85,18 @@ public class MacNetConfigTests
         Assert.Contains(("route", "delete -host 203.0.113.10"), cmds);
         Assert.Contains(("route", "delete -net 0.0.0.0/1"), cmds);
         Assert.Contains(("route", "delete -net 128.0.0.0/1"), cmds);
+    }
+
+    [Fact]
+    public void Physical_Lan_Interface_Filter_Excludes_Utun_And_Tunnels()
+    {
+        Assert.True(MacProbe.IsPhysicalLanInterface("en0", NetworkInterfaceType.Ethernet, OperationalStatus.Up));
+        Assert.True(MacProbe.IsPhysicalLanInterface("bridge100", NetworkInterfaceType.Ethernet, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("utun0", NetworkInterfaceType.Unknown, OperationalStatus.Up)); // macOS reports utun as Unknown
+        Assert.False(MacProbe.IsPhysicalLanInterface("utun4", NetworkInterfaceType.Ethernet, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("idnet0", NetworkInterfaceType.Tunnel, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("lo0", NetworkInterfaceType.Loopback, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("en1", NetworkInterfaceType.Ethernet, OperationalStatus.Down));
     }
 
     [Fact]

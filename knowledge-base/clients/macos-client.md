@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/deepseek-v4.1-flash, at: 2026-12-14T09:50:04Z }
+generated: { by: agent/deepseek-v4.1-flash, at: 2026-12-14T21:57:05Z }
 sources:
   - id: issue-363
     resource: https://github.com/idchrono/id-network/issues/363
@@ -221,7 +221,10 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   **except** CIDRs already covered by a directly-connected physical subnet: their connected route already beats the
   `/1` split by prefix length, and adding a gateway route for it on macOS 27 replaced the connected route with a
   self-referential one (the gateway resolved through the route being replaced — "Network is unreachable" / "No route
-  to host" for the LAN, DNS and the server escape). Teardown removes the escape route, the non-direct bypasses and the
+  to host" for the LAN, DNS and the server escape). The physical-interface scan shared by this filter and the leak
+  guard's LAN allow-list (`MacProbe.IsPhysicalLanInterface`) excludes `utun*` by name too: macOS reports utun units as
+  `NetworkInterfaceType.Unknown` and their point-to-point mask reads as `100.0.0.0/8`, so the mesh TUN must never be
+  treated as a LAN subnet. Teardown removes the escape route, the non-direct bypasses and the
   two /1 defaults without deleting a directly-connected subnet route; `cleanup-routing`
   (crash recovery) flushes the /1 defaults. Without that escape route a full-tunnel client cuts itself off from its
   own server within a minute of NAT/conntrack expiry — which is why setup refuses rather than installs it anyway
@@ -310,9 +313,11 @@ roles still need it; the DNS override does not):
 `PfAnchor` is the one load path for the two installed blocks: each rule block goes verbatim into a unique 0600 file in the client
 config directory (created 0700 — `$XDG_CONFIG_HOME/idnet`, else `~/.config/idnet`), `pfctl -a <anchor> -f <file>` loads
 it, and the kernel is read back with `-s rules` **and** `-s nat` and must contain every signature — guard: the
-catch-all deny, the broadcast allow (`to 255.255.255.255` — macOS 27's pfctl prints a host address without the `/32`,
-while macOS 26 printed it with one; the bare prefix matches both dialects) and the tunnel pass when a session has one;
-NAT: the pool target and the overlay pass source. A missing signature flushes the anchor best-effort and throws. The `000.` prefix sorts each anchor before Apple's own
+catch-all deny, the input pass (`pass in quick all`), the loopback pass (`pass out quick on lo0`) and the tunnel pass
+when a session has one; NAT: the pool target and the overlay pass source. The signatures deliberately avoid the
+destination-CIDR allow rules: pf's ruleset optimizer folds enough overlapping CIDR passes (including the broadcast
+allow) into an `<__automatic_…>` table, so a CIDR text signature would vanish from a perfectly loaded anchor. A
+missing signature flushes the anchor best-effort and throws. The `000.` prefix sorts each anchor before Apple's own
 children (guard, then NAT); an anchor the live main ruleset does not attach is inert, which is why the
 doctor reads `pfctl -sr` too — the reason the DNS redirect could never be trusted from the kernel side and was replaced
 by the system-resolver override (#322). A reconnect converges

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Text.RegularExpressions;
 
 namespace IdNet.Core.Net;
@@ -11,6 +12,15 @@ public static class MacProbe
 {
     /// <summary>Name prefix of our TUN device (<c>MacTun</c> rides the built-in utun kernel control socket).</summary>
     public const string TunPrefix = "utun";
+
+    /// <summary>Whether a <see cref="NetworkInterface"/> row describes a live physical LAN interface: up, not
+    /// loopback or a .NET-recognised tunnel, and not a macOS <c>utun</c> — macOS reports utun units as
+    /// <see cref="NetworkInterfaceType.Unknown"/>, so without the name check the mesh TUN (its point-to-point mask
+    /// reads as 100.0.0.0/8) leaks into the LAN allow-list and bypass-CIDR filter.</summary>
+    public static bool IsPhysicalLanInterface(string name, NetworkInterfaceType type, OperationalStatus status) =>
+        status == OperationalStatus.Up
+        && type is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+        && !name.StartsWith(TunPrefix, StringComparison.Ordinal);
 
     /// <summary>One IPv4 address held by a utun unit: interface + address.</summary>
     public sealed record AddrEntry(string Iface, IPAddress Ip);
