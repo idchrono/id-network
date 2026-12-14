@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T12:47:45Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: issue-358-local-network-card-retirement
     resource: https://github.com/idchrono/id-network/issues/358
@@ -390,8 +390,8 @@ exists** (UI or API) to flip it mid-run; leaving the role means restarting the c
   `/api/state.exitNat` (`{ok, reason?}`) carries the outcome of the session's `SetupExitNodeNat()` attempt (null while no
   exit session has run; cleared when a session is created). Recorded as `Engine.ExitNat`.
 - Desire-restore honors the role both ways: a stored desire reconnects **as an exit node** while the role stands (the
-  restore's `ConnectParams.ExitNode` is true → `Engine` calls `platform.SetupExitNodeNat()` after the port-forward relay
-  applies) and as a plain full tunnel without it.
+  restore's `ConnectParams.ExitNode` is true → `Engine` calls `platform.SetupExitNodeNat()` right after the session's
+  `mesh up:` line) and as a plain full tunnel without it.
 - On Linux the role install is `ip_forward=1` + the `IDNET` nat MASQUERADE chain + the `IDFWD` filter chain; the doctor's
   [`exit-nat` check](../observability/diagnostics-doctor.md) observes exactly those three, and
   `install-service --exit-node` puts the flag into the service arguments and persists IP forwarding.

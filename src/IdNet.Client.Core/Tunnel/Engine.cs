@@ -136,15 +136,6 @@ public sealed class Engine
         /// <summary>The per-destination local-exit router (plan local-exit-node): owns this session's bypass/into-tunnel routes. Disposed before TeardownFullTunnel.</summary>
         public LocalExitRouter? LocalExit;
 
-        /// <summary>The port-forward relay (plan port-forwarding): binds every rule's listeners on this session's
-        /// CURRENT overlay IP, for this session only. Disposed + unsubscribed on teardown — listeners must close on
-        /// disconnect, on every session-end path (they all funnel through <see cref="TeardownAsync"/>).</summary>
-        public PortForwarder? Forwards;
-
-        /// <summary>The exact <see cref="PortForwardStore.Changed"/> delegate this session subscribed (plan
-        /// port-forwarding) — unsubscribed by the same reference on teardown, like UpdateHandler.</summary>
-        public Action? ForwardsChangedHandler;
-
         /// <summary>What the platform needs to install or remove this session's routing.</summary>
         public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
     }
@@ -249,16 +240,6 @@ public sealed class Engine
             return single is null ? null : single.Node.GetTrafficStats();
         }
     }
-
-    /// <summary>The per-peer access rules applied to every session this engine starts (plan mesh-inter-device-access).
-    /// Set once by the host app before connecting; null = allow all. The policy OBJECT is shared with live nodes, so a
-    /// rule edit mid-session takes effect on their very next packet — only replacing the object itself waits for reconnect.</summary>
-    public PeerAccessPolicy? Access { get; set; }
-
-    /// <summary>The port forwards (plan port-forwarding): the host app's one shared store, read live at every apply
-    /// and reconciled through <see cref="PortForwardStore.Changed"/>, so mid-session edits reach the relay without
-    /// reconnect. Nullable so engine instances without a desktop app keep working.</summary>
-    public PortForwardStore? Forwards { get; set; }
 
     private RoutePolicy? _exitRouting;
 
@@ -961,7 +942,6 @@ public sealed class Engine
                 Diag: m => AppLog.Debug(m),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
-                Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
                 ProtectSocket: _platform.SocketProtector, // Android: VpnService.protect keeps idnet's own sockets out of its tunnel route; null everywhere else (identical to the pre-platform-hook behavior)
                 RouteFor: routeFor, // the ONE ordered table (plan one-routing-table #283); null = no policy — plain pick order
                 RouteDefault: routeDefault, // the policy default for the node's tail; null = auto
@@ -1840,29 +1820,6 @@ public sealed class Engine
             s.ConfiguredIp = ip;
             AppLog.Info($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})" + TransportToken(s.Params.Transport, s.Node.ActiveTransport));
 
-            // Plan port-forwarding: the session's relay binds the store's rules on the JUST-CONFIGURED overlay IP —
-            // started BEFORE the exit-node/full-tunnel branching, so every session carries forwards. The relay
-            // reads the rules LIVE at every apply; the store's Changed event reconciles on every edit. The handler is
-            // guarded by the session's liveness (a late event after teardown must not touch a dead relay) and
-            // failure-safe: a throwing reconcile goes to the log, never into the session path.
-            if (Forwards is { } fw)
-            {
-                try
-                {
-                    s.Forwards = new PortForwarder(() => fw.Forwards, () => s.Node.OverlayIp, AppLog.Debug); // the relay's diag lines already carry the "port-forward:" prefix
-                    s.Forwards.Apply(); // binds the listeners on the just-configured overlay IP
-                    Action onChange = () =>
-                    {
-                        if (s.Cts.IsCancellationRequested) { return; }
-                        try { s.Forwards?.Apply(); }
-                        catch (Exception e) { AppLog.Warn($"port-forward: reconcile failed: {e.Message}"); }
-                    };
-                    s.ForwardsChangedHandler = onChange; // exact-delegate rule: teardown unsubscribes THIS reference
-                    fw.Changed += onChange;
-                }
-                catch (Exception ex) { AppLog.Error($"port-forward: could not start the relay: {ex.Message}"); } // a failed relay start must not kill an otherwise-good connect
-            }
-
             if (s.Params.ExitNode)
             {
                 try
@@ -2004,7 +1961,6 @@ public sealed class Engine
                 {
                     _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
                     s.ConfiguredIp = cur;
-                    s.Forwards?.Apply(); // plan port-forwarding: the bind-IP provider now returns the new overlay IP — Apply rebinds the listeners (no additional timer: this loop already exists)
                     if (s.AppDirectInstalled && _platform is IAppLocalEgress ale)
                     {
                         try { ale.InstallAppDirect(s.Routing); } // plan macos-app-groups: the reflection block matches the overlay source — follow the new one
@@ -2361,8 +2317,6 @@ public sealed class Engine
                 }
 
                 try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
-                try { if (Forwards is { } f && s.ForwardsChangedHandler is { } fh) { f.Changed -= fh; } } catch { /* never subscribed */ } // plan port-forwarding: exact-delegate rule, BEFORE the dispose — a racing Changed event must not apply onto a disposed relay
-                try { s.Forwards?.Dispose(); s.Forwards = null; } catch { /* already gone */ } // plan port-forwarding: the listeners close with the session — FailAsync, Disconnect, Stop, the reconnect unwind and the pump's finally all reach THIS single point
 
                 try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
                 _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side — removes whatever global rule this session's mode installed

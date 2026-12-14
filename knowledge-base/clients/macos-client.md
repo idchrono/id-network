@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
@@ -124,7 +124,7 @@ but the operating system.
 |---|---|---|
 | protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
 | utun device, ifconfig/route commands, runtime pf anchors | `IdNet.Core` (`MacTun`, `MacNetConfig`, `PfAnchor`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
-| profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` |
+| profiles, `Engine` state machine, stats, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` |
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | `MacPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Client.Mac` | the entire macOS-specific surface |
 
@@ -387,7 +387,7 @@ now. Full mechanics: [full tunnel — macOS owner lookup and the local relay](..
 ## Configuration storage
 
 Identical to the Linux client (the code is the same): `~/.config/idnet/profiles.json` (`0600` — a profile is
-credential material: the device's private key, next to the server's public key `ServerPubHex`), plus `stats.json`, `access-rules.json`,
+credential material: the device's private key, next to the server's public key `ServerPubHex`), plus `stats.json`,
 `routing.json` (the one ordered routing table + DNS/transport choices) next to it. On a root launchd run that
 is `/var/root/.config/idnet`. Profiles are import-only (plan #20): a missing, corrupt or empty profile file loads as
 no profile at all — the web UI then offers only "import config" and `POST /api/connect` answers 400 `no profile —

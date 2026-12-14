@@ -65,7 +65,7 @@ describe("hash routing", () => {
 
   it("initStore reads the hash (page and sub-tabs), falling back to connection", () => {
     history.replaceState(null, "", "/#/firewall");
-    expect(initStore().page).toBe("firewall");
+    expect(initStore().page).toBe("devices"); // #361: the renamed page — the old bookmark maps through LEGACY_PAGES
     history.replaceState(null, "", "/#/bogus");
     expect(initStore().page).toBe("connection");
     history.replaceState(null, "", "/#/routing/capture"); // the retired sub URL now falls back to Traffic rules
@@ -101,22 +101,22 @@ describe("hash routing", () => {
     expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
   });
 
-  it("renders four tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124, #351, #352)", async () => {
+  it("renders four tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/devices (plan #124, #351, #352, #361)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
     const tabs = [...root.querySelectorAll<HTMLElement>(".tab-bar button")];
-    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "routing", "firewall", "diagnostics"]);
-    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired, #352: DNS retired
+    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "routing", "devices", "diagnostics"]);
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "Traffic", "Devices", "Diagnostics"]); // #351: Profiles retired, #352: DNS retired, #361: the firewall id renamed onto devices
 
     act(() => nav(root, "routing").click());
     expect(location.hash).toBe("#/routing"); // the id and the hash survived the relabel…
     expect(visiblePage(root)).toEqual(["page-routing"]); // …and exactly that page is visible — every other one stays mounted-but-hidden
     expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
 
-    act(() => nav(root, "firewall").click());
-    expect(location.hash).toBe("#/firewall");
-    expect(visiblePage(root)).toEqual(["page-firewall"]);
+    act(() => nav(root, "devices").click());
+    expect(location.hash).toBe("#/devices");
+    expect(visiblePage(root)).toEqual(["page-devices"]);
   });
 
   it("Back/Forward (hashchange) switches the tab; an unknown hash falls back to connection", async () => {
@@ -153,13 +153,13 @@ describe("hash routing", () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
-    act(() => nav(root, "firewall").click());
+    act(() => nav(root, "devices").click());
     act(() => (root.querySelector("#logout") as HTMLButtonElement).click());
     expect(root.querySelector("#gate")).not.toBeNull();
     fireEvent.change(root.querySelector("#token-input")!, { target: { value: "t2" } });
     fireEvent.submit(root.querySelector("#gate-form")!);
     await waitFor(() => expect(root.querySelector("#app")).not.toBeNull());
-    expect(visiblePage(root)).toEqual(["page-firewall"]);
+    expect(visiblePage(root)).toEqual(["page-devices"]);
   });
 
   // plan #124: the collapsed tabs' old links land with an in-place replaceState rewrite — the SAME view gets one URL and
@@ -168,6 +168,7 @@ describe("hash routing", () => {
     ["#/updates", "#/connection"],
     ["#/statistics", "#/diagnostics/stats"], // the retired tab opens its sub-panel
     ["#/logs?q=err", "#/diagnostics/logs?q=err"], // …with the console's committed query kept
+    ["#/firewall", "#/devices"], // #361: the renamed page — the old bookmark lands on the pure-peer Devices list
   ];
   for (const [from, to] of LEGACY_LINKS) {
     it(`opens the retired ${from} bookmark as ${to} — rewritten IN PLACE, no extra Back step (plan #124)`, async () => {
@@ -289,12 +290,10 @@ describe("accessibility sweep", () => {
     act(() => (root.querySelector("#reimport-cfg") as HTMLButtonElement).click());
     expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
     act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
-    act(() => nav(root, "firewall").click());
-    act(() => (root.querySelector("#add-access-rule") as HTMLButtonElement).click());
-    expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
+    act(() => nav(root, "devices").click()); // #361: the Devices page is a pure peer list — no modals to sweep on it
 
     const tables = [...root.querySelectorAll("table")];
-    expect(tables.length).toBeGreaterThanOrEqual(4); // plan #146 removed the two Traffic rule tables
+    expect(tables.length).toBeGreaterThanOrEqual(2); // #361: the firewall page's access-rules and port-forwards tables left with the features — peers + the stats drops table remain
     expect(tables.filter((t) => !t.parentElement?.classList.contains("table-wrap")).map((t) => t.id)).toEqual([]);
   });
 });

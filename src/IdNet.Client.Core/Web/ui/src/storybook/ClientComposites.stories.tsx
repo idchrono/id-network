@@ -7,7 +7,7 @@ import { createStore, initStore, reducer, StoreContext, type ClientStore, type D
 import { ClientContext, type ClientCtx } from "../client";
 import type { Profile, RouteTrace, StateFrame, TempReport, UpdateResponse } from "../types";
 import ConnectionPage from "../pages/ConnectionPage";
-import FirewallPage from "../pages/FirewallPage";
+import DevicesPage from "../pages/DevicesPage";
 import RoutingPage from "../pages/RoutingPage";
 import DiagnosticsPage from "../pages/DiagnosticsPage";
 import TracePanel from "../pages/diagnostics/TracePanel";
@@ -149,7 +149,7 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
+function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
   const rows = table === "empty" ? [] : TABLE_ROWS.map((r, i) => ({ uid: `u${i}`, ...r }));
   return createStore(reducer, {
     ...initStore(),
@@ -157,14 +157,12 @@ function makeStore(page: "connection" | "routing" | "firewall" | "diagnostics", 
     ...(diagSub !== undefined && { diagSub }),
     profiles: PROFILES,
     st: { ...STATE, ...rolePatch(role), ...stPatch } as never,
-    accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
-    portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],
     // plan one-routing-table #283: the composite renders the table with the fixture rows — saved, no draft; the strip's
     // Refused tile reads the same stats refusal counter (stats drops.refusedFilter) the block rows drive.
     rules: rows,
     exitSaved: { rules: rows, default: "" },
     exitDefault: "",
-    stats: { rxBps: 120_000, txBps: 15_000, session: { uptimeSec: 3600, rxBytes: 9e8, txBytes: 8e7, rxPackets: 1e6, txPackets: 9e5 }, cumulative: { drops: { accessBlocked: 3, refusedFilter: 486 } } },
+    stats: { rxBps: 120_000, txBps: 15_000, session: { uptimeSec: 3600, rxBytes: 9e8, txBytes: 8e7, rxPackets: 1e6, txPackets: 9e5 }, cumulative: { drops: { refusedFilter: 486 } } },
   });
 }
 
@@ -180,8 +178,6 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     if (key === "/api/diag/reset-network") return { ok: true, leftovers: false, detail: "network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed." };
     if (key === "/api/temp") return TEMP; // the Storage panel's inventory (spec #237 S3)
     if (key === "/api/temp/clean") return { freedBytes: TEMP.totalBytes, removed: TEMP.totalCount, failed: [] };
-    if (key === "/api/access-rules") return { rules: store.getState().accessRules };
-    if (key === "/api/port-forwards") return { forwards: store.getState().portForwards };
     if (key === "/api/apps") return { apps: [] };
     return {};
   };
@@ -193,12 +189,9 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     toast: () => {},
     refreshProfiles: async () => PROFILES,
     refreshRoutingSettings: noop,
-    refreshAccessRules: noop,
-    refreshPortForwards: noop,
     doConnect: noop,
     reconnect: async () => false,
     saveTrafficRules: async () => true,
-    togglePeerAccess: noop,
     copyText: async () => {},
   };
   return (
@@ -248,7 +241,7 @@ export const PolicyStrip: Story = { render: () => <Providers page="routing"><Rou
 // and RulesEmpty is the empty-table posture.
 export const RulesTable: Story = { name: "Traffic — one ordered table", render: () => <Providers page="routing" table="full"><RoutingPage hidden={false} /></Providers> };
 export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
-export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
+export const PeerTable: Story = { render: () => <Providers page="devices"><DevicesPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 // Spec #337: the Network settings card under the Checklist — the default frame is CONNECTED (the button disabled with the
 // "disconnect first" line; DiagnosticLayer shows exactly that) and the idle frame is the one that enables the danger action.

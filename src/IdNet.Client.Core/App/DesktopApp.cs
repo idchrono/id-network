@@ -70,18 +70,10 @@ public sealed class DesktopApp
     /// persisted to <c>~/.config/idnet/stats.json</c> (see <see cref="StatsStore"/>).</summary>
     public StatsStore Stats { get; }
 
-    /// <summary>The per-peer access rules (plan mesh-inter-device-access): file-backed + hot-reloaded, and shared with
-    /// every session the engine starts through its policy. Null path = <c>~/.config/idnet/access-rules.json</c>.</summary>
-    public AccessRuleStore AccessRules { get; }
-
     /// <summary>The machine-local routing settings (LAN-bypass subnets + exit-node rules/default, plan
     /// exit-node-domain-rules) — not part of a profile, because they have no server-side meaning. File-backed and
     /// hot-reloaded; the engine shares its policy object so edits apply to the live session without reconnect.</summary>
     public RoutingSettings Routing { get; }
-
-    /// <summary>The port forwards (plan port-forwarding): file-backed + hot-reloaded; a live relay reads the rules
-    /// live and reconciles through <see cref="PortForwardStore.Changed"/>. Null path = <c>~/.config/idnet/port-forwards.json</c>.</summary>
-    public PortForwardStore PortForwards { get; }
 
     /// <summary>The client self-update service (plan client-auto-update): offers come only from the update source's manifest
     /// (plan client-update-sources #38), checked by this app's update-check loop. The web UI layer reads its state and runs downloads through it.</summary>
@@ -167,8 +159,8 @@ public sealed class DesktopApp
     /// (~6 h); tests inject a tiny interval so periodic re-checks are observable without waiting for production's cadence.</param>
     /// <param name="manifestFetcher">Test seam wired straight into <c>Updates.ManifestFetcher</c> BEFORE the trigger task starts,
     /// so the start-of-life check is already observed; null = the production bounded http(s) GET default.</param>
-    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
-        string? portForwardsPath = null, string? routingPath = null, IClientPlatform? platform = null,
+    public DesktopApp(string? profilesPath = null, string? statsPath = null,
+        string? routingPath = null, IClientPlatform? platform = null,
         string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
         TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null)
     {
@@ -177,12 +169,8 @@ public sealed class DesktopApp
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Routing = new RoutingSettings(routingPath ?? RoutingSettings.DefaultPath);
         _meshCachePath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(routingPath ?? RoutingSettings.DefaultPath) ?? ".", "mesh-cache.json"); // plan lan-direct #178: the outage directory cache lives next to routing.json — the Android files-dir relocation (ConfigPaths override / routingPath seam) carries it without a second switch
-        AccessRules = new AccessRuleStore(accessRulesPath);
-        PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
-        Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules, the ONE table since one-routing-table #283): hot reloads reach the live session, incl. DNS-plumbing re-apply — block rows ride the same object's verdict
         RouteTracer = new RouteTracer(new AppRouteTraceHost(this)); // spec #300: reads Engine + Routing lazily per trace
-        Engine.Forwards = PortForwards; // plan port-forwarding: one shared store — the relay reads the rules live at every apply, so mid-session edits reach it without reconnect
 
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
@@ -1431,35 +1419,6 @@ public sealed class DesktopApp
         }
     }
 
-    // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------
-
-    /// <summary>The current per-peer access rules.</summary>
-    public IReadOnlyList<PeerAccessRule> GetAccessRules() => AccessRules.Rules;
-
-    /// <summary>Adds a rule. Returns the stored rule, or null when an identical one already exists (the API maps that to 409).</summary>
-    public PeerAccessRule? AddAccessRule(string nodeId, PeerAccessAction action, List<PortRange>? ports = null) => AccessRules.Add(nodeId, action, ports);
-
-    /// <summary>Removes a rule by its id — or every rule for that node when given a node id. True when anything was removed.</summary>
-    public bool RemoveAccessRule(string idOrNodeId) => AccessRules.Remove(idOrNodeId);
-
-    /// <summary>Sets the action of one rule (the peer panel's allow/block switch). Returns the updated rule or null when unknown.</summary>
-    public PeerAccessRule? SetAccessRuleAction(string id, PeerAccessAction to) => AccessRules.SetAction(id, to);
-
-    // ---- Port forwards (plan port-forwarding) ----------------------------------------------
-
-    /// <summary>The current port forward rules.</summary>
-    public IReadOnlyList<PortForwardRule> GetPortForwards() => PortForwards.Forwards;
-
-    /// <summary>Adds a forward. Returns the stored rule, or null when the listen port is already taken (the API maps that to 409).</summary>
-    public PortForwardRule? AddPortForward(int listenPort, string targetIp, int targetPort) => PortForwards.Add(listenPort, targetIp, targetPort);
-
-    /// <summary>The PUT contract: present args replace, nulls keep — (null rule, NotFound) is an unknown id (404) and (null rule, Duplicate) a colliding listen port (409).</summary>
-    public (PortForwardRule? Rule, PortForwardUpdateResult Result) UpdatePortForward(string id, int? listenPort, string? targetIp, int? targetPort) =>
-        PortForwards.Update(id, listenPort, targetIp, targetPort);
-
-    /// <summary>Removes one forward by its id. True when it existed.</summary>
-    public bool RemovePortForward(string id) => PortForwards.Remove(id);
-
     /// <summary>Cancels the desired-state supervisor and the update-check trigger (plan startup-connect-self-heal, plan #28) — silently, before anything else: their tokens are ours alone and cancelled loops exit at their next check without logging or acting. ClientHost's teardown runs Engine.Shutdown first, so any racing wake-up dies on those same checks; no retry can outlive this process.</summary>
-    public void Dispose() { _desiredCts.Cancel(); _updateCheckCts.Cancel(); AccessRules.Dispose(); PortForwards.Dispose(); Routing.Dispose(); }
+    public void Dispose() { _desiredCts.Cancel(); _updateCheckCts.Cancel(); Routing.Dispose(); }
 }

@@ -1,15 +1,12 @@
 // Characterization tests for the pure helpers — they pin CURRENT behavior so later refactors have a safety net.
 import { describe, expect, it } from "vitest";
-import type { AccessRule, Rule } from "../types";
+import type { Rule } from "../types";
 import {
-  ALL_NODES,
   checkResultLine,
   fmtDur,
   gatewayStatusLine,
   localEnd,
   normalizeRules,
-  parsePortSpecs,
-  peerDefaultAction,
   routingCheckBody,
   stampOlder,
   trafficSavedMessage,
@@ -19,7 +16,6 @@ import { fmtBytes } from "@idnet/ui";
 
 // a row of the one table (plan one-routing-table #283) — uid defaults off the match so cases can name rows
 const trow = (kind: Rule["kind"], match: string, action: Rule["action"], nodeId: string | null = null): Rule => ({ uid: "u-" + match, id: "", kind, match, action, nodeId, enabled: true });
-const acc = (nodeId: string, action: "allow" | "block", ports?: { start: number; end: number }[]): AccessRule => ({ id: nodeId + action, nodeId, action, ports });
 
 // ---- the one ordered rule table (plan one-routing-table #283) ---------------------------------------------------
 
@@ -71,69 +67,8 @@ describe("trafficSavedMessage (the one toast after a table save)", () => {
   });
 });
 
-describe("peerDefaultAction", () => {
-  it("allows when no rule applies", () => {
-    expect(peerDefaultAction([], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("n2", "block")], "n1")).toBe("allow");
-  });
-
-  it("blocks on an exact-node block rule, matched case-insensitively", () => {
-    expect(peerDefaultAction([acc("ABC", "block")], "abc")).toBe("block");
-  });
-
-  it("applies the all-nodes rule to every peer, trim-tolerant", () => {
-    expect(peerDefaultAction([acc(ALL_NODES, "block")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc(" * ", "block")], "n1")).toBe("block");
-  });
-
-  it("lets an exact-node rule outrank the all-nodes rule regardless of action", () => {
-    expect(peerDefaultAction([acc("*", "block"), acc("n1", "allow")], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("n1", "allow"), acc("*", "block")], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("*", "allow"), acc("n1", "block")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc("*", "block"), acc("n1", "allow")], "n2")).toBe("block");
-  });
-
-  it("lets block win ties at equal scope", () => {
-    expect(peerDefaultAction([acc("n1", "allow"), acc("n1", "block")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc("n1", "block"), acc("n1", "allow")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc("*", "allow"), acc("*", "block")], "n1")).toBe("block");
-  });
-
-  it("ignores port-range rules", () => {
-    expect(peerDefaultAction([acc("n1", "block", [{ start: 22, end: 22 }])], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("*", "block", [{ start: 22, end: 22 }])], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("n1", "block", [])], "n1")).toBe("block"); // empty list = all ports
-  });
-});
-
-describe("parsePortSpecs", () => {
-  it("returns null for empty input (all ports)", () => {
-    expect(parsePortSpecs("")).toBeNull();
-  });
-
-  it("parses ports and ranges, normalizing reversed ranges and skipping empty parts", () => {
-    expect(parsePortSpecs("22, 80-90")).toEqual([{ start: 22, end: 22 }, { start: 80, end: 90 }]);
-    expect(parsePortSpecs("90-80")).toEqual([{ start: 80, end: 90 }]);
-    expect(parsePortSpecs("22,,443 ,")).toEqual([{ start: 22, end: 22 }, { start: 443, end: 443 }]);
-    expect(parsePortSpecs("65535")).toEqual([{ start: 65535, end: 65535 }]);
-  });
-
-  it("returns an empty list for separator-only input", () => {
-    expect(parsePortSpecs(" , ")).toEqual([]);
-  });
-
-  it("throws on malformed specs", () => {
-    expect(() => parsePortSpecs("ssh")).toThrow("bad port spec: ssh");
-    expect(() => parsePortSpecs("22-")).toThrow("bad port spec: 22-");
-    expect(() => parsePortSpecs("-5")).toThrow("bad port spec: -5");
-    expect(() => parsePortSpecs("1 - 2")).toThrow("bad port spec: 1 - 2");
-  });
-
-  it("throws on out-of-range ports", () => {
-    expect(() => parsePortSpecs("65536")).toThrow("port out of range: 65536");
-    expect(() => parsePortSpecs("1-70000")).toThrow("port out of range: 1-70000");
-  });
-});
+// #361: the peerDefaultAction and parsePortSpecs suites left with the per-peer access rules — every port to
+// every peer is open, there is no rule state left to predict.
 
 describe("fmtBytes / fmtDur", () => {
   it("formats byte counts", () => {

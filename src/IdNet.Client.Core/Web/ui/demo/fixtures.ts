@@ -1,18 +1,16 @@
 // Deterministic demo data for the client SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 40+ char
-// names, 28 peers (online/offline/blocked), a routing table whose rows span the gateways (one row under an offline gateway), a disabled app row,
+// names, 28 peers (online/offline), a routing table whose rows span the gateways (one row under an offline gateway), a disabled app row,
 // a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
 // Plan one-routing-table #283: `IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist` seeds the one ordered table into the
 // routing fixture (default: blacklist — the empty posture, a table of steer/block rows, and the block-by-Default
 // whitelist shape with its allow rows). The row ORDER follows the store's law: direct rows lead.
 import type {
-  AccessRule,
   AppEntry,
   DropEntry,
   PeerInfo,
   PlatformInfo,
-  PortForward,
   Profile,
   RouteTrace,
   RoutingResponse,
@@ -37,8 +35,6 @@ export interface DemoState {
   profiles: Profile[]; // #351: the device's ONE profile — the list carries at most one entry
   routing: RoutingResponse;
   apps: AppEntry[]; // GET /api/apps — answered only while st.platform.apps (404 elsewhere, like a host without an app inventory)
-  accessRules: AccessRule[];
-  portForwards: PortForward[];
   update: UpdateResponse;
   logs: DemoLogEntry[];
   temp: TempReport; // GET /api/temp — the Diagnostics → Storage inventory; POST clean zeroes it (spec #237 S3)
@@ -405,20 +401,6 @@ export function createDemoState(platformKey = "linux"): DemoState {
               : null,
     },
     apps: inventory,
-    accessRules: [
-      { id: "a1", nodeId: id(3), action: "block" },
-      { id: "a2", nodeId: id(7), action: "block" },
-      { id: "a3", nodeId: id(10), action: "block", ports: [{ start: 22, end: 22 }, { start: 3389, end: 3389 }, { start: 8000, end: 8100 }] },
-      { id: "a4", nodeId: id(20), action: "allow", ports: [{ start: 443, end: 443 }] },
-      { id: "a5", nodeId: id(25), action: "block" },
-      { id: "a6", nodeId: "*", action: "block", ports: [{ start: 445, end: 445 }] },
-    ],
-    portForwards: [
-      { id: "f1", listenPort: 8080, targetIp: "192.168.1.20", targetPort: 80 },
-      { id: "f2", listenPort: 2222, targetIp: "192.168.1.31", targetPort: 22 },
-      { id: "f3", listenPort: 5432, targetIp: "10.20.4.17", targetPort: 5432 },
-      { id: "f4", listenPort: 32400, targetIp: "192.168.1.50", targetPort: 32400 },
-    ],
     update: demoUpdate(),
     logs: makeLogs(peers),
     temp: demoTemp(),
@@ -455,7 +437,7 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       txPackets: 120_000_000 + up * 410,
       sessions: 47,
       controlDrops: 3,
-      drops: { noPeer: 12, noExit: 3, unroutable: 41, queueOverflow: 0, rxAuthFailed: 2, staleSessions: 5, accessBlocked: 318 + Math.floor(t / 10), spoofedSource: 1, refusedFilter },
+      drops: { noPeer: 12, noExit: 3, unroutable: 41, queueOverflow: 0, rxAuthFailed: 2, staleSessions: 5, spoofedSource: 1, refusedFilter },
     },
     drops: DROPS,
     dns: {

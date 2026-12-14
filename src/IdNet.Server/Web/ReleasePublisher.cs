@@ -733,7 +733,7 @@ public class ReleasePublisher : IDisposable
         return WriteManifestAtomic(merged);
     }
 
-    /// <summary>Temp file + <c>File.Move(overwrite)</c> — the repo store convention (cf. AccessRuleStore): a reader never sees a partial manifest.</summary>
+    /// <summary>Temp file + <c>File.Move(overwrite)</c> — the repo store convention: a reader never sees a partial manifest.</summary>
     private DownloadsManifest WriteManifestAtomic(DownloadsManifest manifest)
     {
         // The single write point signs (spec #210): whatever Publish merged or Delete rewrote, the document that lands on disk is

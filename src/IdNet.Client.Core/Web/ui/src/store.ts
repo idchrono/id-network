@@ -4,11 +4,9 @@
 // imperative render*() calls without re-rendering every page on every 1 Hz stats frame or log line.
 import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type {
-  AccessRule,
   DiagStatus,
   PageName,
   PeerInfo,
-  PortForward,
   Profile,
   Rule,
   RuleAction,
@@ -61,10 +59,6 @@ export interface Store {
   exitSaved: { rules: Rule[]; default: string };
   pendingReconnect: ReconnectReason[]; // next-connect settings saved during the live session; cleared when a session connects
 
-  accessRules: AccessRule[];
-
-  portForwards: PortForward[]; // listen→target relay rules (plan port-forwarding) — like accessRules, file-backed + hot-reloaded
-
   // The self-update restart (POST /api/update/run succeeded): the version being restarted into while the shell shows its
   // overlay, and whether the SSE link has dropped since — the overlay ends when it comes back live after that drop.
   restarting: string | null;
@@ -85,7 +79,7 @@ export interface Store {
   traceLive: Partial<Record<TraceProgressStep, TraceProgressStatus>>;
 }
 
-export const PAGES: readonly PageName[] = ["connection", "routing", "firewall", "diagnostics"]; // nav order — plan #144's views minus Profiles (#351) and minus DNS (#352 — DNS egress is fixed, the page is retired); Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
+export const PAGES: readonly PageName[] = ["connection", "routing", "devices", "diagnostics"]; // nav order — plan #144's views minus Profiles (#351) and minus DNS (#352 — DNS egress is fixed, the page is retired); Traffic keeps the "routing" id, Devices the "devices" one (#361 renamed it from "firewall" — the page is a pure peer list now), Statistics/Logs remain Diagnostics sub-tabs
 
 // The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
 // "checks" is the default), Route trace (spec #300: a URL really requested through the live session, desktop-only — the
@@ -104,7 +98,8 @@ export const TRACE_STATUSES: readonly TraceProgressStatus[] = ["running", "pass"
 // Retired page ids that still parse, so old bookmarks keep landing: "#/updates" moved onto the Connection page,
 // "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" retired with the DNS page (#352 — DNS egress is
 // fixed, nothing to choose) onto Connection; "#/profiles" retired with the multi-profile surface (#351) onto
-// Connection. A Map, not an object literal: the hash segment is user input and "constructor" must not resolve
+// Connection; "#/firewall" renamed onto the pure-peer Devices page (#361 — the access rules and port forwards left
+// with the rename). A Map, not an object literal: the hash segment is user input and "constructor" must not resolve
 // through the prototype.
 const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
   ["updates", "connection"],
@@ -112,6 +107,7 @@ const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
   ["dns", "connection"],
   ["statistics", "diagnostics"],
   ["logs", "diagnostics"],
+  ["firewall", "devices"],
 ]);
 
 // The Routing page's sub-tabs are RETIRED with #353 (the DNS observation panel left — the page is the rules table), but
@@ -128,7 +124,7 @@ const LEGACY_LOGS_SUB = "search";
 // The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it); Diagnostics carries its sub-tab as
 // "#/diagnostics/<sub>". Routing's sub-tabs are retired with #353, but their old names still parse ("#/routing/<sub>" —
 // RETIRED_ROUTING_SUBS) so a bookmark lands on the rules view. The retired "#/dns" (#352), "#/updates", "#/profiles",
-// "#/statistics" and "#/logs" bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124 / #351).
+// "#/statistics", "#/logs" and "#/firewall" (#361) bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124 / #351).
 // Anything else — no hash, a typo, a bad or misplaced sub — is null and the caller falls back to the connection
 // page. A trailing "?…" (the console's committed params) is ignored for routing purposes.
 export function pageFromHash(hash: string): PageName | null {
@@ -190,8 +186,6 @@ export function initStore(): Store {
     rules: [], // plan one-routing-table #283: an empty table — everything falls to the Default
     exitSaved: { rules: [], default: "" },
     pendingReconnect: [],
-    accessRules: [],
-    portForwards: [],
     restarting: null,
     restartSawDown: false,
     updateRev: 0,
@@ -239,10 +233,6 @@ export type Action =
   | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved.rules) — the other routing drafts are untouched
   // apply semantics
   | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
-  // access rules
-  | { type: "access-rules"; rules: AccessRule[] }
-  // port forwards (plan port-forwarding)
-  | { type: "port-forwards"; forwards: PortForward[] }
   // self-update restart overlay
   | { type: "restart-begin"; version: string }
   | { type: "restart-dismiss" }
@@ -366,11 +356,6 @@ export function reducer(s: Store, a: Action): Store {
     case "reconnect-pending":
       if (s.st.state !== "connected" || s.pendingReconnect.includes(a.reason)) return s; // idle: the next connect applies it anyway
       return { ...s, pendingReconnect: [...s.pendingReconnect, a.reason] };
-
-    case "access-rules":
-      return { ...s, accessRules: a.rules };
-    case "port-forwards":
-      return { ...s, portForwards: a.forwards };
 
     case "restart-begin":
       return { ...s, restarting: a.version, restartSawDown: false };

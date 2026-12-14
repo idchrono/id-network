@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Cli;
+using IdNet.Client.Platform;
+using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -117,22 +120,6 @@ public class CliHelpTests : IDisposable
     [Theory]
     [InlineData("-h")]
     [InlineData("--help")]
-    public void AccessRules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
-    {
-        var path = TempPath($"ar-{flag}.json");
-
-        var (output, error, code) = RunCli(() => AccessRulesCommand.Run(["access-rules", flag], Binary, path));
-
-        Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} access-rules list | add <nodeId|*> allow|block [--ports 22,80-90] | remove <ruleId|nodeId>", output);
-        Assert.DoesNotContain("no access rules", output); // a bare list prints state — none did
-        Assert.Equal("", error);
-        Assert.False(File.Exists(path));
-    }
-
-    [Theory]
-    [InlineData("-h")]
-    [InlineData("--help")]
     public void Rules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
     {
         var path = TempPath($"er-{flag}.json");
@@ -149,19 +136,49 @@ public class CliHelpTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
+    // #361: the access-rules and port-forwards commands left with the per-peer rules and the relay — the dispatch has
+    // no case for them, so their args fall through to start-up handling exactly like any unknown command. With an
+    // instance ahead of the single-instance gate the run stops at "already running" (exit 1, the ClientHostCliTests
+    // bare-run proof) instead of ever reaching a command — and a dispatched command would have exited before the gate.
     [Theory]
-    [InlineData("-h")]
-    [InlineData("--help")]
-    public void PortForwards_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
+    [InlineData("access-rules")]
+    [InlineData("port-forwards")]
+    public async Task Retired_Store_Commands_Are_Unknown_And_Fall_Through_Usage_Dispatch(string command)
     {
-        var path = TempPath($"pf-{flag}.json");
+        using var owner = new UnixInstanceChannel();
+        owner.TryBind(); // the default per-user channel; if a real client owns it, RunAsync still finds a non-owner and the asserts hold
 
-        var (output, error, code) = RunCli(() => PortForwardsCommand.Run(["port-forwards", flag], Binary, path));
+        var (output, error, code) = await RunCliAsync(() => ClientHost.RunAsync([command, "list"], new ClientHostOptions(Binary, CliUsage.For(Binary, "idnet mesh client for test", includeRun: false), new RefusingPlatform())));
 
-        Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} port-forwards list | add <listenPort> <targetIp> <targetPort> | update <id>", output);
-        Assert.DoesNotContain("no port forwards", output); // a bare list prints state — none did
-        Assert.Equal("", error);
-        Assert.False(File.Exists(path));
+        Assert.Equal(1, code);
+        Assert.DoesNotContain($"usage: {Binary} {command}", output); // no command usage was printed — there is no command
+        Assert.Contains("already running", error);
+        Assert.DoesNotContain(command, output); // the help text the fall-through could print names no such command either
+    }
+
+    /// <summary>A platform no fall-through run may reach: every member refuses by name, so the asserts above passing IS
+    /// the proof the run stopped at the instance gate before anything OS-facing (the same stand-in ClientHostCliTests uses).</summary>
+    private sealed class RefusingPlatform : IClientPlatform
+    {
+        public string Name => "test";
+        public void CleanupRouting() => throw new PlatformNotSupportedException("an unknown-command test must not touch routing");
+        public bool RoutingLeftoversPresent() => throw new PlatformNotSupportedException();
+        public ITun CreateTun() => throw new PlatformNotSupportedException("an unknown-command test must not open a TUN");
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public string? ExitNodeUnsupported => "test platform";
+        public void SetupExitNodeNat() => throw new PlatformNotSupportedException();
+        public void SetupDnsRedirect(int localPort, System.Net.IPAddress? serverAddress = null) => throw new PlatformNotSupportedException();
+        public void TeardownDnsRedirect() => throw new PlatformNotSupportedException();
+        public string? LocalExitUnsupported => "test platform";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new PlatformNotSupportedException();
+        public void RemoveGlobalTunnelDefault() => throw new PlatformNotSupportedException();
+        public void AddDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void RemoveDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void RemoveTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 }

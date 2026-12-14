@@ -77,7 +77,7 @@ public sealed class ConnectionStateStore
         }
     }
 
-    private void PersistLocked() // caller holds _gate — atomic tmp+move + the conventional 0600, same as UpdateSettings/RoutingSettings/AccessRuleStore
+    private void PersistLocked() // caller holds _gate — atomic tmp+move + the conventional 0600, same as UpdateSettings/RoutingSettings
     {
         try
         {

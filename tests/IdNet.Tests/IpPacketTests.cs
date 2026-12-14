@@ -56,40 +56,8 @@ public class IpPacketTests
         Assert.Null(IpV4.Destination(pkt));
     }
 
-    // ---- IpV4.DstPort --------------------------------------------------------------------
-
-    [Fact]
-    public void DstPort_Reads_The_Udp_Dest_Port() => Assert.Equal(53, IpV4.DstPort(UdpPacket(1, 2, 40000, 53, 28, new byte[8])));
-
-    [Fact]
-    public void DstPort_Reads_The_Tcp_Dest_Port() => Assert.Equal(443, IpV4.DstPort(TcpPacket(443)));
-
-    [Theory]
-    [InlineData(1)]  // ICMP — no transport port
-    [InlineData(2)]  // IGMP
-    public void DstPort_Is_Null_For_Non_Tcp_Udp_Protocols(int proto) => Assert.Null(IpV4.DstPort(TcpPacket(80, proto)));
-
-    [Fact]
-    public void DstPort_Is_Null_When_There_Is_No_Room_For_A_Transport_Header() => Assert.Null(IpV4.DstPort(new byte[20]));
-
-    [Theory]
-    [InlineData(0x00, 0x01)] // offset 1 (8 bytes), no flags
-    [InlineData(0x20, 0xB9)] // MF set, offset 185 — a middle fragment
-    [InlineData(0x1F, 0xFF)] // the largest offset — the last bits of the field
-    public void DstPort_Is_Null_For_A_Non_First_Fragment(int flagsAndOffsetHigh, int offsetLow) // the "port" of such a packet would be payload bytes (plan #268)
-    {
-        var pkt = TcpPacket(443);
-        pkt[6] = (byte)flagsAndOffsetHigh; pkt[7] = (byte)offsetLow;
-        Assert.Null(IpV4.DstPort(pkt));
-    }
-
-    [Fact]
-    public void DstPort_Reads_The_First_Fragment_Which_Still_Carries_The_Transport_Header() // offset 0 — only MF set (plan #268)
-    {
-        var pkt = TcpPacket(443);
-        pkt[6] = 0x20;
-        Assert.Equal(443, IpV4.DstPort(pkt));
-    }
+    // ---- IpV4.DstPort: gone with #361's per-peer access rules — the engine no longer reads a packet's
+    // destination port (TryFlow/FlowKey keep their own DstPort for the app-flow identity, tested below) ----
 
     // ---- IpV4.TryFlow (plan traffic-rules-app-groups) ---------------------------------------
 

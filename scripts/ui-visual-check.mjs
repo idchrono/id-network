@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 const base = process.env.UI_DEMO_URL || "http://localhost:5201";
 const out = join(process.cwd(), ".tmp", "docs", "design", "146-control-center");
-const views = (process.env.UI_VIEWS || "connection,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
+const views = (process.env.UI_VIEWS || "connection,routing,devices,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
 // A view name may ride a sub-tab hash (spec #237 S3): "storage" captures Diagnostics → Storage at #/diagnostics/storage.
 const VIEW_HASH = { storage: "diagnostics/storage" };
 const suffix = process.env.UI_SHOT_SUFFIX ? (process.env.UI_SHOT_SUFFIX.startsWith("-") ? process.env.UI_SHOT_SUFFIX : `-${process.env.UI_SHOT_SUFFIX}`) : "";

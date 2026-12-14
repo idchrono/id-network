@@ -451,7 +451,6 @@ public class RoutingSettingsTests
         var profiles = TempPath("profiles");
         var routing = TempPath();
         var stats = TempPath("stats");
-        var access = TempPath("access");
         try
         {
             // Retired profiles.json keys: the file-level Mode plus per-profile Stealth, LocalSubnets and DnsMode/DohProvider.
@@ -460,7 +459,7 @@ public class RoutingSettingsTests
             // LAN row again (#345, the #307 revert) and reads an auto default.
             File.WriteAllText(routing, """{"LocalSubnets":["10.9.8.0/24"],"FullTunnel":true,"AllowedApps":["com.a"],"ExitRulesEnabled":false,"RouteMode":"apps","ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"old\\.example$","Gateway":"gw-2"}]},"InternetFilter":{"Mode":"blacklist","Domains":[],"Cidrs":[]}}""");
 
-            var app = new DesktopApp(profilesPath: profiles, statsPath: stats, accessRulesPath: access, routingPath: routing, updateSettingsPath: TempPath("updates"));
+            var app = new DesktopApp(profilesPath: profiles, statsPath: stats, routingPath: routing, updateSettingsPath: TempPath("updates"));
             try
             {
                 var p = Assert.IsType<Profile>(app.ActiveProfile); // the profile itself loads…
@@ -473,7 +472,7 @@ public class RoutingSettingsTests
         }
         finally
         {
-            foreach (var f in new[] { profiles, routing, stats, access })
+            foreach (var f in new[] { profiles, routing, stats })
             {
                 if (File.Exists(f))
                 {

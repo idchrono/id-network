@@ -9,4 +9,4 @@ type Story = StoryObj<typeof meta>;
 
 export const Title: Story = { render: () => <Sample><PageHeader title="Profiles" /></Sample> };
 export const WithSubtitle: Story = { render: () => <Sample><PageHeader title="DNS" subtitle="One machine-wide choice for foreign names while connected." /></Sample> };
-export const WithActions: Story = { render: () => <Sample><PageHeader title="Devices" subtitle="28 mesh peers · 20 online" actions={<><Button variant="ghost">refresh</Button><Button variant="primary">+ add access rule</Button></>} /></Sample> };
+export const WithActions: Story = { render: () => <Sample><PageHeader title="Devices" subtitle="28 mesh peers · 20 online" actions={<><Button variant="ghost">refresh</Button><Button variant="primary">export</Button></>} /></Sample> };

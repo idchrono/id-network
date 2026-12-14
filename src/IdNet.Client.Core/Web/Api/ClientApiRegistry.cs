@@ -23,11 +23,8 @@ public static class ClientApiRegistry
     /// <summary>Stats + log tail + log download (task 03).</summary>
     public static IReadOnlyList<ApiClientRoute> StatsLog { get; } = StatsLogApi.Routes;
 
-    /// <summary>Mesh peers + per-peer access rules (task 03).</summary>
+    /// <summary>Mesh peers (task 03; the per-peer access-rule routes retired with #361).</summary>
     public static IReadOnlyList<ApiClientRoute> Peers { get; } = PeersApi.Routes;
-
-    /// <summary>Port-forward rules CRUD (task 03).</summary>
-    public static IReadOnlyList<ApiClientRoute> PortForwards { get; } = PortForwardsApi.Routes;
 
     /// <summary>Self-update mirror + the two-step apply pipeline — /api/update/download fetches + verifies, /api/update/run installs the staged artifact (task 03, spec #237 S1).</summary>
     public static IReadOnlyList<ApiClientRoute> Updates { get; } = UpdatesApi.Routes;
@@ -44,7 +41,7 @@ public static class ClientApiRegistry
     /// <summary>Every registered route in registration order — the desktop adapter maps this list verbatim, keeping the historical
     /// route-table order intact (the one from the original hand-written MapApi calls). New areas APPEND at the end so every
     /// pre-existing route keeps its exact table position (apps first, then the diagnostics area, then the temp area).</summary>
-    public static IReadOnlyList<ApiClientRoute> All { get; } = [.. Tunnel, .. Profiles, .. Routing, .. Import, .. StatsLog, .. Peers, .. PortForwards, .. Updates, .. Apps, .. Diagnostics, .. Temp];
+    public static IReadOnlyList<ApiClientRoute> All { get; } = [.. Tunnel, .. Profiles, .. Routing, .. Import, .. StatsLog, .. Peers, .. Updates, .. Apps, .. Diagnostics, .. Temp];
 
     /// <summary>Resolves a request line to its route (case-insensitive method + literal path, with one optional <c>{id}</c> segment).
     /// Exact-literal matching is all the current table needs; SSE stays hand-mapped on both hosts for now.</summary>

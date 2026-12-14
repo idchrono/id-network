@@ -188,12 +188,12 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector(".tab-bar .page-menu-toggle, .tab-bar [data-menu-page]")).toBeNull();
 
     act(() => t.click());
-    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the firewall one; #351 retired
-    // Profiles, #352 retired DNS (the menu carries the four live pages)
+    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the "devices" one (#361 renamed
+    // it from "firewall"); #351 retired Profiles, #352 retired DNS (the menu carries the four live pages)
     expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
       "connection",
       "routing",
-      "firewall",
+      "devices",
       "diagnostics",
     ]);
     expect([...root.querySelectorAll("#page-menu li > button")].map((b) => b.textContent?.replace(/•|new/g, "").trim())).toEqual([
@@ -228,7 +228,7 @@ describe("NavBar in the client App", () => {
     expect([...strip.querySelectorAll("button")].map((b) => [b.getAttribute("data-page"), b.textContent?.replace(/•|new/g, "").trim()])).toEqual([
       ["connection", "Connection"],
       ["routing", "Traffic"],
-      ["firewall", "Devices"],
+      ["devices", "Devices"],
       ["diagnostics", "Diagnostics"],
     ]);
   });

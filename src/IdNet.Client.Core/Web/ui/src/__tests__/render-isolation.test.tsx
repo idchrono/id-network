@@ -39,7 +39,7 @@ const { renders, ctxSeen, wrap, wrapSelf } = vi.hoisted(() => {
 
 vi.mock("../pages/ConnectionPage", async (orig) => wrap("connection", await orig()));
 vi.mock("../pages/RoutingPage", async (orig) => wrap("routing", await orig()));
-vi.mock("../pages/FirewallPage", async (orig) => wrap("firewall", await orig()));
+vi.mock("../pages/DevicesPage", async (orig) => wrap("devices", await orig()));
 vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig())); // Diagnostics sub-panels since plan #124 — the wrappers still count their commits
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
 vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", await orig())); // the Connection page's Updates panel (plan #144) — a stats frame must not wake it either
@@ -77,14 +77,14 @@ afterEach(() => {
 });
 
 describe("render isolation", () => {
-  it("a stats frame re-renders Statistics but not Logs or Firewall", async () => {
+  it("a stats frame re-renders Statistics but not Logs or Devices", async () => {
     const { es } = await renderAuthed();
     expect(count("updates")).toBeGreaterThan(0); // sanity: the Updates panel is mounted and counted, so its 0 below is not vacuous
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, cumulative: { rxBytes: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
     expect(count("logs")).toBe(0);
-    expect(count("firewall")).toBe(0);
+    expect(count("devices")).toBe(0);
     expect(count("updates")).toBe(0);
   });
 
@@ -127,7 +127,7 @@ describe("render isolation", () => {
     expect(count("hero")).toBe(0);
     expect(count("profileCard")).toBe(0);
     expect(count("logs")).toBe(0);
-    expect(count("firewall")).toBe(0);
+    expect(count("devices")).toBe(0);
   });
 
   it("the ping badge shows last alone before 2 samples, the aggregates once they exist, and hides without a ping", async () => {
@@ -198,7 +198,7 @@ describe("render isolation", () => {
     const { view, es } = await renderAuthed();
     act(() => es.emit("stats", { rxBps: 1 }));
     act(() => es.emit("peers", { peers: [] }));
-    act(() => (view.container.querySelector('[data-page="firewall"]') as HTMLButtonElement).click()); // re-renders the shell → every wrapper
+    act(() => (view.container.querySelector('[data-page="devices"]') as HTMLButtonElement).click()); // re-renders the shell → every wrapper
     await settle();
     expect(ctxSeen.size).toBe(1);
   });

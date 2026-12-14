@@ -108,14 +108,15 @@ public class DiagChecksDataPlaneTests
     public async Task PeerPath_Warn_OnGrowingDropCountersWithCounts()
     {
         var peers = new[] { Peer("alice"), Peer("bob") };
-        var first = SnapWithDrops(new StatsDrops(NoPeer: 2, NoExit: 0, Unroutable: 0, QueueOverflow: 0, RxAuthFailed: 0, StaleSessions: 0, AccessBlocked: 0));
-        var second = SnapWithDrops(new StatsDrops(NoPeer: 5, NoExit: 0, Unroutable: 0, QueueOverflow: 0, RxAuthFailed: 1, StaleSessions: 0, AccessBlocked: 0));
+        var first = SnapWithDrops(new StatsDrops(NoPeer: 2, NoExit: 0, Unroutable: 0, QueueOverflow: 0, RxAuthFailed: 0, StaleSessions: 0));
+        var second = SnapWithDrops(new StatsDrops(NoPeer: 5, NoExit: 0, Unroutable: 0, QueueOverflow: 0, RxAuthFailed: 1, StaleSessions: 0));
         var result = await new PeerPathCheck(sampleSpacing: TimeSpan.FromSeconds(2)).RunAsync(PeerCtx(peers, first, second), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Warn, result.Status); // peers look online but frames are dying locally — growth is the tell
         Assert.Contains("no-peer +3", result.Detail);
         Assert.Contains("auth-failed +1", result.Detail);
         Assert.DoesNotContain("no-exit", result.Detail); // flat reasons stay out of the report
+        Assert.DoesNotContain("access-blocked", result.Detail); // #361: the per-peer access rules left — the doctor's drop line left with them (and the counter is not a member to grow)
         Assert.Contains("handshake", result.Hint); // stale-session / handshake-loop signature
         Assert.DoesNotContain("direct", result.Hint); // relay-only data plane: the hint names no per-peer path
     }

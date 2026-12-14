@@ -620,7 +620,7 @@ public class DiagnosticsApiTests
             }
 
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), platform,
+                Path.Combine(Dir, "routing.json"), platform,
                 Path.Combine(Dir, "update-settings.json"), connectionStatePath);
             Web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, App));
             Web.Start();

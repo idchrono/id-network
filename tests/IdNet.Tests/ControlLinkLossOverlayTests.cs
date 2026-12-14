@@ -152,7 +152,7 @@ public sealed class ControlLinkLossOverlayTests
         {
             Dir = Directory.CreateTempSubdirectory("idnet-link-loss-").FullName;
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
+                Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1)); // this class pins the LINK's ladder, never the desired-state supervisor's
 

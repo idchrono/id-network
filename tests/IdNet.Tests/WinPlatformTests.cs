@@ -154,7 +154,7 @@ public class WinPlatformTests
     private static DesktopApp NewApp(out string profilesPath)
     {
         profilesPath = TempPath();
-        return new DesktopApp(profilesPath, statsPath: TempPath(), accessRulesPath: TempPath(), platform: Platform, updateSettingsPath: TempPath());
+        return new DesktopApp(profilesPath, statsPath: TempPath(), platform: Platform, updateSettingsPath: TempPath());
     }
 
     /// <summary>A profile that passes every credential check, so a refusal can only come from the platform.</summary>

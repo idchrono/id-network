@@ -33,7 +33,7 @@ public sealed class DesktopAlwaysSealedTests
 
             var platform = new RecordingPlatform();
             var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"),
-                Path.Combine(dir, "rules.json"), Path.Combine(dir, "port-forwards.json"), Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
+                Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
             app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
             app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
             app.Engine.ProviderHostResolver = _ => [];

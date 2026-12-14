@@ -45,7 +45,7 @@ public sealed class RoutingSettings : IDisposable
     public static string DefaultPath => ConfigPaths.File("routing.json");
 
     /// <summary>The live compiled policy handed to every session the engine starts — the TUN path reads it on every
-    /// packet, so a hot reload takes effect without reconnect (same shared-object pattern as AccessRuleStore): one
+    /// packet, so a hot reload takes effect without reconnect: one
     /// instance, swapped contents via <see cref="RoutePolicy.Set"/> on every settled change (fingerprint no-op inside).</summary>
     public RoutePolicy Policy { get; } = new([], null);
 

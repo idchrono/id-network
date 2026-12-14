@@ -1,9 +1,0 @@
-{
-  "method": "POST",
-  "path": "/api/access-rules",
-  "status": 400,
-  "contentType": "application/json; charset=utf-8",
-  "body": {
-    "error": "'action' must be 'allow' or 'block'"
-  }
-}

@@ -5,7 +5,7 @@ description: Trust model, what the client ↔ server session layer and the data 
 tags: [security, limitations, trust-model]
 status: stable
 
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
@@ -128,7 +128,7 @@ Every byte between a node and the server — control TCP, UDP datagrams, the TCP
 
 ### Membership / access control
 - **Web-UI clients: per-device identity + revocation.** Each device added in the UI is bound to a server-minted node key; "Revoke" marks the record revoked, evicts the live session, and makes every later handshake of that key fail silently — the leaked/lost config stops working **without** touching any other device (there is no shared secret to rotate). The node key's private half leaves only through the device's one-time join link (the config behind it), and the record stores only the fingerprint.
-- **Admission = a recorded key.** Joining needs the private half of a recorded, unrevoked node key — minting one needs the web admin token. Impersonating a recorded device needs that device's private key (the handshake proves it). *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
+- **Admission = a recorded key.** Joining needs the private half of a recorded, unrevoked node key — minting one needs the web admin token. Impersonating a recorded device needs that device's private key (the handshake proves it). *Path forward:* Ed25519 device certs signed by a network CA + per-peer access control in the directory.
 - **No ACLs between members.** Every member of a network can reach every other member of that network; revocation removes a device, it does not scope what the remaining devices may talk to.
 - **The gateway role is server-approved, not self-declared (#213).** A registration may *claim* the gateway role (`Register.Gateway`, set by `--exit-node`, and always set by the server's own embedded node since [#334](https://github.com/idchrono/id-network/issues/334)), but the role a receiver acts on is the conjunction **claim && approval**: the operator approves the device record (`approvedGateway` in clients.json, toggled in the web UI's devices table). An unapproved claim registers fine and runs as a plain member — the directory carries it as such, receivers drop its foreign-source packets, and the server logs one Warn at registration ("gateway claim without approval"). **Upgrade note (migration (a)):** after upgrading to a #213 server, every external exit-node host runs as a plain member until its device is approved in the web UI — the server warn at registration and the client doctor's `gateway-approval` check name the missing approval ([diagnostics-doctor](../features/observability/diagnostics-doctor.md)); approvals survive restarts with the store, a device that never claims stays plain. **The `server` record follows the same rule (#334):** the built-in exit is always claimed and never auto-approved, so a fresh install or a pre-#334 upgrade needs that one approval in Devices before its exit carries traffic — the same action that later revokes the role for a coordination-only server.
 
@@ -215,7 +215,7 @@ Inbound UDP is filtered by AEAD: a datagram must open under a live session (one 
 
 AEAD proves *which peer* sent a frame, but not that the inner IPv4 source address belongs to that peer. Without a
 check, any member could inject packets "from" another member's overlay IP, fooling every receiver-side service that
-trusts the overlay source (port forwards). `InboundSourcePolicy.Evaluate` enforces
+trusts the overlay source. `InboundSourcePolicy.Evaluate` enforces
 on every decrypted inbound packet:
 
 - src == sender's overlay IP → **Allow**.

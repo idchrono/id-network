@@ -4,7 +4,7 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel FIXED DNS egress (#352), the /__idnet/dl-* blob-download bridge to SAF, and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T04:59:11Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
@@ -151,7 +151,7 @@ EventBridge ◀── JS bridge (pushed frames)      └─ connect/disconnect �
 
 Whichever component starts first (a shell activity or the service) calls `AppHost.Init(context)`; everything else reaches the same objects through it:
 
-- **Config root**: `ConfigPaths.OverrideDirectory` is set to the app-private files dir before any store resolves a default path — profiles/routing/access-rules/port-forwards/stats all persist there as the shared JSON files ([routing settings](../features/exit-routing/routing-settings.md), desktop-client storage section; see [Configuration storage](#configuration-storage-shared-json-stores)).
+- **Config root**: `ConfigPaths.OverrideDirectory` is set to the app-private files dir before any store resolves a default path — profiles/routing/stats all persist there as the shared JSON files ([routing settings](../features/exit-routing/routing-settings.md), desktop-client storage section; see [Configuration storage](#configuration-storage-shared-json-stores)).
 - Constructs **THE one `DesktopApp`** on THE one `AndroidPlatform`, then wires what Engine/DesktopApp cannot do themselves: the DNS responder's device directory (live closure over Engine's peers + own identity), the tunnel membership provider (`AppVpnMembership.For(app.AppsOnlyVpn, app.SessionAppRoutes())` read fresh at every Establish — in an `AppsOnlyVpn` session, i.e. a full tunnel ([full tunnel](../features/exit-routing/full-tunnel.md)) with target "this device" and a tunnel app assigned, the tunnel apps as an allowed list; in any other full-tunnel session the "this device" apps as a disallowed list; both null = every app routed), the routes reader of the per-flow owner lookup (`AppRoutesProvider = () => app.SessionAppRoutes()`), `UpdateFlow.ProtectSocket` ← platform socket protector, `DesktopApp.OffMeshChecker` → `UpdateFlow.CheckAsync(app.UpdateSettings.Source, app.Updates.LastAnnouncement, the stored profile's UpdateSignPublicHex)` (plan #38 — the shared update-check loop drives the APK check of the single update source instead of UpdateService's RID-based one; the #210 pinned key rides along, spec [#210](https://github.com/idchrono/id-network/issues/210); announcements reach only the shared `DesktopApp` handler, which records the announcement, stores its root as the source (plan #53) and wakes the loop), and the two capability seams behind the shared API surfaces: `app.Apps = PackageManagerAppInventory` and `app.UpdateHost = ApkUpdateHost`.
 
 ## The WebView shell (`MainActivity`)
@@ -265,7 +265,7 @@ FIXED client-side since [#352](https://github.com/idchrono/id-network/issues/352
 
 ## Configuration storage (shared JSON stores)
 
-All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (transport, the ONE ordered routing table `Rules` + `Default` — `app` rows carry package names here, desktop-ids on Linux, the table shared across platforms since plan [#283](https://github.com/idchrono/id-network/issues/283); NO DNS keys since [#352](https://github.com/idchrono/id-network/issues/352) — DNS egress is fixed, a stored `DnsMode`/`DnsProviders` is ignored on load and dropped by the next save), `access-rules.json`, `port-forwards.json`, `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app row sends apps elsewhere.
+All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (transport, the ONE ordered routing table `Rules` + `Default` — `app` rows carry package names here, desktop-ids on Linux, the table shared across platforms since plan [#283](https://github.com/idchrono/id-network/issues/283); NO DNS keys since [#352](https://github.com/idchrono/id-network/issues/352) — DNS egress is fixed, a stored `DnsMode`/`DnsProviders` is ignored on load and dropped by the next save), `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app row sends apps elsewhere.
 
 ## Joining a mesh (the one-time join link — still the primary flow)
 

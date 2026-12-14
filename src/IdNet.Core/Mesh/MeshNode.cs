@@ -53,8 +53,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="ProtectSocket">Platform hook to exempt our own sockets from the TUN (called on both the UDP data-plane
     /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel session loops its own
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
-    /// <param name="Access">Optional per-peer access rules (plan mesh-inter-device-access): consulted for every packet whose
-    /// destination resolves to a known peer; blocked packets are dropped silently and counted in DropAccessBlocked. Null = allow all.</param>
     /// <param name="RouteFor">The ONE routing hook (plan one-routing-table #283): the host's compiled ordered table asked with
     /// this packet's <see cref="RouteQuery"/> (destination, the flow's app where the host can name one, the session's observed
     /// domains), answering the matching rows in table order. The node owns the walk: first live <c>gateway</c> wins, a
@@ -120,7 +118,7 @@ public sealed class MeshNode : IAsyncDisposable
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<RouteQuery, IReadOnlyList<RouteDecision>>? RouteFor = null,
+        string? PreferredGatewayNodeId = null, Func<RouteQuery, IReadOnlyList<RouteDecision>>? RouteFor = null,
         Func<RouteDecision>? RouteDefault = null, Func<IPAddress, IReadOnlyCollection<string>?>? DomainsFor = null, DataTransport Transport = DataTransport.Udp,
         TimeSpan? PingInterval = null, Func<FlowKey, string?>? PacketAppFor = null, Func<FlowKey, string?>? KernelRouteFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
         TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
@@ -575,12 +573,10 @@ public sealed class MeshNode : IAsyncDisposable
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
         // route it through an exit node — the policy's rule for the destination's domain when one is set.
         Peer? peer;
-        var directPeerHit = false; // addressed to a specific mesh member (vs routed via an exit gateway)
         var isDns = _dnsServers?.Contains(ip) == true;
         if (!isDns && _ipToNode.TryGetValue(ip, out var nodeIdHex))
         {
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
-            directPeerHit = true;
         }
         else if (_ctx.Opt.FullTunnel || isDns)
         {
@@ -633,16 +629,6 @@ public sealed class MeshNode : IAsyncDisposable
             }
 
             return; // 100.64.0.0/16
-        }
-
-        // Per-peer access control (plan mesh-inter-device-access): only traffic addressed to a specific member is
-        // rule-checked — exit-gateway routing (full tunnel / DNS) is not peer-addressed and stays untouched. The drop
-        // is SILENT by design: no ICMP unreachable back, so a blocked peer learns nothing about our rules or topology.
-        if (directPeerHit && _ctx.Opt.Access is { } access && !access.IsAllowed(peer.NodeIdHex, IpV4.DstPort(span)))
-        {
-            tapped?.Record(FlowTapResult.VerdictRefused, null);
-            _ctx.Stats.DropAccessBlocked(); // visible in /api/stats; no per-packet log line (a retrying client would flood it)
-            return;
         }
 
         tapped?.Record(FlowTapResult.VerdictPeer, peer.NodeIdHex);

@@ -22,8 +22,6 @@ public class DesktopWebApiTests : IAsyncLifetime
     private const string Token = "test-client-token";
 
     private readonly string _profilesPath;
-    private readonly string _accessRulesPath;
-    private readonly string _portForwardsPath;
     private readonly string _routingPath;
     private readonly string _statsPath;
     private readonly DesktopApp _app;
@@ -36,11 +34,9 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N"));
         _profilesPath = tmp + "-profiles.json";
-        _accessRulesPath = tmp + "-rules.json"; // temp rule file — keep the test off ~/.config/idnet
-        _portForwardsPath = tmp + "-forwards.json"; // same for port forwards: API writes must never touch the real user's file
         _routingPath = tmp + "-routing.json";   // same for routing: /api/routing writes must never touch the real user's file
         _statsPath = tmp + "-stats.json";       // same for stats: the idle-shape test must not read (nor flush into) an installed client's counters
-        _app = new DesktopApp(_profilesPath, statsPath: _statsPath, accessRulesPath: _accessRulesPath, routingPath: _routingPath, portForwardsPath: _portForwardsPath, updateSettingsPath: tmp + "-update-settings.json");
+        _app = new DesktopApp(_profilesPath, statsPath: _statsPath, routingPath: _routingPath, updateSettingsPath: tmp + "-update-settings.json");
     }
 
     public Task InitializeAsync()
@@ -55,10 +51,8 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         _http.Dispose();
         await _web.DisposeAsync();
-        _app.Dispose(); // stops the settings-file watchers (access rules, port forwards, routing)
+        _app.Dispose(); // stops the settings-file watchers (routing)
         try { File.Delete(_profilesPath); } catch { /* temp cleanup */ }
-        try { File.Delete(_accessRulesPath); } catch { /* temp cleanup */ }
-        try { File.Delete(_portForwardsPath); } catch { /* temp cleanup */ }
         try { File.Delete(_routingPath); } catch { /* temp cleanup */ }
         try { File.Delete(_statsPath); } catch { /* temp cleanup */ }
     }
@@ -655,7 +649,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("missing or malformed server key", await res.Content.ReadAsStringAsync());
     }
 
-    // ---- mesh peers + access rules (plan mesh-inter-device-access) ----------------------------
+    // ---- mesh peers + the retired rule routes (#361) ------------------------------------------------
 
     [Fact]
     public async Task Peers_Endpoint_Is_Empty_While_Idle()
@@ -668,205 +662,49 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/peers")).StatusCode);
     }
 
-    [Fact]
-    public async Task Access_Rules_Crud_Roundtrip()
+    // #361: the per-peer access rules and the port forwards left end to end — every port to every peer is open.
+    // The routes are GONE, not empty: each of the eight retired verb routes answers the host's unknown-route
+    // answer (the GET-only SPA catch-all: 404 on a GET, 405 empty-body on a non-GET — the same established
+    // answer the retired profile routes got in #351), and an old access-rules.json / port-forwards.json on
+    // disk is inert: never read, never applied, never relayed (LegacyRuleFilesTests pins that half).
+    [Theory]
+    [InlineData("GET", "/api/access-rules")]
+    [InlineData("POST", "/api/access-rules")]
+    [InlineData("PUT", "/api/access-rules")]
+    [InlineData("DELETE", "/api/access-rules")]
+    [InlineData("GET", "/api/access-rules/some-id")]
+    [InlineData("POST", "/api/access-rules/some-id")]
+    [InlineData("PUT", "/api/access-rules/some-id")]
+    [InlineData("DELETE", "/api/access-rules/some-id")]
+    [InlineData("GET", "/api/port-forwards")]
+    [InlineData("POST", "/api/port-forwards")]
+    [InlineData("PUT", "/api/port-forwards")]
+    [InlineData("DELETE", "/api/port-forwards")]
+    [InlineData("GET", "/api/port-forwards/some-id")]
+    [InlineData("POST", "/api/port-forwards/some-id")]
+    [InlineData("PUT", "/api/port-forwards/some-id")]
+    [InlineData("DELETE", "/api/port-forwards/some-id")]
+    public async Task Retired_Rule_Routes_Get_The_Host_Unknown_Route_Answer(string method, string path)
     {
-        const string Node = "aabbccddeeff00112233445566778899";
-
-        // create (all-ports block) — 201 with the stored rule, camelCase + ports omitted for a wildcard
-        var created = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "block" });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
+        var res = await SendAsync(new HttpMethod(method), path, new { nodeId = "aa", action = "block" });
+        // Desktop: the GET-only SPA catch-all answers an unregistered path with 404 on a GET and 405 + an empty
+        // body on a non-GET (the Retired_Profile_Routes answer of #351); Android: 404 "no route <method> <path>".
+        Assert.Equal(method == "GET" ? HttpStatusCode.NotFound : HttpStatusCode.MethodNotAllowed, res.StatusCode);
+        if (method != "GET")
         {
-            var r = doc.RootElement.GetProperty("rule");
-            id = r.GetProperty("id").GetString()!;
-            Assert.Equal(Node, r.GetProperty("nodeId").GetString());
-            Assert.Equal("block", r.GetProperty("action").GetString());
-            Assert.False(r.TryGetProperty("ports", out _)); // null ports are omitted
+            Assert.Equal("", await res.Content.ReadAsStringAsync()); // the non-GET answer carries no body
         }
-
-        // an identical rule is a 409 no-op error; a different action for the same node is fine
-        var dup = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node.ToUpperInvariant(), action = "BLOCK" });
-        Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
-
-        // list shows it
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync()))
-        {
-            Assert.Single(doc.RootElement.GetProperty("rules").EnumerateArray().ToList());
-        }
-
-        // flip the action in place — 200 with the updated rule; unknown id is a 404
-        var flipped = await SendAsync(HttpMethod.Put, $"/api/access-rules/{id}", new { action = "allow" });
-        Assert.Equal(HttpStatusCode.OK, flipped.StatusCode);
-        using (var doc = JsonDocument.Parse(await flipped.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("allow", doc.RootElement.GetProperty("rule").GetProperty("action").GetString());
-        }
-
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/access-rules/nope", new { action = "block" })).StatusCode);
-
-        // delete by rule id — 204 then 404; deleting again by NODE id is also a 404 now
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/access-rules/{id}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/access-rules/nope")).StatusCode);
-
-        // auth: no token anywhere on this surface
-        var req = new HttpRequestMessage(HttpMethod.Post, "/api/access-rules") { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
-        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(req)).StatusCode);
     }
 
     [Fact]
-    public async Task Access_Rule_Creates_A_Port_Specific_Rule_And_The_Policy_Follows()
+    public async Task Retired_Rule_Routes_Answer_The_Unknown_Route_Without_A_Token_Either()
     {
-        const string Node = "1234567890abcdef";
-
-        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "block", ports = new[] { new { start = 80, end = 90 } } });
-        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
-
-        // the shared policy (what every MeshNode consults on its TUN path) reflects the edit immediately:
-        // port 85 is blocked for that peer, everything else still allowed.
-        var p = _app.AccessRules.Policy;
-        Assert.False(p.IsAllowed(Node, 85));
-        Assert.True(p.IsAllowed(Node, 22));
-        Assert.True(p.IsAllowed("some-other-node", 85));
-
-        // and the rule round-trips with its ports intact
-        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync());
-        var r = doc.RootElement.GetProperty("rules").EnumerateArray().Single();
-        Assert.Equal(80, r.GetProperty("ports")[0].GetProperty("start").GetInt32());
-        Assert.Equal(90, r.GetProperty("ports")[0].GetProperty("end").GetInt32());
-
-        // a bad action is a 400 with the documented message
-        var bad = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "maybe" });
-        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
-    }
-
-    [Fact]
-    public async Task Access_Rule_Requires_A_Node_Id()
-    {
-        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "", action = "block" });
-        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
-    }
-
-    [Fact]
-    public async Task Access_Rule_All_Nodes_Wildcard_Roundtrip_And_The_Policy_Follows()
-    {
-        // the all-nodes sentinel: one rule covering every mesh peer (plan access-rules-all-nodes)
-        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "*", action = "block" });
-        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
-        {
-            var r = doc.RootElement.GetProperty("rule");
-            id = r.GetProperty("id").GetString()!;
-            Assert.Equal("*", r.GetProperty("nodeId").GetString());
-        }
-
-        // list shows it back verbatim
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync()))
-        {
-            var listed = doc.RootElement.GetProperty("rules").EnumerateArray().Single();
-            Assert.Equal("*", listed.GetProperty("nodeId").GetString());
-        }
-
-        // while it exists the shared policy denies arbitrary peers on any port
-        var p = _app.AccessRules.Policy;
-        Assert.False(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
-        Assert.False(p.IsAllowed("deadbeefcafe", 22));
-
-        // an exact-node allow outranks the wildcard: that one node is re-permitted, everyone else stays blocked
-        var allow = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "1234567890abcdef", action = "allow" });
-        Assert.Equal(HttpStatusCode.Created, allow.StatusCode);
-        Assert.True(p.IsAllowed("1234567890abcdef", 80));
-        Assert.False(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
-
-        // DELETE by rule id removes only the wildcard — arbitrary peers are allowed again (the exact allow is now moot)
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/access-rules/{id}")).StatusCode);
-        Assert.True(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
-    }
-
-    // ---- /api/port-forwards: relay rule CRUD (plan port-forwarding) ----------------------------
-
-    [Fact]
-    public async Task Port_Forwards_Crud_Roundtrip_Over_Http()
-    {
-        // create — 201 with the stored rule, camelCase keys (the store's full validation applies)
-        var res = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18080, targetIp = "192.168.1.42", targetPort = 8080 });
-        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
-        {
-            var r = doc.RootElement.GetProperty("rule");
-            id = r.GetProperty("id").GetString()!;
-            Assert.Equal(18080, r.GetProperty("listenPort").GetInt32());
-            Assert.Equal("192.168.1.42", r.GetProperty("targetIp").GetString());
-            Assert.Equal(8080, r.GetProperty("targetPort").GetInt32());
-        }
-
-        // a second rule for the 409 stories below
-        var second = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18081, targetIp = "192.168.1.43", targetPort = 81 });
-        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
-        string secondId;
-        using (var doc = JsonDocument.Parse(await second.Content.ReadAsStringAsync()))
-        {
-            secondId = doc.RootElement.GetProperty("rule").GetProperty("id").GetString()!;
-        }
-
-        // duplicate listen port is a 409 and changes nothing — even with a different target
-        var dup = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18080, targetIp = "10.0.0.9", targetPort = 99 });
-        Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
-        using (var doc = JsonDocument.Parse(await dup.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("a forward on listen port 18080 already exists", doc.RootElement.GetProperty("error").GetString());
-        }
-
-        // list shows both
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/port-forwards")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(2, doc.RootElement.GetProperty("forwards").EnumerateArray().ToList().Count);
-        }
-
-        // partial PUT replaces only the given fields — 200 with the merged rule
-        var put = await SendAsync(HttpMethod.Put, $"/api/port-forwards/{id}", new { targetPort = 9090 });
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-        using (var doc = JsonDocument.Parse(await put.Content.ReadAsStringAsync()))
-        {
-            var r = doc.RootElement.GetProperty("rule");
-            Assert.Equal(18080, r.GetProperty("listenPort").GetInt32()); // untouched…
-            Assert.Equal(9090, r.GetProperty("targetPort").GetInt32());  // …targetPort replaced
-        }
-
-        // moving another rule onto 18080 collides → 409; an unknown id → 404
-        Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(HttpMethod.Put, $"/api/port-forwards/{secondId}", new { listenPort = 18080 })).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/port-forwards/nope", new { listenPort = 8081 })).StatusCode);
-
-        // the store's bare validation messages ride 400: a bad port range and a non-IPv4 target
-        var badPort = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 70000, targetIp = "192.168.1.42", targetPort = 80 });
-        Assert.Equal(HttpStatusCode.BadRequest, badPort.StatusCode);
-        Assert.Contains("listen port must be in 1-65535", await badPort.Content.ReadAsStringAsync());
-        var badIp = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18082, targetIp = "::1", targetPort = 80 });
-        Assert.Equal(HttpStatusCode.BadRequest, badIp.StatusCode);
-        Assert.Contains("target IP must be IPv4", await badIp.Content.ReadAsStringAsync());
-
-        // missing required fields are the API's own 400s (POST and an all-keep PUT)
-        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/port-forwards", new { targetIp = "192.168.1.42", targetPort = 80 })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Put, $"/api/port-forwards/{id}", new { })).StatusCode);
-
-        // delete — 204 then 404 for an id that never existed
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/port-forwards/{id}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/port-forwards/nope")).StatusCode);
-    }
-
-    [Fact]
-    public async Task Port_Forwards_Authenticated_Only()
-    {
-        // no token anywhere on this surface
-        var req = new HttpRequestMessage(HttpMethod.Post, "/api/port-forwards")
-        {
-            Content = new StringContent("{}", Encoding.UTF8, "application/json"),
-        };
-        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(req)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/port-forwards")).StatusCode);
+        // The routes are gone for everyone: no auth check runs on a path that has no endpoint — the unauthenticated
+        // answer is the same unknown-route answer, not a 401 (the old surfaces checked the token inside the delegate).
+        Assert.Equal(HttpStatusCode.NotFound, (await UnauthAsync(HttpMethod.Get, "/api/access-rules")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await UnauthAsync(HttpMethod.Get, "/api/port-forwards")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await UnauthAsync(HttpMethod.Post, "/api/access-rules")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await UnauthAsync(HttpMethod.Post, "/api/port-forwards")).StatusCode);
     }
 
     // ---- /api/routing: the one ordered table (plan one-routing-table #283) -------------------------------
@@ -1268,8 +1106,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         public PlatformWeb(IClientPlatform platform)
         {
-            App = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"), Path.Combine(_dir, "rules.json"),
-                Path.Combine(_dir, "port-forwards.json"), Path.Combine(_dir, "routing.json"), platform,
+            App = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"), Path.Combine(_dir, "routing.json"), platform,
                 Path.Combine(_dir, "update-settings.json"), Path.Combine(_dir, "connection-state.json"))
             {
                 Apps = new FakeInventory(),

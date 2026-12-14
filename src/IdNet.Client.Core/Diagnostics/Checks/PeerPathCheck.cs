@@ -100,7 +100,6 @@ public sealed class PeerPathCheck : IDiagCheck
         Add("queue-overflow", to.QueueOverflow - from.QueueOverflow);
         Add("auth-failed", to.RxAuthFailed - from.RxAuthFailed);
         Add("stale-sessions", to.StaleSessions - from.StaleSessions);
-        Add("access-blocked", to.AccessBlocked - from.AccessBlocked);
         Add("spoofed-source", to.SpoofedSource - from.SpoofedSource);
         return grown;
 

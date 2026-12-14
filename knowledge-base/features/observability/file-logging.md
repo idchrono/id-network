@@ -4,7 +4,7 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
@@ -166,13 +166,13 @@ lowercase name. What lands where:
 
 | level | used for | store + ring + web UI | stdout/stderr mirror (journald) | Android logcat |
 |---|---|---|---|---|
-| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded server-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
+| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded server-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
 | `info` | lifecycle: connect/disconnect, mesh up, presence, listeners, banners | yes | yes | `i` |
 | `warn` | degradation that self-heals or falls back: retries, refusals, fallbacks, reconnects | yes | yes | `w` |
 | `error` | did not happen and will not heal this session: failed connect, failed NAT, unhandled exception | yes | yes | `e` |
 
 * **No `[diag]` prefix, no `ERROR:` text** — severity is the level. Component prefixes stay (`[dns]`, `[server-node]`,
-  `port-forward:`, `udp:`).
+  `udp:`).
 * **The built-in exit's NAT lines** ([#334](https://github.com/idchrono/id-network/issues/334), `[server-node]`):
   success is one Info line — `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`; a failed
   setup is an Error — `[server-node] nat off: <reason> — egress is broken, the node stays up`; a host without Linux
@@ -196,7 +196,7 @@ lowercase name. What lands where:
   also drops info from the mirror.
 * **Repeating debug lines are throttled** (`DiagThrottle`): one line per message kind per **30 s**; the next emitted
   line of that kind carries ` (+N suppressed)`. Covers tun packet-handler / UDP-receive / data-link handler faults,
-  DNS handle/malformed/upstream-failed/DoH-forward/SERVFAIL lines, `DohClient` errors and port-forward UDP failures.
+  DNS handle/malformed/upstream-failed/DoH-forward/SERVFAIL lines and `DohClient` errors.
 * **Per-packet / per-query lines are gone** (they flooded storage at debug): the MeshNode `{type} -> {peer}: direct
   to … / relay via …` route lines, `no such peer in directory`, `no exit nodes in the mesh`, `failed auth/replay`,
   the tun DNS-drop line, the server's `relay dropped — no destination`, and the DNS per-query `-> upstream` /
