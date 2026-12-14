@@ -1,5 +1,12 @@
 # Knowledge Base Update Log
 
+## 2026-12-15
+
+* **Fix** (macOS guard refresh — follow-up to [#363](https://github.com/idchrono/id-network/issues/363), risk HIGH-base: platform integration (pf anchor verification + physical-interface LAN discovery), no wire or persisted-shape change): [macos-client](clients/macos-client.md), [leak-guard](features/exit-routing/leak-guard.md). The docs now say:
+  - **The mesh utun is not a LAN interface.** macOS reports `utun*` as `NetworkInterfaceType.Unknown` with a point-to-point mask that .NET reads as `100.0.0.0/8`; `MacProbe.IsPhysicalLanInterface` excludes `utun*` by name, so the Connected-edge guard refresh no longer puts `100.0.0.0/8` into the LAN allow-list (or into the bypass filter).
+  - **Guard verify signatures are optimizer-proof.** When the extra `100.0.0.0/8` CIDR was present, pf's ruleset optimizer folded the overlapping v4 destination-CIDR passes (including the broadcast allow) into an `<__automatic_…>` table, dropping the old `to 255.255.255.255` signature. `PfLeakGuard.GuardSignatures` now checks the deny, `pass in quick all`, `pass out quick on lo0` and (when present) the tunnel interface pass; `LeakGuardMacTests` adds the optimized read-back regression and `MacNetConfigTests` pins the interface filter.
+  - **No new concept or glossary change**: this refines the existing macOS routing and leak-guard concepts — no new concept file, the base has no `glossary.md`, `index.md` unchanged. Root `pfctl` probe confirmed the policy including `100.0.0.0/8` now verifies on load; scoped tests cover both the filter and the optimized read-back.
+
 ## 2026-12-14
 
 * **Fix** (macOS 27 full-tunnel route + leak-guard verify — [#363](https://github.com/idchrono/id-network/issues/363), risk HIGH-base: platform integration (macOS route install / pf anchor verification), no wire or persisted-shape change): [macos-client](clients/macos-client.md), [leak-guard](features/exit-routing/leak-guard.md) — for [#363 macOS 27: full-tunnel connect cuts off all networking and the leak guard fails to arm](https://github.com/idchrono/id-network/issues/363). The docs now say:

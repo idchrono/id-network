@@ -76,14 +76,24 @@ public class LeakGuardMacTests
         Assert.Equal(PfAnchor.GuardName, anchor); // the child of Apple's filter wildcard, never /etc/pf.conf
         Assert.Equal(PfLeakGuard.Block(policy), rules); // loaded verbatim — comments and the const tables included
         Assert.Contains("block drop out quick", signatures); // markers/tables do not survive into the kernel ruleset — fragments do
+        Assert.Contains("pass in quick all", signatures);
+        Assert.Contains("pass out quick on lo0", signatures);
         Assert.Contains("on utun5", signatures);
-        Assert.Contains("to 255.255.255.255", signatures); // one stable allow-list fragment beside the deny — matches the /32 and macOS 27's bare-host dialect
 
-        // Issue #254 regression: macOS 27 prints the host allow without `/32`; the same signature must verify both forms.
-        var verbatimMac27 = "pass out quick inet from any to 255.255.255.255 flags S/SA keep state\nblock drop out quick all\n";
-        Assert.True(PfAnchor.Verify(verbatimMac27, PfLeakGuard.GuardSignatures(Policy(tun: null))));
-        var verbatimMac26 = "pass out quick inet from any to 255.255.255.255/32 flags S/SA keep state\nblock drop out quick all\n";
-        Assert.True(PfAnchor.Verify(verbatimMac26, PfLeakGuard.GuardSignatures(Policy(tun: null))));
+        // Regression: the pf ruleset optimizer folds the destination CIDR passes (including the broadcast allow) into an
+        // automatic table when enough of them overlap — the signatures must keep matching that optimized read-back.
+        const string optimized = """
+            pass out quick inet6 from any to fdb2:2c26:f4e4::/64 flags S/SA keep state
+            pass out quick inet6 from any to fe80::/10 flags S/SA keep state
+            pass out quick on lo0 all flags S/SA keep state
+            pass out quick on utun5 all flags S/SA keep state
+            pass out quick inet from any to <__automatic_520c54e0_0> flags S/SA keep state
+            pass in quick all flags S/SA keep state
+            pass out quick proto tcp from any to <idnetguard> port = 7777 flags S/SA keep state
+            block drop out quick all
+            """;
+        Assert.True(PfAnchor.Verify(optimized, PfLeakGuard.GuardSignatures(Policy())));
+        Assert.False(PfAnchor.Verify(optimized.Replace("block drop out quick all", ""), PfLeakGuard.GuardSignatures(Policy())));
 
         var (_, _, withoutSession) = PfLeakGuard.Plan(Policy(tun: null));
         Assert.Contains("block drop out quick", withoutSession);
