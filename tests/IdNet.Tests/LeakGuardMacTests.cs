@@ -77,7 +77,13 @@ public class LeakGuardMacTests
         Assert.Equal(PfLeakGuard.Block(policy), rules); // loaded verbatim — comments and the const tables included
         Assert.Contains("block drop out quick", signatures); // markers/tables do not survive into the kernel ruleset — fragments do
         Assert.Contains("on utun5", signatures);
-        Assert.Contains("to 255.255.255.255/32", signatures); // one stable allow-list fragment beside the deny
+        Assert.Contains("to 255.255.255.255", signatures); // one stable allow-list fragment beside the deny — matches the /32 and macOS 27's bare-host dialect
+
+        // Issue #254 regression: macOS 27 prints the host allow without `/32`; the same signature must verify both forms.
+        var verbatimMac27 = "pass out quick inet from any to 255.255.255.255 flags S/SA keep state\nblock drop out quick all\n";
+        Assert.True(PfAnchor.Verify(verbatimMac27, PfLeakGuard.GuardSignatures(Policy(tun: null))));
+        var verbatimMac26 = "pass out quick inet from any to 255.255.255.255/32 flags S/SA keep state\nblock drop out quick all\n";
+        Assert.True(PfAnchor.Verify(verbatimMac26, PfLeakGuard.GuardSignatures(Policy(tun: null))));
 
         var (_, _, withoutSession) = PfLeakGuard.Plan(Policy(tun: null));
         Assert.Contains("block drop out quick", withoutSession);

@@ -845,7 +845,7 @@ public sealed class DesktopApp
             {
                 // the edge INTO a session refreshes the guard with the now-live TUN interface + DoH pins; a block that
                 // came off while the target moved away re-arms the moment the tunnel path is back under a live session
-                _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses);
+                _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses, Engine.PlainDnsEntries);
                 guard.Install(_guardPolicy); // idempotent converge
                 _guardArmed = true;
                 _guardBlockMayStand = true;
