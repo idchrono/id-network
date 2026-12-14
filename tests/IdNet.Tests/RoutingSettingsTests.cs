@@ -451,7 +451,6 @@ public class RoutingSettingsTests
         var profiles = TempPath("profiles");
         var routing = TempPath();
         var stats = TempPath("stats");
-        var access = TempPath("access");
         try
         {
             // Retired profiles.json keys: the file-level Mode plus per-profile Stealth, LocalSubnets and DnsMode/DohProvider.
@@ -473,7 +472,7 @@ public class RoutingSettingsTests
         }
         finally
         {
-            foreach (var f in new[] { profiles, routing, stats, access })
+            foreach (var f in new[] { profiles, routing, stats })
             {
                 if (File.Exists(f))
                 {

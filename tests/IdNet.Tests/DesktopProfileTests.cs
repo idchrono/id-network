@@ -246,7 +246,7 @@ public class DesktopProfileTests
     {
         // Plan server-controlled-dns: an OLD one-time config that still carries "dns" imports fine (unknown
         // field ignored) — the profile simply has no resolver settings; the server delivers DNS now.
-        var app = new DesktopApp(TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), updateSettingsPath: TempPath()); // temp profile + update-settings files — keep the test off ~/.config/idnet
         var json = JsonSerializer.Serialize(new
         {
             server = "192.0.2.50",
@@ -291,7 +291,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, updateSettingsPath: TempPath()); // temp profile + update-settings files — keep the test off ~/.config/idnet
             var first = app.ImportConfig(Cfg("office-pc", "c-1").ToJson());
             var second = app.ImportConfig(Cfg("renamed", "c-1").ToJson()); // same clientId, new display name
             Assert.Equal(first.Id, second.Id);
