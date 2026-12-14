@@ -4,8 +4,14 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
+generated: { by: agent/deepseek-v4.1-flash, at: 2026-12-14T09:50:04Z }
 sources:
+  - id: issue-363
+    resource: https://github.com/idchrono/id-network/issues/363
+    title: 'macOS 27: full-tunnel connect cuts off all networking and the leak guard fails to arm — on-link LAN CIDRs skip the gateway bypass route and the guard signature matches both pfctl /32 dialects'
+  - id: mac-netconfig
+    resource: src/IdNet.Core/Net/MacNetConfig.cs
+    title: MacNetConfig — utun ifconfig/route setup, full-tunnel /1 split + server escape, LAN bypass filtering of directly-connected CIDRs, escape refresh, cleanup
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
     title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the DNS override is installed for every forwarding session, which since #352 is every non-exit session'
@@ -211,7 +217,12 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`; its output is indented —
   `    gateway: …` — so lines are trimmed before matching), so idnet's own control/data traffic escapes instead of
   looping back into the tunnel. The routing table's local rows (the leading `local` run in `routing.json`,
-  plan [#283](https://github.com/idchrono/id-network/issues/283)) become LAN bypass routes out the physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults; `cleanup-routing`
+  plan [#283](https://github.com/idchrono/id-network/issues/283)) become LAN bypass routes out the physical gateway,
+  **except** CIDRs already covered by a directly-connected physical subnet: their connected route already beats the
+  `/1` split by prefix length, and adding a gateway route for it on macOS 27 replaced the connected route with a
+  self-referential one (the gateway resolved through the route being replaced — "Network is unreachable" / "No route
+  to host" for the LAN, DNS and the server escape). Teardown removes the escape route, the non-direct bypasses and the
+  two /1 defaults without deleting a directly-connected subnet route; `cleanup-routing`
   (crash recovery) flushes the /1 defaults. Without that escape route a full-tunnel client cuts itself off from its
   own server within a minute of NAT/conntrack expiry — which is why setup refuses rather than installs it anyway
   (below).
@@ -299,8 +310,9 @@ roles still need it; the DNS override does not):
 `PfAnchor` is the one load path for the two installed blocks: each rule block goes verbatim into a unique 0600 file in the client
 config directory (created 0700 — `$XDG_CONFIG_HOME/idnet`, else `~/.config/idnet`), `pfctl -a <anchor> -f <file>` loads
 it, and the kernel is read back with `-s rules` **and** `-s nat` and must contain every signature — guard: the
-catch-all deny, the broadcast allow and the tunnel pass when a session has one; NAT: the pool target and the overlay pass
-source. A missing signature flushes the anchor best-effort and throws. The `000.` prefix sorts each anchor before Apple's own
+catch-all deny, the broadcast allow (`to 255.255.255.255` — macOS 27's pfctl prints a host address without the `/32`,
+while macOS 26 printed it with one; the bare prefix matches both dialects) and the tunnel pass when a session has one;
+NAT: the pool target and the overlay pass source. A missing signature flushes the anchor best-effort and throws. The `000.` prefix sorts each anchor before Apple's own
 children (guard, then NAT); an anchor the live main ruleset does not attach is inert, which is why the
 doctor reads `pfctl -sr` too — the reason the DNS redirect could never be trusted from the kernel side and was replaced
 by the system-resolver override (#322). A reconnect converges

@@ -60,7 +60,9 @@ public static class PfLeakGuard
     internal static IReadOnlyList<string> GuardSignatures(GuardPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        var signatures = new List<string> { DenySignature, "to 255.255.255.255/32" };
+        // macOS 27's pfctl prints a host address without the /32 (`to 255.255.255.255 flags …`); prefix-matching the bare
+        // address accepts both that dialect and macOS 26's `to 255.255.255.255/32`.
+        var signatures = new List<string> { DenySignature, "to 255.255.255.255" };
         if (policy.TunnelInterface is { Length: > 0 } tun)
         {
             signatures.Add($"on {tun}");
