@@ -5,9 +5,9 @@ import {
   checkResultLine,
   fmtDur,
   gatewayStatusLine,
-  localEnd,
   normalizeRules,
   routingCheckBody,
+  sectionize,
   stampOlder,
   trafficSavedMessage,
   unmatchedTargetLabel,
@@ -19,14 +19,7 @@ const trow = (kind: Rule["kind"], match: string, action: Rule["action"], nodeId:
 
 // ---- the one ordered rule table (plan one-routing-table #283) ---------------------------------------------------
 
-describe("localEnd / normalizeRules — the Direct boundary as a pure law", () => {
-  it("localEnd is the length of the leading run of local rows", () => {
-    expect(localEnd([trow("ip", "a/24", "local"), trow("ip", "b/16", "local"), trow("domain", "x.com", "gateway", "g"), trow("domain", "y", "block")])).toBe(2);
-    expect(localEnd([])).toBe(0);
-    expect(localEnd([trow("domain", "x.com", "gateway", "g")])).toBe(0);
-    expect(localEnd([trow("ip", "a/24", "local")])).toBe(1);
-  });
-
+describe("normalizeRules — the Direct boundary as a pure law", () => {
   it("normalizeRules puts every local row first, both groups keeping their relative order; a normal table only copies", () => {
     const r = normalizeRules([trow("domain", "x.com", "gateway", "g"), trow("ip", "a/24", "local"), trow("domain", "blk", "block"), trow("ip", "b/16", "local")]);
     expect(r.map((x) => x.match)).toEqual(["a/24", "b/16", "x.com", "blk"]);
@@ -35,6 +28,53 @@ describe("localEnd / normalizeRules — the Direct boundary as a pure law", () =
     expect(same.map((x) => x.match)).toEqual(["a/24", "x.com"]);
     expect(same).not.toBe(clean); // a fresh array — callers may hand it to the store
     expect(normalizeRules([]).length).toBe(0);
+  });
+});
+
+// ---- the table's display grouping (issue #368) -------------------------------------------------------------------
+
+describe("sectionize — contiguous (action, nodeId) runs, order preserved", () => {
+  it("an empty table has no sections", () => {
+    expect(sectionize([])).toEqual([]);
+  });
+
+  it("the leading local run is one section; a repeated target opens a new one — rows are never merged or reordered", () => {
+    const rules = [
+      trow("ip", "a/24", "local"),
+      trow("ip", "b/16", "local"),
+      trow("domain", "x.com", "gateway", "g1"),
+      trow("domain", "y.com", "gateway", "g2"),
+      trow("domain", "z.com", "gateway", "g1"), // a second run of g1 — its own section
+      trow("domain", "blk", "block"),
+    ];
+    const secs = sectionize(rules);
+    expect(secs.map((s) => s.key)).toEqual(["local", "node:g1", "node:g2", "node:g1", "block"]);
+    expect(secs.map((s) => s.action)).toEqual(["local", "gateway", "gateway", "gateway", "block"]);
+    expect(secs[0]!.rows.map((r) => r.match)).toEqual(["a/24", "b/16"]);
+    expect(secs[2]!.nodeId).toBe("g2");
+    expect(secs[3]!.nodeId).toBe("g1");
+    expect(secs[3]!.rows.map((r) => r.match)).toEqual(["z.com"]);
+    expect(secs.flatMap((s) => s.rows)).toEqual(rules); // the flat order stands — the bands never reorder it
+  });
+
+  it("a gateway row with no node picked is its own `auto` section", () => {
+    const secs = sectionize([trow("domain", "x.com", "gateway", null)]);
+    expect(secs.map((s) => s.key)).toEqual(["node:auto"]);
+    expect(secs[0]!.nodeId).toBeNull();
+    expect(secs[0]!.action).toBe("gateway");
+  });
+
+  it("non-adjacent rows of one node stay in separate sections; adjacent same-node rows share one", () => {
+    const rules = [trow("domain", "a", "gateway", "g1"), trow("domain", "b", "block"), trow("domain", "c", "gateway", "g1")];
+    expect(sectionize(rules).map((s) => s.key)).toEqual(["node:g1", "block", "node:g1"]);
+  });
+
+  it("non-gateway rows carry no nodeId; adjacent block rows share one section", () => {
+    const secs = sectionize([trow("ip", "a/24", "local"), trow("domain", "x", "block"), trow("domain", "y", "block")]);
+    expect(secs.map((s) => s.key)).toEqual(["local", "block"]);
+    expect(secs[0]!.nodeId).toBeNull();
+    expect(secs[1]!.nodeId).toBeNull();
+    expect(secs[1]!.rows).toHaveLength(2);
   });
 });
 

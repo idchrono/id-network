@@ -4,8 +4,11 @@ title: Exit-node domain routing (per-domain gateway choice)
 description: 'Domain rows in the one ordered routing table steer full-tunnel egress to different exit nodes by destination domain, decided after app rows and before the unmatched-traffic default; hot-reloaded, fed by DNS observation.'
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T08:38:55Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T15:58:15Z }
 sources:
+  - id: issue-368-traffic-rules-bands
+    resource: https://github.com/idchrono/id-network/issues/368
+    title: 'Traffic rules: group exit-node and block rows into labeled bands, like Direct'
   - id: issue-366-text-mode
     resource: https://github.com/idchrono/id-network/issues/366
     title: 'Traffic rules: text mode — edit the routing table as grouped plain text'
@@ -41,7 +44,7 @@ sources:
     title: Per-session IP→domain observation map (TTL-bounded)
   - id: ui-editor
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: The one ordered table editor — rows, the pinned Direct band, the Default picker, the check box, the table|text toggle with its text-mode editor (#366)
+    title: The one ordered table editor — rows in labeled bands (the pinned Direct band, one band per contiguous exit-node run, a Block band — #368), the Default picker, the check box, the table|text toggle with its text-mode editor (#366)
   - id: routing-api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: GET/PUT /api/routing (rules wholesale replace + default tri-state) + POST /api/routing/check
@@ -96,7 +99,7 @@ The mesh carries only IPs; domains enter through **client-side DNS observation**
 
 - Config: `~/.config/idnet/routing.json` → `"Rules": [{ "Id", "Kind": "app|domain|ip", "Match", "Action": "gateway|local|block", "NodeId?", "Enabled"? }]` + `"Default"` — the whole shape and its laws in [routing settings](routing-settings.md). The old `"ExitNodes"` / `"DomainRulesEnabled"` containers and the `"ObserveDns"` flag (#353) are retired keys.
 - CLI: `idnet-client-linux rules list | add <app|domain|ip> <match> <local|block|gateway[:node]> [--before ruleId] | move <ruleId> up|down|before <targetId> | enable|disable|remove <ruleId> | default <nodeId>|local|block|clear | test [--app id] [--domain name] [--ip addr]` (~/.config/idnet/routing.json, hot-reloaded; rows apply in every full-tunnel session, which is every non-exit-node connection). `list` prints the table with a `→` verdict per row and the Default line; `test` runs the same dry run as the web UI ([routing settings](routing-settings.md#behavior)).
-- Web UI: Routing page (bare `#/routing` — no sub-tabs since #353) — ONE table (`TrafficRulesPanel`), rows in match order with a pinned **Direct** band for local rows, per-row kind/match/action/node/editors, move + delete actions, a per-row enabled switch, the toolbar (the table|text toggle `#rules-mode` leads it — #366; in table mode the `+ app row` / `+ domain row` / `+ ip row` buttons and the Default picker, in text mode a textarea with per-line errors edits the same table as grouped plain text — [routing settings](routing-settings.md)), the test box (`row #N → …`), and one Save / discard bar. The dry run paints per-row `rule #N` errors as advisories without blocking Save. A platform refusal (e.g. `app → block` where flows carry no app identity) answers 400 and is shown on the row.
+- Web UI: Routing page (bare `#/routing` — no sub-tabs since #353) — ONE table (`TrafficRulesPanel`), rows in match order rendered as labeled bands (#368) — the pinned **Direct** band for the leading `local` rows, one band per contiguous exit-node run (titled with the node's name, its id's short form while offline/unknown, "Exit node" while none is picked) and a **Block** band — display-only: `sectionize` derives the bands at render time and the flat order stays the match priority — per-row kind/match/action/node/editors, move + delete actions (the move pair crosses band boundaries — only the whole-table ends and the Direct boundary block it), a per-row enabled switch, the toolbar (the table|text toggle `#rules-mode` leads it — #366; in table mode the `+ app row` / `+ domain row` / `+ ip row` buttons and the Default picker, in text mode a textarea with per-line errors edits the same table as grouped plain text — [routing settings](routing-settings.md)), the test box (`row #N → …`), and one Save / discard bar. The dry run paints per-row `rule #N` errors as advisories without blocking Save. A platform refusal (e.g. `app → block` where flows carry no app identity) answers 400 and is shown on the row.
 - Core hooks: `MeshNode.Options.RouteFor = Func<RouteQuery, IReadOnlyList<RouteDecision>>?` — ONE hook, handed over only in `RulesApply` sessions (full tunnel, not exit-node); Engine wires it to the shared `RoutePolicy.Matches` + Default. Null (exit-node sessions) keeps the plain selection order. The Connection-page pick writes the table `Default` and is FROZEN at connect as the session's target (#347 — `Session.ConnectTarget`, replayed to the node tail's `RouteDefault`; the runtime `SetPreferredGateway` override is gone) ([full tunnel](full-tunnel.md#engine-gating)).
 
 # Dependencies & scope

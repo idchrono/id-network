@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T08:38:55Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-17T02:10:33+05:00 }
 sources:
+  - id: issue-368-traffic-rules-bands
+    resource: https://github.com/idchrono/id-network/issues/368
+    title: 'Traffic rules: group exit-node and block rows into labeled bands, like Direct'
   - id: issue-366-text-mode
     resource: https://github.com/idchrono/id-network/issues/366
     title: 'Traffic rules: text mode — edit the routing table as grouped plain text'
@@ -221,10 +224,10 @@ sources:
     title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/* — the ONE rules table since #353, the Local network card that rode here since #352 retired by #358 — pages/updates/UpdatePanel.tsx — Updates is a card on the Connection page and Statistics/Logs are Diagnostics sub-panels, plan #124 (the DnsPage/UpdatesPage wrappers were deleted; #352 retired the DNS card with the DNS egress fix); #72 added the empty/idle states #dns-obs-empty (retired with #353) + #stats-empty, the AddRuleModal dry-run gate and the CIDR inline validation — the named access-rule delete confirm left with the Access rules card, #361)
   - id: web-ui-rules-panel
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: 'TrafficRulesPanel — Routing → Traffic rules: the ONE ordered table (plan #283) — pinned Direct band (kit RuleGroup/RuleMember), row editors + move/switch/delete, Default picker, check box, one Save / discard bar; the table|text toggle leads the toolbar in both modes (#366 — text mode edits the table as grouped plain text via routingText.ts)'
+    title: 'TrafficRulesPanel — Routing → Traffic rules: the ONE ordered table (plan #283) rendered as labeled bands (#368) — the pinned Direct band, one band per contiguous exit-node run, a Block band (kit RuleGroup/RuleMember), every band folding/expanding from its head chevron (ephemeral pick — the #368 extension), row editors + move/switch/delete, Default picker, check box, one Save / discard bar; the table|text toggle leads the toolbar in both modes (#366 — text mode edits the table as grouped plain text via routingText.ts)'
   - id: rules-tests
     resource: src/IdNet.Client.Core/Web/ui/src/__tests__/rules-table.test.tsx
-    title: The table's pins — Direct-band placement + move boundaries, Default picker PUTs, check-box verdict words, per-row error advisories, ip action matrix, offline node options
+    title: The table's pins — band placement (Direct / per-node / Block, #368), per-band collapse from the head chevron (ephemeral pick — the #368 extension) + move boundaries, Default picker PUTs, check-box verdict words, per-row error advisories, ip action matrix, offline node options
   - id: web-ui-rules-text
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/routingText.ts
     title: 'the text-mode grammar (#366) — serializeRoutingTable / parseRoutingText: the table as grouped plain text (this device / node <name|id> / block sections, a default line); a pure module — a valid parse lands wholesale into the draft via the store''s rules-replace action'
@@ -344,7 +347,7 @@ sources:
     title: idnet-client-linux run <desktop-id> [-- cmd args] — systemd-run --user --scope helper for terminal launches
   - id: traffic-rules-panel
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: 'TrafficRulesPanel — Routing → Traffic rules: the one ordered table with the pinned Direct band, the Default picker, the check box and ONE Save / Discard bar; the table|text toggle (#366) leads the toolbar in both modes — text mode swaps the table for the textarea + per-line errors'
+    title: 'TrafficRulesPanel — Routing → Traffic rules: the one ordered table with the labeled bands (#368 — the pinned Direct band, one band per exit-node run, a Block band), the Default picker, the check box and ONE Save / Discard bar; the table|text toggle (#366) leads the toolbar in both modes — text mode swaps the table for the textarea + per-line errors'
   - id: add-app-modal
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
     title: AddAppModal — "+ add app" picker PINNED to the section that opened it (plan #119), search over the inventory minus the apps assigned to any section; with platform.appPaths (macOS) an "add by path" row (#add-app-path)
@@ -759,10 +762,10 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   and the Default picker `#routing-default-select`, the always-mounted test box (mounted in BOTH modes)
   (`#rules-test`: the domain `#test-domain` and/or ip `#test-ip` probes debounced 300 ms into `POST /api/routing/check`
   over the DRAFT, a `row #N → …` verdict in `#test-result` plus inline advisory errors keyed by the client row uid —
-  advisory only, the save is never blocked), then — the table view, which #366's text mode swaps for the textarea — the table `#routing-table`: the pinned Direct `RuleGroup`
-  (`#rules-direct` — the `local` rows, its head switch renders disabled because every row carries its own), the flow
-  rows as kit `RuleMember`s on shared grid tracks (switch | kind | match | “→” | action | node | move/delete,
-  `rule-row-<uid>`; moves never cross the Direct band), `#rules-empty` when nothing is saved, the add buttons under the
+  advisory only, the save is never blocked), then — the table view, which #366's text mode swaps for the textarea — the table `#routing-table`, rendered as labeled BANDS (#368): one kit `RuleGroup` per contiguous section of the flat order, derived at render time by `utils.ts` `sectionize(rules)` — display-only, the rows keep their table order (the order IS the match priority; a node used in two separate runs renders two bands, rows are never merged or reordered). The pinned Direct `RuleGroup`
+  (`#rules-direct` — the leading `local` rows) keeps its place; a band per exit node wears the node's display name (`gatewayLabel` — its 12-char short form while the node is offline/unknown; "Exit node" while no node is picked, meta "no node picked yet — it chooses at connect"), the picked ones the meta "through exit node"; one Block band ("traffic matching these rows is refused"). Every band — the Direct one included — folds away behind its head chevron and unfolds again (the kit `RuleGroup`'s own toggle — the user-directed extension of #368): the collapse pick is ephemeral per-band view state, keyed by the band's leading-row uid (two runs of one node keep two picks), never in the store, `routing.json` or the wire and never dirtying the draft, while the head switch stays rendered but disabled — every row carries its own switch. Rows are kit `RuleMember`s on shared grid tracks
+  (switch | kind | match | “→” | action | node | move/delete,
+  `rule-row-<uid>`); the move pair swaps a row with its neighbour ACROSS band boundaries — the disabled state rides the GLOBAL order (the panel's moves memo), only the whole-table ends and the Direct boundary are dead stops. `#rules-empty` when nothing is saved, the add buttons under the
   table and the Save / Discard bar (kit confirm on discard). The Default picker is part of that draft too
   (tri-state: node / `local` / `block` set, “auto” clears); the draft is saved by `saveTrafficRules` as
   `PUT /api/routing {rules: wireRules(draft)}` plus `default` only when the select moved (the fold of plan
@@ -829,15 +832,18 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   inventory — `AddAppModal`, 200-candidate render cap), the action select (the list reads the matrix: an `ip` row
   never offers `gateway`, `local` only where offered, and an action stored from a host that allowed it stays
   renderable), the node select for `gateway` rows (advertised gateways, offline tail included), ↑/↓ inside the
-  table — boundary-safe, rows never cross under the pinned Direct group — and delete, the plan-#74 icon look with
-  visible-in-compact `.btn-label`s. Table order IS match priority: first enabled match wins, the `local` rows are
+  table — swapping with the neighbour ACROSS band boundaries (#368: only the whole-table ends and the Direct
+  boundary are dead stops, the disabled state computed from the global order, not the band) — and delete, the
+  plan-#74 icon look with visible-in-compact `.btn-label`s. Table order IS match priority: first enabled match
+  wins, the `local` rows are
   pinned first in `#rules-direct`, and the client keeps new `local` rows inside that band while the server holds
   the law (a draft with a misplaced or law-breaking row still saves-checks: `hooks/useRoutingCheck.ts` posts the
   working set to `POST /api/routing/check` 300 ms after the last edit, outlines rows with a server-side error
   inline, and the always-mounted test box (`#test-domain`/`#test-ip`) answers "which row would win this probe"
   from the same endpoint — advisory, the save button never lies about what the server will say).
-  "+ app/domain/ip row" appends a blank row straight under the band that owns the button (the debounced check
-  validates the new row like any other); the `ip` match placeholder carries the seeded LAN example
+  "+ ip row" opens a fresh `local` row at the end of the pinned Direct band; "+ app/domain row" opens a gateway row
+  with no node picked — it lands at the table's end, under the "Exit node" (unpicked) band (#368) — the debounced
+  check validates the new row like any other; the `ip` match placeholder carries the seeded LAN example
   (`192.168.1.0/24`).
 - **URL-hash tabs.** The open page is mirrored into `location.hash` as `#/<page>` (`connection`, `routing`, `devices`,
   `diagnostics` — `store.ts` `PAGES`/`pageFromHash`/`pageHash`; the retired `firewall` id still parses onto Devices via `LEGACY_PAGES`, #361): a reload reopens the same tab, Back/Forward switch
