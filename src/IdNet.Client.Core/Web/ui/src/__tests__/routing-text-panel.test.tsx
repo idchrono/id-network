@@ -6,6 +6,8 @@
 // - per-line errors under the box in the spec's wording; Save disabled and the table toggle blocked while they stand;
 // - the last-good draft survives a bad edit; the dry run's per-row errors land on their text lines;
 // - edit → byte-revert converges: the reverted text survives, the dirty bar goes quiet and the snapshot ids carry back (R2-F1);
+// - the persisted pick's refusals: an unrepresentable saved draft lands in the table with the named reason when the
+//   fetch lands it (the re-sync gate) — never as a standing parse error in the box (R3-F3);
 // - Save is the UNCHANGED PUT (rows in order, `default` present only when it moved) + toast + re-fetch;
 // - Discard re-serializes the text from the saved snapshot;
 // - a Connection-page Default pick re-syncs UNTOUCHED text; edited text is never overwritten and its Default rides Save.
@@ -163,6 +165,55 @@ describe("the table→text gate (issue #366 F2)", () => {
     expect(c.querySelector("#rules-text-gate")).toBeNull(); // the draft moved — the stale reason cleared
     toMode(c, "text"); // the draft round-trips now — the switch goes through
     expect(box(c)).not.toBeNull();
+  });
+});
+
+describe("the persisted pick's refusals (issue #366 R3-F3)", () => {
+  // The app boots on Connection and the routing fetch lands at entry — the panel (mounted hidden from boot, the
+  // store still empty) seeds its text from the empty draft; when the fetch lands the SAVED draft, the untouched-text
+  // re-sync is about to write its serialization, and the gate round-trips it FIRST: an unrepresentable draft (an
+  // out-of-band write left a row the grammar rejects) falls back to the TABLE with the named reason instead of
+  // opening the box with a standing parse error, Save disabled and the table toggle blocked.
+  async function openRoutingWithSaved(routingDoc: Record<string, unknown>) {
+    const fetchMock = stubServer({
+      "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: GATEWAYS },
+      "/api/routing": routingDoc,
+    });
+    persistRoutingPuts(fetchMock, routingDoc);
+    localStorage.setItem(RULES_MODE_KEY, "text"); // the persisted pick — read at the panel's mount
+    const { view } = await renderAuthed(); // boots on connection; the routing fetch lands with the doc above
+    const c = view.container;
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    return { c, fetchMock };
+  }
+
+  it("a persisted text pick with a draft the grammar cannot represent lands in the TABLE with the gate's reason — no standing parse error", async () => {
+    const { c } = await openRoutingWithSaved({ rules: [{ id: "a1", kind: "app", match: "", action: "gateway", nodeId: null, enabled: true }] });
+    expect(box(c)).toBeNull(); // refused into the table — the textarea never shows the bad serialization
+    expect(c.querySelector("#routing-table")).not.toBeNull(); // the table editor is showing, its controls free
+    expect(gateReasons(c)).toEqual(["row 1: the match must not be empty"]); // the gate names the offending row
+    expect(localStorage.getItem(RULES_MODE_KEY)).toBe("text"); // the pick survives the refusal — fix the row and text opens
+    expect(dot(c)).toBeNull(); // the draft is the server truth — nothing dirty
+  });
+
+  it("the same flow with a representable draft opens in text mode, seeded from the saved table — the gate never blocks a table that round-trips", async () => {
+    const { c } = await openRoutingWithSaved(TABLE);
+    expect(box(c)).not.toBeNull(); // text mode — no refusal
+    expect(box(c).value).toBe(fixtureText()); // seeded from the SAVED draft (the re-sync wrote it once, untouched)
+    expect(c.querySelector("#rules-text-gate")).toBeNull(); // no gate reason
+    expect(dot(c)).toBeNull();
+  });
+
+  it("fixing the refused row in the table lifts the reason and the text toggle opens — the refusal discipline is the switch discipline", async () => {
+    const { c } = await openRoutingWithSaved({ rules: [{ id: "a1", kind: "app", match: "", action: "gateway", nodeId: null, enabled: true }] });
+    expect(gateReasons(c)).toHaveLength(1);
+    act(() => {
+      fireEvent.change(c.querySelector("#routing-table .rr-match") as HTMLInputElement, { target: { value: "org.example.app" } });
+    });
+    expect(c.querySelector("#rules-text-gate")).toBeNull(); // the draft moved — the reason lifted with it
+    toMode(c, "text"); // the draft round-trips now — the pick's mode opens
+    expect(box(c)).not.toBeNull();
+    expect(box(c).value).toContain("org.example.app");
   });
 });
 

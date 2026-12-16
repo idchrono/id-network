@@ -38,8 +38,9 @@
 // - Node target resolution, in order: case-insensitive name match against the live gateway list → its `nodeId`;
 //   else an all-hex token → used as the id (offline/unknown nodes stay id-stable); else an error. Serialization
 //   writes the name when known, the id otherwise.
-// - Row ids are NOT represented in text: parsed rows carry `id: ""` and a save re-mints them server-side (invisible;
-//   the store mints, the check endpoint already tolerates empty ids).
+// - Row ids are NOT represented in text: a parsed row arrives id-less, and the store's `rules-replace` carries the
+//   saved snapshot's id back for each content-equal row (an edit→revert regains the snapshot ids and the dirty bar
+//   goes quiet); only a genuinely new row stays `id: ""` and the save mints it (the check endpoint tolerates empty ids).
 // - The parser checks syntax, node resolution, the structural order law, empty matches, a `new RegExp` compile check
 //   for domains and a CIDR shape check for `ip` — with error wording mirroring RoutingApi.ValidateDraftRow. Deeper
 //   semantic laws keep riding the EXISTING POST /api/routing/check on the parsed draft; the PUT stays the final
@@ -249,7 +250,8 @@ const rowLine = (r: Rule): string => `  ${r.enabled ? "" : "- "}${r.kind} ${r.ma
 /** Render the draft as the text mode shows it: the header comments, the `default` line, then the sections —
  *  `this device` for the local rows (the store's law keeps them leading), the flow rows in table order under
  *  their node/block sections, a repeated target opening a new section so first-match-wins precedence survives.
- *  Row ids are not represented (a save re-mints them server-side). */
+ *  Row ids are not represented — the store's rules-replace carries the saved snapshot's id back for each
+ *  content-equal row; only a genuinely new row is minted at save. */
 export function serializeRoutingTable(
   rules: readonly Rule[],
   exitDefault: string,

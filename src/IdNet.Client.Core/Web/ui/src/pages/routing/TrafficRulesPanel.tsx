@@ -103,6 +103,15 @@ interface GateReason {
   rows: number[]; // 1-based draft row numbers the problem is about (empty when no single row — e.g. the Default line)
   message: string;
 }
+// F3 (issue #366): a refusal's reasons travel WITH the draft they name. The clear effect below lifts them by
+// reference once that draft moves under them (an edit, a new fetch); while the draft stands they stay — so the
+// mount and re-sync refusals, which snapshot the very draft they refuse, survive the same-flush clear run instead
+// of being wiped the instant the external draft change lands.
+interface TextGate {
+  reasons: GateReason[];
+  rules: readonly Rule[]; // the draft the reasons name — the clear's reference comparison
+  exitDefault: string;
+}
 function textGateReasons(ser: string, errors: ParseError[]): GateReason[] {
   const rowAtLine = new Map<number, number>(); // text line → draft row index (0-based)
   const rowsUnderSection = new Map<number, number[]>(); // section-header line → draft row indices below it
@@ -296,17 +305,37 @@ export default function TrafficRulesPanel() {
   // serializing the draft (the untouched-text anchor — an external draft change re-serializes only while the box still
   // holds exactly that), `lastCompiled` is the text last compiled into the draft (so a gateway-list refresh never
   // re-compiles text that already compiled, and re-entering text mode with an unchanged draft stays silent).
-  const [mode, setMode] = useState<RulesMode>(() => (localStorage.getItem(RULES_MODE_KEY) === "text" ? "text" : "table"));
-  const [text, setText] = useState(() =>
-    mode === "text" ? serializeRoutingTable(getState().rules, getState().exitDefault, getState().st.gateways ?? NO_GATEWAYS) : "",
-  );
+  // F3 (issue #366): the persisted pick round-trips the draft AT MOUNT like the explicit switch does — ONE
+  // mount-only serialize∘parse feeds the mode, the seed and the gate reason together, so the three can never
+  // disagree. A draft the grammar cannot represent (an out-of-band write left a row it rejects) lands in the TABLE
+  // with the gate's named reason instead of opening in text mode with a standing parse error, Save disabled and the
+  // table toggle blocked — the refusal switchMode below already gives, at the door. In the current app flow the
+  // panel mounts BEFORE the routing fetch lands (the seed is the empty draft), so the refusal that fires for an
+  // out-of-band draft is the re-sync's below; this gate covers a mount that lands with a draft already in the
+  // store, so the invariant holds wherever text mode is entered.
+  const [mount] = useState<{ pick: boolean; seed: string; gate: TextGate | null }>(() => {
+    const pick = localStorage.getItem(RULES_MODE_KEY) === "text";
+    if (!pick) return { pick, seed: "", gate: null };
+    const st = getState();
+    const gw = st.st.gateways ?? NO_GATEWAYS;
+    const ser = serializeRoutingTable(st.rules, st.exitDefault, gw);
+    const round = parseRoutingText(ser, gw);
+    return round.ok
+      ? { pick, seed: ser, gate: null }
+      : { pick, seed: "", gate: { reasons: textGateReasons(ser, round.errors), rules: st.rules, exitDefault: st.exitDefault } };
+  });
+  const [mode, setMode] = useState<RulesMode>(mount.pick && !mount.gate ? "text" : "table");
+  const [text, setText] = useState(() => (mode === "text" ? mount.seed : ""));
   // F2 (issue #366): the table→text gate's inline reasons — set when a switch to text is refused because the draft
   // does not round-trip through the grammar, shown over the table so the offending row(s) can be fixed there. null =
   // nothing refused (the common case); cleared as soon as the draft moves (below) so a stale reason never lingers.
-  const [textGate, setTextGate] = useState<GateReason[] | null>(null);
-  // A mount that lands in text mode (the persisted pick) seeds the box from the draft before any fetch lands — the
-  // two refs START at that text: the untouched-text discipline re-serializes when the routing fetch arrives, and the
-  // compile effect's content-identity check keeps the empty draft clean (its parse changes nothing, so nothing lands).
+  // F3 (issue #366): the MOUNT snapshot (above) starts here and survives the clear effect's mount run (the snapshot
+  // IS the current draft, so the reference comparison keeps it).
+  const [textGate, setTextGate] = useState<TextGate | null>(mount.gate);
+  // A mount that lands in text mode (the persisted pick, the draft round-trips) seeds the box from the draft before
+  // any fetch lands — the two refs START at that text: the untouched-text discipline re-serializes when the routing
+  // fetch arrives, and the compile effect's content-identity check keeps the empty draft clean (its parse changes
+  // nothing, so nothing lands).
   const lastSerialized = useRef<string | null>(mode === "text" ? text : null);
   const lastCompiled = useRef<string | null>(mode === "text" ? text : null);
   const uidLines = useRef<Map<string, number>>(new Map()); // check-error uid → text line, from the parse that produced the current draft
@@ -330,7 +359,8 @@ export default function TrafficRulesPanel() {
   // — isTrafficDirty, saveTrafficRules and useRoutingCheck then work unchanged, the draft IS the parsed text), an
   // invalid one keeps the last-good draft and shows its lines under the box. A parse that changes NOTHING — entering
   // the mode, an external re-sync, a discard, a comment typed — is recognized by content (sameAsDraft) and NOT
-  // dispatched: the dispatched rows would carry id: "" against the snapshot's ids and light the dirty bar for free.
+  // dispatched: the dispatch would mint fresh uids for every row — each row loses its DOM and the check hook's
+  // uid-keyed errors move — while the content stays put.
   // The uid→line map follows the draft either way, so the check hook's errors stay readable.
   useEffect(() => {
     if (mode !== "text" || text === lastCompiled.current) return;
@@ -366,8 +396,20 @@ export default function TrafficRulesPanel() {
   useEffect(() => {
     if (mode !== "text" || text !== lastSerialized.current) return;
     const st = getState();
-    const ser = serializeRoutingTable(st.rules, st.exitDefault, st.st.gateways ?? NO_GATEWAYS);
+    const gw = st.st.gateways ?? NO_GATEWAYS;
+    const ser = serializeRoutingTable(st.rules, st.exitDefault, gw);
     if (ser !== text) {
+      // F3 (issue #366): the re-sync is about to write the new draft's serialization into the box — round-trip it
+      // first. A draft the grammar cannot represent (an out-of-band write left a row it rejects) must not land in
+      // the box as a standing parse error with Save disabled and the table toggle blocked: the panel falls back to
+      // the TABLE and names the offending row(s), exactly like the refused switch. The reasons snapshot the draft
+      // they name, so the clear effect's same-flush run KEEPS them (it only lifts a reason whose draft moved).
+      const round = parseRoutingText(ser, gw);
+      if (!round.ok) {
+        setTextGate({ reasons: textGateReasons(ser, round.errors), rules: st.rules, exitDefault: st.exitDefault });
+        setMode("table");
+        return;
+      }
       setText(ser);
       lastSerialized.current = ser;
     }
@@ -376,10 +418,14 @@ export default function TrafficRulesPanel() {
     // compile effect's same-flush dispatch is already reflected here.
   }, [mode, text, s.rules, s.exitDefault, gateways, getState]);
 
-  // F2 (issue #366): the gate reason is a snapshot of the draft at the refused switch — clear it as soon as the draft
-  // moves (the user edits or removes the offending row) so a stale reason never lingers over the table.
+  // F2 (issue #366): the gate reason is a snapshot of the draft at the refusal — clear it as soon as the draft MOVES
+  // under it (the user edits or removes the offending row) so a stale reason never lingers over the table. F3 (issue
+  // #366): "moves under it" is the reference comparison against the draft the reason snapshotted (TextGate) — the
+  // MOUNT and re-sync refusals snapshot the very draft they refuse, so the same-flush clear run KEEPS the fresh
+  // reason; only a draft that moved since the refusal (a new reference) lifts it. The mount run compares equal and
+  // keeps the mount snapshot; a StrictMode double-mount clears nothing either.
   useEffect(() => {
-    setTextGate(null);
+    setTextGate((g) => (g !== null && g.rules === s.rules && g.exitDefault === s.exitDefault ? g : null));
   }, [s.rules, s.exitDefault]);
 
   // The lines the box complains about: the parse's own errors, then the dry-run check's complaints keyed by uid —
@@ -406,7 +452,7 @@ export default function TrafficRulesPanel() {
       const ser = serializeRoutingTable(s.rules, s.exitDefault, gateways);
       const round = parseRoutingText(ser, gateways);
       if (!round.ok) {
-        setTextGate(textGateReasons(ser, round.errors));
+        setTextGate({ reasons: textGateReasons(ser, round.errors), rules: s.rules, exitDefault: s.exitDefault });
         return;
       }
       setTextGate(null);
@@ -508,9 +554,9 @@ export default function TrafficRulesPanel() {
       {/* F2 (issue #366): the table→text switch is refused while the draft does not round-trip through the grammar —
           the panel stays in the table and names the offending row(s) here, so the user fixes or removes them with the
           table controls right above. Wears the text mode's error list (err colour + 12 px) under the toolbar. */}
-      {mode === "table" && textGate && textGate.length > 0 && (
+      {mode === "table" && textGate && textGate.reasons.length > 0 && (
         <ul className="rules-text-errors" id="rules-text-gate" aria-live="polite">
-          {textGate.map((g, i) => (
+          {textGate.reasons.map((g, i) => (
             <li key={`${g.rows.join(",")}:${g.message}:${i}`}>
               {g.rows.length === 1 ? `row ${g.rows[0]}: ` : g.rows.length > 1 ? `rows ${g.rows.join(", ")}: ` : ""}
               {g.message}

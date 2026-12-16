@@ -19,7 +19,8 @@ const GW = [
 
 const row = (kind: WireRule["kind"], match: string, action: WireRule["action"], nodeId: string | null = null, enabled = true): WireRule => ({ id: "", kind, match, action, nodeId, enabled });
 const draft = (rules: WireRule[]): Rule[] => rules.map((r, i) => ({ ...r, uid: "u" + i }));
-// the six fields the round trip must preserve (ids are NOT in the text — a save re-mints them server-side)
+// the six fields the round trip must preserve (ids are NOT in the text — the store's rules-replace carries the saved
+// snapshot's id back for each content-equal row; only a genuinely new row is minted at save)
 const shape = (rs: { kind: string; match: string; action: string; nodeId: string | null; enabled: boolean }[]) => rs.map((r) => [r.kind, r.match, r.action, r.nodeId ?? "", r.enabled]);
 
 describe("the round-trip property over the demo fixture tables (issue #366 AC)", () => {

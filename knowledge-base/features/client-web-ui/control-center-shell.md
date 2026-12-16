@@ -132,7 +132,7 @@ New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`,
 
 # Verification
 
-- `npm run test --workspace @idnet/client-ui` — 51 files / 389 tests (2026-12-16, after #366 added the routing-text grammar and panel suites).
+- `npm run test --workspace @idnet/client-ui` — 51 files / 400 tests (2026-12-16, after #366 added the routing-text grammar and panel suites).
 - `npm run build --workspace @idnet/client-ui`, `npm run build-storybook`, `scripts/ui-build.sh` and `dotnet test tests/IdNet.Tests -c Release` are the release gates.
 
 
