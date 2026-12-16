@@ -230,6 +230,7 @@ export type Action =
   | { type: "rule-update"; uid: string; patch: Partial<Pick<Rule, "kind" | "match" | "action" | "nodeId" | "enabled">> } // kind/action flips re-place the row across the Direct boundary
   | { type: "rule-remove"; uid: string }
   | { type: "rule-move"; uid: string; dir: -1 | 1 } // swap with the neighbour inside the SAME group only; a no-op at the Direct boundary and at the ends
+  | { type: "rules-replace"; rules: Omit<Rule, "uid">[]; exitDefault: string } // text mode (issue #366): a valid parse lands WHOLESALE in the draft — fresh uids, the Default moves with it; normalizeRules is insurance (the grammar already keeps the local-prefix law)
   | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved.rules) — the other routing drafts are untouched
   // apply semantics
   | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
@@ -250,6 +251,26 @@ export type Action =
   // next connect attempt, or a state frame showing connected), and the one-shot doctor-run hand-off (hero sets, page clears).
   | { type: "connect-error"; message: string | null }
   | { type: "diag-run-requested"; on: boolean };
+
+// F1 (issue #366): the id a text-mode compile hands a parsed row back. Parsed rows carry NO id (the grammar does
+// not represent it — routingText.ts), so an edit→revert would dispatch content-equal rows with id "" and
+// isTrafficDirty's sameRules (which compares ids) would keep the dirty bar lit for ever. For each incoming row this
+// returns the saved snapshot's id of the FIRST snapshot row with the same content (kind, match, action, nodeId,
+// enabled — the very fields sameRules compares, nodeId coalesced like there) that no earlier incoming row has taken
+// yet, so a revert regains the snapshot ids and the bar goes quiet — matching table mode, which keeps ids across
+// edit-and-revert. Each snapshot row is used at most once; "" when nothing matches (a genuinely new row). The content
+// test is deliberately the SAME equality sameRules uses, so the id carry-over and the dirty verdict never disagree.
+function savedIdFor(saved: readonly Rule[], row: Pick<Rule, "kind" | "match" | "action" | "nodeId" | "enabled">, taken: Set<number>): string {
+  for (let i = 0; i < saved.length; i++) {
+    if (taken.has(i)) continue;
+    const r = saved[i]!;
+    if (r.kind === row.kind && r.match === row.match && r.action === row.action && (r.nodeId ?? "") === (row.nodeId ?? "") && r.enabled === row.enabled) {
+      taken.add(i);
+      return r.id;
+    }
+  }
+  return "";
+}
 
 export function reducer(s: Store, a: Action): Store {
   switch (a.type) {
@@ -346,6 +367,18 @@ export function reducer(s: Store, a: Action): Store {
       const rules = [...s.rules];
       [rules[i], rules[j]] = [rules[j], rules[i]];
       return { ...s, rules };
+    }
+
+    case "rules-replace": {
+      // The text-mode compile (issue #366): one valid parse becomes the whole working set — the rows get fresh uids
+      // (no row of the dropped draft keeps its DOM, exactly like a discard), the Default moves with them, and
+      // normalizeRules runs as INSURANCE only: the grammar refuses every shape that would need re-placing.
+      // F1 (issue #366): parsed rows carry no id — carry the saved snapshot's id back for each row whose content
+      // equals an unused snapshot row, so an edit→revert regains the snapshot ids and the dirty bar goes quiet
+      // (table mode keeps ids across edit-and-revert; this restores that parity — sameRules/isTrafficDirty untouched).
+      const taken = new Set<number>();
+      const rules = normalizeRules(a.rules.map((r) => ({ ...r, id: r.id || savedIdFor(s.exitSaved.rules, r, taken), uid: nextUid() })));
+      return { ...s, rules, exitDefault: a.exitDefault };
     }
 
     case "discard-exit-edits":

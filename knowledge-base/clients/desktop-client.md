@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T08:38:55Z }
 sources:
+  - id: issue-366-text-mode
+    resource: https://github.com/idchrono/id-network/issues/366
+    title: 'Traffic rules: text mode — edit the routing table as grouped plain text'
   - id: issue-361-remove-access-rules-port-forwards
     resource: https://github.com/idchrono/id-network/issues/361
     title: 'Remove per-peer access rules and port forwards end-to-end — the Devices page becomes a pure peer list: the `/api/access-rules` and `/api/port-forwards` areas, the `access-rules`/`port-forwards` CLI commands, the stores and the engine enforcement left; every port to every peer is open'
@@ -218,10 +221,13 @@ sources:
     title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/* — the ONE rules table since #353, the Local network card that rode here since #352 retired by #358 — pages/updates/UpdatePanel.tsx — Updates is a card on the Connection page and Statistics/Logs are Diagnostics sub-panels, plan #124 (the DnsPage/UpdatesPage wrappers were deleted; #352 retired the DNS card with the DNS egress fix); #72 added the empty/idle states #dns-obs-empty (retired with #353) + #stats-empty, the AddRuleModal dry-run gate and the CIDR inline validation — the named access-rule delete confirm left with the Access rules card, #361)
   - id: web-ui-rules-panel
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: 'TrafficRulesPanel — Routing → Traffic rules: the ONE ordered table (plan #283) — pinned Direct band (kit RuleGroup/RuleMember), row editors + move/switch/delete, Default picker, check box, one Save / discard bar'
+    title: 'TrafficRulesPanel — Routing → Traffic rules: the ONE ordered table (plan #283) — pinned Direct band (kit RuleGroup/RuleMember), row editors + move/switch/delete, Default picker, check box, one Save / discard bar; the table|text toggle leads the toolbar in both modes (#366 — text mode edits the table as grouped plain text via routingText.ts)'
   - id: rules-tests
     resource: src/IdNet.Client.Core/Web/ui/src/__tests__/rules-table.test.tsx
     title: The table's pins — Direct-band placement + move boundaries, Default picker PUTs, check-box verdict words, per-row error advisories, ip action matrix, offline node options
+  - id: web-ui-rules-text
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/routingText.ts
+    title: 'the text-mode grammar (#366) — serializeRoutingTable / parseRoutingText: the table as grouped plain text (this device / node <name|id> / block sections, a default line); a pure module — a valid parse lands wholesale into the draft via the store''s rules-replace action'
   - id: web-ui-status-hero
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
     title: 'status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line #hero-exit — the one place the live auto-pick target is named since plan #92) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers) + the down/error action row #hero-actions and the decoded refusal line #hero-connect-error (plan #72)'
@@ -338,7 +344,7 @@ sources:
     title: idnet-client-linux run <desktop-id> [-- cmd args] — systemd-run --user --scope helper for terminal launches
   - id: traffic-rules-panel
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: 'TrafficRulesPanel — Routing → Traffic rules: the one ordered table with the pinned Direct band, the Default picker, the check box and ONE Save / Discard bar'
+    title: 'TrafficRulesPanel — Routing → Traffic rules: the one ordered table with the pinned Direct band, the Default picker, the check box and ONE Save / Discard bar; the table|text toggle (#366) leads the toolbar in both modes — text mode swaps the table for the textarea + per-line errors'
   - id: add-app-modal
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
     title: AddAppModal — "+ add app" picker PINNED to the section that opened it (plan #119), search over the inventory minus the apps assigned to any section; with platform.appPaths (macOS) an "add by path" row (#add-app-path)
@@ -744,11 +750,16 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   **Traffic rules** (`TrafficRulesPanel`) only; the **Local network** card that rode below it left with [#358](https://github.com/idchrono/id-network/issues/358), the DNS-observation sub-tab
   (`DnsObservationPanel`) left with the capture surface, and the retired `#/routing/apps` / `#/routing/capture` /
   `#/routing/dns` / `#/routing/rules` hashes still parse and land on the table. Since plan [#283](https://github.com/idchrono/id-network/issues/283) the whole policy is ONE
-  surface: the panel's toolbar (`+ app row` / `+ domain row` / `+ ip row` — `#add-rule-app|domain|ip` —, the Default
-  picker `#routing-default-select`), the always-mounted test box
+  surface: the panel's toolbar leads with the table|text toggle (`#rules-mode` — #366: the pick persists per browser
+  in localStorage `idnet.client.rulesTextMode`, default table; in text mode the row-add buttons and the Default
+  picker step aside and a textarea (`#rules-text`) shows the whole draft as grouped plain text — grammar
+  `pages/routing/routingText.ts`, per-line errors under the box (`#rules-text-errors`), Save disabled while the text
+  has errors, the table toggle blocked until it parses, Discard re-serializing the text from the saved snapshot),
+  then — in table mode — the row-add buttons (`+ app row` / `+ domain row` / `+ ip row` — `#add-rule-app|domain|ip` —)
+  and the Default picker `#routing-default-select`, the always-mounted test box (mounted in BOTH modes)
   (`#rules-test`: the domain `#test-domain` and/or ip `#test-ip` probes debounced 300 ms into `POST /api/routing/check`
   over the DRAFT, a `row #N → …` verdict in `#test-result` plus inline advisory errors keyed by the client row uid —
-  advisory only, the save is never blocked), then the table `#routing-table`: the pinned Direct `RuleGroup`
+  advisory only, the save is never blocked), then — the table view, which #366's text mode swaps for the textarea — the table `#routing-table`: the pinned Direct `RuleGroup`
   (`#rules-direct` — the `local` rows, its head switch renders disabled because every row carries its own), the flow
   rows as kit `RuleMember`s on shared grid tracks (switch | kind | match | “→” | action | node | move/delete,
   `rule-row-<uid>`; moves never cross the Direct band), `#rules-empty` when nothing is saved, the add buttons under the

@@ -1,6 +1,7 @@
 // Client composite stories (plan #144 AC): the real page compositions rendered with a fixture store and a no-op
 // client context, so the Storybook review covers the shapes the pages actually render — not a second mock markup.
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { AppHeader, ConfirmProvider } from "@idnet/ui";
 import { createStore, initStore, reducer, StoreContext, type ClientStore, type DiagSub } from "../store";
@@ -13,6 +14,7 @@ import DiagnosticsPage from "../pages/DiagnosticsPage";
 import TracePanel from "../pages/diagnostics/TracePanel";
 import UpdatePanel from "../pages/updates/UpdatePanel";
 import StaleBuildFlag from "../components/StaleBuildFlag";
+import { RULES_MODE_KEY } from "../pages/routing/TrafficRulesPanel";
 import "../style.css";
 
 const PROFILES: Profile[] = [
@@ -241,6 +243,16 @@ export const PolicyStrip: Story = { render: () => <Providers page="routing"><Rou
 // and RulesEmpty is the empty-table posture.
 export const RulesTable: Story = { name: "Traffic — one ordered table", render: () => <Providers page="routing" table="full"><RoutingPage hidden={false} /></Providers> };
 export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
+// Issue #366 text mode: the whole table as grouped plain text — the same fixture rows the RulesTable story shows,
+// rendered through the grammar. The table|text pick persists per browser, so the wrapper seeds the pick BEFORE the
+// panel mounts (the panel reads it in its own mount) and removes it on unmount — the other composites keep the
+// table default.
+function TextMode({ children }: { children: ReactNode }) {
+  localStorage.setItem(RULES_MODE_KEY, "text");
+  useEffect(() => () => localStorage.removeItem(RULES_MODE_KEY), []);
+  return <>{children}</>;
+}
+export const RulesTextMode: Story = { name: "Traffic — text mode", render: () => <Providers page="routing" table="full"><TextMode><RoutingPage hidden={false} /></TextMode></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="devices"><DevicesPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 // Spec #337: the Network settings card under the Checklist — the default frame is CONNECTED (the button disabled with the

@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T08:38:55Z }
 sources:
+  - id: issue-366-text-mode
+    resource: https://github.com/idchrono/id-network/issues/366
+    title: 'Traffic rules: text mode — edit the routing table as grouped plain text'
   - id: issue-358-local-network-card-retirement
     resource: https://github.com/idchrono/id-network/issues/358
     title: 'Remove the Local network card from the Traffic page — the rules table inherits its next-connect signal'
@@ -848,7 +851,13 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   capture surface): the retired second segments (`rules`, `apps`, `capture`, `dns` — `RETIRED_ROUTING_SUBS`) still parse and land on the rules table (no dead Back step), and the one inert state this page has — a host without per-destination routing (`platform.localExit === false`) — states its reason ONCE in a page-level `#routing-inert` banner at the top of the page (plan #74; the per-section hint copies are gone).
   - **Traffic rules** (`TrafficRulesPanel`): the ONE table. ONE bar `#traffic-rules-bar` — h2 "Traffic rules" with the
     on-save badge, `#discard-traffic-rules` (confirmed; shown while dirty) and `#save-traffic-rules` (enabled while the
-    draft differs from saved) — then the toolbar (`GridToolbar.rules-toolbar`): `+ app row` (`#add-rule-app`; on a host
+    draft differs from saved) — then the toolbar (`GridToolbar.rules-toolbar`): the **table|text toggle**
+    (`#rules-mode`, kit `SegmentedControl` — #366: the pick persists per browser in localStorage
+    `idnet.client.rulesTextMode`, default table; in text mode the row-add buttons and the Default picker step aside
+    and the textarea (`#rules-text`) shows the whole draft as grouped plain text — grammar
+    `pages/routing/routingText.ts`, per-line errors under the box (`#rules-text-errors`), Save disabled while the text
+    has errors, the table toggle blocked until it parses, Discard re-serializing the text from the saved snapshot),
+    then — in table mode — `+ app row` (`#add-rule-app`; on a host
     with an app inventory it opens the `AddAppModal` browse — `#add-app-search` over `/api/apps` minus assigned apps, the
     macOS path row included — which lands the picked app as a draft gateway row; where there is no inventory it adds a
     plain draft app row), `+ domain row` (`#add-rule-domain`), `+ ip row` (`#add-rule-ip`), the **Default picker**
@@ -857,7 +866,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     (`GridToolbar#rules-test`: `#test-domain`, `#test-ip` — the DRY RUN against the draft, debounced, answering into
     `#test-result` with the pinned words `row #N → <node>`, `row #1 → this device (direct)`, `row #2 → blocked`,
     `no row → auto (first available)`, `no row → block — refuse`; row-shape errors outline the offending row's match and
-    print `rule #N: …` under it WITHOUT blocking Save). The table (`#routing-table`) is one ordered list of rows
+    print `rule #N: …` under it WITHOUT blocking Save). The table (`#routing-table`, table mode — #366's text mode swaps it for the textarea) is one ordered list of rows
     (`[id^="rule-row-"]`, kit `RuleGroup`/`RuleMember`): per-row enabled `Switch`, kind `Select` (`.rr-kind`), match
     `Input` (`.rr-match`; the app-row browse button `.rr-browse` only where an inventory exists), action `Select`
     (`.rr-action` — `ip` rows offer only local/block), node `Select` (`.rr-node`, only for gateway actions, offline nodes

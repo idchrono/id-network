@@ -4,8 +4,11 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: four first-level views (#351 retired the Profiles page — the device''s one profile renders as a static ProfileCard on Connection; #352 retired the DNS page — DNS egress is fixed; #358 retired the Local network card — the Traffic page is the rules table only; #361 re-identified the Devices page — id `devices`, a pure peer list, its access-rule and port-forward cards retired), the Connection control-center layout, an always-visible inline Updates panel with the desktop auto-update switch (#183), and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:01:03Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T08:38:55Z }
 sources:
+  - id: issue-366
+    resource: https://github.com/idchrono/id-network/issues/366
+    title: 'Traffic rules: text mode — edit the routing table as grouped plain text'
   - id: issue-361
     resource: https://github.com/idchrono/id-network/issues/361
     title: 'Remove per-peer access rules and port forwards end-to-end — the Devices page becomes a pure peer list: the view id renamed firewall → devices (old #/firewall bookmarks land via LEGACY_PAGES), the Access rules + Port forwards cards and the row block/unblock toggle left'
@@ -111,7 +114,7 @@ The header `change token` button is deliberately kept; a later pass will redesig
 
 ## Storybook primitives
 
-New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`, `PageHeader`, `InlineNotice`, `OrderedListEditor`, `ResultRow`; `StatTile` gained the `hero` + `sub` variant. Reused kit primitives: `Section`, `SectionHead`, `Card`, `Button`, `Badge`, `Hint`, `EmptyState`, `Table`, `NavBar`, `Sparkline`, `Select`, `Input`, `Checkbox`, `ApplyBadge`, `Modal`, `Toasts`, `LogConsole`, `RowGrid`/`RowsGrid`. Client composites (`ProfileCard`, `ConnectionHero`, `UpdatePanel`, `PolicyStrip`, `RuleGroupList`, `PeerTable`, `DiagnosticLayer`) are page-level; `ProfileCard` has presentational stories (In use / Next connect / No server key — #351). `DnsSummary` left the composite set with the DNS page (#352); the Local network card left the Traffic composites with the page (#358 — `RulesTable`/`RulesEmpty` render `RoutingPage`, the rules table only).
+New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`, `PageHeader`, `InlineNotice`, `OrderedListEditor`, `ResultRow`; `StatTile` gained the `hero` + `sub` variant. Reused kit primitives: `Section`, `SectionHead`, `Card`, `Button`, `Badge`, `Hint`, `EmptyState`, `Table`, `NavBar`, `Sparkline`, `Select`, `Input`, `Checkbox`, `ApplyBadge`, `Modal`, `Toasts`, `LogConsole`, `RowGrid`/`RowsGrid`. Client composites (`ProfileCard`, `ConnectionHero`, `UpdatePanel`, `PolicyStrip`, `RuleGroupList`, `PeerTable`, `DiagnosticLayer`) are page-level; `ProfileCard` has presentational stories (In use / Next connect / No server key — #351). `DnsSummary` left the composite set with the DNS page (#352); the Local network card left the Traffic composites with the page (#358 — `RulesTable`/`RulesEmpty` render `RoutingPage`, the rules table only; #366 added `RulesTextMode`, the same page rendered in text mode).
 
 # Dependencies
 
@@ -129,7 +132,7 @@ New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`,
 
 # Verification
 
-- `npm run test --workspace @idnet/client-ui` — 49 files / 351 tests (2026-12-13, after #361 retired the access-rule and port-forward suites).
+- `npm run test --workspace @idnet/client-ui` — 51 files / 400 tests (2026-12-16, after #366 added the routing-text grammar and panel suites).
 - `npm run build --workspace @idnet/client-ui`, `npm run build-storybook`, `scripts/ui-build.sh` and `dotnet test tests/IdNet.Tests -c Release` are the release gates.
 
 
@@ -139,7 +142,7 @@ The approved mock is implemented as a client stylesheet, `src/IdNet.Client.Core/
 
 Connection is composed from `ConnectionHero` (state/profile/action, the metric-tile row — Download, Upload, Ping, Overlay IP plus the Exit-ping tile `#hero-exit-ping`, which appears only while an exit RTT is measurable and hides entirely without a sample, plan [exit-node-ping #190](https://github.com/idchrono/id-network/issues/190); the kit `.metrics` grid is `auto-fit` so four or five tiles both stay balanced — chart + legend, route chain, diagnostics utility), `ConnectionSettings` (Transport, Exit node control, apply semantics, machine-wide footer), `ProfileCard` (the device's one profile — #351) and `UpdatePanel`. The old `StatusHero`/`ConnectBar`/`ConnectionCard` composition is no longer rendered, and `DnsSummary` left with the DNS page (#352). The hero's `#toggle` is the ONE primary-action contract since plan [#196](https://github.com/idchrono/id-network/issues/196): the exported `primaryToggle(st, { busy, none, switchName, error })` in `src/utils.ts` decides label/disabled/action — connected `Disconnect` / `Connect with <stored profile name>` (the #351 re-import-mid-session switch — `switchName` is the stored profile's name while the live session belongs to the former config), while a connect attempt is in flight an ACTIVE `Disconnect` aborting it (the same `POST /api/disconnect`; the attempt settles to a plain idle — no error skin, no toast), a disabled `Disconnecting…` while that teardown executes, idle `Retry now`/`Connect` — so a dead "Connecting…" button no longer exists; the abort stays clickable even with zero profiles. The Storybook composite "Connection — connecting (active Disconnect)" and the client demo switch `IDNET_UI_DEMO_CONNECTING=1` (whose disconnect answers 202 and rides `disconnecting…` → guard-lifted `idle`) are the review surface for the state. The profile card uses the mock card geometry; Traffic has the page head, policy strip and the rules table (no sub-tabs since #353; the Local network card below the table left with #358); Devices is a single `Section` — the paired page-head CTAs and the two-column peer/rules layout left with the Access rules + Port forwards cards (#361), the page is the page head + the peer toolbar + the table. The hero's status line is the server-side `status` string printed **verbatim**, so a state the client already projects needs no SPA change — the leak-guard line, and since [#339](https://github.com/idchrono/id-network/issues/339) the control-link overlay `"control link lost — reconnecting (attempt N)…"` while a live session's control link is down, both reaching the hero through the existing `state` frame (see [desktop-client.md](../../clients/desktop-client.md#control-link-flap-on-the-card-spec-339)).
 
-Visual evidence is regenerated with `node scripts/ui-visual-check.mjs` against the demo into `.tmp/docs/design/146-control-center/` (four views at 1440×1000 and 390×844 — Profiles retired with #351, DNS retired with #352) — task scratch under the ignored `.tmp/`, never committed. Known deviations: the app header/change token is out of scope, Traffic rule groups keep the existing table editors under the new shell, Devices keeps its table markup, and Diagnostics is captured empty.
+Visual evidence is regenerated with `node scripts/ui-visual-check.mjs` against the demo into `.tmp/docs/design/146-control-center/` (four views at 1440×1000 and 390×844 — Profiles retired with #351, DNS retired with #352; a fifth opt-in view, `UI_VIEWS=routing-text`, captures the Traffic rules panel in TEXT mode — #366: it seeds the `idnet.client.rulesTextMode` localStorage pick before the app boots) — task scratch under the ignored `.tmp/`, never committed. Known deviations: the app header/change token is out of scope, Traffic rule groups keep the existing table editors under the new shell, Devices keeps its table markup, and Diagnostics is captured empty.
 
 
 # Page primitives (plan #146 follow-up)

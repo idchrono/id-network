@@ -94,6 +94,12 @@ td.name .ver { font-weight: 400; }
 input.input-error, input.input-error:focus { border-color: var(--err); }
 .er-error { color: var(--err); font-size: 12px; margin-top: var(--s1); }
 .er-test { margin-top: var(--s2); grid-template-columns: minmax(var(--w-control-min), 1fr) minmax(var(--w-control-min), 1fr) auto; } /* plan #125 C3/C7: kit grid-toolbar tracks — the two test inputs share the fill tracks, the result line wraps on an auto track */
+/* text mode (issue #366): the box rides the kit's element-level textarea rule (mono, 100 % width) — taller than a
+   one-field box because it holds the whole table; the per-line error list wears the check's own words (.rr-error's
+   err colour + 12 px) on the spacing scale */
+.rules-text { min-height: 320px; resize: vertical; }
+.rules-text-errors { list-style: none; margin: var(--s2) 0 0; padding: 0; color: var(--err); font-size: 12px; }
+.rules-text-errors li + li { margin-top: var(--s1); }
 
 /* the devices peer list: search + all/online chips + the "online first" sort (#361: the page is a pure peer list — the rules and the forwards cards left with them) */
 /* .chips + button.chip(+.active) live in @idnet/ui's ui.css P1-atoms zone (kit ChipGroup) */
