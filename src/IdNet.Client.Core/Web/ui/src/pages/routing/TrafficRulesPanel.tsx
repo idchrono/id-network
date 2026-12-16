@@ -4,7 +4,9 @@
 // flat order — the pinned DIRECT band for the leading `local` rows (the OS applies them "off the tunnel" before any
 // tunnel code runs, so the store keeps them leading and the band says so), a band per exit node named after it, and
 // one BLOCK band. The grouping is display-only — utils.ts `sectionize` derives the bands at render time, never
-// reordering the rows (the order IS the match priority) — and the toolbar rides along: "+ add row" buttons, the
+// reordering the rows (the order IS the match priority) — and every band, the Direct one included, folds away behind
+// its head chevron (user-directed extension of #368): the collapse pick is ephemeral component state, keyed per band,
+// never persisted to the store, routing.json or the wire. The toolbar rides along: "+ add row" buttons, the
 // Default selector (the fall-through every unmatched packet takes) and a dry-run test box (domain and/or ip → the
 // winning row, POST /api/routing/check — advisory, never a gate on save).
 // (#353 retired the Observe DNS switch with the capture surface — observation rides the domain rows themselves.)
@@ -381,6 +383,23 @@ export default function TrafficRulesPanel() {
     return out;
   }, [s.rules]);
 
+  // The bands' collapse pick (user-directed extension of #368): EVERY band — the leading Direct one included —
+  // toggles its body from the kit RuleGroup's head chevron. Ephemeral UI state ONLY — a Set of band identities held
+  // here, never in the store, routing.json or the wire; a band absent from the Set is expanded (the default).
+  // Identity is the uid of the band's LEADING row: stable while the run keeps its head (row adds/edits/moves inside
+  // the band never touch it), distinct for two separate runs of the same node (two bands, two picks), and a band
+  // that loses or gains its head row starts expanded instead of inheriting another band's pick — a collapsed band
+  // can never flip a different one. (uids are minted per draft load, so a save re-fetch or a wholesale text compile
+  // resets the picks to expanded — fine for view state that never leaves the browser.)
+  const [collapsedBands, setCollapsedBands] = useState<Set<string>>(new Set());
+  const toggleBand = (bandId: string) =>
+    setCollapsedBands((prev) => {
+      const next = new Set(prev);
+      if (next.has(bandId)) next.delete(bandId);
+      else next.add(bandId);
+      return next;
+    });
+
   // The text's own parse — the error list under the box and the Save/table-toggle gate. Recomputed per edit and per
   // gateway refresh; the dispatch below is what compiles, and it guards on the text reference.
   const parsed = useMemo(() => (mode === "text" ? parseRoutingText(text, gateways) : null), [mode, text, gateways]);
@@ -632,23 +651,28 @@ export default function TrafficRulesPanel() {
         <div id="routing-table">
           {/* one band per contiguous section (issue #368) — display-only grouping over the flat order, the rows keep
               their table order inside it. The leading local band keeps the pinned #rules-direct; every other band
-              wears a rules-band-<n> id. All bands render expanded with their switch disabled, mirroring the Direct
-              band — collapse/enable wiring for the new bands is a separate tweak, not part of this change. */}
-          {sections.map((sec, i) => (
-            <RuleGroup
-              key={`${i}:${sec.key}`}
-              id={i === 0 && sec.action === "local" ? "rules-direct" : `rules-band-${i}`}
-              dataSection={sec.key}
-              title={bandTitle(sec, gateways)}
-              meta={<span className="dim small">{bandMeta(sec)}</span>}
-              enabled
-              expanded
-            >
-              {sec.rows.map((r) => (
-                <RuleRow key={r.uid} rule={r} canUp={moves.get(r.uid)!.up} canDown={moves.get(r.uid)!.down} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
-              ))}
-            </RuleGroup>
-          ))}
+              wears a rules-band-<n> id. Every band — Direct included — collapses/expands from its head chevron
+              (user-directed extension of #368): the kit RuleGroup's own toggle, keyed by the band's leading-row uid
+              (collapsedBands above); the band switch stays rendered but disabled, as before. */}
+          {sections.map((sec, i) => {
+            const bandId = sec.rows[0]!.uid; // the band's identity for the collapse pick — see collapsedBands above
+            return (
+              <RuleGroup
+                key={`${i}:${sec.key}`}
+                id={i === 0 && sec.action === "local" ? "rules-direct" : `rules-band-${i}`}
+                dataSection={sec.key}
+                title={bandTitle(sec, gateways)}
+                meta={<span className="dim small">{bandMeta(sec)}</span>}
+                enabled
+                expanded={!collapsedBands.has(bandId)}
+                onToggleExpanded={() => toggleBand(bandId)}
+              >
+                {sec.rows.map((r) => (
+                  <RuleRow key={r.uid} rule={r} canUp={moves.get(r.uid)!.up} canDown={moves.get(r.uid)!.down} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
+                ))}
+              </RuleGroup>
+            );
+          })}
           {s.rules.length === 0 && (
             <EmptyState id="rules-empty">
               no rows — every connection leaves through the Default. Add a row to steer, block, or send something out this device.

@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T15:58:15Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-17T02:10:33+05:00 }
 sources:
   - id: issue-368-traffic-rules-bands
     resource: https://github.com/idchrono/id-network/issues/368
@@ -71,7 +71,7 @@ sources:
     title: 'Static exit-node groups — HISTORY: the named group entities were retired and one static section per exit node replaced them; #283 flattened the sections into the one ordered table'
   - id: ui-table
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: The one ordered table editor — labeled bands (the pinned Direct band, one band per contiguous exit-node run, a Block band — #368), row editors + move/switch/delete, Default picker, check box, Save bar
+    title: The one ordered table editor — labeled bands (the pinned Direct band, one band per contiguous exit-node run, a Block band — #368; every band folds behind its head chevron — ephemeral pick, the #368 extension), row editors + move/switch/delete, Default picker, check box, Save bar
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
     title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
@@ -869,7 +869,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     (`GridToolbar#rules-test`: `#test-domain`, `#test-ip` — the DRY RUN against the draft, debounced, answering into
     `#test-result` with the pinned words `row #N → <node>`, `row #1 → this device (direct)`, `row #2 → blocked`,
     `no row → auto (first available)`, `no row → block — refuse`; row-shape errors outline the offending row's match and
-    print `rule #N: …` under it WITHOUT blocking Save). The table (`#routing-table`, table mode — #366's text mode swaps it for the textarea) renders the flat order as labeled BANDS (#368) — one kit `RuleGroup` per contiguous section of it (derived at render time by `utils.ts` `sectionize(rules)`; display-only, the bands never reorder rows, a node used in two separate runs renders two bands), each expanded with a disabled head switch: the PINNED `RuleGroup#rules-direct` head "Direct" for the leading `local` rows (direct rows belong to no gateway), a band per exit node (head = the node's display name — its 12-char short form while offline/unknown; "Exit node" while no node is picked), and a "Block" band; the rows inside (`[id^="rule-row-"]`, kit `RuleMember`): per-row enabled `Switch`, kind `Select` (`.rr-kind`), match
+    print `rule #N: …` under it WITHOUT blocking Save). The table (`#routing-table`, table mode — #366's text mode swaps it for the textarea) renders the flat order as labeled BANDS (#368) — one kit `RuleGroup` per contiguous section of it (derived at render time by `utils.ts` `sectionize(rules)`; display-only, the bands never reorder rows, a node used in two separate runs renders two bands), each starting expanded but folding behind its head chevron (the kit `RuleGroup`'s own toggle — an ephemeral per-band pick, never persisted or sent, the #368 extension; the head switch stays disabled): the PINNED `RuleGroup#rules-direct` head "Direct" for the leading `local` rows (direct rows belong to no gateway), a band per exit node (head = the node's display name — its 12-char short form while offline/unknown; "Exit node" while no node is picked), and a "Block" band; the rows inside (`[id^="rule-row-"]`, kit `RuleMember`): per-row enabled `Switch`, kind `Select` (`.rr-kind`), match
     `Input` (`.rr-match`; the app-row browse button `.rr-browse` only where an inventory exists), action `Select`
     (`.rr-action` — `ip` rows offer only local/block), node `Select` (`.rr-node`, only for gateway actions, offline nodes
     kept and marked), an "off" badge for disabled rows, and move-up / move-down / delete IconButtons (move swaps across band boundaries and is disabled only at

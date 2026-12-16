@@ -2,6 +2,8 @@
 // App + store against the fake server. Pinned here, straight off the spec's laws:
 // - the table renders as labeled BANDS — one per contiguous section (the local run, each node's run, the block run) —
 //   the Direct band is PINNED: every local row sits inside it, no other band does, and no band has an enable toggle of its own;
+// - every band — the Direct one included — collapses/expands from its head chevron (user-directed extension of #368):
+//   the pick is ephemeral per-band UI state — no request, no draft change, and two runs of one node keep two picks;
 // - table order is match priority: the move pair swaps across band boundaries and CANNOT cross the Direct boundary in either direction;
 // - the toolbar's Default select is part of the draft: dirty → ONE Save PUT (default present only when it moved, null for auto), discard reverts it;
 // - the test box asks POST /api/routing/check for the DRAFT and answers in the server's 1-based "row #N" words, the
@@ -140,6 +142,54 @@ describe("the labeled bands (issue #368)", () => {
     expect(bandMatches(bs[0]!)).toEqual(["a\\.com"]);
     expect(bandMatches(bs[2]!)).toEqual(["org.telegram.messenger"]);
     expect(matches(c)).toEqual(["a\\.com", "ads\\.example", "org.telegram.messenger"]); // the flat order stands — not a row moved
+  });
+
+  it("every band — the Direct one included — collapses and expands from its head chevron; the pick is ephemeral and per band", async () => {
+    const { c, fetchMock } = await openTable({}, {
+      rules: [
+        { id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+        { id: "f1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
+        { id: "x1", kind: "domain", match: "ads\\.example", action: "block", nodeId: null, enabled: true },
+        { id: "f2", kind: "app", match: "org.telegram.messenger", action: "gateway", nodeId: "gw1", enabled: true },
+      ],
+    });
+    const bs = bands(c);
+    const chev = (b: Element) => b.querySelector<HTMLElement>(".ui-rule-chev")!;
+    expect(bandNames(c)).toEqual(["Direct", "frankfurt", "Block", "frankfurt"]); // gw1 in two runs → two bands
+    for (const b of bs) {
+      expect(b.classList.contains("open")).toBe(true); // every band starts expanded — Direct included
+      expect(chev(b).getAttribute("aria-expanded")).toBe("true");
+      expect(b.querySelector(".ui-rule-body")).not.toBeNull();
+    }
+
+    // the Direct band's chevron is a real toggle, not just a preset: collapse it and its row leaves with the body…
+    fireEvent.click(chev(bs[0]!));
+    expect(bs[0]!.classList.contains("open")).toBe(false);
+    expect(chev(bs[0]!).getAttribute("aria-expanded")).toBe("false");
+    expect(bs[0]!.querySelector(".ui-rule-body")).toBeNull();
+    expect(matches(c)).toEqual(["a\\.com", "ads\\.example", "org.telegram.messenger"]); // …the local row gone…
+    expect(bs[2]!.querySelector(".ui-rule-body")).not.toBeNull(); // …while the other bands stand open
+    fireEvent.click(chev(bs[0]!)); // …and Direct expands back, its row and all
+    expect(bs[0]!.classList.contains("open")).toBe(true);
+    expect(matches(c)).toEqual(["192.168.1.0/24", "a\\.com", "ads\\.example", "org.telegram.messenger"]);
+
+    fireEvent.click(chev(bs[2]!)); // collapse the Block band: its rows leave the DOM with the body…
+    expect(bs[2]!.classList.contains("open")).toBe(false);
+    expect(chev(bs[2]!).getAttribute("aria-expanded")).toBe("false");
+    expect(bs[2]!.querySelector(".ui-rule-body")).toBeNull();
+    expect(matches(c)).toEqual(["192.168.1.0/24", "a\\.com", "org.telegram.messenger"]);
+    expect(bs[0]!.querySelector(".ui-rule-body")).not.toBeNull(); // …while the other bands stand open
+
+    fireEvent.click(chev(bs[1]!)); // the FIRST frankfurt band collapses…
+    expect(bs[3]!.classList.contains("open")).toBe(true); // …and the second run of the same node keeps its OWN state — open
+    expect(bandMatches(bs[3]!)).toEqual(["org.telegram.messenger"]);
+
+    fireEvent.click(chev(bs[2]!)); // …and the Block band expands back, rows and all
+    expect(bs[2]!.classList.contains("open")).toBe(true);
+    expect(matches(c)).toEqual(["192.168.1.0/24", "ads\\.example", "org.telegram.messenger"]); // …while the still-collapsed first frankfurt band keeps its row hidden — one band's pick never resurrects another's
+
+    expect(putBodies(fetchMock)).toEqual([]); // the pick rides no request…
+    expect((c.querySelector("#save-traffic-rules") as HTMLButtonElement).disabled).toBe(true); // …and never dirties the draft
   });
 
   it("a row in a middle band moves across band boundaries — only the whole-table ends and the Direct boundary are blocked", async () => {
