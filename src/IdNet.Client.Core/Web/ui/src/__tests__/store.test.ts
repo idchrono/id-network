@@ -95,6 +95,84 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     expect(s.exitSaved.rules[0]!.uid).toBe("u-r1");
   });
 
+  it("rules-replace (text mode, issue #366): a valid parse lands WHOLESALE — fresh uids, the Default moves with it, the snapshot is untouched", () => {
+    const b = store({
+      st: gws(["g"]),
+      rules: [rule("domain", "old.com", "gateway", "g", "r1")],
+      exitDefault: "block",
+      exitSaved: { rules: [rule("domain", "old.com", "gateway", "g", "r1")], default: "block" },
+    });
+    const s = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
+        { id: "", kind: "app", match: "org.x", action: "gateway", nodeId: "g", enabled: false },
+      ],
+    });
+    expect(s.rules.map((r) => [r.id, r.kind, r.match, r.action, r.nodeId, r.enabled])).toEqual([
+      ["", "ip", "10.0.0.0/8", "local", null, true],
+      ["", "app", "org.x", "gateway", "g", false],
+    ]);
+    expect(s.rules.map((r) => r.uid)).toHaveLength(2);
+    expect(s.rules[0]!.uid).not.toBe("u-r1"); // fresh uids — like a discard, no DOM identity of the dropped draft survives
+    expect(s.rules[0]!.uid).not.toBe(s.rules[1]!.uid);
+    expect(s.exitDefault).toBe(""); // the Default moves WITH the rows
+    expect(s.exitSaved).toBe(b.exitSaved); // the snapshot is untouched — the bar still reads dirty against it
+    expect(isTrafficDirty(s)).toBe(true);
+    // normalizeRules rides as INSURANCE only: rows the grammar would never produce (a local row after a flow row)
+    // still land local-first
+    const unsorted = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "app", match: "org.x", action: "gateway", nodeId: "g", enabled: true },
+        { id: "", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
+      ],
+    });
+    expect(unsorted.rules.map((r) => r.action)).toEqual(["local", "gateway"]);
+  });
+
+  it("rules-replace (F1, issue #366): a parsed row whose content equals a snapshot row regains the snapshot's id — the edit→revert sequence goes dirty then quiet again", () => {
+    const saved = [rule("ip", "192.168.1.0/24", "local", null, "d1"), rule("domain", "a.com", "gateway", "g", "r1")];
+    const b = store({ rules: saved.map((r) => ({ ...r })), exitDefault: "", exitSaved: { rules: saved.map((r) => ({ ...r })), default: "" } });
+    expect(isTrafficDirty(b)).toBe(false); // the draft IS the snapshot — the bar starts quiet
+    // the text-mode EDIT: a parse that changes one row's content lands id-less — the unchanged row keeps its id, the
+    // changed one is new, and the bar reads dirty (this is the lit half of the sequence)
+    const edited = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+        { id: "", kind: "domain", match: "b.com", action: "gateway", nodeId: "g", enabled: true },
+      ],
+    });
+    expect(edited.rules.map((r) => r.id)).toEqual(["d1", ""]); // the content-equal row carried d1 back; the new row has none
+    expect(isTrafficDirty(edited)).toBe(true);
+    // the text-mode REVERT: the saved content typed back, id-less again — both snapshot ids ride back and the bar goes
+    // quiet, the parity table mode always had (table edits keep ids across edit-and-revert)
+    const reverted = reducer(edited, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+        { id: "", kind: "domain", match: "a.com", action: "gateway", nodeId: "g", enabled: true },
+      ],
+    });
+    expect(reverted.rules.map((r) => r.id)).toEqual(["d1", "r1"]); // both snapshot ids are back
+    expect(isTrafficDirty(reverted)).toBe(false); // …and the bar reads clean against the snapshot
+    // a snapshot row is taken at most once: two content-equal incoming rows share one id, the second stays new
+    const dup = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "domain", match: "a.com", action: "gateway", nodeId: "g", enabled: true },
+        { id: "", kind: "domain", match: "a.com", action: "gateway", nodeId: "g", enabled: true },
+      ],
+    });
+    expect(dup.rules.map((r) => r.id)).toEqual(["r1", ""]);
+  });
+
   it("isTrafficDirty compares rows + order, never client uids; the enabled flag and a move count", () => {
     const saved = { rules: [rule("domain", "x.com", "gateway", "g", "r1")], default: "" };
     const s = store({ rules: saved.rules.map((r) => ({ ...r, uid: "zz" })), exitSaved: saved });

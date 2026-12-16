@@ -12,7 +12,14 @@
 // useRoutingCheck outlines rows the server rejects, keyed by client uid, and answers the test box. On hosts without
 // per-destination routing the domain/ip rows are kept, not applied (the page-level #routing-inert banner says why; app
 // rows still steer the membership) — the editor stays usable, exactly like the old Apps card.
-import { useMemo, useState } from "react";
+//
+// Text mode (issue #366): a table|text toggle on the same panel shows the whole table as grouped plain text
+// (pages/routing/routingText.ts — a pure grammar) and accepts edits there; a valid parse compiles WHOLESALE into the
+// one draft this bar writes (`rules-replace`), so Save, the dirty bar and the dry run are unchanged — the table editor
+// stays, the toggle is a view, not a replacement. The pick persists per browser (localStorage), default table; Save is
+// disabled while the text has errors and the table toggle stays blocked until it parses; Discard re-serializes the text
+// from the saved snapshot.
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApplyBadge,
   Badge,
@@ -27,8 +34,10 @@ import {
   RuleGroup,
   RuleMember,
   SectionHead,
+  SegmentedControl,
   Select,
   Switch,
+  Textarea,
   TrashIcon,
   useConfirm,
 } from "@idnet/ui";
@@ -49,6 +58,30 @@ import {
 } from "../../utils";
 import type { AppEntry, Rule, RuleAction, RuleKind } from "../../types";
 import AddAppModal from "./AddAppModal";
+import { parseRoutingText, serializeRoutingTable, type ParseError } from "./routingText";
+
+// Text mode (issue #366): the table|text pick persists per browser — the key reads like every other client-only
+// preference (store.ts TOKEN_KEY, utils.ts PEER_VIEW_KEY); anything but "text" reads as the table default.
+export const RULES_MODE_KEY = "idnet.client.rulesTextMode";
+type RulesMode = "table" | "text";
+
+const NO_GATEWAYS: { nodeId: string; name?: string | null }[] = []; // a stable empty list — the selector's null must not churn the parse memos
+const NO_ERRORS: ParseError[] = [];
+
+// A parse against the draft it would replace — same rows in the same order (kind / match / action / node / enabled;
+// the match compared trimmed, the grammar trims what the table input may hold untrimmed) and the same Default. Ids
+// are NOT compared: parsed rows never carry one, and a compile that changes nothing must not churn the draft's uids
+// (entering the mode, an external re-sync, a discard, a comment typed — all land here and keep the dirty bar quiet).
+function sameAsDraft(res: { rows: { kind: RuleKind; match: string; action: RuleAction; nodeId: string | null; enabled: boolean }[]; default: string }, rules: readonly Rule[], exitDefault: string): boolean {
+  return (
+    res.default === (exitDefault ?? "") &&
+    res.rows.length === rules.length &&
+    res.rows.every((r, i) => {
+      const d = rules[i]!;
+      return r.kind === d.kind && r.match === d.match.trim() && r.action === d.action && (r.nodeId ?? "") === (d.nodeId ?? "") && r.enabled === d.enabled;
+    })
+  );
+}
 
 // One action option list per kind — the ip row's law (no gateway target in this cut) reads straight off the picker,
 // and an action stored from a host that allowed it (or a pending platform change) stays renderable.
@@ -58,6 +91,50 @@ const actionsFor = (kind: RuleKind, localOk: boolean, current: RuleAction): Rule
     if (a === "local") return localOk || current === "local";
     return true;
   });
+
+// F2 (issue #366): the table→text gate's reasons. The switch round-trips the draft through the grammar first
+// (serializeRoutingTable → parseRoutingText); a table-legal draft the grammar rejects — an empty match (a fresh
+// "+ app row"), a domain regex that does not compile, an ip match that is not a CIDR, a gateway row on a node the
+// list no longer knows and the id is not hex — would otherwise land in text mode with a standing parse error and a
+// blocked toggle. When the round trip is not clean the panel stays in the table and names the offending row(s) here.
+// The parse speaks in TEXT lines; serializeRoutingTable emits one indented row line per draft row in table order, so
+// each error's line maps back to the row the table editor shows (a section-header error names every row under it).
+interface GateReason {
+  rows: number[]; // 1-based draft row numbers the problem is about (empty when no single row — e.g. the Default line)
+  message: string;
+}
+function textGateReasons(ser: string, errors: ParseError[]): GateReason[] {
+  const rowAtLine = new Map<number, number>(); // text line → draft row index (0-based)
+  const rowsUnderSection = new Map<number, number[]>(); // section-header line → draft row indices below it
+  let rowIdx = 0;
+  let section: number | null = null;
+  const lines = ser.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const line = i + 1;
+    if (raw.trim() === "" || /^\s*#/.test(raw)) continue; // blank / whole-line comment — never a row
+    if (/^\s/.test(raw)) {
+      rowAtLine.set(line, rowIdx); // an indented row line is the next draft row (serialize writes rows in table order)
+      if (section !== null) rowsUnderSection.get(section)!.push(rowIdx);
+      rowIdx++;
+      continue;
+    }
+    const content = raw.trim();
+    if (/^node\b/.test(content) || content === "this device" || content === "block") {
+      section = line; // a section header opens a band of rows
+      if (!rowsUnderSection.has(line)) rowsUnderSection.set(line, []);
+    } else {
+      section = null; // the `default …` line (or anything else at column 0) carries no rows
+    }
+  }
+  return errors.map((e) => {
+    const hit = rowAtLine.get(e.line);
+    if (hit !== undefined) return { rows: [hit + 1], message: e.message };
+    const under = rowsUnderSection.get(e.line);
+    if (under && under.length > 0) return { rows: under.map((r) => r + 1), message: e.message };
+    return { rows: [], message: e.message };
+  });
+}
 
 function RuleRow({
   rule,
@@ -196,7 +273,7 @@ function DefaultPicker() {
 }
 
 export default function TrafficRulesPanel() {
-  const { d, saveTrafficRules, api } = useClient();
+  const { d, saveTrafficRules, api, getState } = useClient();
   const ask = useConfirm();
   const s = useStore(
     (x) => ({
@@ -214,6 +291,27 @@ export default function TrafficRulesPanel() {
   const [appRow, setAppRow] = useState<string | null>(null); // the app row the inventory picker fills, or "new"
   const [inventory, setInventory] = useState<AppEntry[] | null>(null);
 
+  // Text mode (issue #366): the table|text pick reads once at mount (localStorage, default table); the textarea holds
+  // the text. Two refs keep the two disciplines apart: `lastSerialized` is the text the panel last WROTE by
+  // serializing the draft (the untouched-text anchor — an external draft change re-serializes only while the box still
+  // holds exactly that), `lastCompiled` is the text last compiled into the draft (so a gateway-list refresh never
+  // re-compiles text that already compiled, and re-entering text mode with an unchanged draft stays silent).
+  const [mode, setMode] = useState<RulesMode>(() => (localStorage.getItem(RULES_MODE_KEY) === "text" ? "text" : "table"));
+  const [text, setText] = useState(() =>
+    mode === "text" ? serializeRoutingTable(getState().rules, getState().exitDefault, getState().st.gateways ?? NO_GATEWAYS) : "",
+  );
+  // F2 (issue #366): the table→text gate's inline reasons — set when a switch to text is refused because the draft
+  // does not round-trip through the grammar, shown over the table so the offending row(s) can be fixed there. null =
+  // nothing refused (the common case); cleared as soon as the draft moves (below) so a stale reason never lingers.
+  const [textGate, setTextGate] = useState<GateReason[] | null>(null);
+  // A mount that lands in text mode (the persisted pick) seeds the box from the draft before any fetch lands — the
+  // two refs START at that text: the untouched-text discipline re-serializes when the routing fetch arrives, and the
+  // compile effect's content-identity check keeps the empty draft clean (its parse changes nothing, so nothing lands).
+  const lastSerialized = useRef<string | null>(mode === "text" ? text : null);
+  const lastCompiled = useRef<string | null>(mode === "text" ? text : null);
+  const uidLines = useRef<Map<string, number>>(new Map()); // check-error uid → text line, from the parse that produced the current draft
+  const gateways = s.gateways ?? NO_GATEWAYS;
+
   const localOk = localTargetOffered(s.platform);
   const check = useRoutingCheck(s.rules, s.exitDefault, testDomain, testIp); // the row outlines AND the test verdict: one debounced request
   const asked = testDomain.trim() !== "" || testIp.trim() !== "";
@@ -221,6 +319,106 @@ export default function TrafficRulesPanel() {
     const e = localEnd(s.rules);
     return { direct: s.rules.slice(0, e), flow: s.rules.slice(e) };
   }, [s.rules]);
+
+  // The text's own parse — the error list under the box and the Save/table-toggle gate. Recomputed per edit and per
+  // gateway refresh; the dispatch below is what compiles, and it guards on the text reference.
+  const parsed = useMemo(() => (mode === "text" ? parseRoutingText(text, gateways) : null), [mode, text, gateways]);
+  const textErrors = parsed?.errors ?? NO_ERRORS;
+  const textInvalid = mode === "text" && textErrors.length > 0;
+
+  // Every edit in text mode compiles through the grammar: a valid parse lands WHOLESALE in the draft (`rules-replace`
+  // — isTrafficDirty, saveTrafficRules and useRoutingCheck then work unchanged, the draft IS the parsed text), an
+  // invalid one keeps the last-good draft and shows its lines under the box. A parse that changes NOTHING — entering
+  // the mode, an external re-sync, a discard, a comment typed — is recognized by content (sameAsDraft) and NOT
+  // dispatched: the dispatched rows would carry id: "" against the snapshot's ids and light the dirty bar for free.
+  // The uid→line map follows the draft either way, so the check hook's errors stay readable.
+  useEffect(() => {
+    if (mode !== "text" || text === lastCompiled.current) return;
+    lastCompiled.current = text;
+    const res = parseRoutingText(text, s.gateways ?? NO_GATEWAYS);
+    if (!res.ok) return; // the errors show; the last-good draft stays
+    const st = getState();
+    if (!sameAsDraft(res, st.rules, st.exitDefault)) {
+      d({
+        type: "rules-replace",
+        rules: res.rows.map((r) => ({ id: "", kind: r.kind, match: r.match, action: r.action, nodeId: r.nodeId, enabled: r.enabled })),
+        exitDefault: res.default,
+      });
+    }
+    uidLines.current = new Map(getState().rules.map((r, i) => [r.uid, res.rows[i]?.line ?? 0]));
+    // s.gateways rides the parse but not the deps on purpose: a state frame refreshing the gateway list must not
+    // re-compile text that already compiled — the guard above holds, and the next edit resolves against the fresh list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, text, d, getState]);
+
+  // The untouched-text discipline (issue #366): while the box still holds exactly what the last serialize wrote, an
+  // external draft change — a discard, a save re-fetch, a Default pick on the Connection page — re-serializes the
+  // textarea; text the user edited is never overwritten.
+  // R2-F1: the draft is read FRESH (getState), NOT from this render's closure. The compile effect above runs FIRST
+  // in the same passive-effect flush and may have JUST dispatched the panel's own compile into the store — an
+  // edit→revert lands here with text === lastSerialized while the closure still holds the PRE-dispatch draft.
+  // Re-serializing that stale draft would overwrite the user's revert, and the two effects would trade stale
+  // serializations forever (a non-converging loop). Against the fresh draft the panel's own dispatch serializes
+  // back to the very text the box holds — serialize∘parse is the identity on serialized text — so it is a no-op,
+  // while a genuinely external change still re-serializes. The closure deps below stay the TRIGGER: the effect
+  // re-runs when the store frame it rendered against moved, and the dispatch is synchronous, so by the time this
+  // effect runs getState() already sees the compile effect's dispatch.
+  useEffect(() => {
+    if (mode !== "text" || text !== lastSerialized.current) return;
+    const st = getState();
+    const ser = serializeRoutingTable(st.rules, st.exitDefault, st.st.gateways ?? NO_GATEWAYS);
+    if (ser !== text) {
+      setText(ser);
+      lastSerialized.current = ser;
+    }
+    // s.rules / s.exitDefault / gateways are in the deps ON PURPOSE — they are the trigger that re-runs this effect
+    // when the store frame it rendered against moved; the body reads the FRESH draft (getState) instead, so the
+    // compile effect's same-flush dispatch is already reflected here.
+  }, [mode, text, s.rules, s.exitDefault, gateways, getState]);
+
+  // F2 (issue #366): the gate reason is a snapshot of the draft at the refused switch — clear it as soon as the draft
+  // moves (the user edits or removes the offending row) so a stale reason never lingers over the table.
+  useEffect(() => {
+    setTextGate(null);
+  }, [s.rules, s.exitDefault]);
+
+  // The lines the box complains about: the parse's own errors, then the dry-run check's complaints keyed by uid —
+  // mapped through the parse that produced the dispatched draft reference (the hook's sequence counter already drops
+  // stale responses; a uid the map never saw renders nowhere). While the text itself has parse errors only those
+  // show: the check's complaints key on the LAST-GOOD draft, whose lines belong to the text before the bad edit.
+  const lineErrors = useMemo(() => {
+    if (textInvalid) return textErrors;
+    const out = [...textErrors];
+    for (const [uid, message] of Object.entries(check.errors)) {
+      const line = uidLines.current.get(uid);
+      if (line !== undefined) out.push({ line, message });
+    }
+    return out.sort((a, b) => a.line - b.line);
+  }, [textErrors, textInvalid, check.errors]);
+
+  const switchMode = (next: RulesMode) => {
+    if (next === mode) return;
+    if (next === "table" && textErrors.length > 0) return; // the table toggle is blocked while the text has errors — fix them or stay
+    if (next === "text") {
+      // F2 (issue #366): the table→text switch round-trips the draft through the grammar first. A table-legal draft the
+      // grammar rejects would land in text mode with a standing parse error and a blocked toggle — stay in the table and
+      // name the offending row(s) inline so the user can fix or remove them where the table controls are.
+      const ser = serializeRoutingTable(s.rules, s.exitDefault, gateways);
+      const round = parseRoutingText(ser, gateways);
+      if (!round.ok) {
+        setTextGate(textGateReasons(ser, round.errors));
+        return;
+      }
+      setTextGate(null);
+      localStorage.setItem(RULES_MODE_KEY, next);
+      setText(ser);
+      lastSerialized.current = ser; // the compile effect below picks the fresh text up (it guards on the reference)
+      setMode(next);
+      return;
+    }
+    localStorage.setItem(RULES_MODE_KEY, next);
+    setMode(next);
+  };
 
   const openBrowse = async (uid: string) => {
     setAppRow(uid);
@@ -241,7 +439,20 @@ export default function TrafficRulesPanel() {
       confirmLabel: "discard",
       danger: true,
     });
-    if (ok) d({ type: "discard-exit-edits" });
+    if (ok) {
+      d({ type: "discard-exit-edits" });
+      if (mode === "text") {
+        // Discard in text mode re-serializes the box from the restored snapshot (issue #366): the text shows the
+        // saved table again, and the check map follows the restored draft's fresh uids.
+        const st = getState();
+        const gw = st.st.gateways ?? NO_GATEWAYS;
+        const ser = serializeRoutingTable(st.rules, st.exitDefault, gw);
+        setText(ser);
+        lastSerialized.current = ser;
+        const res = parseRoutingText(ser, gw);
+        if (res.ok) uidLines.current = new Map(st.rules.map((r, i) => [r.uid, res.rows[i]?.line ?? 0]));
+      }
+    }
   };
 
   return (
@@ -259,8 +470,8 @@ export default function TrafficRulesPanel() {
               id="save-traffic-rules"
               variant="primary"
               className={dirty ? "dirty" : undefined}
-              title={dirty ? "unsaved changes" : "nothing to save"}
-              disabled={!dirty}
+              title={textInvalid ? "fix the text errors first — the draft keeps the last good parse" : dirty ? "unsaved changes" : "nothing to save"}
+              disabled={!dirty || textInvalid}
               onClick={() => void saveTrafficRules()}
             >
               save
@@ -269,12 +480,44 @@ export default function TrafficRulesPanel() {
         }
       />
 
+      {/* the table|text toggle (issue #366) leads the toolbar in BOTH modes; the row-add buttons and the Default
+          picker are the TABLE editor's controls — in text mode the rows and the `default` line are edited in the
+          box instead, so they step aside. The table option stays disabled while the text has errors: fix them or
+          stay in text mode. */}
       <GridToolbar className="rules-toolbar">
-        <Button id="add-rule-app" variant="ghost" onClick={() => (s.platform?.apps === true ? void openBrowse("new") : d({ type: "rule-add", kind: "app" }))}>+ app row</Button>
-        <Button id="add-rule-domain" variant="ghost" onClick={() => d({ type: "rule-add", kind: "domain" })}>+ domain row</Button>
-        <Button id="add-rule-ip" variant="ghost" onClick={() => d({ type: "rule-add", kind: "ip" })}>+ ip row</Button>
-        <DefaultPicker />
+        <SegmentedControl
+          id="rules-mode"
+          value={mode}
+          ariaLabel="routing table view"
+          onChange={switchMode}
+          options={[
+            { value: "table", label: "table", title: textInvalid ? "fix the text errors first — the table stays blocked" : "edit row by row", disabled: textInvalid },
+            { value: "text", label: "text", title: "edit the table as grouped plain text" },
+          ]}
+        />
+        {mode === "table" && (
+          <>
+            <Button id="add-rule-app" variant="ghost" onClick={() => (s.platform?.apps === true ? void openBrowse("new") : d({ type: "rule-add", kind: "app" }))}>+ app row</Button>
+            <Button id="add-rule-domain" variant="ghost" onClick={() => d({ type: "rule-add", kind: "domain" })}>+ domain row</Button>
+            <Button id="add-rule-ip" variant="ghost" onClick={() => d({ type: "rule-add", kind: "ip" })}>+ ip row</Button>
+            <DefaultPicker />
+          </>
+        )}
       </GridToolbar>
+
+      {/* F2 (issue #366): the table→text switch is refused while the draft does not round-trip through the grammar —
+          the panel stays in the table and names the offending row(s) here, so the user fixes or removes them with the
+          table controls right above. Wears the text mode's error list (err colour + 12 px) under the toolbar. */}
+      {mode === "table" && textGate && textGate.length > 0 && (
+        <ul className="rules-text-errors" id="rules-text-gate" aria-live="polite">
+          {textGate.map((g, i) => (
+            <li key={`${g.rows.join(",")}:${g.message}:${i}`}>
+              {g.rows.length === 1 ? `row ${g.rows[0]}: ` : g.rows.length > 1 ? `rows ${g.rows.join(", ")}: ` : ""}
+              {g.message}
+            </li>
+          ))}
+        </ul>
+      )}
 
       <GridToolbar className="er-test" id="rules-test">
         <Input id="test-domain" aria-label="test domain" className="gt-fill" value={testDomain} placeholder="test a domain…" spellCheck="false" onChange={(e) => setTestDomain(e.target.value)} />
@@ -285,23 +528,47 @@ export default function TrafficRulesPanel() {
         </span>
       </GridToolbar>
 
-      <div id="routing-table">
-        {direct.length > 0 && (
-          <RuleGroup id="rules-direct" title="Direct" meta={<span className="dim small">applied to the destination before the tunnel</span>} enabled expanded>
-            {direct.map((r, i) => (
-              <RuleRow key={r.uid} rule={r} index={i} total={direct.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
-            ))}
-          </RuleGroup>
-        )}
-        {flow.map((r, i) => (
-          <RuleRow key={r.uid} rule={r} index={i} total={flow.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
-        ))}
-        {s.rules.length === 0 && (
-          <EmptyState id="rules-empty">
-            no rows — every connection leaves through the Default. Add a row to steer, block, or send something out this device.
-          </EmptyState>
-        )}
-      </div>
+      {mode === "text" ? (
+        <>
+          {/* the box holds the text verbatim — the compile runs per edit (the effect above); a valid parse lands in
+              the draft, an invalid one keeps the last-good draft and lists its lines below. aria-label: the sweep. */}
+          <Textarea
+            id="rules-text"
+            aria-label="routing table as text"
+            className="rules-text"
+            value={text}
+            spellCheck={false}
+            rows={18}
+            aria-invalid={textInvalid || undefined}
+            onChange={(e) => setText(e.target.value)}
+          />
+          {lineErrors.length > 0 && (
+            <ul className="rules-text-errors" id="rules-text-errors" aria-live="polite">
+              {lineErrors.map((e, i) => (
+                <li key={`${e.line}:${e.message}:${i}`}>line {e.line}: {e.message}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : (
+        <div id="routing-table">
+          {direct.length > 0 && (
+            <RuleGroup id="rules-direct" title="Direct" meta={<span className="dim small">applied to the destination before the tunnel</span>} enabled expanded>
+              {direct.map((r, i) => (
+                <RuleRow key={r.uid} rule={r} index={i} total={direct.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
+              ))}
+            </RuleGroup>
+          )}
+          {flow.map((r, i) => (
+            <RuleRow key={r.uid} rule={r} index={i} total={flow.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
+          ))}
+          {s.rules.length === 0 && (
+            <EmptyState id="rules-empty">
+              no rows — every connection leaves through the Default. Add a row to steer, block, or send something out this device.
+            </EmptyState>
+          )}
+        </div>
+      )}
 
       <Hint>
         First matching row wins, top to bottom — the order <em>is</em> the policy. Direct rows lead because the OS applies
