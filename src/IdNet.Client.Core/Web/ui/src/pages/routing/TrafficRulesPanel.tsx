@@ -1,9 +1,12 @@
 // The Routing page's Traffic rules panel — ONE ordered table (plan one-routing-table #283). Every routing mechanism
 // the client has is a row here: app / domain / ip matchers, gateway / local / block actions, first match wins in the
-// order you see. The editor has three parts: the pinned DIRECT group (rows whose action is `local` — the OS applies
-// "off the tunnel" before any tunnel code runs, so the store keeps them leading and the group says so), the flow rows
-// below it, and the toolbar: "+ add row" buttons, the Default selector (the fall-through every unmatched packet takes)
-// and a dry-run test box (domain and/or ip → the winning row, POST /api/routing/check — advisory, never a gate on save).
+// order you see. The table renders as labeled BANDS (issue #368): one kit RuleGroup per contiguous section of the
+// flat order — the pinned DIRECT band for the leading `local` rows (the OS applies them "off the tunnel" before any
+// tunnel code runs, so the store keeps them leading and the band says so), a band per exit node named after it, and
+// one BLOCK band. The grouping is display-only — utils.ts `sectionize` derives the bands at render time, never
+// reordering the rows (the order IS the match priority) — and the toolbar rides along: "+ add row" buttons, the
+// Default selector (the fall-through every unmatched packet takes) and a dry-run test box (domain and/or ip → the
+// winning row, POST /api/routing/check — advisory, never a gate on save).
 // (#353 retired the Observe DNS switch with the capture surface — observation rides the domain rows themselves.)
 //
 // One Save / Discard bar for the whole panel: the ROWS and the Default are a draft (isTrafficDirty → the dirty class
@@ -53,8 +56,9 @@ import {
   checkResultLine,
   gatewayLabel,
   isTrafficDirty,
-  localEnd,
   localTargetOffered,
+  sectionize,
+  type RuleSection,
 } from "../../utils";
 import type { AppEntry, Rule, RuleAction, RuleKind } from "../../types";
 import AddAppModal from "./AddAppModal";
@@ -147,8 +151,8 @@ function textGateReasons(ser: string, errors: ParseError[]): GateReason[] {
 
 function RuleRow({
   rule,
-  index,
-  total,
+  canUp,
+  canDown,
   error,
   gateways,
   localOk,
@@ -156,8 +160,8 @@ function RuleRow({
   onBrowseApp,
 }: {
   rule: Rule;
-  index: number;
-  total: number;
+  canUp: boolean; // the move pair's disabled state rides the GLOBAL order, not the band (issue #368) — the panel's moves memo
+  canDown: boolean;
   error?: string;
   gateways: { nodeId: string; name?: string | null }[] | null | undefined;
   localOk: boolean;
@@ -173,8 +177,8 @@ function RuleRow({
       id={`rule-row-${rule.uid}`}
       actions={
         <>
-          <IconButton className="ghost" label="move row up" title="move row up" disabled={index === 0} onClick={() => d({ type: "rule-move", uid: rule.uid, dir: -1 })}><ChevronUpIcon /><span className="btn-label">move row up</span></IconButton>
-          <IconButton className="ghost" label="move row down" title="move row down" disabled={index === total - 1} onClick={() => d({ type: "rule-move", uid: rule.uid, dir: 1 })}><ChevronDownIcon /><span className="btn-label">move row down</span></IconButton>
+          <IconButton className="ghost" label="move row up" title="move row up" disabled={!canUp} onClick={() => d({ type: "rule-move", uid: rule.uid, dir: -1 })}><ChevronUpIcon /><span className="btn-label">move row up</span></IconButton>
+          <IconButton className="ghost" label="move row down" title="move row down" disabled={!canDown} onClick={() => d({ type: "rule-move", uid: rule.uid, dir: 1 })}><ChevronDownIcon /><span className="btn-label">move row down</span></IconButton>
           <IconButton className="danger" label="delete" title="delete this row" onClick={() => d({ type: "rule-remove", uid: rule.uid })}><TrashIcon /><span className="btn-label">delete</span></IconButton>
         </>
       }
@@ -251,6 +255,21 @@ function RuleRow({
       {error && <div className="rr-error">{error}</div>}
     </RuleMember>
   );
+}
+
+// The band's title and meta line (issue #368) — the table's own canonical wordings: the Direct band keeps its words,
+// a node band wears the node's display name (gatewayLabel — the id's short form while the node is offline/unknown),
+// the unpicked gateway band names the auto target, and the block band says what it refuses.
+function bandTitle(sec: RuleSection, gateways: { nodeId: string; name?: string | null }[]): string {
+  if (sec.action === "local") return "Direct";
+  if (sec.action === "block") return "Block";
+  return sec.nodeId ? gatewayLabel(sec.nodeId, gateways) : "Exit node";
+}
+
+function bandMeta(sec: RuleSection): string {
+  if (sec.action === "local") return "applied to the destination before the tunnel";
+  if (sec.action === "block") return "traffic matching these rows is refused";
+  return sec.nodeId ? "through exit node" : "no node picked yet — it chooses at connect";
 }
 
 // The table's Default — the same routing.json slot the Connection page's target picker reads and writes. Since the Save
@@ -344,9 +363,22 @@ export default function TrafficRulesPanel() {
   const localOk = localTargetOffered(s.platform);
   const check = useRoutingCheck(s.rules, s.exitDefault, testDomain, testIp); // the row outlines AND the test verdict: one debounced request
   const asked = testDomain.trim() !== "" || testIp.trim() !== "";
-  const { direct, flow } = useMemo(() => {
-    const e = localEnd(s.rules);
-    return { direct: s.rules.slice(0, e), flow: s.rules.slice(e) };
+  // The bands (issue #368): sectionize partitions the flat draft into contiguous (action, nodeId) runs — display-only,
+  // the rows keep their table order. The move pair's disabled state rides the GLOBAL order, not the bands: a row swaps
+  // with its neighbour unless the swap would leave the table or cross the Direct boundary (the store's own law —
+  // rule-move no-ops exactly here), so a middle-band row keeps working move buttons across band boundaries.
+  const sections = useMemo(() => sectionize(s.rules), [s.rules]);
+  const moves = useMemo(() => {
+    const out = new Map<string, { up: boolean; down: boolean }>();
+    s.rules.forEach((r, i) => {
+      const prev = i > 0 ? s.rules[i - 1]! : null;
+      const next = i < s.rules.length - 1 ? s.rules[i + 1]! : null;
+      out.set(r.uid, {
+        up: prev !== null && (prev.action === "local") === (r.action === "local"),
+        down: next !== null && (next.action === "local") === (r.action === "local"),
+      });
+    });
+    return out;
   }, [s.rules]);
 
   // The text's own parse — the error list under the box and the Save/table-toggle gate. Recomputed per edit and per
@@ -598,15 +630,24 @@ export default function TrafficRulesPanel() {
         </>
       ) : (
         <div id="routing-table">
-          {direct.length > 0 && (
-            <RuleGroup id="rules-direct" title="Direct" meta={<span className="dim small">applied to the destination before the tunnel</span>} enabled expanded>
-              {direct.map((r, i) => (
-                <RuleRow key={r.uid} rule={r} index={i} total={direct.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
+          {/* one band per contiguous section (issue #368) — display-only grouping over the flat order, the rows keep
+              their table order inside it. The leading local band keeps the pinned #rules-direct; every other band
+              wears a rules-band-<n> id. All bands render expanded with their switch disabled, mirroring the Direct
+              band — collapse/enable wiring for the new bands is a separate tweak, not part of this change. */}
+          {sections.map((sec, i) => (
+            <RuleGroup
+              key={`${i}:${sec.key}`}
+              id={i === 0 && sec.action === "local" ? "rules-direct" : `rules-band-${i}`}
+              dataSection={sec.key}
+              title={bandTitle(sec, gateways)}
+              meta={<span className="dim small">{bandMeta(sec)}</span>}
+              enabled
+              expanded
+            >
+              {sec.rows.map((r) => (
+                <RuleRow key={r.uid} rule={r} canUp={moves.get(r.uid)!.up} canDown={moves.get(r.uid)!.down} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
               ))}
             </RuleGroup>
-          )}
-          {flow.map((r, i) => (
-            <RuleRow key={r.uid} rule={r} index={i} total={flow.length} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
           ))}
           {s.rules.length === 0 && (
             <EmptyState id="rules-empty">

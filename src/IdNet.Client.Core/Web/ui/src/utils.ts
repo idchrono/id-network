@@ -1,6 +1,6 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
 import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
-import type { PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
+import type { PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, RuleAction, StateFrame, WireRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not a mesh node
@@ -124,11 +124,28 @@ export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: 
 // flow rows (they are applied by the OS before the tunnel), an ip row never sends to a node (its actions are
 // local and block — the gateway action is not in this cut).
 
-// Where the Direct group ends: the length of the leading run of `local` rows.
-export function localEnd(rules: readonly Rule[]): number {
-  let i = 0;
-  while (i < rules.length && rules[i].action === "local") i++;
-  return i;
+// The table's display grouping (issue #368): partition the flat draft order into contiguous sections — one band per
+// contiguous run of rows sharing the same (action, nodeId). Display-only: the flat order stays the single source of
+// truth (table order IS match priority) and the bands never reorder it — a node used in two separate runs renders two
+// bands, exactly like text mode's sections. The leading local run is the "local" section (the normalizeRules law
+// keeps local rows leading, so that run is the Direct band).
+export interface RuleSection {
+  key: string; // stable: "local" | `node:${nodeId ?? "auto"}` | "block"
+  action: RuleAction; // "local" | "gateway" | "block"
+  nodeId: string | null; // gateway rows only
+  rows: Rule[]; // the contiguous run, in table order
+}
+
+export function sectionize(rules: readonly Rule[]): RuleSection[] {
+  const out: RuleSection[] = [];
+  for (const r of rules) {
+    const nodeId = r.action === "gateway" ? r.nodeId : null;
+    const key = r.action === "gateway" ? `node:${nodeId ?? "auto"}` : r.action; // a new section when (action, nodeId) differs from the previous row's
+    const last = out[out.length - 1];
+    if (last && last.key === key) last.rows.push(r);
+    else out.push({ key, action: r.action, nodeId, rows: [r] });
+  }
+  return out;
 }
 
 // The store's order law as a pure function (the server 400s the same shape): local rows first, each group keeping

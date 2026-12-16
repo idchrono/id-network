@@ -29,7 +29,7 @@ const SEED = {
   },
   "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
   "/api/routing": {
-    // plan one-routing-table #283: one ordered table — a direct row, a domain flow row and an app flow row
+    // plan one-routing-table #283: one ordered table — a direct row, a domain row and an app row, both gateways on gw1 (issue #368: one node band)
     rules: [
       { id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
       { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
@@ -131,7 +131,7 @@ describe("responsive conventions", () => {
     const root = await sweep(() => {});
     // the sweep is only meaningful if every in-scope table actually had rows to check (and member rows, not just headers)
     for (const id of TABLES) expect(root.querySelectorAll(`#${id} tbody tr`).length, `#${id} body rows`).toBeGreaterThan(0);
-    // plan one-routing-table #283: the one table — the pinned Direct group card plus every row as a member
+    // plan one-routing-table #283: the one table — the pinned Direct band plus every row as a member of its band (issue #368)
     expect(root.querySelector("#rules-direct.ui-rule-group")).not.toBeNull();
     expect(root.querySelectorAll("#routing-table .er-member").length, "rule rows").toBeGreaterThan(0);
   });

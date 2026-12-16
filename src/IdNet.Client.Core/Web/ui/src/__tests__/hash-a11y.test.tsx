@@ -274,7 +274,7 @@ describe("accessibility sweep", () => {
     const root = view.container;
     act(() => nav(root, "routing").click()); // Traffic is the rules table (#353: no sub-tabs); plan one-routing-table #283: every row is a live control set
     await settle();
-    // sanity: the dynamic rows exist, so their controls are part of the sweep — the Direct pair renders pinned, the flow rows after it
+    // sanity: the dynamic rows exist, so their controls are part of the sweep — the Direct band renders pinned, the node band after it
     expect(root.querySelectorAll("#routing-table .rr-match").length).toBe(3);
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);

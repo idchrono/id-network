@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T08:38:55Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T15:58:15Z }
 sources:
+  - id: issue-368-traffic-rules-bands
+    resource: https://github.com/idchrono/id-network/issues/368
+    title: 'Traffic rules: group exit-node and block rows into labeled bands, like Direct'
   - id: issue-366-text-mode
     resource: https://github.com/idchrono/id-network/issues/366
     title: 'Traffic rules: text mode — edit the routing table as grouped plain text'
@@ -68,7 +71,7 @@ sources:
     title: 'Static exit-node groups — HISTORY: the named group entities were retired and one static section per exit node replaced them; #283 flattened the sections into the one ordered table'
   - id: ui-table
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: The one ordered table editor — Direct band, row editors + move/switch/delete, Default picker, check box, Save bar
+    title: The one ordered table editor — labeled bands (the pinned Direct band, one band per contiguous exit-node run, a Block band — #368), row editors + move/switch/delete, Default picker, check box, Save bar
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
     title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
@@ -247,7 +250,7 @@ one compiled `RoutePolicy` ([exit-node domain routing](exit-node-domain-routing.
 * **`ip` rows** match by packet destination CIDR: `local` → direct (the LAN bypass — the seed row is
   `ip 192.168.1.0/24 → local`), `block` → refused. An ip row is never `gateway`.
 * **`local` rows lead the table** (enforced at save): the kernel carves the direct routes from the leading local run
-  before anything else runs, so a local row below a flow row could never win. The web UI pins them in the **Direct** band.
+  before anything else runs, so a local row below a flow row could never win. The web UI pins them in the **Direct** band — and since [#368](https://github.com/idchrono/id-network/issues/368) the table view renders the whole flat order as labeled bands: one band per contiguous section of it (the leading `local` run in the pinned Direct band, a band per exit node, a Block band), derived at render time and display-only — the bands never reorder rows, the order stays the match priority.
 * **`block` rows** answer TCP RST / ICMP admin-prohibited and never reach the tunnel; they need a tunnel as `Default`
   (the store law) and they never speak for LAN/mesh space or the DNS forwarders — mesh traffic and name-resolution
   traffic are not judged by destination rows. The TCP refusal acknowledges the SYN it answers — an RST+ACK with
@@ -866,14 +869,12 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     (`GridToolbar#rules-test`: `#test-domain`, `#test-ip` — the DRY RUN against the draft, debounced, answering into
     `#test-result` with the pinned words `row #N → <node>`, `row #1 → this device (direct)`, `row #2 → blocked`,
     `no row → auto (first available)`, `no row → block — refuse`; row-shape errors outline the offending row's match and
-    print `rule #N: …` under it WITHOUT blocking Save). The table (`#routing-table`, table mode — #366's text mode swaps it for the textarea) is one ordered list of rows
-    (`[id^="rule-row-"]`, kit `RuleGroup`/`RuleMember`): per-row enabled `Switch`, kind `Select` (`.rr-kind`), match
+    print `rule #N: …` under it WITHOUT blocking Save). The table (`#routing-table`, table mode — #366's text mode swaps it for the textarea) renders the flat order as labeled BANDS (#368) — one kit `RuleGroup` per contiguous section of it (derived at render time by `utils.ts` `sectionize(rules)`; display-only, the bands never reorder rows, a node used in two separate runs renders two bands), each expanded with a disabled head switch: the PINNED `RuleGroup#rules-direct` head "Direct" for the leading `local` rows (direct rows belong to no gateway), a band per exit node (head = the node's display name — its 12-char short form while offline/unknown; "Exit node" while no node is picked), and a "Block" band; the rows inside (`[id^="rule-row-"]`, kit `RuleMember`): per-row enabled `Switch`, kind `Select` (`.rr-kind`), match
     `Input` (`.rr-match`; the app-row browse button `.rr-browse` only where an inventory exists), action `Select`
     (`.rr-action` — `ip` rows offer only local/block), node `Select` (`.rr-node`, only for gateway actions, offline nodes
-    kept and marked), an "off" badge for disabled rows, and move-up / move-down / delete IconButtons (move is disabled at
-    the TABLE ends — the order IS the precedence). Local rows are PINNED first in a `RuleGroup#rules-direct` head
-    "Direct" (its switch is a disabled placeholder — direct rows belong to no gateway); a fresh `ip → local` row lands at
-    the END of that band, every other fresh row at the very END; an action edit into `local` re-places the row into the
+    kept and marked), an "off" badge for disabled rows, and move-up / move-down / delete IconButtons (move swaps across band boundaries and is disabled only at
+    the TABLE ends and at the Direct boundary — the order IS the precedence). A fresh `ip → local` row lands at
+    the END of the Direct band, every other fresh row at the very END (under the "Exit node" unpicked band); an action edit into `local` re-places the row into the
     band, out of `local` pulls it back. An empty table shows `EmptyState#rules-empty`. The
     `AddAppModal` browse names its target "the routing table" and carries the macOS by-path row (`appPaths`). One `Hint`
     under the table carries the laws: "First matching row wins, top to bottom — the order *is* the policy. Direct rows
