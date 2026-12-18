@@ -35,6 +35,7 @@ import {
   GridToolbar,
   Hint,
   IconButton,
+  InlineNotice,
   Input,
   RuleGroup,
   RuleMember,
@@ -55,6 +56,7 @@ import {
   LOCAL_EXIT,
   LOCAL_OPTION_LABEL,
   RULE_ACTION_LABEL,
+  capacityVerdict,
   checkResultLine,
   gatewayLabel,
   isTrafficDirty,
@@ -73,6 +75,7 @@ type RulesMode = "table" | "text";
 
 const NO_GATEWAYS: { nodeId: string; name?: string | null }[] = []; // a stable empty list — the selector's null must not churn the parse memos
 const NO_ERRORS: ParseError[] = [];
+const NO_OVERFLOW: string[] = []; // spec #370: a stable empty list — the state frame's null appSlotOverflow must not churn the row memos
 
 // A parse against the draft it would replace — same rows in the same order (kind / match / action / node / enabled;
 // the match compared trimmed, the grammar trims what the table input may hold untrimmed) and the same Default. Ids
@@ -159,6 +162,7 @@ function RuleRow({
   gateways,
   localOk,
   appBlockReason,
+  slotOverflow,
   onBrowseApp,
 }: {
   rule: Rule;
@@ -168,11 +172,15 @@ function RuleRow({
   gateways: { nodeId: string; name?: string | null }[] | null | undefined;
   localOk: boolean;
   appBlockReason: string | null; // plan refuse-app-block-on-linux #285: this host's block gate reason — the app row's block option is disabled with it as the hint
+  slotOverflow: string[]; // spec #370: the LIVE session's slotless node ids (state's appSlotOverflow) — an app row naming one wears the marker
   onBrowseApp?: (uid: string) => void;
 }) {
   const { d } = useClient();
   const nodeIds = new Set((gateways || []).map((g) => g.nodeId));
   const offlineNode = rule.action === "gateway" && !!rule.nodeId && !nodeIds.has(rule.nodeId); // a stored node kept renderable while offline
+  // spec #370: an APP row whose node got no port slot in the live session — the marker's title carries the banner's
+  // own explanation ("their apps follow the domain rules and the Connection page target"), so row and banner say one thing.
+  const slotless = rule.kind === "app" && rule.action === "gateway" && !!rule.nodeId && slotOverflow.includes(rule.nodeId);
   return (
     <RuleMember
       className={rule.enabled ? undefined : "off"}
@@ -253,6 +261,11 @@ function RuleRow({
           {offlineNode && <option value={rule.nodeId!}>{gatewayLabel(rule.nodeId!, gateways)} — offline</option>}
         </Select>
       )}
+      {slotless && (
+        <Badge tone="warn" className="rr-slotless" title="no port slot this session — their apps follow the domain rules and the Connection page target">
+          no port slot
+        </Badge>
+      )}
       {!rule.enabled && <Badge tone="neutral">off</Badge>}
       {error && <div className="rr-error">{error}</div>}
     </RuleMember>
@@ -312,6 +325,7 @@ export default function TrafficRulesPanel() {
       platform: x.st.platform,
       gateways: x.st.gateways,
       appBlockReason: x.appBlockReason,
+      appSlotOverflow: x.st.appSlotOverflow,
     }),
     shallowEqual,
   );
@@ -363,6 +377,11 @@ export default function TrafficRulesPanel() {
   const gateways = s.gateways ?? NO_GATEWAYS;
 
   const localOk = localTargetOffered(s.platform);
+  // spec #370 — the two slot moments, both derived here: the DRAFT's verdict (the advisory band's ceiling comes from the
+  // host's appExitNodeSlots, never hardcoded) and the LIVE session's slotless nodes (the state frame's appSlotOverflow).
+  const slots = s.platform?.appExitNodeSlots ?? null;
+  const slotOverflow = s.appSlotOverflow ?? NO_OVERFLOW;
+  const verdict = useMemo(() => capacityVerdict(s.rules, slots), [s.rules, slots]);
   const check = useRoutingCheck(s.rules, s.exitDefault, testDomain, testIp); // the row outlines AND the test verdict: one debounced request
   const asked = testDomain.trim() !== "" || testIp.trim() !== "";
   // The bands (issue #368): sectionize partitions the flat draft into contiguous (action, nodeId) runs — display-only,
@@ -554,6 +573,22 @@ export default function TrafficRulesPanel() {
 
   return (
     <>
+      {/* spec #370 — the two slot moments, panel-level so BOTH the table and the text mode show them. The advisory band
+          (draft time): the draft's distinct app→gateway nodes cross this host's slot count — advisory only, Save stays
+          enabled (the check endpoint's philosophy: "advisory — never a gate on save"). The overflow banner (runtime):
+          the LIVE session's slotless nodes, wording equal to the kernel's own warning (AppGatewaySlots) so log and UI
+          say one thing. Both sit above the Save bar; the marker rides the rows they name. */}
+      {verdict && (
+        <InlineNotice id="rules-capacity" tone="warn">
+          {verdict.exceeded + verdict.max} exit nodes — this host gives {verdict.max} of them their own port slot; the rest follow the domain rules and the Connection target
+        </InlineNotice>
+      )}
+      {slotOverflow.length > 0 && slots != null && (
+        <InlineNotice id="rules-slot-overflow" tone="warn">
+          app groups use more than {slots} exit nodes (routing.json edited by hand?) — {slotOverflow.join(", ")} get no port slot this session: their apps follow the domain rules and the Connection page target
+        </InlineNotice>
+      )}
+
       {/* card-head unification (kit SectionHead): title left, the table's only save / discard right */}
       <SectionHead
         id="traffic-rules-bar"
@@ -668,7 +703,7 @@ export default function TrafficRulesPanel() {
                 onToggleExpanded={() => toggleBand(bandId)}
               >
                 {sec.rows.map((r) => (
-                  <RuleRow key={r.uid} rule={r} canUp={moves.get(r.uid)!.up} canDown={moves.get(r.uid)!.down} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
+                  <RuleRow key={r.uid} rule={r} canUp={moves.get(r.uid)!.up} canDown={moves.get(r.uid)!.down} error={check.errors[r.uid]} gateways={s.gateways} localOk={localOk} appBlockReason={s.appBlockReason ?? null} slotOverflow={slotOverflow} onBrowseApp={s.platform?.apps === true ? (uid) => void openBrowse(uid) : undefined} />
                 ))}
               </RuleGroup>
             );

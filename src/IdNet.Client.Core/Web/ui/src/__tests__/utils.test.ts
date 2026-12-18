@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Rule } from "../types";
 import {
+  capacityVerdict,
   checkResultLine,
   fmtDur,
   gatewayStatusLine,
@@ -75,6 +76,45 @@ describe("sectionize — contiguous (action, nodeId) runs, order preserved", () 
     expect(secs[0]!.nodeId).toBeNull();
     expect(secs[1]!.nodeId).toBeNull();
     expect(secs[1]!.rows).toHaveLength(2);
+  });
+});
+
+describe("capacityVerdict — the draft's distance to the host's slot count (spec #370)", () => {
+  // the law it mirrors: AppGatewaySlots.NodesOf over AppRoutes.FromRules — distinct, non-empty, non-local node ids
+  // across ENABLED app→gateway rows; the band it feeds is advisory and never gates Save.
+  const arow = (nodeId: string | null, over: Partial<Rule> = {}): Rule => ({ uid: "u-" + (nodeId ?? "none"), id: "", kind: "app", match: "org.example." + (nodeId ?? "none"), action: "gateway", nodeId, enabled: true, ...over });
+  const distinct = (n: number) => Array.from({ length: n }, (_, i) => arow("node-" + String(i).padStart(2, "0")));
+
+  it("16 distinct node ids across enabled app→gateway rows with slots=15 cross by one", () => {
+    expect(capacityVerdict(distinct(16), 15)).toEqual({ exceeded: 1, max: 15 });
+    expect(capacityVerdict(distinct(18), 15)).toEqual({ exceeded: 3, max: 15 });
+  });
+
+  it("the same node named twice counts once — 15 distinct stay within the ceiling, a 16th distinct crosses", () => {
+    expect(capacityVerdict([...distinct(15), arow("node-00")], 15)).toBeNull();
+    expect(capacityVerdict([...distinct(15), arow("node-15")], 15)).toEqual({ exceeded: 1, max: 15 });
+  });
+
+  it("disabled rows, local/block actions, empty node ids and domain/ip rows are not counted", () => {
+    const rules: Rule[] = [
+      ...distinct(15),
+      arow("node-15", { enabled: false }), // disabled — kept and edited, never matches
+      arow(null), // no node picked — nothing to slot
+      arow("node-16", { action: "local", nodeId: null }), // a direct app row takes no slot
+      arow("node-17", { action: "block", nodeId: null }), // a refused app row takes no slot
+      { uid: "u-d", id: "", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "node-18", enabled: true }, // domain rows ride the domain rules, not slots
+      { uid: "u-i", id: "", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
+    ];
+    expect(capacityVerdict(rules, 15)).toBeNull();
+  });
+
+  it("the \"local\" sentinel never takes a slot (NodesOf's Gateway.Local law)", () => {
+    expect(capacityVerdict([...distinct(15), arow("local")], 15)).toBeNull();
+  });
+
+  it("slots=null — the host has no slot mechanism — answers null however big the draft is", () => {
+    expect(capacityVerdict(distinct(40), null)).toBeNull();
+    expect(capacityVerdict(distinct(40), undefined)).toBeNull();
   });
 });
 

@@ -382,6 +382,7 @@ public sealed class DesktopApp
                 appsReason = Apps is null ? AppsUnsupported : null, // plan route-mode-selector: why the app list is unavailable, when the host knows (Linux cgroup v1); null = no specific reason (the SPA shows a generic text) — plan full-tunnel-app-domain-rules: explains the Routing → Apps sub-tab
                 appExitNodes = Apps is not null && appExitNodesUnsupported is null, // plan traffic-rules-app-groups: can an app group name its own exit node (Linux cgroup v2, Android 10+)?
                 appExitNodesReason = Apps is not null ? appExitNodesUnsupported : null, // …why not while the app list itself works (Android 8–9); null otherwise
+                appExitNodeSlots = Apps is not null ? e.Platform.AppExitNodeSlots : null, // spec #370: how many port slots this host gives one app session (Linux cgroup v2: 15); null = no slot mechanism — the SPA's capacity advisory stays away
                 appLocal = Apps is not null && appLocalUnsupported is null, // plan macos-app-groups: can an app group take "this device" (not on macOS phase 1)?
                 appLocalReason = Apps is not null ? appLocalUnsupported : null, // …why not while the app list itself works; null otherwise
                 appPaths = Apps is not null && e.Platform.AppPaths, // plan macos-app-groups: may an app id be an absolute executable path (macOS CLI tools)?
@@ -399,6 +400,7 @@ public sealed class DesktopApp
                 g.Version,
             }),
             activeGateway = e.ActiveGatewayNodeId,
+            appSlotOverflow = e.Platform.AppFlowSlotOverflow, // spec #370: node ids that got no port slot in the LIVE app session (hand-edited routing.json) — null when idle; the Traffic page's overflow banner + row markers
         };
     }
 

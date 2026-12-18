@@ -50,6 +50,20 @@ const ROUTING = {
   rules: TABLE_ROWS.map((r) => ({ ...r })),
   transport: "udp",
 } as const; // #352: the dnsMode/dnsProviders keys are gone from the contract — DNS egress is fixed, there is nothing to mirror; #353: observeDns left with the capture flag
+// Spec #370: the slot-ceiling fixture — 16 enabled app→gateway rows crossing the cgroup-v2 host's 15 slots (gw1 plus
+// 15 offline peers, the table's usual awkwardness). The draft-time advisory band reads it; the overflow story adds the
+// live session's slotless node (the runtime banner + the per-row marker), the band story renders it idle (band alone).
+const SLOTS_ROWS = Array.from({ length: 16 }, (_, i) => ({
+  id: "s" + (i + 1),
+  kind: "app" as const,
+  match: `com.example.slotapp${String(i + 1).padStart(2, "0")}`,
+  action: "gateway" as const,
+  nodeId: i === 0 ? "gw1" : `node-${String(i + 1).padStart(2, "0")}`,
+  enabled: true,
+}));
+// Spec #370: the slot-capable platform patch — the composite's Linux host answers the 15-slot ceiling (Rt.AppSlots 16
+// − the reserved slot 0) with per-app exit nodes on; hosts without the mechanism keep STATE.platform as it is.
+const SLOTS_PLATFORM = { ...STATE.platform, appExitNodes: true, appExitNodeSlots: 15 };
 const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
 const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
@@ -151,8 +165,8 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
-  const rows = table === "empty" ? [] : TABLE_ROWS.map((r, i) => ({ uid: `u${i}`, ...r }));
+function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" | "slots" = "full"): ClientStore {
+  const rows = table === "empty" ? [] : (table === "slots" ? SLOTS_ROWS : TABLE_ROWS).map((r, i) => ({ uid: `u${i}`, ...r }));
   return createStore(reducer, {
     ...initStore(),
     page,
@@ -168,7 +182,7 @@ function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", r
   });
 }
 
-function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, table = "full", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; table?: "full" | "empty"; children: ReactNode }) {
+function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, table = "full", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; table?: "full" | "empty" | "slots"; children: ReactNode }) {
   const store = makeStore(page, role, stPatch, diagSub, table);
   const api = async (path: string) => {
     const key = path.split("?")[0];
@@ -253,6 +267,13 @@ function TextMode({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 export const RulesTextMode: Story = { name: "Traffic — text mode", render: () => <Providers page="routing" table="full"><TextMode><RoutingPage hidden={false} /></TextMode></Providers> };
+// Spec #370 — the two slot moments: the draft-time advisory band (an IDLE host whose 16-row draft crosses the 15-slot
+// ceiling — band alone, Save stays enabled) and the runtime overflow (connected, the 16th node slotless — band + the
+// kernel-worded banner + the marker on the row that names it).
+const SLOTS_IDLE: Partial<StateFrame> = { state: "idle", status: "disconnected", overlayIp: null, profile: null, appSlotOverflow: null, platform: SLOTS_PLATFORM };
+const SLOTS_OVERFLOW: Partial<StateFrame> = { platform: SLOTS_PLATFORM, appSlotOverflow: ["node-16"] };
+export const RulesSlotBand: Story = { name: "Traffic — slot advisory (idle, draft over the ceiling)", render: () => <Providers page="routing" table="slots" st={SLOTS_IDLE}><RoutingPage hidden={false} /></Providers> };
+export const RulesSlotOverflow: Story = { name: "Traffic — live slot overflow (banner + row marker)", render: () => <Providers page="routing" table="slots" st={SLOTS_OVERFLOW}><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="devices"><DevicesPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 // Spec #337: the Network settings card under the Checklist — the default frame is CONNECTED (the button disabled with the

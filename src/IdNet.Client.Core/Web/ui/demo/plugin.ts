@@ -11,6 +11,7 @@
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
 //   IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo (what Diagnostics → Route trace answers for any URL — fixtures.ts demoTrace, spec #300; default ok; the sub-tab is absent on the android hosts)
 //   IDNET_UI_DEMO_RESET=ok|leftovers npm run dev:demo (what POST /api/diag/reset-network answers on an idle host — fixtures.ts demoResetState, spec #337; default ok; the demo boots connected, so the card is blocked until IDNET_UI_DEMO_PROFILES=none)
+//   IDNET_UI_DEMO_SLOTS=band|overflow npm run dev:demo (the Traffic rules slot-ceiling states — fixtures.ts demoSlots, spec #370; default off. "band": 16 app rows cross the host's 15 slots, the advisory band shows; "overflow": 18 rows with the last three slotless, the runtime banner + row markers show. Pair "band" with IDNET_UI_DEMO_PROFILES=none for the idle, band-only capture)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -350,13 +351,14 @@ export default function demoPlugin(): Plugin {
   if (process.env.IDNET_UI_DEMO_PROFILES === "none") {
     // the zero-profiles empty state: nothing imported yet, so nothing to be connected with either
     s.profiles = [];
-    s.st = { ...s.st, state: "idle", status: "idle", overlayIp: null, activeGateway: null };
+    // spec #370: an idle host has no app session — the slot field answers null, like the real one
+    s.st = { ...s.st, state: "idle", status: "idle", overlayIp: null, activeGateway: null, appSlotOverflow: null };
   }
   if (process.env.IDNET_UI_DEMO_CONNECTING === "1") {
     // plan #196: boot mid-attempt — the desktop truth while the dial is in flight: the press already armed the leak guard,
     // no overlay IP yet, and the hero toggle is the live abort ("Disconnect"), never a dead "Connecting…".
     const host = s.profiles[0]?.host ?? "mesh-control.example";
-    s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true };
+    s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true, appSlotOverflow: null }; // spec #370: no session yet — the slot field answers null
   }
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);

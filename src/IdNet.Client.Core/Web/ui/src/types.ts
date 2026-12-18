@@ -55,6 +55,7 @@ export interface PlatformInfo {
   appsReason?: string | null; // why the app list is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
   appExitNodes?: boolean; // plan traffic-rules-app-groups: an app group can name its OWN exit node here (Linux cgroup v2, Android 10+) — gates the node options
   appExitNodesReason?: string | null; // why not while the app list itself works (Android 8–9); null otherwise
+  appExitNodeSlots?: number | null; // spec #370: how many SNAT port slots this host's data path gives one app session (Linux cgroup v2: 15) — the capacity advisory's ceiling; absent/null = no slot mechanism (Android/Windows/macOS, cgroup v1), the band stays away
   appLocal?: boolean; // plan macos-app-groups: can an app group take "this device" (false on macOS until the reflection ships)
   appLocalReason?: string | null; // why not while the app list itself works (macOS phase 1); null otherwise
   appPaths?: boolean; // plan macos-app-groups: an app id may be an absolute executable path (macOS CLI tools) — gates the "add by path" row
@@ -80,6 +81,7 @@ export interface StateFrame {
   platform?: PlatformInfo | null;
   gateways?: GatewayInfo[] | null;
   activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel
+  appSlotOverflow?: string[] | null; // spec #370: node ids that got no port slot in the LIVE app session (a hand-edited routing.json naming more nodes than platform.appExitNodeSlots) — null/absent when idle; the Traffic page's overflow banner + per-row markers
   overlayIp?: string | null;
   subnet?: string | null;
   stateSeq?: number | null; // plan android-notification-tap-shows-disconnected task 03: capture-time stamp from DesktopApp.GetState — frames carrying a LOWER seq than the applied one are stale and dropped

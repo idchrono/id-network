@@ -37,26 +37,27 @@ public class LinuxAppSplitCommandTests
         Assert.Equal(0x4946, Rt.AppLocalMark);
         Assert.Equal(0xffff, Rt.AppMarkMask);
         Assert.Equal(16, Rt.AppSlotShift);
-        Assert.Equal(9, Rt.AppSlots);
+        Assert.Equal(16, Rt.AppSlots); // spec #370: 15 node slots — 16 × 4032 = 64512 = 65536 − 1024 exactly
         Assert.Equal(
-            [0x4945, 0x14945, 0x24945, 0x34945, 0x44945, 0x54945, 0x64945, 0x74945, 0x84945],
+            [0x4945, 0x14945, 0x24945, 0x34945, 0x44945, 0x54945, 0x64945, 0x74945, 0x84945, 0x94945, 0xa4945, 0xb4945, 0xc4945, 0xd4945, 0xe4945, 0xf4945],
             Enumerable.Range(0, Rt.AppSlots).Select(Rt.AppTunnelMark)); // the plan's slot table
         Assert.All(Enumerable.Range(0, Rt.AppSlots), k => Assert.True(Rt.IsAppTunnelMark(Rt.AppTunnelMark(k)))); // one masked rule (0x4945/0xffff) routes every slot…
         Assert.False(Rt.IsAppTunnelMark(Rt.AppLocalMark));                                                         // …but never "this device"…
         Assert.False(Rt.IsAppTunnelMark(MeshNode.SocketMark));                                                     // …nor idnet's own sockets
         Assert.NotEqual(MeshNode.SocketMark, Rt.AppLocalMark);
-        Assert.Throws<ArgumentOutOfRangeException>(() => Rt.AppTunnelMark(9));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Rt.AppTunnelMark(16));
         Assert.Throws<ArgumentOutOfRangeException>(() => Rt.AppPortRange(-1));
     }
 
     [Fact]
-    public void Port_Ranges_Split_1024_To_65535_Into_Nine_Equal_Slots_And_Back()
+    public void Port_Ranges_Split_1024_To_65535_Into_Sixteen_Equal_Slots_And_Back()
     {
         Assert.Equal(1024, Rt.AppPortBase);
-        Assert.Equal(7168, Rt.AppPortSpan);
+        Assert.Equal(4032, Rt.AppPortSpan);
         Assert.Equal(
-            [(1024, 8191), (8192, 15359), (15360, 22527), (22528, 29695), (29696, 36863), (36864, 44031), (44032, 51199), (51200, 58367), (58368, 65535)],
-            Enumerable.Range(0, Rt.AppSlots).Select(Rt.AppPortRange)); // the plan's slot table
+            [(1024, 5055), (5056, 9087), (9088, 13119), (13120, 17151), (17152, 21183), (21184, 25215), (25216, 29247), (29248, 33279),
+             (33280, 37311), (37312, 41343), (41344, 45375), (45376, 49407), (49408, 53439), (53440, 57471), (57472, 61503), (61504, 65535)],
+            Enumerable.Range(0, Rt.AppSlots).Select(Rt.AppPortRange)); // the plan's slot table — the top range ends exactly at 65535, no clamp
         foreach (var slot in Enumerable.Range(0, Rt.AppSlots))
         {
             var (first, last) = Rt.AppPortRange(slot);
@@ -64,6 +65,7 @@ public class LinuxAppSplitCommandTests
             Assert.Equal(slot, Rt.AppPortSlot(last));
         }
 
+        Assert.Equal(15, Rt.AppPortSlot(65535));        // spec #370's pin: the topmost port belongs to the topmost slot
         Assert.Equal(-1, Rt.AppPortSlot(1023)); // below every range: no slot SNATs there
         Assert.Equal(-1, Rt.AppPortSlot(0));
         Assert.Equal(-1, Rt.AppPortSlot(65536));
@@ -83,7 +85,7 @@ public class LinuxAppSplitCommandTests
             new("iptables", "-t mangle -A IDNETAPP -m mark ! --mark 0 -j RETURN"),
             new("iptables", "-t mangle -A IDNETAPP -p tcp ! --syn -m conntrack --ctstate NEW -j RETURN"),
             new("iptables", "-t mangle -A IDNETAPP -j IDNETAPPS"),
-            // one exact restore per value — the nine tunnel slots, then "this device"; never a bare --restore-mark
+            // one exact restore per value — the sixteen tunnel slots, then "this device"; never a bare --restore-mark
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x4945 -j MARK --set-mark 0x4945"),
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x14945 -j MARK --set-mark 0x14945"),
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x24945 -j MARK --set-mark 0x24945"),
@@ -93,34 +95,55 @@ public class LinuxAppSplitCommandTests
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x64945 -j MARK --set-mark 0x64945"),
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x74945 -j MARK --set-mark 0x74945"),
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x84945 -j MARK --set-mark 0x84945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x94945 -j MARK --set-mark 0x94945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0xa4945 -j MARK --set-mark 0xa4945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0xb4945 -j MARK --set-mark 0xb4945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0xc4945 -j MARK --set-mark 0xc4945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0xd4945 -j MARK --set-mark 0xd4945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0xe4945 -j MARK --set-mark 0xe4945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0xf4945 -j MARK --set-mark 0xf4945"),
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x4946 -j MARK --set-mark 0x4946"),
             new("iptables", "-t mangle -I OUTPUT -j IDNETAPP", Check: "-t mangle -C OUTPUT -j IDNETAPP"),
             new("iptables", "-t nat -N IDNETAPPNAT", Quiet: true),
             new("iptables", "-t nat -F IDNETAPPNAT"),
-            // per slot: TCP and UDP into the slot's source-port range (the plan's slot table)
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.7:1024-8191"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.7:1024-8191"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x14945 -j SNAT --to-source 100.64.0.7:8192-15359"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x14945 -j SNAT --to-source 100.64.0.7:8192-15359"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x24945 -j SNAT --to-source 100.64.0.7:15360-22527"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x24945 -j SNAT --to-source 100.64.0.7:15360-22527"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x34945 -j SNAT --to-source 100.64.0.7:22528-29695"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x34945 -j SNAT --to-source 100.64.0.7:22528-29695"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x44945 -j SNAT --to-source 100.64.0.7:29696-36863"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x44945 -j SNAT --to-source 100.64.0.7:29696-36863"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x54945 -j SNAT --to-source 100.64.0.7:36864-44031"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x54945 -j SNAT --to-source 100.64.0.7:36864-44031"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x64945 -j SNAT --to-source 100.64.0.7:44032-51199"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x64945 -j SNAT --to-source 100.64.0.7:44032-51199"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x74945 -j SNAT --to-source 100.64.0.7:51200-58367"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x74945 -j SNAT --to-source 100.64.0.7:51200-58367"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x84945 -j SNAT --to-source 100.64.0.7:58368-65535"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x84945 -j SNAT --to-source 100.64.0.7:58368-65535"),
+            // per slot: TCP and UDP into the slot's source-port range (the plan's slot table — spec #370: 4032 ports each)
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.7:1024-5055"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.7:1024-5055"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x14945 -j SNAT --to-source 100.64.0.7:5056-9087"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x14945 -j SNAT --to-source 100.64.0.7:5056-9087"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x24945 -j SNAT --to-source 100.64.0.7:9088-13119"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x24945 -j SNAT --to-source 100.64.0.7:9088-13119"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x34945 -j SNAT --to-source 100.64.0.7:13120-17151"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x34945 -j SNAT --to-source 100.64.0.7:13120-17151"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x44945 -j SNAT --to-source 100.64.0.7:17152-21183"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x44945 -j SNAT --to-source 100.64.0.7:17152-21183"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x54945 -j SNAT --to-source 100.64.0.7:21184-25215"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x54945 -j SNAT --to-source 100.64.0.7:21184-25215"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x64945 -j SNAT --to-source 100.64.0.7:25216-29247"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x64945 -j SNAT --to-source 100.64.0.7:25216-29247"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x74945 -j SNAT --to-source 100.64.0.7:29248-33279"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x74945 -j SNAT --to-source 100.64.0.7:29248-33279"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x84945 -j SNAT --to-source 100.64.0.7:33280-37311"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x84945 -j SNAT --to-source 100.64.0.7:33280-37311"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x94945 -j SNAT --to-source 100.64.0.7:37312-41343"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x94945 -j SNAT --to-source 100.64.0.7:37312-41343"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0xa4945 -j SNAT --to-source 100.64.0.7:41344-45375"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0xa4945 -j SNAT --to-source 100.64.0.7:41344-45375"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0xb4945 -j SNAT --to-source 100.64.0.7:45376-49407"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0xb4945 -j SNAT --to-source 100.64.0.7:45376-49407"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0xc4945 -j SNAT --to-source 100.64.0.7:49408-53439"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0xc4945 -j SNAT --to-source 100.64.0.7:49408-53439"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0xd4945 -j SNAT --to-source 100.64.0.7:53440-57471"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0xd4945 -j SNAT --to-source 100.64.0.7:53440-57471"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0xe4945 -j SNAT --to-source 100.64.0.7:57472-61503"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0xe4945 -j SNAT --to-source 100.64.0.7:57472-61503"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0xf4945 -j SNAT --to-source 100.64.0.7:61504-65535"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0xf4945 -j SNAT --to-source 100.64.0.7:61504-65535"),
             // a tunnel app's other protocols (ICMP…): no port range — iptables takes one only with tcp / udp
             new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -m mark --mark 0x4945/0xffff -j SNAT --to-source 100.64.0.7"),
             // non-app TCP / UDP entering the TUN for the internet: range 0, so its ephemeral ports never pose as an app slot; mesh keeps its ports
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source 100.64.0.7:1024-8191"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source 100.64.0.7:1024-8191"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source 100.64.0.7:1024-5055"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source 100.64.0.7:1024-5055"),
             // "this device" apps leaving physically with the overlay source their unmarked first route lookup gave them
             new("iptables", "-t nat -A IDNETAPPNAT ! -o idnet0 -s 100.64.0.7 ! -d 100.64.0.7 -m mark --mark 0x4946 -j MASQUERADE"),
             new("iptables", "-t nat -I POSTROUTING -j IDNETAPPNAT", Check: "-t nat -C POSTROUTING -j IDNETAPPNAT"),
@@ -135,10 +158,10 @@ public class LinuxAppSplitCommandTests
     {
         var setup = NetConfig.AppModeSetupCommands("idnet0", Overlay);
         Assert.DoesNotContain(setup, c => c.Arguments.Contains("--restore-mark", StringComparison.Ordinal)); // would clobber 0x4944
-        Assert.Equal(10, setup.Count(c => c.Arguments.Contains("-j MARK --set-mark", StringComparison.Ordinal))); // 9 slots + "this device"
+        Assert.Equal(17, setup.Count(c => c.Arguments.Contains("-j MARK --set-mark", StringComparison.Ordinal))); // 16 slots + "this device"
         var catchAll = setup.Where(c => c.Arguments.Contains("-j SNAT", StringComparison.Ordinal) && c.Arguments.Contains("--mark 0 ", StringComparison.Ordinal)).ToList();
         Assert.Equal(["tcp", "udp"], catchAll.Select(c => c.Arguments.Split(" -p ")[1].Split(' ')[0]));
-        Assert.All(catchAll, c => Assert.Contains($"! -d {ExitNode.OverlaySpace} -j SNAT --to-source 100.64.0.7:1024-8191", c.Arguments)); // range 0, mesh excluded
+        Assert.All(catchAll, c => Assert.Contains($"! -d {ExitNode.OverlaySpace} -j SNAT --to-source 100.64.0.7:1024-5055", c.Arguments)); // range 0, mesh excluded
         Assert.DoesNotContain(setup, c => c.Arguments.Contains("--mark 0x4946 -j SNAT", StringComparison.Ordinal)); // "this device" never takes a port slot
     }
 
