@@ -55,7 +55,9 @@ const TRACE_OFF = { routeTrace: false, routeTraceReason: "route trace is desktop
 // hosts answer false with VpnService's reason, so the card is absent there and POST /api/diag/reset-network refuses.
 const RESET_OFF = { networkReset: false, networkResetReason: "network settings reset is desktop-only — VpnService owns the tunnel routes" } as const;
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
-  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, routeTrace: true, networkReset: true },
+  // spec #370: the cgroup-v2 host answers the slot ceiling — 15 SNAT port slots (Rt.AppSlots 16 − the reserved slot 0);
+  // the Traffic page's capacity band reads it, the band stays away on every host without the mechanism below.
+  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, appExitNodeSlots: 15, routeTrace: true, networkReset: true },
   "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true, networkReset: true },
   android: {
     name: "Android",
@@ -99,6 +101,16 @@ export type DemoTableState = "empty" | "blacklist" | "whitelist";
 const demoTable = (): DemoTableState => {
   const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_TABLE : undefined;
   return k === "empty" || k === "whitelist" ? k : "blacklist";
+};
+
+// The slot-ceiling switch (`IDNET_UI_DEMO_SLOTS=band|overflow npm run dev:demo`, spec #370): the two moments the host's
+// slot ceiling surfaces — "band" seeds 16 enabled app→gateway rows (the draft crosses the cgroup-v2 host's 15 slots:
+// the advisory band shows; the connected session's 16th node rides appSlotOverflow as the one slotless node), "overflow"
+// seeds 18 rows with the last three slotless (the runtime banner + the per-row markers). Idle (PROFILES=none) answers
+// the field null, like the real host. Default off keeps the committed captures byte-for-byte comparable.
+const demoSlots = (): "off" | "band" | "overflow" => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_SLOTS : undefined;
+  return k === "band" || k === "overflow" ? k : "off";
 };
 
 // The exit-role switch (`IDNET_UI_DEMO_EXITNODE=1 npm run dev:demo`, plan exit-node-role honesty #181): the state frame
@@ -343,6 +355,19 @@ export function createDemoState(platformKey = "linux"): DemoState {
           { id: "a2", kind: "app", match: app(2), action: "gateway", nodeId: id(8), enabled: false },
         ]
     : [];
+  // Spec #370: the slot-ceiling states replace the app rows with a table that crosses the host's slot count — "band"
+  // 16 enabled app→gateway rows, "overflow" 18. The nodes name id(0)…id(17): the mesh's gateways (id(0), id(8)) and
+  // offline peers besides — the table's usual awkwardness, on purpose for layout. Hosts without the slot mechanism
+  // answer the switch off, like the real ones.
+  const slotKey = platform.appExitNodeSlots != null ? demoSlots() : "off";
+  const slotRows: WireRule[] = Array.from({ length: slotKey === "band" ? 16 : slotKey === "overflow" ? 18 : 0 }, (_, i) => ({
+    id: "s" + (i + 1),
+    kind: "app",
+    match: `com.example.slotapp${String(i + 1).padStart(2, "0")}`,
+    action: "gateway",
+    nodeId: id(i),
+    enabled: true,
+  }));
   const rules: WireRule[] =
     tableKey === "empty"
       ? []
@@ -354,7 +379,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
             { id: "w3", kind: "domain", match: pat("zoom.us"), action: "gateway", nodeId: id(8), enabled: true },
             ...appRows.slice(0, 1),
           ]
-        : [...directRows, ...streamRows, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...appRows];
+        : [...directRows, ...streamRows, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...(slotRows.length > 0 ? slotRows : appRows)];
 
   return {
     st: {
@@ -370,6 +395,10 @@ export function createDemoState(platformKey = "linux"): DemoState {
       platform,
       gateways: peers.filter((p) => p.gateway && p.online).map((p) => ({ nodeId: p.nodeId, name: p.name, overlayIp: p.overlayIp })),
       activeGateway: id(0),
+      // spec #370: the live session's slotless nodes — connected and within the ceiling: the empty list (the field is
+      // present, empty, like the real host's); the slot states list their overflow (band: the 16th node; overflow: the
+      // last three). Idle/connecting hosts answer null — the plugin's overrides below.
+      appSlotOverflow: slotRows.slice(15).map((r) => r.nodeId!),
       overlayIp: "10.77.0.1",
       subnet: "10.77.0.0/16",
       profile: "home-network-via-frankfurt-office-gateway-primary", // the live session's label (DesktopApp.GetState) — the demo boots connected, so the hero and the ProfileCard's "In use" badge render it

@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-17T02:10:33+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-18T23:00:47+05:00 }
 sources:
+  - id: issue-370-slot-ceiling
+    resource: https://github.com/idchrono/id-network/issues/370
+    title: 'Traffic rules: raise Linux per-app exit-node slots 8 → 15 and surface the slot limit — advisory band + runtime overflow banner'
   - id: issue-368-traffic-rules-bands
     resource: https://github.com/idchrono/id-network/issues/368
     title: 'Traffic rules: group exit-node and block rows into labeled bands, like Direct'
@@ -71,7 +74,7 @@ sources:
     title: 'Static exit-node groups — HISTORY: the named group entities were retired and one static section per exit node replaced them; #283 flattened the sections into the one ordered table'
   - id: ui-table
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: The one ordered table editor — labeled bands (the pinned Direct band, one band per contiguous exit-node run, a Block band — #368; every band folds behind its head chevron — ephemeral pick, the #368 extension), row editors + move/switch/delete, Default picker, check box, Save bar
+    title: The one ordered table editor — labeled bands (the pinned Direct band, one band per contiguous exit-node run, a Block band — #368; every band folds behind its head chevron — ephemeral pick, the #368 extension), row editors + move/switch/delete, Default picker, check box, Save bar, the slot-ceiling advisory band + runtime overflow banner + per-row "no port slot" marker (#370)
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
     title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
@@ -116,7 +119,7 @@ sources:
     title: The one ordered Rules list + Default (seed row, MergeRules validation, lenient ReadRules, retired keys) + the compiled Policy hot swap
   - id: app
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
-    title: ConnectAppsOnlyVpn / AppsOnlyVpn, ConnectAppMode, SessionAppRoutes, /api/state platform.appsReason / appExitNodes / appExitNodesReason / appLocal / appLocalReason / appPaths
+    title: ConnectAppsOnlyVpn / AppsOnlyVpn, ConnectAppMode, SessionAppRoutes, /api/state platform.appsReason / appExitNodes / appExitNodesReason / appExitNodeSlots / appLocal / appLocalReason / appPaths + top-level appSlotOverflow (#370)
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: RulesApply => !ExitNode — every non-exit-node session applies the rules
@@ -149,7 +152,7 @@ sources:
     title: app mode in both bases, IAppFlowGateways (source port → node), the "this device" rule kept in sync
   - id: slots
     resource: src/IdNet.Client.Linux/AppGatewaySlots.cs
-    title: Slot table — slots 1–8 per distinct node, sticky, oldest-freed reuse, a ninth node → slot 0
+    title: Slot table — slots 1–15 per distinct node, sticky, oldest-freed reuse, a sixteenth node → slot 0; the slotless ids ride the snapshot (OverflowNodes, #370)
   - id: watcher
     resource: src/IdNet.Client.Linux/LinuxAppScopeWatcher.cs
     title: scope → mark diff (a gateway change on an app remarks the scope), ≤ 5 s safety rescan
@@ -191,7 +194,7 @@ sources:
     title: one Save bar — the table PUTs { rules, default? }; capture keeps its add-only PUT
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
-    title: isTrafficDirty / isAppsPartDirty, activeAppSections, tunnelApps, trafficSavedMessage, unmatchedTarget / unmatchedTargetLabel, localTargetOffered, reconnectReasons / RECONNECT_REASON_LABEL
+    title: isTrafficDirty / isAppsPartDirty, activeAppSections, tunnelApps, trafficSavedMessage, unmatchedTarget / unmatchedTargetLabel, localTargetOffered, capacityVerdict (#370), reconnectReasons / RECONNECT_REASON_LABEL
   - id: ui-inert
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/routingInert.ts
     title: 'the only inert-host hint: platform.localExit === false'
@@ -304,7 +307,10 @@ A platform that can do only part of the order applies that part:
   `LinuxPlatform.KernelSplitBlockReason` ("the kernel split carries no per-flow identity, so an app “block” row cannot be
   enforced here"), because the kernel split names no flow and has no drop slot for a refusal
   ([#285](https://github.com/idchrono/id-network/issues/285)). There is no follow-target row spelling — unmatched
-  apps ride the Default.
+  apps ride the Default. The same host answers `IClientPlatform.AppExitNodeSlots` = 15 (`Rt.AppSlots` − 1 — the SNAT
+  port slots the mechanism gives one app session, [below](#linux-ip-rule-and-snat-slots)); the ceiling is advisory —
+  nothing in the table caps the node count, the SPA's band warns and never gates the save
+  ([#370](https://github.com/idchrono/id-network/issues/370)).
 - **Linux (cgroup v1), Windows**: no app list, so `app` rows are unavailable (`appsReason` on cgroup v1, else
   "app selection is not available on this device"; an `app → block` row additionally answers 400 — `AppBlockUnsupported`,
   which on cgroup v1 keeps the no-app-list gate reason verbatim) and the session applies the domain/ip rows + the target.
@@ -730,41 +736,55 @@ survives) and retries once. A second failure surfaces to the engine, whose degra
   table's overlay route.
 - **Marks** (`Rt`): tunnel slot k → `0x4945 | k << 16` (`AppTunnelMark`; slot 0 is `Rt.AppMark` = `0x4945`), "this
   device" → `0x4946` (`AppLocalMark`). The rules compare the low 16 bits (`AppMarkMask` = `0xffff`), so one rule routes all
-  nine slots; idnet's own sockets keep `0x4944`.
-- **SNAT port-range slots** (`IDNETAPPNAT`, static for the whole app session): nine equal ranges over 1024–65535
-  (`AppPortBase` 1024, `AppPortSpan` 7 168, `AppPortRange(slot)` / inverse `AppPortSlot(port)`):
+  sixteen slots; idnet's own sockets keep `0x4944`.
+- **SNAT port-range slots** (`IDNETAPPNAT`, static for the whole app session): sixteen equal ranges over 1024–65535
+  (`AppPortBase` 1024, `AppPortSpan` 4032, `AppPortRange(slot)` / inverse `AppPortSlot(port)`) — since
+  [#370](https://github.com/idchrono/id-network/issues/370) the ceiling is 15 node slots (`Rt.AppSlots` 16, slot 0
+  reserved):
 
   | slot | mark | SNAT source ports | carries |
   |---|---|---|---|
-  | 0 | `0x4945` | 1024–8191 | non-app TCP/UDP entering the TUN (mark 0, destination outside `100.64.0.0/10`), the tunnel apps of the follow-target bucket and of nodes past the 8th → no app opinion |
-  | 1 | `0x14945` | 8192–15359 | the 1st exit node the app assignments use |
-  | 2 | `0x24945` | 15360–22527 | the 2nd |
-  | 3 | `0x34945` | 22528–29695 | the 3rd |
-  | 4 | `0x44945` | 29696–36863 | the 4th |
-  | 5 | `0x54945` | 36864–44031 | the 5th |
-  | 6 | `0x64945` | 44032–51199 | the 6th |
-  | 7 | `0x74945` | 51200–58367 | the 7th |
-  | 8 | `0x84945` | 58368–65535 | the 8th |
+  | 0 | `0x4945` | 1024–5055 | non-app TCP/UDP entering the TUN (mark 0, destination outside `100.64.0.0/10`) and the apps of nodes past the 15th → no app opinion |
+  | 1 | `0x14945` | 5056–9087 | the 1st exit node the app assignments use |
+  | 2 | `0x24945` | 9088–13119 | the 2nd |
+  | 3 | `0x34945` | 13120–17151 | the 3rd |
+  | 4 | `0x44945` | 17152–21183 | the 4th |
+  | 5 | `0x54945` | 21184–25215 | the 5th |
+  | 6 | `0x64945` | 25216–29247 | the 6th |
+  | 7 | `0x74945` | 29248–33279 | the 7th |
+  | 8 | `0x84945` | 33280–37311 | the 8th |
+  | 9 | `0x94945` | 37312–41343 | the 9th |
+  | 10 | `0xa4945` | 41344–45375 | the 10th |
+  | 11 | `0xb4945` | 45376–49407 | the 11th |
+  | 12 | `0xc4945` | 49408–53439 | the 12th |
+  | 13 | `0xd4945` | 53440–57471 | the 13th |
+  | 14 | `0xe4945` | 57472–61503 | the 14th |
+  | 15 | `0xf4945` | 61504–65535 | the 15th |
   | local | `0x4946` | — not SNATed into a slot (MASQUERADEd when it leaves the physical interface with the overlay source) | "this device" apps |
 
-  Range 0 is why a slot holds 7 168 ports and not ≈ 8 000: non-app traffic enters the TUN with arbitrary ephemeral ports,
-  so it is confined to its own range instead of being mistaken for an app slot. A tunnel app's other protocols take the
+  Range 0 is why a node slot holds 4 032 ports and not ≈ 8 000: non-app traffic enters the TUN with arbitrary ephemeral
+  ports, so it is confined to its own range instead of being mistaken for an app slot. The sixteen ranges tile
+  1024–65535 EXACTLY (16 × 4032 = 64512 = 65536 − 1024 — #370 chose `AppSlots = 16` on that exact tiling), so
+  `AppPortSlot` stays total: no clamp. A tunnel app's other protocols take the
   masked `--mark 0x4945/0xffff` SNAT without a port range (iptables accepts ranges only with tcp / udp). The chains
   themselves are listed under [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
-- **Slot table** (`AppGatewaySlots`, one per session): slots 1–8 go to the distinct nodes of the routes in first-seen order and
-  are sticky — a node keeps its slot while any assignment uses it. A freed slot keeps pointing at its old node (its open
-  connections stay there) until it is reused: a returning node reclaims its own slot, a new node takes a never-used slot
-  first, then the oldest-freed one. A ninth node (only a hand-edited file gets there — the API caps app assignments at 8
-  distinct nodes) rides slot 0 and the session warns ONCE. The scope watcher updates the table before it marks any scope.
+- **Slot table** (`AppGatewaySlots`, one per session): slots 1–15 go to the distinct nodes of the routes in group order
+  and are sticky — a node keeps its slot while any assignment uses it. A freed slot keeps pointing at its old node (its
+  open connections stay there) until it is reused: a returning node reclaims its own slot, a new node takes a never-used
+  slot first, then the oldest-freed one. A sixteenth node (only a hand-edited file gets there — nothing in the table
+  caps the node count, #370) rides slot 0 — no app opinion, the domain rules and the Connection page target decide —
+  and the session warns ONCE; the slotless ids ride the session's snapshot (`OverflowNodes`) out to
+  `GET /api/state.appSlotOverflow` (#370 — the Traffic page's overflow banner and row markers). The scope watcher
+  updates the table before it marks any scope.
 - **Reading it back.** `LinuxPlatform.GatewayFor(flow)` answers the node of slot k ≥ 1 for a TCP/UDP flow whose source is
   the session's overlay IP (the SNAT source) and whose destination is outside `100.64.0.0/10`; slot 0, mesh destinations,
   other sources and protocols, and a session without app mode have no opinion. It is lock-free (one volatile read, then the
   slot snapshot). Because `LinuxPlatform` implements `IAppFlowGateways`, every Linux full-tunnel session gets the hook and a
   fragment table, app assignments or not.
 - **Consequences.** During an app session every new non-app internet connection leaving through the TUN is SNATed into
-  1024–8191 (7 168 concurrent connections per destination address / port / protocol; mesh traffic keeps its ports). Open
+  1024–5055 (4 032 concurrent connections per destination address / port / protocol; mesh traffic keeps its ports). Open
   connections keep their connmark — their old slot, their old node — across a gateway re-assignment; a slot reused after
-  more than 8 nodes in ONE session re-points that slot's surviving connections to the new node.
+  more than 15 nodes in ONE session re-points that slot's surviving connections to the new node.
 - **Crash recovery.** Teardown deletes the masked tunnel-app rule at 97 (`AppTunnelDefaultDeleteCommands`) and drains
   every `fwmark 0x4946/0xffff` rule at 98 and 97 (`AppLocalDrainCommands`, delete until absent — no CIDR needs to be
   known). `cleanup-routing` runs the same app-mode teardown first, then drains every rule at 96 and 98 with selector-less
@@ -811,7 +831,14 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   `/api/state` carries neither `routeMode` nor `meshOnly` — both retired with the choice they once reported. `/api/state.platform.appsReason`
   carries why the app rules are unavailable when the host knows (Linux cgroup v1 text); `platform.appExitNodes` is true
   where an app can name its own node (`apps` and `AppExitNodesUnsupported is null`: Linux cgroup v2, Android 10+,
-  macOS) and `appExitNodesReason` says why not while the app list itself works (Android 8–9); `platform.appLocal` is true
+  macOS) and `appExitNodesReason` says why not while the app list itself works (Android 8–9); `platform.appExitNodeSlots`
+  answers how many SNAT port slots this host's data path gives one app session (`IClientPlatform.AppExitNodeSlots`:
+  Linux cgroup v2 answers 15 = `Rt.AppSlots` − 1, while idle too — a capability, not a session state; null/omitted
+  elsewhere, the per-flow gateways there consume no port slots), and the top-level `appSlotOverflow` lists the node ids
+  that got no slot in the LIVE app session (`IClientPlatform.AppFlowSlotOverflow` from the slots' snapshot; null/omitted
+  while idle) — the two additive slot surfaces of
+  [#370](https://github.com/idchrono/id-network/issues/370), read by the Traffic page's advisory band and overflow banner;
+  `platform.appLocal` is true
   where an app may take "this device" (`apps` and `AppLocalUnsupported is null` — false on macOS today, with
   `appLocalReason`), and `platform.appPaths` where an app id may be an absolute executable path (`apps` and `AppPaths`:
   macOS) — see
@@ -882,6 +909,21 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     apply to the live session without reconnect, except on hosts without per-destination routing, where they apply at the
     next connect" plus the routing.json path and the `rules` CLI pointer. There is no unmatched-traffic mirror line — the
     Default picker IS the editor.
+  - **Slot ceiling & overflow** ([#370](https://github.com/idchrono/id-network/issues/370)): the TWO moments the host's
+    per-app exit-node slot limit surfaces, both PANEL-LEVEL (above the Save bar, so table AND text mode show them) and
+    both absent on a host without the slot mechanism (`platform.appExitNodeSlots` null/absent: Android/Windows/macOS,
+    Linux cgroup v1). The **advisory band** (`InlineNotice` warn `#rules-capacity`) appears while the DRAFT's distinct
+    node ids across ENABLED `app → gateway` rows — the `local` sentinel never counted, the kernel's own law
+    (`AppGatewaySlots.NodesOf`) mirrored by the pure `capacityVerdict(rules, slots)` in `utils.ts`, a client-side
+    derivation that works offline with no round trip — cross the host's slot count: "N exit nodes — this host gives M of
+    them their own port slot; the rest follow the domain rules and the Connection target". It is advisory and NEVER gates
+    the save (the check endpoint's philosophy — Save stays enabled, no new 400 law, `POST /api/routing/check` untouched).
+    The **runtime overflow** surfaces the LIVE session's truth: the state frame's `appSlotOverflow` (the slotless node
+    ids, out of the slots' snapshot) answers a second banner (`#rules-slot-overflow`) in the kernel's OWN warning wording
+    — "app groups use more than M exit nodes (routing.json edited by hand?) — <ids> get no port slot this session: their
+    apps follow the domain rules and the Connection page target" (`AppGatewaySlots` says the same in the log — log and UI
+    say one thing) — and every app row whose node is slotless wears a `no port slot` warn Badge (`.rr-slotless`, its
+    title carrying the banner's explanation).
   - **App rows & gates.** An `app` row's match is always free-text (the id is host semantics: desktop-id / package /
     bundle path); the "browse…" button (`.rr-browse`, and the toolbar's `+ app row` opening `AddAppModal` instead of a
     plain draft row) appears only where `platform.apps === true`, and `/api/apps` is fetched lazily on the first browse
@@ -934,7 +976,10 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   `LinuxAppScopeWatcherTests`, `DiagChecksTunRoutingTests`: app mode in both bases (also with only "this device" apps),
   exact command lists (per-value restores, per-slot SNAT, catch-all, MASQUERADE, rules 96/97/98), base flips leave the app
   rules alone, cleanup removes every app rule, slot assignment /
-  stickiness / reuse / overflow, remarking on a gateway change, the probe's verdicts.
+  stickiness / reuse / overflow — the 15-node ceiling stays quiet (no warning, empty `OverflowNodes`), the sixteenth node
+  rides slot 0 and its id rides the snapshot, overflow resolves with no slot change still republishing (#370) — the
+  capability answering while idle and the live session's slotless list (`AppExitNodeSlots` / `AppFlowSlotOverflow`, #370),
+  remarking on a gateway change, the probe's verdicts.
 - `AppVpnMembershipTests`, `AppFlowGatewayResolverTests`, `AppRoutesTests`: the Android membership split, the owner lookup
   (node, no opinion, shared uid, cache hits, UDP / TCP expiry, 8 192 cap, rate-limited warning, routes change → new flows
   only), the routes split and the connect-note text.
@@ -942,7 +987,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   persisting nothing) and omits `default` while auto; `rules` replace / keep / clear, `default` tri-state, each 400, a bad
   row leaves the table unwritten, a PUT naming `exitNodes` / `internetFilter` / `localSubnets` / a section switch is
   refused BY NAME, the platform flags (`appLocal` / `appLocalReason` / `appPaths`), `app` block/local and path ids refused,
-  normalized ids stored; `POST /api/routing/check` errors + verdict goldens.
+  normalized ids stored; the slot capability + the live overflow (`platform.appExitNodeSlots`, top-level `appSlotOverflow`;
+  both OMITTED while the host answers null — #370); `POST /api/routing/check` errors + verdict goldens.
 - macOS (plans [macos-app-groups](https://github.com/idchrono/id-network/issues/1) + [#19](https://github.com/idchrono/id-network/issues/19), fixtures + on-host facts from plan [#45](https://github.com/idchrono/id-network/issues/45)), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over **sanitized real macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` — recorded unprivileged, kernel lengths / kinds / counts / ports verbatim, addresses and pids synthetic with classes and equalities kept; layout-derived `PcbBlob`s stay for malformed / truncated / unknown-kind cases and for the delegated `so_e_pid` ≠ `so_last_pid` entry, which an unprivileged setter cannot put into a real dump (a root re-record stands as a manual check) —, 50 ms reuse, `AppIdForExecutable`),
   `BinaryPlistTests`, `MacAppInventoryTests`, `MacPlatformTests` (capabilities, `NormalizeAppId` / `RealPath`, `AppFor`
   pinning a Chrome-helper flow, relay start / re-install keeps it / failed install disposes it / remove disposes it + strips
@@ -969,7 +1015,10 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   `DesktopWebApiTests` + goldens (`routing-put-full`, `routing-default`, `routing-disabled-row`, `routing-retired-switch`,
   `routing-check-errors-match`, `routing-check-disabled-row`), Vitest `rules-table.test.tsx`.
 - Vitest: `rules-table.test.tsx`,
-  `hash-a11y.test.tsx` (labels and the retired `#/routing/<sub>` bookmarks), `apply-semantics.test.tsx`, `store.test.ts`, `utils.test.ts`; plan #74 added `glossary-sweep.test.tsx` (the canonical wordings, retired forms pinned absent), `connection-hierarchy.test.tsx` (picker in the bar, profiles above the card, the closed Advanced fold), `routing-inert-banner.test.tsx` (one banner + page order, Android hosts only), `unsaved-guard.test.tsx` (every routing draft + `beforeunload`), `add-app-cap.test.tsx` (200-candidate render cap), `responsive-conventions.test.tsx` (the rule row's shared tracks + the flex-wrap phone fold pinned in style.css).
+  `rules-slot-capacity.test.tsx` (#370 — the slot ceiling's two moments at the panel: the advisory band's wording, the
+  never-gate law (Save stays enabled, the 16-node table saves), the text-mode presence, the no-mechanism hosts never show
+  it, the runtime overflow banner + the per-row markers on exactly the slotless rows),
+  `hash-a11y.test.tsx` (labels and the retired `#/routing/<sub>` bookmarks), `apply-semantics.test.tsx`, `store.test.ts`, `utils.test.ts` (since #370 also `capacityVerdict` — the count law, the `local` sentinel, the null ceiling); plan #74 added `glossary-sweep.test.tsx` (the canonical wordings, retired forms pinned absent), `connection-hierarchy.test.tsx` (picker in the bar, profiles above the card, the closed Advanced fold), `routing-inert-banner.test.tsx` (one banner + page order, Android hosts only), `unsaved-guard.test.tsx` (every routing draft + `beforeunload`), `add-app-cap.test.tsx` (200-candidate render cap), `responsive-conventions.test.tsx` (the rule row's shared tracks + the flex-wrap phone fold pinned in style.css).
 - Still manual (plans): on a real Linux cgroup v2 host the apps picked through an `app` row's browser show their node's exit IP, "this device" apps
   the host's own IP while still reaching the mesh, open connections stay on their old node after a
   gateway change, large UDP datagrams of a pinned app arrive, `ip rule` / iptables / ip6tables are clean after disconnect

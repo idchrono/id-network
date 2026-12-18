@@ -225,6 +225,18 @@ public interface IClientPlatform
     /// macOS and test fakes select no apps at all. Mirrored to <c>/api/state.platform.appExitNodes</c> / <c>appExitNodesReason</c>.</summary>
     string? AppExitNodesUnsupported => "choosing an exit node per app is not available on this platform";
 
+    /// <summary>How many SNAT port slots this host's data path gives one app session (spec #370): Linux on cgroup v2 answers
+    /// <see cref="IdNet.Core.Net.Rt.AppSlots"/> − 1 (15 — slot 0 is the no-node range); every other platform answers null — its
+    /// per-flow gateway does not consume port slots (Android's owner-uid lookup, the desktops' socket-owner resolvers). A host
+    /// capability, not a session state: it answers while idle too, so the SPA's draft-time capacity advisory works before any
+    /// connect. Mirrored to <c>/api/state.platform.appExitNodeSlots</c> while the app list works.</summary>
+    int? AppExitNodeSlots => null;
+
+    /// <summary>The node ids that got no port slot in the LIVE app session (spec #370) — only a hand-edited <c>routing.json</c>
+    /// naming more nodes than <see cref="AppExitNodeSlots"/> gets there; null when there is no app session (idle or a non-app-mode
+    /// host). Mirrored to <c>/api/state.appSlotOverflow</c>; the SPA shows the overflow banner and per-row markers from it.</summary>
+    IReadOnlyList<string>? AppFlowSlotOverflow => null;
+
     /// <summary>Why this host cannot ENFORCE an <c>app → block</c> row, or null when it can (plan refuse-app-block-on-linux #285). A
     /// refusal needs the per-flow app identity to aim at: a host that names every flow (Android's owner-uid lookup, the desktop
     /// socket-owner resolvers) answers null; a host whose data path marks flows without ever naming them (Linux's cgroup-v2 kernel

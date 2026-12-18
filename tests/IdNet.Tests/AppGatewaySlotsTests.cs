@@ -7,9 +7,10 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan traffic-rules-app-groups step 5: the Linux slot table that ties an app group's exit node to a SNAT source-port range.
-/// Slots 1–8 go to the distinct nodes of the routes in group order, stay with their node while it is used, keep answering their old
-/// node once freed (its open connections) until reused — never-used slots first, then the oldest-freed; a 9th node rides slot 0 with
-/// one warning. The engine's side reads a node back from a port (<see cref="AppGatewaySlots.GatewayForPort"/>); the scope watcher's
+/// Slots 1–15 go to the distinct nodes of the routes in group order, stay with their node while it is used, keep answering their old
+/// node once freed (its open connections) until reused — never-used slots first, then the oldest-freed; a 16th node rides slot 0 with
+/// one warning, and the slotless ids ride the snapshot as <see cref="AppGatewaySlots.OverflowNodes"/> (spec #370). The engine's
+/// side reads a node back from a port (<see cref="AppGatewaySlots.GatewayForPort"/>); the scope watcher's
 /// side reads an app's mark (<see cref="AppGatewaySlots.MarkFor"/>). Pure — no kernel, no clock.</summary>
 public sealed class AppGatewaySlotsTests
 {
@@ -27,6 +28,7 @@ public sealed class AppGatewaySlotsTests
     public void Without_Routes_No_Port_Has_An_Opinion()
     {
         var slots = NewSlots();
+        Assert.Empty(slots.OverflowNodes); // spec #370: no session state yet — nothing overflows
 
         Assert.All(Enumerable.Range(0, Rt.AppSlots), k => Assert.Null(slots.GatewayForPort(Port(k))));
         Assert.Equal(0, slots.SlotOf("gw-a"));
@@ -55,7 +57,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Equal("gw-b", slots.GatewayForPort(Port(1)));
         Assert.Equal("gw-a", slots.GatewayForPort(Port(2)));
         Assert.Null(slots.GatewayForPort(Port(0))); // range 0: non-app traffic and groups without a node
-        Assert.All(Enumerable.Range(3, 6), k => Assert.Null(slots.GatewayForPort(Port(k)))); // never used
+        Assert.All(Enumerable.Range(3, 13), k => Assert.Null(slots.GatewayForPort(Port(k)))); // never used
         Assert.Empty(_warnings);
     }
 
@@ -81,76 +83,108 @@ public sealed class AppGatewaySlotsTests
     public void Freed_Slots_Are_Reused_Oldest_Freed_First_Once_No_Slot_Is_Left_Unused()
     {
         var slots = NewSlots();
-        string[] eight = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"];
-        slots.Update(Nodes(eight));
-        Assert.Equal(Enumerable.Range(1, 8), eight.Select(slots.SlotOf));
+        string[] all = [.. Enumerable.Range(1, 15).Select(i => $"n{i}")]; // fill every node slot first: only then does reuse kick in
+        slots.Update(Nodes(all));
+        Assert.Equal(Enumerable.Range(1, 15), all.Select(slots.SlotOf));
 
-        slots.Update(Nodes([.. eight.Except(["n3"])]));         // n3 freed first…
-        slots.Update(Nodes([.. eight.Except(["n3", "n6"])]));   // …then n6
+        slots.Update(Nodes([.. all.Except(["n3"])]));         // n3 freed first…
+        slots.Update(Nodes([.. all.Except(["n3", "n6"])]));   // …then n6
         Assert.Equal("n3", slots.GatewayForPort(Port(3)));
         Assert.Equal("n6", slots.GatewayForPort(Port(6)));
 
-        slots.Update(Nodes([.. eight.Except(["n3", "n6"]), "x"]));
+        slots.Update(Nodes([.. all.Except(["n3", "n6"]), "x"]));
         Assert.Equal(3, slots.SlotOf("x"));                     // the oldest-freed slot
         Assert.Equal("x", slots.GatewayForPort(Port(3)));       // n3's surviving connections now follow x (the documented reuse risk)
         Assert.Equal("n6", slots.GatewayForPort(Port(6)));
 
-        slots.Update(Nodes([.. eight.Except(["n3", "n6"]), "x", "y"]));
+        slots.Update(Nodes([.. all.Except(["n3", "n6"]), "x", "y"]));
         Assert.Equal(6, slots.SlotOf("y"));
         Assert.Empty(_warnings);
     }
 
     [Fact]
-    public void More_Than_Eight_Nodes_Ride_Slot_0_With_One_Warning()
+    public void Fifteen_Nodes_All_Hold_Slots_No_Warning_No_Overflow() // spec #370's ceiling: exactly the slot count stays quiet
     {
         var slots = NewSlots();
-        string[] ten = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10"];
-        var routes = Nodes(ten);
+        string[] all = [.. Enumerable.Range(1, 15).Select(i => $"n{i}")];
+
+        slots.Update(Nodes(all));
+        slots.Update(Nodes(all)); // every watcher tick re-reads the routes: still nothing to say
+
+        Assert.Equal(Enumerable.Range(1, 15), all.Select(slots.SlotOf));
+        Assert.Empty(slots.OverflowNodes);
+        Assert.Empty(_warnings); // the warning is for "more than 15" — 15 must not fire it
+    }
+
+    [Fact]
+    public void More_Than_Fifteen_Nodes_Ride_Slot_0_With_One_Warning()
+    {
+        var slots = NewSlots();
+        string[] sixteen = [.. Enumerable.Range(1, 16).Select(i => $"n{i}")];
+        var routes = Nodes(sixteen);
 
         slots.Update(routes);
         slots.Update(routes); // every watcher tick re-reads the routes: still one warning
 
-        Assert.Equal(Enumerable.Range(1, 8), ten.Take(8).Select(slots.SlotOf)); // the first 8 by group order
-        Assert.Equal(0, slots.SlotOf("n9"));
-        Assert.Equal(0, slots.SlotOf("n10"));
-        Assert.Equal(Rt.AppTunnelMark(0), slots.MarkFor("app-n9", routes)); // slot 0: no app opinion, the rules decide
-        Assert.Equal(Rt.AppTunnelMark(8), slots.MarkFor("app-n8", routes));
+        Assert.Equal(Enumerable.Range(1, 15), sixteen.Take(15).Select(slots.SlotOf)); // the first 15 by group order
+        Assert.Equal(0, slots.SlotOf("n16"));
+        Assert.Equal(Rt.AppTunnelMark(0), slots.MarkFor("app-n16", routes)); // slot 0: no app opinion, the rules decide
+        Assert.Equal(Rt.AppTunnelMark(15), slots.MarkFor("app-n15", routes));
         var warning = Assert.Single(_warnings);
-        Assert.Contains("more than 8 exit nodes", warning);
-        Assert.Contains("n9, n10", warning);
+        Assert.Contains("more than 15 exit nodes", warning);
+        Assert.Contains("n16", warning);
+        Assert.Equal(["n16"], slots.OverflowNodes); // spec #370: the slotless ids ride the snapshot
 
-        slots.Update(Nodes([.. ten.Except(["n2"])])); // a slot frees up: the first node without one takes it
-        Assert.Equal(2, slots.SlotOf("n9"));
-        Assert.Equal(0, slots.SlotOf("n10"));
+        slots.Update(Nodes([.. sixteen.Take(15)])); // n16's row goes away: overflow resolves with NO slot change — the list must still republish
+        Assert.Empty(slots.OverflowNodes);
         Assert.Single(_warnings);
+
+        slots.Update(Nodes([.. sixteen.Except(["n2"])])); // a slot frees up: the node without one takes it, none overflows now
+        Assert.Equal(2, slots.SlotOf("n16"));
+        Assert.Empty(slots.OverflowNodes);
+        Assert.Single(_warnings); // the warning stays one per session
     }
 
     [Theory]
     [InlineData(0, null)]
     [InlineData(1023, null)]     // below the slot space
     [InlineData(1024, null)]     // range 0 starts
-    [InlineData(8191, null)]     // range 0 ends
-    [InlineData(8192, "n1")]     // slot 1 starts
-    [InlineData(15359, "n1")]
-    [InlineData(15360, "n2")]
-    [InlineData(22527, "n2")]
-    [InlineData(22528, "n3")]
-    [InlineData(29695, "n3")]
-    [InlineData(29696, "n4")]
-    [InlineData(36863, "n4")]
-    [InlineData(36864, "n5")]
-    [InlineData(44031, "n5")]
-    [InlineData(44032, "n6")]
-    [InlineData(51199, "n6")]
-    [InlineData(51200, "n7")]
-    [InlineData(58367, "n7")]
-    [InlineData(58368, "n8")]
-    [InlineData(65535, "n8")]    // slot 8 ends at the last port
+    [InlineData(5055, null)]     // range 0 ends
+    [InlineData(5056, "n1")]     // slot 1 starts
+    [InlineData(9087, "n1")]
+    [InlineData(9088, "n2")]
+    [InlineData(13119, "n2")]
+    [InlineData(13120, "n3")]
+    [InlineData(17151, "n3")]
+    [InlineData(17152, "n4")]
+    [InlineData(21183, "n4")]
+    [InlineData(21184, "n5")]
+    [InlineData(25215, "n5")]
+    [InlineData(25216, "n6")]
+    [InlineData(29247, "n6")]
+    [InlineData(29248, "n7")]
+    [InlineData(33279, "n7")]
+    [InlineData(33280, "n8")]
+    [InlineData(37311, "n8")]
+    [InlineData(37312, "n9")]    // spec #370: the new slots 9–15 answer their nodes too
+    [InlineData(41343, "n9")]
+    [InlineData(41344, "n10")]
+    [InlineData(45375, "n10")]
+    [InlineData(45376, "n11")]
+    [InlineData(49407, "n11")]
+    [InlineData(49408, "n12")]
+    [InlineData(53439, "n12")]
+    [InlineData(53440, "n13")]
+    [InlineData(57471, "n13")]
+    [InlineData(57472, "n14")]
+    [InlineData(61503, "n14")]
+    [InlineData(61504, "n15")]
+    [InlineData(65535, "n15")]   // slot 15 ends at the last port — the exact tiling, no clamp
     [InlineData(65536, null)]
     public void Gateway_For_Port_Follows_The_Range_Boundaries(int port, string? node)
     {
         var slots = NewSlots();
-        slots.Update(Nodes("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"));
+        slots.Update(Nodes([.. Enumerable.Range(1, 15).Select(i => $"n{i}")]));
 
         Assert.Equal(node, slots.GatewayForPort(port));
     }

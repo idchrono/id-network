@@ -158,6 +158,22 @@ export function normalizeRules(rules: readonly Rule[]): Rule[] {
 
 export const RULE_ACTION_LABEL: Record<Rule["action"], string> = { gateway: "exit node", local: "this device", block: "block" };
 
+// spec #370: how far the DRAFT crosses this host's per-app exit-node slot count — the advisory band's verdict. A pure
+// derivation (works offline, no round trip): the distinct node ids the ENABLED app→gateway rows name, mirroring the
+// kernel's own law (AppGatewaySlots.NodesOf — pinned on both sides). null when the host has no slot mechanism
+// (appExitNodeSlots null/absent: Android/Windows/macOS, cgroup v1) or the draft stays within the ceiling. The band it
+// feeds is advisory and never gates Save — the check endpoint's philosophy ("advisory — never a gate on save").
+export function capacityVerdict(rules: readonly Rule[], slots: number | null | undefined): { exceeded: number; max: number } | null {
+  if (slots == null) return null;
+  const nodes = new Set<string>();
+  for (const r of rules) {
+    if (!r.enabled || r.kind !== "app" || r.action !== "gateway") continue;
+    const node = (r.nodeId ?? "").trim();
+    if (node && node !== LOCAL_EXIT) nodes.add(node); // the "local" sentinel never takes a slot (NodesOf's Gateway.Local law)
+  }
+  return nodes.size > slots ? { exceeded: nodes.size - slots, max: slots } : null;
+}
+
 // The rows as the server sees them, in table order (== match priority): match trimmed, nodeId only for gateway rows;
 // `enabled` is sent only when false (the server's shape). The client uid is never sent.
 export function wireRules(rules: readonly Rule[]): WireRule[] {

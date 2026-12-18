@@ -4,8 +4,11 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: four first-level views (#351 retired the Profiles page — the device''s one profile renders as a static ProfileCard on Connection; #352 retired the DNS page — DNS egress is fixed; #358 retired the Local network card — the Traffic page is the rules table only; #361 re-identified the Devices page — id `devices`, a pure peer list, its access-rule and port-forward cards retired), the Connection control-center layout, an always-visible inline Updates panel with the desktop auto-update switch (#183), and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T08:38:55Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-18T23:00:47+05:00 }
 sources:
+  - id: issue-370
+    resource: https://github.com/idchrono/id-network/issues/370
+    title: 'Traffic rules: raise Linux per-app exit-node slots 8 → 15 and surface the slot limit — advisory band + runtime overflow banner'
   - id: issue-366
     resource: https://github.com/idchrono/id-network/issues/366
     title: 'Traffic rules: text mode — edit the routing table as grouped plain text'
@@ -65,7 +68,7 @@ sources:
     title: Always-visible Updates panel (plan #183) — state line + check in every state, Install only while an offer stands
   - id: demo
     resource: src/IdNet.Client.Core/Web/ui/demo/plugin.ts
-    title: dev-only fixture backend — /api/* routes and the IDNET_UI_DEMO_* state switches (IDNET_UI_DEMO_UPDATES since plan #183)
+    title: dev-only fixture backend — /api/* routes and the IDNET_UI_DEMO_* state switches (IDNET_UI_DEMO_UPDATES since plan #183; IDNET_UI_DEMO_SLOTS since #370 — the Traffic rules slot-ceiling states)
   - id: kit
     resource: packages/ui/src/index.ts
     title: '@idnet/ui — Switch, SegmentedControl, PageHeader, InlineNotice, OrderedListEditor, ResultRow, hero StatTile'
@@ -114,7 +117,7 @@ The header `change token` button is deliberately kept; a later pass will redesig
 
 ## Storybook primitives
 
-New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`, `PageHeader`, `InlineNotice`, `OrderedListEditor`, `ResultRow`; `StatTile` gained the `hero` + `sub` variant. Reused kit primitives: `Section`, `SectionHead`, `Card`, `Button`, `Badge`, `Hint`, `EmptyState`, `Table`, `NavBar`, `Sparkline`, `Select`, `Input`, `Checkbox`, `ApplyBadge`, `Modal`, `Toasts`, `LogConsole`, `RowGrid`/`RowsGrid`. Client composites (`ProfileCard`, `ConnectionHero`, `UpdatePanel`, `PolicyStrip`, `RuleGroupList`, `PeerTable`, `DiagnosticLayer`) are page-level; `ProfileCard` has presentational stories (In use / Next connect / No server key — #351). `DnsSummary` left the composite set with the DNS page (#352); the Local network card left the Traffic composites with the page (#358 — `RulesTable`/`RulesEmpty` render `RoutingPage`, the rules table only; #366 added `RulesTextMode`, the same page rendered in text mode).
+New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`, `PageHeader`, `InlineNotice`, `OrderedListEditor`, `ResultRow`; `StatTile` gained the `hero` + `sub` variant. Reused kit primitives: `Section`, `SectionHead`, `Card`, `Button`, `Badge`, `Hint`, `EmptyState`, `Table`, `NavBar`, `Sparkline`, `Select`, `Input`, `Checkbox`, `ApplyBadge`, `Modal`, `Toasts`, `LogConsole`, `RowGrid`/`RowsGrid`. Client composites (`ProfileCard`, `ConnectionHero`, `UpdatePanel`, `PolicyStrip`, `RuleGroupList`, `PeerTable`, `DiagnosticLayer`) are page-level; `ProfileCard` has presentational stories (In use / Next connect / No server key — #351). `DnsSummary` left the composite set with the DNS page (#352); the Local network card left the Traffic composites with the page (#358 — `RulesTable`/`RulesEmpty` render `RoutingPage`, the rules table only; #366 added `RulesTextMode`, the same page rendered in text mode; #370 added `RulesSlotBand` / `RulesSlotOverflow` — the Traffic rules panel in its two slot-ceiling states, the draft-time advisory band and the live overflow banner + per-row marker, the demo switching them with `IDNET_UI_DEMO_SLOTS=band|overflow`).
 
 # Dependencies
 
@@ -132,7 +135,7 @@ New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`,
 
 # Verification
 
-- `npm run test --workspace @idnet/client-ui` — 51 files / 400 tests (2026-12-16, after #366 added the routing-text grammar and panel suites).
+- `npm run test --workspace @idnet/client-ui` — 52 files / 423 tests (2026-12-18, after #370 added the slot-capacity panel suite).
 - `npm run build --workspace @idnet/client-ui`, `npm run build-storybook`, `scripts/ui-build.sh` and `dotnet test tests/IdNet.Tests -c Release` are the release gates.
 
 

@@ -162,6 +162,18 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// the group's node rides the SNAT port-range slot of its cgroup mark); otherwise the same reason as <see cref="AppSplitUnsupported"/>.</summary>
     public string? AppExitNodesUnsupported => AppSplitUnsupported;
 
+    /// <inheritdoc />
+    /// <remarks>Spec #370: the port-slot mechanism IS the cgroup-v2 kernel split — wherever app groups can name their own exit
+    /// node, the host answers with its node-slot count (<see cref="Rt.AppSlots"/> − 1 = 15); a cgroup v1/hybrid host answers null
+    /// with the <see cref="AppSplitUnsupported"/> reason next door. A capability, not a session state: it answers while idle too,
+    /// so the SPA's draft-time capacity advisory never needs a live session.</remarks>
+    public int? AppExitNodeSlots => AppExitNodesUnsupported is null ? Rt.AppSlots - 1 : null;
+
+    /// <inheritdoc />
+    /// <remarks>Spec #370: the live session's slot table — null outside app mode (no session), empty while every node holds a
+    /// slot. Lock-free like <see cref="GatewayFor"/>: one volatile read of the platform field, then the slots' immutable snapshot.</remarks>
+    public IReadOnlyList<string>? AppFlowSlotOverflow => _appFlow?.Slots.OverflowNodes;
+
     /// <summary>The reason kept by the #285 refusal's wording pin — the cgroup-v2 answer of <see cref="AppBlockUnsupported"/>.</summary>
     internal const string KernelSplitBlockReason = "the kernel split carries no per-flow identity, so an app “block” row cannot be enforced here";
 

@@ -930,6 +930,24 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("node-a", row.GetProperty("nodeId").GetString());
     }
 
+    [Fact]
+    public async Task State_Carries_The_Slot_Capability_And_The_Live_Overflow() // spec #370: the additive state fields
+    {
+        // A slot host answers its ceiling (15) and, with a live overflown session, the slotless ids — the SPA's advisory band
+        // and overflow banner read exactly these two.
+        await using var capped = new PlatformWeb(new AppNodesPlatform(null, appExitNodeSlots: 15, appFlowSlotOverflow: ["gw-x", "gw-y"]));
+        var state = await capped.GetJsonAsync("/api/state");
+        Assert.Equal(15, state.GetProperty("platform").GetProperty("appExitNodeSlots").GetInt32());
+        Assert.Equal(["gw-x", "gw-y"], state.GetProperty("appSlotOverflow").EnumerateArray().Select(e => e.GetString()));
+
+        // A host without the slot mechanism answers null → both fields stay OMITTED (the wire contract's null rule; the
+        // state-idle golden pins the same shape for the platformless fixture).
+        await using var idle = new PlatformWeb(new AppNodesPlatform(null));
+        var plain = await idle.GetJsonAsync("/api/state");
+        Assert.False(plain.GetProperty("platform").TryGetProperty("appExitNodeSlots", out _));
+        Assert.False(plain.TryGetProperty("appSlotOverflow", out _));
+    }
+
     // ---- /api/routing: the app→block gate (plan refuse-app-block-on-linux #285) --------------------------------------
 
     private const string KernelSplitBlockReason = IdNet.Client.Linux.LinuxPlatform.KernelSplitBlockReason; // the AC5 wording pin: the test asserts THE platform's sentence, not a copy
@@ -1163,10 +1181,12 @@ public class DesktopWebApiTests : IAsyncLifetime
     /// the interface default "cannot know"); nothing here connects, so every kernel-touching member refuses.</summary>
     private sealed class AppNodesPlatform(string? appExitNodesUnsupported, string? appLocalUnsupported = null, bool appPaths = false,
         Func<string, (string? Id, string? Error)>? normalizeAppId = null, IReadOnlyList<SystemDnsServer>? systemDns = null,
-        Func<string?>? appBlockUnsupported = null) : IClientPlatform
+        Func<string?>? appBlockUnsupported = null, int? appExitNodeSlots = null, IReadOnlyList<string>? appFlowSlotOverflow = null) : IClientPlatform
     {
         public string Name => "app-nodes";
         public string? AppExitNodesUnsupported => appExitNodesUnsupported;
+        public int? AppExitNodeSlots => appExitNodeSlots;                       // spec #370: the host's slot ceiling (null = no slot mechanism)
+        public IReadOnlyList<string>? AppFlowSlotOverflow => appFlowSlotOverflow; // spec #370: the live session's slotless ids (null when idle)
         public string? AppBlockUnsupported => appBlockUnsupported is not null ? appBlockUnsupported()
             : AppExitNodesUnsupported is { } noFlow ? $"{noFlow} — and a “block” row for an app needs exactly that flow identity" : null; // mirrors the interface default verbatim (plan refuse-app-block-on-linux #285) — the callback answers the gate on its own
         public string? AppLocalUnsupported => appLocalUnsupported;
