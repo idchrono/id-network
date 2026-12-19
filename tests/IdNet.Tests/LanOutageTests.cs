@@ -163,7 +163,8 @@ public class LanOutageTests
         sink.Send(forged, forged.Length, new IPEndPoint(IPAddress.Loopback, a.TestUdpPort));
 
         var echo = sink.ReceiveAsync(); // ONE receive task: it also catches the honest reply below (a second concurrent receive would starve)
-        Assert.False(echo.Wait(2000), "a claimed static that is not the sender's drew an HsReply — the fingerprint gate did not hold");
+        var winner = await Task.WhenAny(echo, Task.Delay(2000)); // WhenAny does not consume echo — the honest reply below rides the same task
+        Assert.True(winner != echo, "a claimed static that is not the sender's drew an HsReply — the fingerprint gate did not hold");
 
         // The honest claim under the same id still gets its session — the entry was never poisoned:
         var (pending, honestM1) = Handshake.Initiate(kpM.Private, kpA.Public);
@@ -205,7 +206,8 @@ public class LanOutageTests
         var (_, forgedM1) = Handshake.Initiate(bogus.Private, kpA.Public);
         await sock.SendAsync(conn.SealDatagram(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), forgedM1), serverEp, cts.Token);
         var echo = sock.ReceiveAsync(); // ONE receive task; the honest reply below arrives on it
-        Assert.False(echo.Wait(2000), "the target answered a handshake whose claimed static is not the sender's id");
+        var winner = await Task.WhenAny(echo, Task.Delay(2000));
+        Assert.True(winner != echo, "the target answered a handshake whose claimed static is not the sender's id");
 
         // The honest claim of the same member completes through the very same relay: session keys real on both sides.
         var (pending, honestM1) = Handshake.Initiate(kpM.Private, kpA.Public);
@@ -265,11 +267,13 @@ public class LanOutageTests
 
         var first = sink.ReceiveAsync();
         Knock(new IPEndPoint(IPAddress.Loopback, budgetNode.TestUdpPort), kpB); // first knock to the budgeted node: answered
-        Assert.True(first.Wait(5000), "the first in-budget outage handshake drew no reply");
+        var answered = await Task.WhenAny(first, Task.Delay(5000));
+        Assert.True(ReferenceEquals(first, answered), "the first in-budget outage handshake drew no reply"); // Same carries no message overload — ReferenceEquals keeps the original message
 
         var second = sink.ReceiveAsync();
         Knock(new IPEndPoint(IPAddress.Loopback, budgetNode.TestUdpPort), kpB); // second knock inside the same minute: budget spent — silence
-        Assert.False(second.Wait(1000), "the budget was spent yet a second handshake was answered");
+        var winner = await Task.WhenAny(second, Task.Delay(1000));
+        Assert.True(winner != second, "the budget was spent yet a second handshake was answered");
         conn.Dispose();
     }
 

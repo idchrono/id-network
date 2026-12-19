@@ -77,7 +77,7 @@ public class DiagReportTests
         var doctor = doc.IndexOf("\n## doctor\n", StringComparison.Ordinal);
         var platform = doc.IndexOf("\n## platform\n", StringComparison.Ordinal);
         var logSection = doc.IndexOf("\n## logs\n", StringComparison.Ordinal);
-        Assert.True(doc.StartsWith("# idnet diagnostic report", StringComparison.Ordinal));
+        Assert.StartsWith("# idnet diagnostic report", doc, StringComparison.Ordinal);
         Assert.True(0 < state && state < dns && dns < doctor && doctor < platform && platform < logSection);
 
         Assert.Contains("receiveErrors: 7", doc, StringComparison.Ordinal); // the #171 tell rides the dns section

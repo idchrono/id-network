@@ -41,6 +41,14 @@ public static class PfAnchor
     internal static void Apply(string anchor, string rules, IReadOnlyList<string> signatures, string? tempDir,
         Action<string, string> run, Func<string, string, string> capture)
     {
+        // pf(4) anchors are a macOS mechanism — no Windows host loads them. The guard states that contract and satisfies
+        // CA1416 for the two Unix-mode calls below (this assembly cross-compiles on plain net10.0, so the analyzer cannot
+        // infer the OS); failing loudly on Windows beats silently downgrading the rules-file modes there.
+        if (OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("pf anchors are a macOS mechanism (pf(4)) — no Windows host loads them");
+        }
+
         var dir = tempDir ?? DefaultTempDirectory();
         Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var file = Path.Combine(dir, $"pf-anchor-{Guid.NewGuid():N}.conf");
