@@ -170,8 +170,9 @@ public class LanDirectPathTests
         var bad = Wire.Encode(UdpType.Data, kp.Id, Identity.FromDisplay(a.NodeIdHex), new byte[40]);
         sink.Send(bad, bad.Length, aEp);
 
-        var answered = sink.ReceiveAsync().Wait(800); // silence window: the required answer to all three frames is NO answer
-        Assert.False(answered, "the node answered a direct-line frame it must silently drop");
+        var reply = sink.ReceiveAsync();
+        var winner = await Task.WhenAny(reply, Task.Delay(800)); // silence window: the required answer to all three frames is NO answer
+        Assert.True(winner != reply, "the node answered a direct-line frame it must silently drop");
 
         Assert.Null(a.TestPeerDirectEp(Identity.Display(kp.Id)));
         conn.Dispose();

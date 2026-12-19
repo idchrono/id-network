@@ -155,7 +155,8 @@ public sealed class DiagChecksLeakGuardTests
             LeakGuardProvider = () => new DiagLeakGuardWanted(true, Policy()),
             Platform = new FakeGuardPlatform { Observed = new(true, true, "in force") },
         };
-        var report = (await runner.TryStart(ctx, null, CancellationToken.None))!;
+        var run = runner.TryStart(ctx, null, CancellationToken.None)!; // a fresh runner never rejects a concurrent start — the `!` is the test's premise
+        var report = (await run)!;
 
         Assert.Equal(DiagLayer.LeakGuard, report.Layers[0].Layer); // FIRST in the walk
         Assert.NotEqual(DiagStatus.Skip, report.Layers[0].Checks[0].Status);

@@ -263,7 +263,7 @@ public sealed class Engine
 
     /// <summary>Test seam for the SYSTEM-resolver proof (spec #322, Approach §3 — the macOS form of the self-test): the
     /// sender that resolves one fresh probe name through the OS's own resolver. Production keeps it null and calls
-    /// <see cref="System.Net.Dns.GetHostAddressesAsync"/> (mDNSResponder on macOS); a scripted sender aimed at the session
+    /// <see cref="System.Net.Dns.GetHostAddressesAsync(string, CancellationToken)"/> (mDNSResponder on macOS); a scripted sender aimed at the session
     /// resolver proves the wiring, one that drops the name is the inert case — the same posture as
     /// <see cref="LoopbackProbeSender"/>. Only consulted on a platform whose redirect IS a system-resolver override
     /// (<see cref="IClientPlatform.DnsRedirectUsesSystemResolver"/>). See <see cref="ProveSystemDnsRedirect"/>.</summary>
@@ -809,7 +809,7 @@ public sealed class Engine
                     }
 
                     var plainText = entry.Trim(); // the entry's own text is its display name — the frame lists what the user configured
-                    dohProviders.Add(new DohProviderState(plainText, plainText) { IsPlain = true, PlainEndpoint = plainEp, Pins = [plainEp.Address] });
+                    dohProviders.Add(new DohProviderState(plainText, plainText) { IsPlain = true, PlainEndpoint = plainEp, Pins = [plainEp!.Address] });
                     AppLog.Info($"dns: {dnsMode.ToWire()} — plain DNS forwarder {plainText} goes out directly (no hostname, no re-pin)");
                     continue;
                 }
@@ -1607,7 +1607,7 @@ public sealed class Engine
     }
 
     /// <summary>The production sender of <see cref="ProveSystemDnsRedirect"/>: the OS resolver, not this process's socket —
-    /// <see cref="System.Net.Dns.GetHostAddressesAsync"/> is what mDNSResponder answers on macOS. Any answer or failure is
+    /// <see cref="System.Net.Dns.GetHostAddressesAsync(string, CancellationToken)"/> is what mDNSResponder answers on macOS. Any answer or failure is
     /// irrelevant: a REFUSED/NXDOMAIN reply still proves the query arrived, and the resolver's counter is the proof.</summary>
     private static async Task SendSystemProbeAsync(string name, CancellationToken ct)
     {

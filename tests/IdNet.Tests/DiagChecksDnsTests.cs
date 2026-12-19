@@ -508,7 +508,7 @@ public class DiagChecksDnsTests
         File.Delete(path); // leave no scratch behind beyond the dispose
         Assert.Equal(DiagStatus.Pass, result.Status);
         Assert.Equal([new System.Net.IPEndPoint(IPAddress.Parse("192.168.1.1"), 53)], probed); // the detected server, dialled by number
-        Assert.Equal(0, handler.RequestedUrls.Count); // no DoH dial for the alias
+        Assert.Empty(handler.RequestedUrls); // no DoH dial for the alias
     }
 
     /// <summary>A scratch path under the repo's gitignored <c>.tmp/</c> (AGENTS.md convention), located by walking up to the
