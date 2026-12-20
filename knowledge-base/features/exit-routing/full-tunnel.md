@@ -2,10 +2,13 @@
 type: Domain
 title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
-tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
+tags: [client, tunnel, routing, gateway, linux, android, macos, windows, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-18T23:00:47+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
 sources:
+  - id: spec-380
+    resource: https://github.com/idchrono/id-network/issues/380
+    title: 'OpenWrt client (idnet-client-openwrt): full-tunnel gateway for the home LAN — the one rules table steers the LAN''s forwarded traffic too; app rows and the exit-node role refused by name'
   - id: issue-370-slot-ceiling
     resource: https://github.com/idchrono/id-network/issues/370
     title: 'Traffic rules: raise Linux per-app exit-node slots 8 → 15 and surface the slot limit — advisory band + runtime overflow banner'
@@ -213,7 +216,7 @@ internet traffic rides the mesh to an exit node, shaped by **one ordered routing
 first match wins, local rows lead) with everything unmatched going to one explicit target — the table `Default`. The only other session shape is the **exit-node role**,
 which forwards its peers' traffic instead of routing its own and ignores this host's stored routing. The table and the
 target live in [routing.json](routing-settings.md) and are edited in the shared web UI (Routing → Traffic rules, plus
-the connect bar's "Exit node" target) on every client (Linux, macOS, Windows, Android).
+the connect bar's "Exit node" target) on every client (Linux, macOS, Windows, Android, OpenWrt).
 
 History: plan route-mode-selector (archived) introduced a `RouteMode` key with four mutually exclusive modes. Plan
 full-tunnel-app-domain-rules removed the two middle ones, the former "apps" and "domains" modes; their app list and domain
@@ -301,6 +304,15 @@ A platform that can do only part of the order applies that part:
 | Domain rules, DNS observation | ✅ | ✅ | ✅ | ✅ | — (`localExitReason`) | — (`localExitReason`) |
 | Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base (app mode: TUN base + local relay) | ✅ LOCAL base | ✅ = only the tunnel apps use the tunnel | ✅ = only the tunnel apps use the tunnel |
 
+- **OpenWrt** ([#380](https://github.com/idchrono/id-network/issues/380), the router as a full-tunnel gateway for
+  its home LAN): the domain/ip rows and the `Default` apply to the router's own AND the LAN's forwarded traffic —
+  the reused `NetConfig` policy routing carries both into the TUN, and `OpenWrtGateway` MASQUERADEs LAN→TUN to
+  the router's own overlay IP (no advertised LAN subnets, #180 stands). `app` rows are refused with the named
+  `AppExitNodesUnsupported` reason ("per-app rules are not available on OpenWrt — the router cannot see LAN
+  devices' apps") and the exit-node role with `ExitNodeUnsupported`; `local` rows and the per-destination
+  carve-outs work (`LocalExitUnsupported = null` — the FORWARD guard jumps to the shared IDNETCARVE chains).
+  DNS observation sees LAN queries through the dnsmasq chain, so domain rows steer LAN traffic. See
+  [OpenWrt client](../../clients/openwrt-client.md).
 - **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Every `app → gateway`
   row names its node (an empty gateway is a 400 on save, a dropped row with a Warn on load); `local` is the other app
   target; `block` is **refused at save** by the dedicated gate `IClientPlatform.AppBlockUnsupported` — on this host

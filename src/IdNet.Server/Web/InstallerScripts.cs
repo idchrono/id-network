@@ -15,6 +15,9 @@ internal static class InstallerScripts
     /// <summary>The platforms the server bootstrap knows (spec #234: systemd is the only server service, so Linux only).</summary>
     public static readonly IReadOnlyList<string> ServerPlatforms = ["server-linux-x64", "server-linux-arm64"];
 
+    /// <summary>The platforms the OpenWrt bootstrap knows (spec #380: musl aarch64/x86_64 only).</summary>
+    public static readonly IReadOnlyList<string> OpenWrtPlatforms = ["openwrt-arm64", "openwrt-x64"];
+
     /// <summary>Validates the <c>base</c> query value: an absolute https URL with a host and no userinfo/query/fragment,
     /// normalized to exactly one trailing slash. Anything else is refused (400) — the page supplies its own
     /// <c>location.origin</c> + <c>/downloads/</c>, and an install over cleartext is not offered by design.</summary>
@@ -45,6 +48,11 @@ internal static class InstallerScripts
     /// assignment per server platform — the same offer rule as the client bootstrap, keyed by the <c>server-*</c> platforms.</summary>
     public static string RenderServer(string template, string baseUrl, DownloadsCatalog catalog)
         => RenderPosix(template, baseUrl, catalog, ServerPlatforms);
+
+    /// <summary>Renders the POSIX OpenWrt bootstrap (spec #380): the base + one <c>OFFER_OPENWRT_*_{VERSION,URL,SHA256}</c>
+    /// assignment per musl platform — the same offer rule as the client bootstrap, keyed by the <c>openwrt-*</c> platforms.</summary>
+    public static string RenderOpenWrt(string template, string baseUrl, DownloadsCatalog catalog)
+        => RenderPosix(template, baseUrl, catalog, OpenWrtPlatforms);
 
     /// <summary>The shared POSIX substitution: <c>{{BASE}}</c> + the <c>{{OFFERS}}</c> table, every value shell-quoted.</summary>
     private static string RenderPosix(string template, string baseUrl, DownloadsCatalog catalog, IReadOnlyList<string> platforms)
