@@ -151,7 +151,8 @@ describe("public downloads page", () => {
 
 // Spec #215: the one-command install block. Over https the page offers a copyable command per OS built from its own
 // origin; over http it must offer none (a piped script over cleartext is unverifiable code execution). Spec #234 adds the
-// fourth row — the server bootstrap — under the SAME gate, for every visitor.
+// fourth row — the server bootstrap — under the SAME gate, for every visitor; spec #380's follow-up adds the fifth — the
+// OpenWrt router bootstrap (plain `sh`, the router shell is root) under the same gate.
 describe("public downloads — install block", () => {
     async function mount(secure: boolean) {
         const stub = stubFetch();
@@ -168,6 +169,7 @@ describe("public downloads — install block", () => {
             unix: `curl -fsSL '${window.location.origin}/downloads/install.sh?base=${base}' | sudo sh`,
             windows: `irm '${window.location.origin}/downloads/install.ps1?base=${base}' | iex`,
             server: `curl -fsSL '${window.location.origin}/downloads/install-server.sh?base=${base}' | sudo sh`,
+            openwrt: `curl -fsSL '${window.location.origin}/downloads/install-openwrt.sh?base=${base}' | sh`,
         };
     }
 
@@ -176,18 +178,20 @@ describe("public downloads — install block", () => {
         return [...container.querySelectorAll<HTMLElement>(".row-label")].find((l) => l.textContent === text);
     }
 
-    it("over https renders the three client rows plus the server row, every command carrying this page's origin", async () => {
+    it("over https renders the three client rows plus the server and OpenWrt rows, every command carrying this page's origin", async () => {
         const view = await mount(true);
         const panel = view.container.querySelector("#downloads-install-panel") as HTMLElement;
         expect(panel).not.toBeNull();
         expect(view.container.querySelector("#downloads-install-insecure")).toBeNull();
 
         const labels = [...panel.querySelectorAll(".row-label")].map((l) => l.textContent);
-        expect(labels).toEqual(["Linux · x64 / arm64", "macOS · Apple Silicon", "Windows · x64 · elevated PowerShell", "Linux · server"]);
+        expect(labels).toEqual(["Linux · x64 / arm64", "macOS · Apple Silicon", "Windows · x64 · elevated PowerShell", "Linux · server", "OpenWrt · arm64 / x64 · root shell"]);
 
         const expected = commands();
         const rendered = [...panel.querySelectorAll("pre.cfg")].map((p) => p.textContent);
-        expect(rendered).toEqual([expected.unix, expected.unix, expected.windows, expected.server]); // the server command rides install-server.sh, shown to all visitors
+        // the server command rides install-server.sh and the OpenWrt one install-openwrt.sh (plain `sh` — the router
+        // shell is root, no sudo), both shown to all visitors
+        expect(rendered).toEqual([expected.unix, expected.unix, expected.windows, expected.server, expected.openwrt]);
     });
 
     it("the server row is a copyable row like the client ones and its note names the systemd service and the in-place update", async () => {
@@ -204,14 +208,16 @@ describe("public downloads — install block", () => {
         expect(note).toContain("re-run"); // re-running updates the installed server in place
     });
 
-    it("over http offers no command, only the https hint — the server command included", async () => {
+    it("over http offers no command, only the https hint — the server and OpenWrt commands included", async () => {
         const view = await mount(false);
         expect(view.container.querySelector("#downloads-install")).toBeNull();
         expect(view.container.querySelector("#downloads-install-server-note")).toBeNull(); // the note belongs to the secure panel
         expect(view.container.querySelector("#downloads-install-insecure")?.textContent).toContain("only over https");
         expect(view.container.textContent).not.toContain("install.sh?base=");
         expect(view.container.textContent).not.toContain("install-server.sh");
+        expect(view.container.textContent).not.toContain("install-openwrt.sh");
         expect(view.container.textContent).not.toContain("Linux · server");
+        expect(view.container.textContent).not.toContain("OpenWrt");
     });
 
     it("the copy button puts the whole command on the clipboard", async () => {
@@ -233,6 +239,22 @@ describe("public downloads — install block", () => {
         fireEvent.click(label.nextElementSibling!.querySelector("button") as HTMLButtonElement);
 
         expect(writeText).toHaveBeenCalledWith(commands().server);
+    });
+
+    it("the OpenWrt row is a copyable row like the others and pipes to plain sh — the router shell is root, no sudo", async () => {
+        const writeText = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64", clipboard: { writeText } });
+        const view = await mount(true);
+
+        const label = rowLabel(view.container, "OpenWrt · arm64 / x64 · root shell");
+        expect(label, "the OpenWrt row is missing").toBeTruthy(); // the panel offers the router bootstrap over https
+        expect(label?.nextElementSibling?.querySelector("button")?.textContent).toBe("copy"); // the kit CopyButton, not a new widget
+        expect(label?.nextElementSibling?.nextElementSibling?.textContent).toBe(commands().openwrt); // its command block below the row
+        expect(commands().openwrt).toContain("install-openwrt.sh?base="); // the same ?base= idiom as every other row
+        expect(commands().openwrt.endsWith("| sh")).toBe(true); // no sudo: install-openwrt.sh expects the root shell OpenWrt already gives
+
+        fireEvent.click(label!.nextElementSibling!.querySelector("button") as HTMLButtonElement);
+        expect(writeText).toHaveBeenCalledWith(commands().openwrt);
     });
 });
 

@@ -105,21 +105,26 @@ type InstallRow = { os: string; detail: string; command: string };
 // Spec #234 adds the fourth row: the same one-command idiom pointed at install-server.sh, which hands the binary over to
 // `idnet-server install-service` instead of to the client. It is a row like the others — shown to every visitor, on the
 // same https gate as the client commands — because whoever reaches this page is allowed to install a server.
+// Spec #380's follow-up adds the fifth row: install-openwrt.sh, the router bootstrap. It pipes to plain `sh`, not
+// `sudo sh` — OpenWrt's shell IS root (the script refuses a non-root run), exactly the invocation its header documents.
 function installRows(origin: string): InstallRow[] {
     const root = `${origin}/downloads/`;
     const base = encodeURIComponent(root);
     const unix = `curl -fsSL '${origin}/downloads/install.sh?base=${base}' | sudo sh`;
     const windows = `irm '${origin}/downloads/install.ps1?base=${base}' | iex`;
     const server = `curl -fsSL '${origin}/downloads/install-server.sh?base=${base}' | sudo sh`;
+    const openwrt = `curl -fsSL '${origin}/downloads/install-openwrt.sh?base=${base}' | sh`;
     return [
         { os: "Linux", detail: "x64 / arm64", command: unix },
         { os: "macOS", detail: "Apple Silicon", command: unix },
         { os: "Windows", detail: "x64 · elevated PowerShell", command: windows },
         { os: "Linux", detail: "server", command: server },
+        { os: "OpenWrt", detail: "arm64 / x64 · root shell", command: openwrt },
     ];
 }
 
-// The install/update block: one copyable command per OS, plus the server bootstrap (spec #234). The client commands
+// The install/update block: one copyable command per OS, plus the server bootstrap (spec #234) and the OpenWrt router
+// bootstrap (spec #380). The client commands
 // download the current release, verify its sha-256 and hand over to the client's own install-service (service
 // registration, or an in-place update + restart); the server command does the same for the server binary.
 function InstallPanel({ origin, secure }: { origin: string; secure: boolean }): ReactNode {

@@ -65,9 +65,10 @@ public class OpenWrtGatewayTests
     // ---- FORWARD guard (v4) ---------------------------------------------------------------------------------------
 
     [Fact]
-    public void Guard_Allows_Tunnel_And_Lan_Then_Carve_Then_Drop_Last()
+    public void Guard_First_Install_Fills_The_Primary_Then_Hooks_Once()
     {
-        var cmds = OpenWrtGateway.GuardCommands(Policy("idnet0", "192.168.1.0/24"));
+        // No guard jump in the dump → the first install keeps the fill-then-hook shape on the canonical chain.
+        var cmds = OpenWrtGateway.GuardCommands(Policy("idnet0", "192.168.1.0/24"), "-P FORWARD ACCEPT");
 
         Assert.Equal(new[]
         {
@@ -83,21 +84,97 @@ public class OpenWrtGatewayTests
         }, Render(cmds));
 
         var list = Render(cmds).ToList();
-        // The catch-all DROP is LAST (after every allow + the carve jump) — the kill-switch promise.
+        // The catch-all DROP is LAST in the fill (after every allow + the carve jump) — the kill-switch promise.
         Assert.Equal("iptables -t filter -A IDNETFWD -j DROP", list[^2]);
         // The carve jump sits immediately before the DROP (#373 per-destination DIRECT allows pass).
         Assert.True(list.IndexOf("iptables -t filter -A IDNETFWD -j IDNETCARVE") < list.FindIndex(c => c.EndsWith("-j DROP", StringComparison.Ordinal)));
+        // The jump arrives only once the chain is complete, check-then-insert (idempotent over a crashed run).
         Assert.Equal("-t filter -C FORWARD -j IDNETFWD", cmds[^1].Check);
+    }
+
+    [Fact]
+    public void Guard_Refresh_Rotates_The_Jump_In_Place_And_Never_Deletes_It()
+    {
+        // A live jump on the primary at rule 1 → the candidate is the rotation slot, filled COMPLETE off-jump, then ONE
+        // -R replacement swaps the jump over and the retired chain drains best effort.
+        var cmds = OpenWrtGateway.GuardCommands(Policy("idnet0", "192.168.1.0/24"), "-P FORWARD ACCEPT\n-A FORWARD -j IDNETFWD");
+
+        Assert.Equal(new[]
+        {
+            "iptables -t filter -N IDNETFWD2",
+            "iptables -t filter -F IDNETFWD2",
+            "iptables -t filter -A IDNETFWD2 -o idnet0 -j ACCEPT",
+            "iptables -t filter -A IDNETFWD2 -i idnet0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+            "iptables -t filter -A IDNETFWD2 -d 192.168.1.0/24 -j ACCEPT",
+            "iptables -t filter -N IDNETCARVE",
+            "iptables -t filter -A IDNETFWD2 -j IDNETCARVE",
+            "iptables -t filter -A IDNETFWD2 -j DROP",
+            "iptables -t filter -R FORWARD 1 -j IDNETFWD2",
+            "iptables -t filter -F IDNETFWD",
+            "iptables -t filter -X IDNETFWD",
+        }, Render(cmds));
+
+        var list = Render(cmds).ToList();
+        // THE fail-closed pin: the refresh never removes the guard jump before the replacement exists — no -D FORWARD
+        // anywhere, the single -R swap comes only AFTER the candidate's catch-all DROP, and the retired chain's
+        // flush/delete come only AFTER the swap (nothing jumps to it anymore).
+        Assert.DoesNotContain(list, c => c.Contains("-D FORWARD", StringComparison.Ordinal));
+        var swap = list.FindIndex(c => c.StartsWith("iptables -t filter -R FORWARD", StringComparison.Ordinal));
+        Assert.True(list.FindIndex(c => c.EndsWith("-j DROP", StringComparison.Ordinal)) < swap);
+        Assert.True(swap < list.IndexOf("iptables -t filter -F IDNETFWD"));
+        Assert.True(swap < list.IndexOf("iptables -t filter -X IDNETFWD"));
+        Assert.Single(list, c => c.Contains("-R FORWARD", StringComparison.Ordinal)); // ONE rule replacement, not delete-then-insert
+        Assert.False(cmds[swap].Quiet); // the swap is loud: a failed re-point throws with the old chain + jump untouched
+        Assert.True(cmds[^1].Quiet); // the retirement is best effort
+        Assert.True(cmds[^2].Quiet);
+        Assert.Null(cmds[swap].Check); // a replacement, never a check-then-insert that could skip the swap
+    }
+
+    [Fact]
+    public void Guard_Refresh_Swaps_Back_From_The_Rotation_Slot_And_Counts_The_Real_Rule_Position()
+    {
+        // The jump lives on the slot at rule 2 (another rule precedes it) → the candidate is the primary again, and the
+        // -R carries the dump's 1-based position among the -A lines, not a hardcoded 1.
+        var cmds = OpenWrtGateway.GuardCommands(Policy("idnet0", "192.168.1.0/24"), "-P FORWARD ACCEPT\n-A FORWARD -m comment --comment \"other\"\n-A FORWARD -j IDNETFWD2");
+
+        Assert.Equal(new[]
+        {
+            "iptables -t filter -N IDNETFWD",
+            "iptables -t filter -F IDNETFWD",
+            "iptables -t filter -A IDNETFWD -o idnet0 -j ACCEPT",
+            "iptables -t filter -A IDNETFWD -i idnet0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+            "iptables -t filter -A IDNETFWD -d 192.168.1.0/24 -j ACCEPT",
+            "iptables -t filter -N IDNETCARVE",
+            "iptables -t filter -A IDNETFWD -j IDNETCARVE",
+            "iptables -t filter -A IDNETFWD -j DROP",
+            "iptables -t filter -R FORWARD 2 -j IDNETFWD",
+            "iptables -t filter -F IDNETFWD2",
+            "iptables -t filter -X IDNETFWD2",
+        }, Render(cmds));
+        Assert.DoesNotContain(Render(cmds), c => c.Contains("-D FORWARD", StringComparison.Ordinal));
     }
 
     [Fact]
     public void Guard_Without_A_Tunnel_Interface_Still_Drops_Forwarded_Wan()
     {
         // Armed at the Connect desire before the TUN materializes: no interface ACCEPT yet, but the block stands.
-        var cmds = OpenWrtGateway.GuardCommands(Policy(null, "192.168.1.0/24"));
+        var cmds = OpenWrtGateway.GuardCommands(Policy(null, "192.168.1.0/24"), null);
         var rendered = Render(cmds);
         Assert.DoesNotContain(rendered, c => c.Contains("-o idnet0", StringComparison.Ordinal));
         Assert.Contains("iptables -t filter -A IDNETFWD -j DROP", rendered);
+    }
+
+    [Fact]
+    public void Forward_Jump_Parses_The_Live_Name_And_Rule_Position_Suffix_Exact()
+    {
+        // -A lines only, 1-based; the policy line never counts.
+        Assert.Equal(("IDNETFWD", 1), OpenWrtGateway.ForwardJump("-P FORWARD ACCEPT\n-A FORWARD -j IDNETFWD", "IDNETFWD", "IDNETFWD2"));
+        Assert.Equal(("IDNETFWD2", 2), OpenWrtGateway.ForwardJump("-P FORWARD ACCEPT\n-A FORWARD -m comment --comment \"x\"\n-A FORWARD -j IDNETFWD2", "IDNETFWD", "IDNETFWD2"));
+        // Suffix-exact: the slot's jump never reads as the primary's (and a v4 name never matches a v6 dump line).
+        Assert.Equal(("IDNETFWD2", 1), OpenWrtGateway.ForwardJump("-A FORWARD -j IDNETFWD2", "IDNETFWD", "IDNETFWD2"));
+        Assert.Equal((null, null), OpenWrtGateway.ForwardJump("-A FORWARD -j IDNETFWD6", "IDNETFWD", "IDNETFWD2"));
+        Assert.Equal((null, null), OpenWrtGateway.ForwardJump("-P FORWARD ACCEPT", "IDNETFWD", "IDNETFWD2"));
+        Assert.Equal((null, null), OpenWrtGateway.ForwardJump(null, "IDNETFWD", "IDNETFWD2")); // an unreadable dump reads as no jump
     }
 
     // ---- FORWARD guard (v6) ---------------------------------------------------------------------------------------
@@ -105,7 +182,7 @@ public class OpenWrtGatewayTests
     [Fact]
     public void Guard_V6_Keeps_Lan_Local_And_Drops_Wan()
     {
-        var cmds = OpenWrtGateway.GuardCommandsV6(Policy("idnet0", "192.168.1.0/24", "fd00:1::/64"));
+        var cmds = OpenWrtGateway.GuardCommandsV6(Policy("idnet0", "192.168.1.0/24", "fd00:1::/64"), "-P FORWARD ACCEPT");
 
         Assert.Equal(new[]
         {
@@ -122,22 +199,62 @@ public class OpenWrtGatewayTests
 
         // The mesh is IPv4-only: no TUN ACCEPT in the v6 chain; the v4 LAN cidr never leaks into it.
         Assert.DoesNotContain(Render(cmds), c => c.Contains("192.168.1.0", StringComparison.Ordinal));
+        Assert.Equal("-C FORWARD -j IDNETFWD6", cmds[^1].Check);
     }
 
     [Fact]
-    public void Guard_Remove_Unhooks_Both_Families_All_Best_Effort()
+    public void Guard_V6_Refresh_Rotates_The_Jump_In_Place_And_Never_Deletes_It()
+    {
+        var cmds = OpenWrtGateway.GuardCommandsV6(Policy("idnet0", "192.168.1.0/24", "fd00:1::/64"), "-P FORWARD ACCEPT\n-A FORWARD -j IDNETFWD6");
+
+        Assert.Equal(new[]
+        {
+            "ip6tables -N IDNETFWD62",
+            "ip6tables -F IDNETFWD62",
+            "ip6tables -A IDNETFWD62 -d fe80::/10 -j ACCEPT",
+            "ip6tables -A IDNETFWD62 -d ff00::/8 -j ACCEPT",
+            "ip6tables -A IDNETFWD62 -d fd00:1::/64 -j ACCEPT",
+            "ip6tables -N IDNETCARVE6",
+            "ip6tables -A IDNETFWD62 -j IDNETCARVE6",
+            "ip6tables -A IDNETFWD62 -j DROP",
+            "ip6tables -R FORWARD 1 -j IDNETFWD62",
+            "ip6tables -F IDNETFWD6",
+            "ip6tables -X IDNETFWD6",
+        }, Render(cmds));
+
+        var list = Render(cmds).ToList();
+        // The same fail-closed pin as v4: no -D FORWARD, the candidate's DROP precedes the single -R swap, the retirement follows it.
+        Assert.DoesNotContain(list, c => c.Contains("-D FORWARD", StringComparison.Ordinal));
+        var swap = list.FindIndex(c => c.StartsWith("ip6tables -R FORWARD", StringComparison.Ordinal));
+        Assert.True(list.FindIndex(c => c.EndsWith("-j DROP", StringComparison.Ordinal)) < swap);
+        Assert.True(swap < list.IndexOf("ip6tables -F IDNETFWD6"));
+        Assert.True(swap < list.IndexOf("ip6tables -X IDNETFWD6"));
+        Assert.Single(list, c => c.Contains("-R FORWARD", StringComparison.Ordinal));
+        Assert.False(cmds[swap].Quiet);
+        Assert.True(cmds[^1].Quiet);
+        Assert.True(cmds[^2].Quiet);
+    }
+
+    [Fact]
+    public void Guard_Remove_Unhooks_Both_Rotation_Names_Of_Both_Families_All_Best_Effort()
     {
         var cmds = OpenWrtGateway.GuardRemoveCommands();
         Assert.Equal(new[]
         {
             "iptables -t filter -D FORWARD -j IDNETFWD",
+            "iptables -t filter -D FORWARD -j IDNETFWD2",
             "iptables -t filter -F IDNETFWD",
             "iptables -t filter -X IDNETFWD",
+            "iptables -t filter -F IDNETFWD2",
+            "iptables -t filter -X IDNETFWD2",
             "ip6tables -D FORWARD -j IDNETFWD6",
+            "ip6tables -D FORWARD -j IDNETFWD62",
             "ip6tables -F IDNETFWD6",
             "ip6tables -X IDNETFWD6",
+            "ip6tables -F IDNETFWD62",
+            "ip6tables -X IDNETFWD62",
         }, Render(cmds));
-        Assert.All(cmds, c => Assert.True(c.Quiet));
+        Assert.All(cmds, c => Assert.True(c.Quiet)); // absent chains (either rotation name) read as success
     }
 
     // ---- flow offload ---------------------------------------------------------------------------------------------
@@ -175,11 +292,15 @@ public class OpenWrtGatewayTests
         Assert.True(OpenWrtGateway.LeftoversPresent("-A POSTROUTING -j IDNETMASQ", null, null));
         Assert.True(OpenWrtGateway.LeftoversPresent(null, "-A FORWARD -j IDNETFWD", null));
         Assert.True(OpenWrtGateway.LeftoversPresent(null, null, "-A FORWARD -j IDNETFWD6"));
+        // The rotation slots are substring twins of the canonical names — a crashed refresh's candidate counts too.
+        Assert.True(OpenWrtGateway.LeftoversPresent(null, "-A FORWARD -j IDNETFWD2", null));
+        Assert.True(OpenWrtGateway.LeftoversPresent(null, null, "-A FORWARD -j IDNETFWD62"));
         Assert.False(OpenWrtGateway.LeftoversPresent("-P PREROUTING ACCEPT", "-P FORWARD ACCEPT", "-P FORWARD ACCEPT"));
         Assert.False(OpenWrtGateway.LeftoversPresent(null, null, null)); // a probe that could not run reads as clean
 
         // --keep-leak-guard: the FORWARD guard chains stand on purpose; the MASQUERADE still counts.
         Assert.False(OpenWrtGateway.LeftoversPresent(null, "-A FORWARD -j IDNETFWD", "-A FORWARD -j IDNETFWD6", includeLeakGuard: false));
+        Assert.False(OpenWrtGateway.LeftoversPresent(null, "-A FORWARD -j IDNETFWD2", "-A FORWARD -j IDNETFWD62", includeLeakGuard: false));
         Assert.True(OpenWrtGateway.LeftoversPresent("-A POSTROUTING -j IDNETMASQ", "-A FORWARD -j IDNETFWD", null, includeLeakGuard: false));
     }
 
