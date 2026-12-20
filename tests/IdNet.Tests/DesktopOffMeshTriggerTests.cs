@@ -12,6 +12,7 @@ using IdNet.Client.Web;
 using IdNet.Core;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
+using IdNet.Core.Updates;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -36,8 +37,10 @@ public class DesktopOffMeshTriggerTests
     }
 
     /// <summary>One DesktopApp per scenario over temp paths with the recorder + interval seams injected; Dispose stops every long-lived task.
-    /// <paramref name="manifest"/> answers per manifest URL (default: a newer linux-x64 release — every check of a selected source lands an offer).</summary>
-    private static DesktopApp NewApp(string dir, TimeSpan interval, ConcurrentQueue<string> fetched, Func<string, string?>? manifest = null) => new(
+    /// <paramref name="manifest"/> answers per manifest URL (default: a newer linux-x64 release — every check of a selected source lands an offer);
+    /// <paramref name="offMeshChecker"/> rides the ctor seam (assigned BEFORE the trigger task starts) so the start-of-life check already
+    /// runs the platform checker instead of the service's own.</summary>
+    private static DesktopApp NewApp(string dir, TimeSpan interval, ConcurrentQueue<string> fetched, Func<string, string?>? manifest = null, Func<Task>? offMeshChecker = null) => new(
         Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
         Path.Combine(dir, "routing.json"),
         updateSettingsPath: Path.Combine(dir, "update-settings.json"), connectionStatePath: Path.Combine(dir, "connection-state.json"),
@@ -46,7 +49,8 @@ public class DesktopOffMeshTriggerTests
         {
             fetched.Enqueue(url);
             return Task.FromResult(manifest is null ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")) : manifest(url)); // #210: default manifests vouch with the shared test signature…
-        })
+        },
+        offMeshChecker: offMeshChecker)
     { Updates = { RidProvider = () => "linux-x64", PinnedKeyProvider = () => TestManifests.PinnedHex } }; // …against the pinned test key (internal seams)
 
     [Fact]
@@ -69,21 +73,25 @@ public class DesktopOffMeshTriggerTests
     }
 
     [Fact]
-    public async Task No_Announced_Source_Means_Zero_Fetches()
+    public async Task No_Announced_Source_Falls_Back_To_The_Official_Feed()
     {
+        // Spec #378: a fresh install (or the pre-feed migration) has no announced source — the trigger loop checks the
+        // built-in official feed instead of staying silent. The official root's manifest is answered with a not-newer
+        // document, so this stays a pure fallback-fetch proof (no signature involved — seam-agnostic).
         var dir = Directory.CreateTempSubdirectory("idnet-update-trigger-").FullName;
         DesktopApp? app = null;
         try
         {
             var fetched = new ConcurrentQueue<string>();
-            app = NewApp(dir, TimeSpan.FromMilliseconds(100), fetched); // never connected → Source == null; tiny interval — several periodic cycles pass below
+            app = NewApp(dir, TimeSpan.FromMilliseconds(100), fetched, _ => TestManifests.Json(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "aa"))); // never connected → Source == null; tiny interval — several periodic cycles pass below
             Assert.Null(app.UpdateSettings.Source);
 
             await Task.Delay(500);
             await app.CheckForUpdatesNowAsync(); // the manual press too
 
-            Assert.Empty(fetched); // no source → no request at all (no host fallback leg)
-            Assert.Equal(UpdateService.Status.UpToDate, app.Updates.State);
+            Assert.NotEmpty(fetched); // the fallback leg exists: checks happened without any announced source…
+            Assert.All(fetched.ToArray(), url => Assert.Equal(UpdateFeeds.OfficialRoot + "manifest.json", url)); // …every one of them — periodic and the manual press — aimed at the built-in official feed
+            Assert.Equal(UpdateService.Status.UpToDate, app.Updates.State); // a not-newer manifest offers nothing, and the silence contract holds
         }
         finally { app?.Dispose(); Directory.Delete(dir, true); }
     }
@@ -180,7 +188,8 @@ public class DesktopOffMeshTriggerTests
         Assert.Equal("update-available", body.GetProperty("state").GetString()); // …answers with the offer — same snapshot body as GET…
         Assert.Equal(Newer, body.GetProperty("version").GetString());
         Assert.Equal($"{SourceA}{Newer}/idnet-client-linux-x64", body.GetProperty("url").GetString());
-        Assert.All(fx.Fetched.ToArray(), url => Assert.Equal(SourceA + "manifest.json", url));
+        // The start-of-life check (before SetSource) already fell back to the official feed (spec #378) — every OTHER fetch is the source's.
+        Assert.All(fx.Fetched.ToArray().Where(u => u != UpdateFeeds.OfficialRoot + "manifest.json"), url => Assert.Equal(SourceA + "manifest.json", url));
 
         var getRes = await fx.SendAsync(HttpMethod.Get, "/api/update"); // …and the subsequent GET shows it too
         var get = JsonDocument.Parse(await getRes.Content.ReadAsStringAsync()).RootElement;
@@ -192,15 +201,16 @@ public class DesktopOffMeshTriggerTests
     public async Task An_OffMeshChecker_Override_Replaces_The_Service_Check()
     {
         // Plan #28 task 06 (Android's wiring): a platform checker rides the SAME trigger loop instead of UpdateService's own check. No source
-        // seeded here — even a pre-override service cycle costs zero fetches, so every observed probe is the override's.
+        // seeded here — the checker rides the ctor seam (assigned BEFORE the trigger task starts, so even the start-of-life cycle runs the
+        // override), and every observed probe is the override's.
         var dir = Directory.CreateTempSubdirectory("idnet-update-trigger-").FullName;
         DesktopApp? app = null;
         try
         {
             var fetched = new ConcurrentQueue<string>();
             int probes = 0;
-            app = NewApp(dir, TimeSpan.FromMilliseconds(150), fetched); // tiny interval: periodic cycles fire through whichever path won the start race
-            app.OffMeshChecker = () => { Interlocked.Increment(ref probes); return Task.CompletedTask; };
+            app = NewApp(dir, TimeSpan.FromMilliseconds(150), fetched,
+                offMeshChecker: () => { Interlocked.Increment(ref probes); return Task.CompletedTask; }); // tiny interval: periodic cycles fire through whichever path won the start race
 
             await ControlClient.WaitUntilAsync(() => Volatile.Read(ref probes) >= 2, CancellationToken.None, 10_000); // the loop drives the platform checker, repeatedly
 
@@ -337,8 +347,7 @@ public sealed class DesktopUpdateSourceSessionTests
     {
         await using var sc = new Scenario();
         sc.Start(Announcement(Announced, ServerRoot), _ => TestManifests.Json(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "aa"))); // no source yet
-        await Task.Delay(300);
-        Assert.Empty(sc.Fetched); // Source == null → the start-of-life check fetched nothing
+        await ControlClient.WaitUntilAsync(() => sc.FetchesOf(UpdateFeeds.OfficialRoot) >= 1, CancellationToken.None, 10_000); // spec #378: Source == null → the start-of-life check fell back to the official feed (a not-newer manifest — nothing lands, nothing rejects)
 
         await sc.ConnectAsync(); // registration announces ServerRoot → stored as THE source and checked at once
         await ControlClient.WaitUntilAsync(() => sc.FetchesOf(ServerRoot) >= 1, CancellationToken.None, 10_000);
@@ -367,8 +376,7 @@ public sealed class DesktopUpdateSourceSessionTests
             url => url == ServerRoot + "manifest.json"
                 ? TestManifests.Json(Announced, ("linux-x64", "idnet-client-linux-x64", AnnouncedSha)) // server 1's root offers, agreeing with its announcement
                 : TestManifests.Json(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "aa"))); // server 2's root publishes nothing newer
-        await Task.Delay(300);
-        Assert.Empty(sc.Fetched); // no source yet
+        await ControlClient.WaitUntilAsync(() => sc.FetchesOf(UpdateFeeds.OfficialRoot) >= 1, CancellationToken.None, 10_000); // spec #378: no source yet → the start-of-life check fell back to the official feed (not-newer answer — nothing lands)
 
         await sc.ConnectAsync(); // source = ServerRoot; its manifest lands the offer the cross-check agrees with
         await ControlClient.WaitUntilAsync(() => sc.App.Updates.State == UpdateService.Status.UpdateAvailable, CancellationToken.None, 20_000);
@@ -428,7 +436,9 @@ public sealed class DesktopUpdateSourceSessionTests
     {
         await using var sc = new Scenario();
         var manifestSha = tampered ? new string('b', 64) : AnnouncedSha;
-        sc.Start(Announcement(Announced, ServerRoot), _ => TestManifests.Json(Announced, ("linux-x64", "idnet-client-linux-x64", manifestSha))); // no source yet: the connect stores the server's http root
+        sc.Start(Announcement(Announced, ServerRoot), url => url == UpdateFeeds.OfficialRoot + "manifest.json"
+            ? TestManifests.Json(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "aa")) // spec #378: the start-of-life check falls back to the official feed — answered not-newer so nothing lands or rejects before the connect
+            : TestManifests.Json(Announced, ("linux-x64", "idnet-client-linux-x64", manifestSha))); // no source yet: the connect stores the server's http root
 
         await sc.ConnectAsync();
         await ControlClient.WaitUntilAsync(() => sc.App.Updates.State != UpdateService.Status.UpToDate, CancellationToken.None, 10_000);
@@ -552,12 +562,12 @@ public sealed class DesktopUpdateSourceSessionTests
         public bool RevokeClient(string clientId) => false;
     }
 
-    /// <summary>update-settings.json on disk carries <c>"source": root</c> — and none of the legacy list keys survived the save.</summary>
+    /// <summary>update-settings.json on disk carries <c>"source": root</c> and the spec #378 feed epoch — and none of the legacy list keys survived the save.</summary>
     private static void AssertSettingsFile(Scenario sc, string root)
     {
         using var doc = JsonDocument.Parse(File.ReadAllText(sc.SettingsPath));
         Assert.Equal(root, doc.RootElement.GetProperty("source").GetString());
-        Assert.Equal(["autoUpdate", "source"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
+        Assert.Equal(["autoUpdate", "source", "feedEpoch"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
     }
 
     private static int FreeLoopbackPort()

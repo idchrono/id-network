@@ -32,6 +32,8 @@
     <ProjectReference Include="..\..\src\IdNet.Client.Mac\IdNet.Client.Mac.csproj" />
     <!-- WinPlatformTests / WinNetConfigTests exercise the Windows platform layer (refusals + IP Helper route lists). -->
     <ProjectReference Include="..\..\src\IdNet.Client.Windows\IdNet.Client.Windows.csproj" />
+    <!-- ReleaseManifestToolTests exercises the official-feed manifest generator/signer (spec #378) — the build-side tool the CI release workflow runs. -->
+    <ProjectReference Include="..\..\tools\IdNet.ReleaseManifest\IdNet.ReleaseManifest.csproj" />
   </ItemGroup>
 
   <ItemGroup>

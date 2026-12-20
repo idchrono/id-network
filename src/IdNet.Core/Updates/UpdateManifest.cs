@@ -11,6 +11,7 @@ public sealed record DownloadArtifact
     public required string File { get; init; }       // unversioned file name inside <dl-dir>/<version>/ (e.g. idnet-client-linux-x64)
     public required string Sha256 { get; init; }     // lowercase hex SHA-256 of the artifact bytes — verified by clients, never recomputed here
     public long Size { get; init; }                  // size in bytes on disk (display + sanity check only)
+    public string? Url { get; init; }                // ABSOLUTE artifact URL the release publishes (spec #378: GitHub serves releases/download/<tag>/<file>, not a joinable tree) — null/blank → clients join {root}/{version}/{file} as before; additive both ways (null → canonical payload bytes unchanged)
 }
 
 /// <summary>One published release in a root manifest: its version stamp plus that release's artifacts.</summary>
@@ -40,7 +41,7 @@ public sealed record DownloadsManifest
     public string ToJson() => JsonSerializer.Serialize(this, Json);
 }
 
-/// <summary>An update offer selected from a downloads manifest for one client (plan #28 off-mesh updates, task 01): the release stamp to move to, the lowercase hex SHA-256 the downloaded bytes must match, where to fetch it (<c>{downloadsUrl}/{version}/{file}</c>) and — since spec #278 — the artifact's declared size in bytes from the manifest (0 = unknown, so no size cap applies to the download). Mirrors ApkUpdate.Offer — same shape desktop sees over the announcement path.</summary>
+/// <summary>An update offer selected from a downloads manifest for one client (plan #28 off-mesh updates, task 01): the release stamp to move to, the lowercase hex SHA-256 the downloaded bytes must match, where to fetch it — the artifact's own absolute <see cref="DownloadArtifact.Url"/> when it carries one (spec #378, the official GitHub-release feed), else the join <c>{downloadsUrl}/{version}/{file}</c> — and — since spec #278 — the artifact's declared size in bytes from the manifest (0 = unknown, so no size cap applies to the download). Mirrors ApkUpdate.Offer — same shape desktop sees over the announcement path.</summary>
 public sealed record UpdateOffer(string Version, string Sha256, string Url, long Size = 0);
 
 /// <summary>Pure client-side offer selection over a parsed <see cref="DownloadsManifest"/> (plan #28 off-mesh updates, task 01) — the manifest half of an off-mesh update check: no ASP.NET, no disk, no mesh session, so tests drive it with strings. The download itself stays unauthenticated; the sha256 is what makes swapped bytes detectable.</summary>
@@ -82,7 +83,7 @@ public static class UpdateOffers
             return null; // no release carries this platform's artifact, or equal/older stamp: never offer a downgrade or a reinstall of the same build
         }
 
-        var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}"; // trailing-slash normalization on both sides of the join — no doubled separator whatever the config looks like
+        var url = ArtifactUrl(release, artifact, downloadsUrl!);
         return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url, artifact.Size); // Size rides along for the spec #278 download cap — 0 when the manifest predates the field
     }
 
@@ -106,9 +107,20 @@ public static class UpdateOffers
             return null; // no release carries this platform's artifact
         }
 
-        var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}";
+        var url = ArtifactUrl(release, artifact, downloadsUrl!);
         return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url, artifact.Size);
     }
+
+    /// <summary>Where the artifact of a release is fetched from (spec #378): the manifest's own absolute
+    /// <see cref="DownloadArtifact.Url"/> when it carries one (the official GitHub-release feed — GitHub serves
+    /// <c>releases/download/&lt;tag&gt;/&lt;file&gt;</c>, not a joinable tree), else the canonical join
+    /// <c>{root}/{version}/{file}</c> as before — trailing-slash normalization on both sides of the join, no doubled
+    /// separator whatever the config looks like. ONE rule shared by <see cref="SelectOffer"/> and
+    /// <see cref="NewestForPlatform"/>, so the diagnostic pick can never name a different URL than the offer.</summary>
+    private static string ArtifactUrl(DownloadVersionEntry release, DownloadArtifact artifact, string downloadsUrl) =>
+        string.IsNullOrWhiteSpace(artifact.Url)
+            ? $"{downloadsUrl.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}"
+            : artifact.Url.Trim();
 
     /// <summary>The announcement cross-check (plan client-update-sources #38, STRICT since spec #210): returns a non-null
     /// conflict marker when the connected server's authenticated announcement vouches for <paramref name="sourceUrl"/>
@@ -196,8 +208,10 @@ public static class UpdateOffers
     }
 
     /// <summary>Comparable form of a downloads root: absolute http(s) only, scheme/host lower-cased and default port dropped by
-    /// <see cref="Uri"/>, query/fragment cut, exactly one trailing slash. Null when it is not such a URL.</summary>
-    private static string? CanonicalRoot(string? url)
+    /// <see cref="Uri"/>, query/fragment cut, exactly one trailing slash. Null when it is not such a URL. Internal so
+    /// <see cref="UpdateFeeds.IsOfficial"/> shares this ONE canonicalization rule — "is this root the official feed?"
+    /// must never drift from what the announcement binding compares.</summary>
+    internal static string? CanonicalRoot(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {

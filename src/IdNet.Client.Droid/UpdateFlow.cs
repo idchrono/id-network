@@ -82,7 +82,9 @@ public static class UpdateFlow
     /// <c>{source}/manifest.json</c> from the selected source only (no selection = no fetch), selects THIS app's offer from it
     /// (<see cref="ApkUpdate.SelectOfferFromManifest"/>, strictly newer only) and puts it through the shared trust gate
     /// (<see cref="ApkUpdate.VerifyOffer"/> — spec #210, desktop's own decision): a vouching announcement must not contradict it, an
-    /// unannounced root needs the manifest signed by the profile's <paramref name="pinnedKeyHex"/>, and neither vouch rejects fail-closed —
+    /// unannounced root needs the manifest signed by the key that root resolves to — the built-in release key for the official feed,
+    /// the profile's <paramref name="pinnedKeyHex"/> otherwise (spec #378's <see cref="UpdateFeeds.PinFor"/> wrap) — and neither vouch
+    /// rejects fail-closed —
     /// a rejection drops the standing offer and the staged APK (nothing reaches the installer). An offer from a
     /// source that is no longer selected is withdrawn first. Silence IS the contract otherwise: unreachable source, TLS failure, malformed JSON,
     /// no android artifact or an equal/older stamp leave the flow exactly as it was, debug-logged at most.</summary>
@@ -136,7 +138,7 @@ public static class UpdateFlow
             return;
         }
 
-        if (ApkUpdate.VerifyOffer(json, manifestBase, offer, announcement, pinnedKeyHex) is { } rejection)
+        if (ApkUpdate.VerifyOffer(json, manifestBase, offer, announcement, UpdateFeeds.PinFor(manifestBase, pinnedKeyHex)) is { } rejection) // spec #378: the official feed verifies against the built-in release key, every other root against the profile pin — the #210 layers themselves unchanged
         {
             RejectOffer(manifestBase, rejection); // spec #210: the shared gate already names the mismatch / signature failure / "connect first" in full
             return;

@@ -10,6 +10,7 @@ using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Settings;
+using IdNet.Core.Updates;
 using IdNet.Client.Diagnostics;
 using IdNet.Client.Diagnostics.Trace;
 using IdNet.Client.Maintenance;
@@ -159,10 +160,14 @@ public sealed class DesktopApp
     /// (~6 h); tests inject a tiny interval so periodic re-checks are observable without waiting for production's cadence.</param>
     /// <param name="manifestFetcher">Test seam wired straight into <c>Updates.ManifestFetcher</c> BEFORE the trigger task starts,
     /// so the start-of-life check is already observed; null = the production bounded http(s) GET default.</param>
+    /// <param name="offMeshChecker">Test seam for the <see cref="OffMeshChecker"/> property, assigned BEFORE the trigger task
+    /// starts (same discipline as <paramref name="manifestFetcher"/>) so the start-of-life check already runs the host's checker;
+    /// null = the property stays as wired after construction (Android sets it in <c>AppHost.Init</c>).</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null,
         string? routingPath = null, IClientPlatform? platform = null,
         string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
-        TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null)
+        TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null,
+        Func<Task>? offMeshChecker = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -199,7 +204,7 @@ public sealed class DesktopApp
         // this process's executable as the replace-debris owner (null answer = that class has no row, never a scan of a guessed path).
         TempFiles = new TempFilesService(Updates, System.IO.Path.GetDirectoryName(_profilesPath) ?? ".", SelfInstall.CurrentExecutablePath());
         UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent); plan #53: + the single announcement-fed update source
-        Updates.SourceProvider = () => UpdateSettings.Source;     // every check reads the CURRENT source — no host fallback leg
+        Updates.SourceProvider = () => UpdateSettings.Source ?? UpdateFeeds.OfficialRoot; // every check reads the CURRENT source; spec #378: no announced source (fresh install, or the pre-feed migration dropped one) falls back to the built-in official feed
         _checkedSource = UpdateSettings.Source;
         UpdateSettings.SourceChanged += OnUpdateSourceChanged;    // a replaced source drops the old one's offer and checks the new one at once
         Engine.UpdateChanged += OnUpdateAnnouncement;             // an announcement = store its root as the source + an immediate check (never an offer)
@@ -214,6 +219,11 @@ public sealed class DesktopApp
         if (manifestFetcher is not null)
         {
             Updates.ManifestFetcher = manifestFetcher; // test seam wired BEFORE the trigger task starts — see ctor param
+        }
+
+        if (offMeshChecker is not null)
+        {
+            OffMeshChecker = offMeshChecker; // test seam wired BEFORE the trigger task starts — same discipline as manifestFetcher (see ctor param)
         }
 
         _ = Task.Run(() => RunUpdateCheckLoopAsync(_updateCheckCts.Token));   // long-lived with this app; cancelled silently in Dispose (same teardown discipline as the desired-state supervisor below)
