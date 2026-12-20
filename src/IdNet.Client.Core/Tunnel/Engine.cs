@@ -974,6 +974,7 @@ public sealed class Engine
             node.LinkLost += ForwardLinkLost;
             node.LinkRestored += ForwardLinkRestored;
             node.ControlLinkReconnectAttempt += ForwardControlLinkReconnecting; // #339: the redial ladder's attempt numbers, so a flapping link reaches the UI
+            node.ControlLinkReconnectFailed += ForwardControlLinkReconnectFailed; // #379: the attempt FAILURES the journal could not see — an Info line between the loss and the restore
             node.UpdateChanged += updateHandler;
             node.UpdateKeyLearned += OnNodeUpdateKey; // spec #210: forward a newly learned/rotated update-signing key to the host
 
@@ -986,6 +987,7 @@ public sealed class Engine
                     node.LinkLost -= ForwardLinkLost;
                     node.LinkRestored -= ForwardLinkRestored;
                     node.ControlLinkReconnectAttempt -= ForwardControlLinkReconnecting; // #339: same exact-delegate rule as the two above
+                    node.ControlLinkReconnectFailed -= ForwardControlLinkReconnectFailed; // #379: same exact-delegate rule
                     node.UpdateChanged -= updateHandler; // plan client-auto-update: same exact-delegate rule as the other handlers
                     node.UpdateKeyLearned -= OnNodeUpdateKey;
                 }
@@ -1182,6 +1184,17 @@ public sealed class Engine
     {
         ControlLinkReconnectAttempt = attempt;
         ControlLinkReconnecting?.Invoke(attempt);
+    }
+
+    /// <summary>#379: MeshNode's redial-failure announcement — the journal's missing line. The attempt failure used to
+    /// live only in the debug-level diag ("tcp: reconnect attempt #N failed — …"), so at the info level the journal read
+    /// "control link lost" … silence … "control link restored", with the failures invisible — the #379 incident's shape.
+    /// Now each failed attempt lands at Info with its reason and the wait armed for the next one, completing the
+    /// Warn → Info → Info sandwich a journal-only reader needs. No UI scalar: the card already carries the attempt
+    /// number via <see cref="ForwardControlLinkReconnecting"/>; the journal is this line's consumer.</summary>
+    private void ForwardControlLinkReconnectFailed(int attempt, string reason, TimeSpan nextBackoff)
+    {
+        AppLog.Info($"control reconnect attempt #{attempt} failed — {reason}; retrying in {nextBackoff.TotalSeconds:0.#}s");
     }
 
     /// <summary>The registration's artifact announcement changed on this node (plan client-auto-update): forward it to the host app. No-op when the node no longer owns a session.</summary>
@@ -2334,6 +2347,7 @@ public sealed class Engine
                     s.Node.LinkLost -= ForwardLinkLost;
                     s.Node.LinkRestored -= ForwardLinkRestored;
                     s.Node.ControlLinkReconnectAttempt -= ForwardControlLinkReconnecting; // #339: method group — equal delegates, unsubscribes cleanly
+                    s.Node.ControlLinkReconnectFailed -= ForwardControlLinkReconnectFailed; // #379: method group — equal delegates, unsubscribes cleanly
                     if (s.UpdateHandler is { } uh)
                     {
                         s.Node.UpdateChanged -= uh; // plan client-auto-update: same exact-delegate rule as the DNS policy handler

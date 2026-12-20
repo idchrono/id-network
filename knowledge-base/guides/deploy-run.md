@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Deploy and run
-description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
+description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
 generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
@@ -9,6 +9,15 @@ sources:
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt) — build.sh --release also emits the musl idnet-client-openwrt-arm64/-x64 artifacts, and the /downloads/install-openwrt.sh bootstrap installs/updates the router client over https'
+  - id: spec-378
+    resource: https://github.com/idchrono/id-network/issues/378
+    title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
+  - id: release-workflow
+    resource: .github/workflows/release.yml
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), dotnet + vitest gates, ONE build.sh --release pass, ReleaseManifest signing, gh release create
+  - id: release-tool
+    resource: tools/IdNet.ReleaseManifest/Program.cs
+    title: The build-side official-feed manifest generator/signer — canonical client artifact table, sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
   - id: spec-337
     resource: https://github.com/idchrono/id-network/issues/337
     title: 'Network settings reset — cleanup-routing runs the one shared NetworkReset.Run sequence (drain, guard lift, exit-node NAT in both modes, leftover probe) that the web UI Diagnostics → Network settings action runs too'
@@ -116,7 +125,10 @@ secret.
 > per-client record minted by the server; a config without a node key is refused. The deployed server
 > gives you coordination, relay and the admin UI in one SSH trip; the web UI also answers on the mesh
 > via its own `server` node, and that node is the mesh's built-in internet exit — always claiming the gateway
-> role, effective once you approve its device in the web UI (Devices).
+> role, effective once you approve its device in the web UI (Devices). Releases ALSO ride GitHub Actions: pushing a
+> version tag builds every platform and publishes a GitHub Release whose signed `manifest.json` is the official
+> client update feed (spec #378) — the server deploy below stays manual
+> ([Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378)).
 
 ## 0. Build (any dev machine)
 
@@ -128,6 +140,43 @@ secret.
 # version is YYYY.MM.DD.HHMMSS, stamped inside each binary via InformationalVersion (not in the file name);
 # pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
+
+## Release via GitHub Actions (the official client update feed, spec #378)
+
+Pushing a version tag builds every release platform in ONE pass and publishes a GitHub Release whose signed
+`manifest.json` becomes the **official client update feed** — the built-in root (`UpdateFeeds.OfficialRoot`) that
+clients which never heard of a server check ([official update feed](../features/client-updates/official-update-feed.md)).
+The server's code is NOT touched: the workflow does not deploy to the VPS (server updates stay manual — from the
+release's `idnet-server-linux-x64` asset or the `update-server.sh` flow below), and the server's own `/downloads/`
+catalog keeps working as before for announced sources ([downloads endpoint](../features/client-updates/downloads-endpoint.md)).
+
+**One-time key mint (operator).** Generate a 32-byte Ed25519 seed, take its public half
+(`UpdateSigning.PublicHex(seed)`) and paste it into `UpdateFeeds.OfficialReleasePublicKeyHex`; the seed goes into the
+GitHub secret `IDNET_RELEASE_SIGN_KEY` plus an offline backup — only the public half ever enters the repository.
+Prerequisite: the repository must be **public** — private-repo release assets are not downloadable without a token
+(an operator action outside the implementation).
+
+Per release:
+
+```bash
+# the tag IS the version stamp — YYYY.MM.DD.HHMM, NO 'v' prefix (clients compare stamps ordinally,
+# and GitHub serves the assets at releases/download/<tag>/<file>)
+git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
+```
+
+`.github/workflows/release.yml` then runs on the tag (`ubuntu-latest` — every platform cross-compiles from Linux via
+`scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → `dotnet test tests/IdNet.Tests -c Release` +
+the two vitest suites (the release gate) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release`
+pass (the 4 client artifacts + `idnet-server-linux-x64`) → `tools/IdNet.ReleaseManifest` signs `manifest.json` with
+`IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes, absolute `releases/download/<tag>/<file>` URLs) →
+`gh release create "$TAG" release/*` — the release carries the 4 client artifacts + `idnet-server-linux-x64` (+ the
+original `idnet-server` and `.release-stamp`) + `manifest.json`.
+
+Notes: **ordinary releases only** — `releases/latest` skips prereleases; **linux-arm64 is out of the release by
+decision** (returning it is one CI pass + a manifest entry + a row in the tool's table, nothing else — such machines
+record the `no-artifact` outcome and silently stay up-to-date); the release key is long-lived — a clean rotation needs
+a future `nextKey`-aware build (the manifest carries a single `signature` field), so rotation is a multi-step
+migration.
 
 ## 1. Install the clients
 
@@ -285,14 +334,18 @@ supported alternative or addition
   re-run `install-service --force` and follow the guide's
   [removal note](web-admin-public-exposure.md#removing-the-built-in-tls-spec-252) (the stored update source and the
   leftover `<data>/tls/`).
-  Publishing a new client release is `idnet-server publish-release <release-dir>` (or the admin card). The version stamp lives inside the binary
+  Publishing a new client release is the GitHub Actions release (spec #378 — push a version tag; see
+  [Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378));
+  `idnet-server publish-release <release-dir>` (or the admin card) remains for the server's own `/downloads/`
+  catalog. The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
   Clients can update themselves independently of server deploys: a release published through the admin UI is announced
   live over the control channel (`update-notify`) and at each new registration from the hot-reloaded catalog, and that
   announcement makes connected clients check their update source at once — the server's own root, which every connect
-  stores as that ONE source — so they pick it up without reconnecting
-  ([client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g.
+  stores as that ONE source — so they pick it up without reconnecting; a client that never heard of a server (fresh
+  install, or the pre-feed migration dropped the source) checks the built-in official update feed instead
+  ([official update feed](../features/client-updates/official-update-feed.md), [client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g.
   `https://<domain>/downloads/` behind a reverse proxy) is its public update source — set on the admin Downloads page or
   pinned with `--public-url` / `IDNET_PUBLIC_URL` (a loopback host is refused); with neither, it is
   the mesh root `http://<overlay-ip>:8787/downloads/`, so clients update only while connected — **off-mesh updates need

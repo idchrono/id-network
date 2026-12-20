@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-18T23:00:47+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T00:50:00+05:00 }
 sources:
+  - id: issue-379
+    resource: https://github.com/idchrono/id-network/issues/379
+    title: 'Client: a dead control link can stall recovery silently — bound the redial dial (10 s), size the unit''s stop timeout over TeardownGrace, journal redial failures'
   - id: issue-370-slot-ceiling
     resource: https://github.com/idchrono/id-network/issues/370
     title: 'Traffic rules: raise Linux per-app exit-node slots 8 → 15 and surface the slot limit — advisory band + runtime overflow banner'
@@ -164,7 +167,7 @@ sources:
     title: 'Profile has no DownloadsUrl — plan #53 removed the legacy field and its migration; the key may stand in an old profile file, ignored on load and dropped on the next save'
   - id: update-settings
     resource: src/IdNet.Client.Core/Storage/UpdateSettings.cs
-    title: update-settings.json — autoUpdate + the ONE announcement-fed update source (source, omitted until the first connect)
+    title: update-settings.json — autoUpdate + the ONE announcement-fed update source (source, omitted until the first connect) + the #378 feedEpoch one-time migration marker (a pre-feed file's source drops once)
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -1286,7 +1289,11 @@ Counted (`TrafficStats`, raised by `MeshNode`):
   into the store: each drop is one `drops[]` row; `downtimeSec` is filled when the reconnect re-registers
   (downtime = restore − loss). `controlDrops` counts them. A failed reconnect (server still down) is backoff
   retrying with **no** extra drop rows — the read phase only runs on a live channel, so a disposed stream can't
-  fabricate `read-error` events.
+  fabricate `read-error` events. Since [#379](https://github.com/idchrono/id-network/issues/379) each failed
+  attempt ALSO reaches the log journal at Info — `control reconnect attempt #N failed — <reason>; retrying in
+  <backoff>s` (`Engine.ForwardControlLinkReconnectFailed`, off `MeshNode.ControlLinkReconnectFailed`) — so a
+  journal-only reader gets the Warn loss → Info failures → Info restore sandwich instead of a hole where the
+  failures are; the stats still grow no rows for them.
 
 ## In-session auto-reconnect
 
@@ -1542,7 +1549,10 @@ The client installs itself: `idnet-client-linux install-service [--join URL|FILE
 server's `/downloads/` page) copies the binary to `/usr/local/bin/idnet-client-linux` and writes unit
 `idnet-client-linux.service` — `User=root` (TUN + routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the
 binary is the unprivileged alternative for interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful
-teardown), `ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` (quoted like `ExecStart`; the stop hook drains
+teardown), `TimeoutStopSec=30` ([#379](https://github.com/idchrono/id-network/issues/379): over
+`ClientHost.TeardownGrace`'s 20 s — at the old 10 s a slow teardown was SIGKILLed before the bounded-exit path
+could run, the last log lines lost with `DetachStore` never reaching the store; the server unit keeps 10),
+`ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` (quoted like `ExecStart`; the stop hook drains
 the routing but keeps the leak guard — #319, and legacy units are migrated at service start), and the `tun` module load at boot (`/etc/modules-load.d/idnet.conf`). A
 re-run updates the binary and restarts the service **without rewriting the unit**, so a pinned `--web`/`--exit-node`/
 `--config` survives; `--exit-node` also persists `net.ipv4.ip_forward=1` in `/etc/sysctl.d/90-idnet.conf`;

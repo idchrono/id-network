@@ -172,9 +172,47 @@ public class UpdateSettingsTests
         store.SetSource("https://vpn.example.com/downloads/"); // the next save (the first announcement's path) emits the new shape only
         using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
         {
-            Assert.Equal(["autoUpdate", "source"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
+            Assert.Equal(["autoUpdate", "source", "feedEpoch"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
             Assert.Equal("https://vpn.example.com/downloads/", doc.RootElement.GetProperty("source").GetString());
         }
+    }
+
+    // ---- spec #378: the one-time feed-epoch migration ------------------------------------------------------------------
+
+    [Fact]
+    public void A_Pre_Feed_File_Drops_The_Source_Once_And_Stamps_The_Epoch()
+    {
+        // A file a pre-feed build wrote carries a source with NO feedEpoch marker. Loading drops the announced root
+        // ONCE (the first check falls back to the built-in official feed) and stamps the epoch immediately — observable
+        // on disk without waiting for any save. The next server announcement re-sets the source through SetSource.
+        var path = TempPath();
+        File.WriteAllText(path, """{ "autoUpdate": true, "source": "https://old-vps.example.com/downloads/" }""");
+
+        var store = new UpdateSettings(path);
+        Assert.True(store.AutoUpdate);   // the switch survives the migration…
+        Assert.Null(store.Source);       // …but the announced root is dropped…
+
+        using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
+        {
+            Assert.Equal(["autoUpdate", "feedEpoch"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList()); // …source gone from disk, epoch stamped…
+            Assert.Equal(1, doc.RootElement.GetProperty("feedEpoch").GetInt32());
+        }
+
+        Assert.Null(new UpdateSettings(path).Source); // …and it stays dropped: a restart reads the migrated file as-is
+
+        Assert.True(store.SetSource("https://new-vps.example.com/downloads/")); // the next announcement's path re-sets the source…
+        Assert.Equal("https://new-vps.example.com/downloads/", new UpdateSettings(path).Source); // …and restarts read it back
+    }
+
+    [Fact]
+    public void An_Epoch_Stamped_File_Keeps_Its_Source_An_Epoch_Below_One_Is_Still_Pre_Feed()
+    {
+        var path = TempPath();
+        File.WriteAllText(path, """{ "source": "https://vpn.example.com/downloads/", "feedEpoch": 1 }""");
+        Assert.Equal("https://vpn.example.com/downloads/", new UpdateSettings(path).Source); // a post-migration file loads verbatim — no drop, no rewrite
+
+        File.WriteAllText(path, """{ "source": "https://vpn.example.com/downloads/", "feedEpoch": 0 }""");
+        Assert.Null(new UpdateSettings(path).Source); // the marker's contract is "< 1 = pre-feed": an explicit 0 migrates like an absent key
     }
 
     // ---- old-format file tolerance (plan client-desired-state-reconnect) -----------------------------------------------
@@ -191,7 +229,7 @@ public class UpdateSettingsTests
         new UpdateSettings(path).SetAutoUpdate(true); // the next save (the web toggle's path) rewrites the shape the plan pins NOW — the stale key is gone from the raw JSON
         using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
         {
-            Assert.Equal(["autoUpdate"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
+            Assert.Equal(["autoUpdate", "feedEpoch"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
             Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
         }
     }

@@ -40,7 +40,9 @@ Android.
 - **Client-side DNS.** Each client answers the `<name>.default.idnet` zone itself and, per machine, either leaves
   system DNS untouched (default) or resolves foreign names over DoH.
 - **Operator tooling.** A web dashboard (traffic and host metrics), searchable logs on the server and every client, a
-  connectivity doctor, backups, and client self-update from releases published on the server.
+  connectivity doctor, backups, and client self-update from releases published on the server — or, when no server was
+  ever announced, from the built-in official update feed (the project's GitHub Releases, signed with a built-in
+  release key).
 
 ## How it works
 
@@ -76,6 +78,7 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | `src/IdNet.Client.Droid` | Android app — a WebView shell over the shared client stack (built separately; needs the .NET Android workload) |
 | `packages/ui` | **`@idnet/ui`** — the shared web-UI kit (primitives, design tokens, Storybook stories) behind the server admin and the client SPA |
 | `tests/IdNet.Tests` | xUnit: unit, contract, golden-vector and in-process end-to-end tests |
+| `tools/IdNet.ReleaseManifest` | build-side signer of the official update feed's `manifest.json` (`.github/workflows/release.yml`, spec #378) — referenced by the test project only, never shipped |
 
 All binaries are self-contained single files — no .NET install is needed on the target.
 

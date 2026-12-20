@@ -115,6 +115,10 @@ public sealed class MeshNode : IAsyncDisposable
     /// one-routing-table #283, AC6): the host's own DNS egress — the same addresses its <see cref="RouteFor"/> closure
     /// already exempts from block rows — so a machine sealed by the default still resolves its own names. Consulted for a
     /// block default only; null = nothing exempt beyond DNS packets and overlay space (the pre-exemption node).</param>
+    /// <param name="ControlDialTimeout">How long the control TCP CONNECT may take before the attempt fails with a
+    /// descriptive timeout naming the endpoint (#379): a black-holed endpoint (SYN silently dropped) used to hang every
+    /// dial on kernel retries for ~2 min, logged at debug only — a dead server read as a frozen client. Null = 10 s;
+    /// tests shrink it. The redial ladder and the handshake's own response timeout are untouched.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
@@ -125,7 +129,7 @@ public sealed class MeshNode : IAsyncDisposable
         Action<ReadOnlySpan<byte>>? RouteRefuse = null,
         bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null,
         Func<CancellationToken, Task>? OnBeforeControlReconnect = null, TimeSpan? ExitPingInterval = null,
-        Func<IPAddress, bool>? RouteDefaultExempt = null);
+        Func<IPAddress, bool>? RouteDefaultExempt = null, TimeSpan? ControlDialTimeout = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -235,6 +239,17 @@ public sealed class MeshNode : IAsyncDisposable
         remove { _control.ReconnectAttempt -= value; }
     }
 
+    /// <summary>#379: a redial attempt FAILED — carried as (attempt number, reason, the wait armed for the next attempt).
+    /// Forwarded straight from <see cref="ControlPlaneLink.ReconnectFailed"/>, the same seam shape as
+    /// <see cref="ControlLinkReconnectAttempt"/>: the node only announces a fact its loop already logs. The host turns it
+    /// into the journal's Info line — the loss is Warn and the restore is Info, but the failures were debug-only, so a
+    /// journal-only reader saw the sandwich with a hole where the story is.</summary>
+    public event Action<int, string, TimeSpan>? ControlLinkReconnectFailed
+    {
+        add { _control.ReconnectFailed += value; }
+        remove { _control.ReconnectFailed -= value; }
+    }
+
     /// <summary>Test hook — rekeys completed since start.</summary>
     internal long RekeyCount => _control.RekeyCount;
 
@@ -279,6 +294,16 @@ public sealed class MeshNode : IAsyncDisposable
     /// <see cref="TimeProvider.GetUtcNow"/>, the ping deadline and the dead-link check its monotonic timestamps. A test
     /// swaps in a provider whose wall clock it can step; set before StartAsync.</summary>
     internal TimeProvider Clock { get => _ctx.Clock; set => _ctx.Clock = value; }
+
+    /// <summary>Test hook (#379) — the control link's dial override, see <see cref="ControlPlaneLink.ConnectOverride"/>:
+    /// replaces the attempt's TCP connect so a test can make a dial never complete (an unprivileged sandbox cannot
+    /// black-hole SYNs — a full accept queue still completes the client side). Null = the real connect, as in
+    /// production; set before StartAsync.</summary>
+    internal Func<TcpClient, IPEndPoint, CancellationToken, Task>? ControlDialOverride
+    {
+        get => _control.ConnectOverride;
+        set => _control.ConnectOverride = value;
+    }
 
     /// <summary>IP packets buffered per peer while its handshake is in flight; oldest are dropped when full.</summary>
     private const int MaxQueuedPackets = 256;

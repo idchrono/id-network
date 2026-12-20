@@ -6,10 +6,13 @@ namespace IdNet.Client.Storage;
 
 /// <summary>The machine-local self-update settings (plan client-auto-update; single announcement-fed source since plan #53):
 /// the opt-in <c>autoUpdate</c> switch and the ONE update source, persisted as one JSON object at
-/// <c>~/.config/idnet/update-settings.json</c>, shape <c>{ "autoUpdate": bool, "source": url | (omitted)</c> }.
+/// <c>~/.config/idnet/update-settings.json</c>, shape <c>{ "autoUpdate": bool, "source": url | (omitted), "feedEpoch": 1 }</c>.
 /// The source is the connected server's announced downloads root — every registration / update-notify announcement refreshes
 /// it (<see cref="SetSource"/>) — and it is the only origin of new versions; it survives restarts so off-mesh checks keep
-/// working against the last known root. Auto update defaults OFF — applying an update replaces this binary and restarts it,
+/// working against the last known root. Spec #378: <c>feedEpoch</c> is the additive one-time migration marker — a file a
+/// pre-feed build wrote (a source with no epoch) loads with its source dropped once (the first check falls back to the
+/// built-in official feed; the next server announcement re-sets the source through <see cref="SetSource"/>) and the epoch
+/// stamped. Auto update defaults OFF — applying an update replaces this binary and restarts it,
 /// so nothing happens until a human (or a service deploy) opts in. Precedence for the EFFECTIVE value: explicit CLI flag
 /// <c>--auto-update on|off</c> &gt; env <c>IDNET_AUTO_UPDATE</c> &gt; this file — resolved once at start-up by
 /// CliOptions/DesktopApp, so a service install can pin the switch at deploy time without fighting the web-UI toggle (which
@@ -28,7 +31,8 @@ public sealed class UpdateSettings
 
     private sealed record FileShape(
         bool? AutoUpdate,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source,
+        int? FeedEpoch); // spec #378: additive one-time migration marker — every save stamps 1; a file WITHOUT it predates the official feed
 
     private bool _autoUpdate;   // OFF until a file says otherwise — absent key, corrupt file and fresh machine all read as off
     private string? _source;    // normalized root (see NormalizeSourceUrl) or null = never announced yet
@@ -50,6 +54,16 @@ public sealed class UpdateSettings
             var f = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(_path), Json);
             _autoUpdate = f?.AutoUpdate ?? false;              // missing key (hand-edited file) reads as off too — opt-in means opt-in
             _source = TryNormalize(f?.Source);                 // a hand-edited bad root reads as none, never fatal
+            if (_source is not null && (f?.FeedEpoch ?? 0) < 1)
+            {
+                // spec #378 one-time migration: this file was written by a pre-feed build (a source, no epoch marker).
+                // The announced root is dropped ONCE — the first check falls back to the built-in official feed, and the
+                // next server announcement re-sets the source through SetSource — and the epoch is stamped right here,
+                // so the drop is observable on disk even if no save ever follows. No SourceChanged: nothing re-selected
+                // the source, the migration did (the trigger loop reads SourceProvider afresh on its next check).
+                _source = null;
+                PersistLocked();
+            }
         }
         catch
         {
@@ -130,7 +144,7 @@ public sealed class UpdateSettings
     {
         try
         {
-            var json = JsonSerializer.Serialize(new FileShape(_autoUpdate, _source), Json);
+            var json = JsonSerializer.Serialize(new FileShape(_autoUpdate, _source, FeedEpoch: 1), Json); // every save stamps the feed epoch (spec #378) — post-migration files always carry it
             // #211: state dir 0700, file BORN 0600 through the shared secret writer (atomic tmp+move) — the old
             // after-move chmod exposed the published file at umask mode until it ran, and skipped Android.
             ServiceFiles.EnsureDirectory(Path.GetDirectoryName(_path)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);

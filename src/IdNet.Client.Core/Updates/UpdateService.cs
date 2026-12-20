@@ -223,7 +223,8 @@ public sealed class UpdateService
     internal Func<string, Task<string?>>? ManifestFetcher { get; set; }
 
     /// <summary>The update source (a downloads root ending in <c>/</c>) — read at every <see cref="CheckAsync"/>; DesktopApp
-    /// wires it to <c>UpdateSettings.Source</c>. Unset or a null answer = no update source → no fetch at all.</summary>
+    /// wires it to <c>UpdateSettings.Source ?? UpdateFeeds.OfficialRoot</c> (spec #378: the built-in official feed is the
+    /// fallback when no server ever announced a source). Unset or a null answer = no update source → no fetch at all.</summary>
     internal Func<string?>? SourceProvider { get; set; }
 
     /// <summary>Spec #210: the pinned update-signing public key (hex) — DesktopApp wires it to the profile pin (learned from
@@ -461,7 +462,7 @@ public sealed class UpdateService
             return;
         }
 
-        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, LastAnnouncement, PinnedKeyProvider?.Invoke());
+        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, LastAnnouncement, UpdateFeeds.PinFor(manifestBase, PinnedKeyProvider?.Invoke())); // spec #378: the official feed verifies against the built-in release key, every other root against the profile pin — the #210 layers themselves unchanged
         if (rejection is not null)
         {
             RejectOffer(rejection); // records OutcomeRejected itself — the wording lives in Error

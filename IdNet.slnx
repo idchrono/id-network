@@ -21,4 +21,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/IdNet.Tests/IdNet.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/IdNet.ReleaseManifest/IdNet.ReleaseManifest.csproj" />
+  </Folder>
 </Solution>
