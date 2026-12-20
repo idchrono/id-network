@@ -25,6 +25,7 @@ public class LeakGuardMacTests
             PfLeakGuard.MarkerBegin + "\n" +
             "table <idnetguard> const { 203.0.113.9, 2001:db8::9 }\n" +
             "table <idnetguard_doh> const { 185.12.64.1 }\n" +
+            "table <idnetguard_carve>\n" + // spec #373: the carve-out RUNTIME table — declared EMPTY (no const: pfctl -T add/delete owns its membership)
             "pass in quick all keep state\n" + // INPUT untouched; reply traffic rides these states
             "pass out quick on lo0 keep state\n" +
             "pass out quick on utun5 keep state\n" + // the session's own path
@@ -37,6 +38,8 @@ public class LeakGuardMacTests
             "pass out quick proto tcp from any to <idnetguard> port 7777 keep state\n" +
             "pass out quick proto udp from any to <idnetguard> port 7778 keep state\n" +
             "pass out quick proto tcp from any to <idnetguard_doh> port 443 keep state\n" +
+            "pass out quick inet from any to <idnetguard_carve> keep state\n" + // spec #373: the router's per-destination DIRECT allows, right before the catch-all
+            "pass out quick inet6 from any to <idnetguard_carve> keep state\n" +
             "block drop out quick all\n" + // everything else: the internet is NOT reachable while the guard stands
             PfLeakGuard.MarkerEnd + "\n",
             PfLeakGuard.Block(Policy()));
@@ -51,6 +54,9 @@ public class LeakGuardMacTests
         Assert.DoesNotContain("2001:db8::9", block); // v6 addresses never enter the v6-less tables
         Assert.DoesNotContain("fd00:beef", block);
         Assert.Contains("table <idnetguard> const { 203.0.113.9 }", block);
+        Assert.Contains("table <idnetguard_carve>", block); // spec #373: the carve-out table is v4-agnostic — declared either way
+        Assert.Contains("pass out quick inet from any to <idnetguard_carve> keep state", block); // …and its v4 pass stands with the block
+        Assert.DoesNotContain("pass out quick inet6 from any to <idnetguard_carve>", block); // but the v6 twin follows the v6 gate
         Assert.Contains("block drop out quick all", block); // the block is unconditional — that IS the feature
     }
 
@@ -113,13 +119,22 @@ public class LeakGuardMacTests
 
             Assert.True(PfLeakGuard.RemoveWith(path, Run, Run, (_, _) => "")); // the read-back shows no deny — verified gone
 
-            // Flush first (the running ruleset must drop our block), then reload only because the strip changed the file.
-            Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}", $"pfctl -f {path}"], calls);
+            // Flush the anchor first (the running ruleset must drop our block), then the carve-out table (#373 — session-scoped
+            // router state emptied with the block), then reload only because the strip changed the file.
+            Assert.Equal(
+                [
+                    $"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}",
+                    $"pfctl {PfLeakGuard.CarveTableFlushArgs}",
+                    $"pfctl -f {path}",
+                ],
+                calls);
             Assert.Equal("set skip on lo0\n" + dns + "pass out all\n", File.ReadAllText(path)); // the sibling pair stays byte-for-byte
 
             calls.Clear();
             Assert.True(PfLeakGuard.RemoveWith(path, Run, Run, (_, _) => "")); // a second crash drain has nothing of ours left
-            Assert.Equal([$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}"], calls); // flush again, but never reload an untouched file
+            Assert.Equal( // flush again — anchor AND carve table — but never reload an untouched file
+                [$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}", $"pfctl {PfLeakGuard.CarveTableFlushArgs}"],
+                calls);
         }
         finally
         {
@@ -142,8 +157,12 @@ public class LeakGuardMacTests
             string Capture(string command, string args) { calls.Add($"{command} {args}"); return standing; }
             Assert.False(PfLeakGuard.RemoveWith(path, Run, Run, Capture));
             Assert.Equal(
-                [$"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}", $"pfctl {PfAnchor.ShowRulesArgs(PfAnchor.GuardName)}"],
-                calls); // the read-back is pinned: the guard's OWN anchor, -s rules — and the flush ran first
+                [
+                    $"pfctl {PfAnchor.FlushArgs(PfAnchor.GuardName)}",
+                    $"pfctl {PfLeakGuard.CarveTableFlushArgs}", // #373: the carve-out table empties with the block, before the read-back
+                    $"pfctl {PfAnchor.ShowRulesArgs(PfAnchor.GuardName)}",
+                ],
+                calls); // the read-back is pinned: the guard's OWN anchor, -s rules — and the flushes ran first
 
             calls.Clear();
             Assert.True(PfLeakGuard.RemoveWith(path, Run, Run, (_, _) => "pass out quick on lo0 keep state\n")); // other rules, no deny: gone

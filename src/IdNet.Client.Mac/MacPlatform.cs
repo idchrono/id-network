@@ -364,6 +364,45 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     public void RemoveDirectRoute(IPAddress ip) => MacNetConfig.RemoveDirectRoute(ip); // best effort by contract — destination-matched delete needs no stored state
     public void RemoveTunnelRoute(IPAddress ip) => MacNetConfig.RemoveTunnelRoute(ip);
 
+    // ---- per-destination guard allows (spec #373): the pf runtime table the guard block's carve passes reference ----
+
+    /// <summary>Spec #373: the pfctl seam for the carve-out table — production spawns pfctl (<see cref="MacNetConfig.RunIpc"/>
+    /// throws on a non-zero exit, <see cref="MacNetConfig.RunIpcQuiet"/> swallows every failure); tests record instead —
+    /// CI hosts have no pf. <see cref="Pfctl"/> backs the throwing paths (the router retries), <see cref="PfctlQuiet"/>
+    /// the best-effort ones (deletes, the re-sync's flush, the cleanup drain).</summary>
+    internal Action<string, string>? Pfctl { get; set; }
+    internal Action<string, string>? PfctlQuiet { get; set; }
+
+    /// <summary>Allow one destination through the guard's carve-out table (spec #373). Throws on failure — the router
+    /// composes allow-then-route, so a failed allow leaves no half-carved destination and retries on its next change.</summary>
+    public void AddCarveAllow(IPAddress ip) => (Pfctl ?? MacNetConfig.RunIpc)("pfctl", PfLeakGuard.CarveTableAddArgs(ip));
+
+    /// <summary>Remove the carve-out allow again (best effort, never throws in production — the quiet runner swallows
+    /// every failure) — session teardown and crash recovery go through this too; a stale entry is inert without its route.</summary>
+    public void RemoveCarveAllow(IPAddress ip) => (PfctlQuiet ?? MacNetConfig.RunIpcQuiet)("pfctl", PfLeakGuard.CarveTableRemoveArgs(ip));
+
+    /// <inheritdoc />
+    /// <remarks>macOS is the platform that needs it: pf's runtime-table membership across the guard anchor's reload is
+    /// not guaranteed, so the re-sync is deterministic — flush, then add every applied destination (an empty set empties
+    /// the table). The flush is quiet (a table pf already garbage-collected with its last referencing rule fails
+    /// silently); the adds throw — the arm/refresh path logs it and the next refresh retries.</remarks>
+    public void ResyncCarveAllows(IReadOnlyList<IPAddress> destinations)
+    {
+        (PfctlQuiet ?? MacNetConfig.RunIpcQuiet)("pfctl", PfLeakGuard.CarveTableFlushArgs);
+        var run = Pfctl ?? MacNetConfig.RunIpc;
+        foreach (var ip in destinations)
+        {
+            run("pfctl", PfLeakGuard.CarveTableAddArgs(ip));
+        }
+    }
+
+    /// <summary>Spec #373: the cleanup-routing drain of the guard's carve-out table — the per-destination allows are
+    /// session-scoped kernel state (like the routes they ride with), so they die with the session under BOTH
+    /// --keep-leak-guard and a manual cleanup, while the guard anchor itself stands per #319. Quiet by contract
+    /// (best effort, never throws) — the same <see cref="PfctlQuiet"/> seam the per-destination removes ride; a table
+    /// pf already garbage-collected with its last referencing rule fails silently, which is the same drained state.</summary>
+    internal void DrainCarveOuts() => (PfctlQuiet ?? MacNetConfig.RunIpcQuiet)("pfctl", PfLeakGuard.CarveTableFlushArgs);
+
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1: identity + node pinning) -----------------------
 
     /// <summary>Why an app group cannot take "this device" on macOS yet: the direct verdict needs the local relay of phase 2
@@ -637,6 +676,9 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     public void CleanupRouting()
     {
         (HostStateCleanup ?? CleanupHostState)();
+        // Spec #373: the carve-out table is session-scoped kernel state (like the routes it rides with) — drained here
+        // under BOTH --keep-leak-guard and a manual cleanup while the guard anchor itself stands per #319; quiet by contract.
+        DrainCarveOuts();
         // Spec #322: the DNS half of the crash drain. A leftover com.apple/000.idnet-dns anchor from an older build's
         // pf redirect is flushed (nothing installs it any more), and a killed session's DNS snapshot is restored by name —
         // the previous servers go back BEFORE the state file is deleted, so a host whose resolver is gone stops pointing at it.
@@ -645,9 +687,9 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     }
 
     /// <summary>Everything <see cref="CleanupRouting"/> drained before spec #322 minus the leak guard — the routing rules,
-    /// the pf NAT / app-direct blocks and the per-destination, provider and direct host routes. Spec #319: the guard's
-    /// marker block is NOT removed here — every automatic drain runs through CleanupRouting, and a standing block belongs
-    /// to a standing connect desire; the manual cleanup-routing lifts it via <see cref="Remove"/> (the
+    /// the pf NAT / app-direct blocks and the per-destination, provider and direct host routes.
+    /// Spec #319: the guard's marker block is NOT removed here — every automatic drain runs through CleanupRouting, and a
+    /// standing block belongs to a standing connect desire; the manual cleanup-routing lifts it via <see cref="Remove"/> (the
     /// <see cref="IClientPlatform.CleanupLeakGuardDebris"/> default).</summary>
     private void CleanupHostState() { NetConfig.CleanupRouting(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (exit-node NAT, app-direct relay — plan macos-app-groups) and per-destination host routes (plan local-exit-node)
 

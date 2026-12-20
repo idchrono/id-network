@@ -138,6 +138,8 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     public void AddTunnelRoute(IPAddress ip) => Routing.AddTunnelRoute(ip);
     public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
     public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
+    public void AddCarveAllow(IPAddress ip) => NetConfig.AddCarveAllow(ip);   // spec #373: the guard's IDNETCARVE allow rides with the direct route — the chain the guard chain jumps to before its DROP
+    public void RemoveCarveAllow(IPAddress ip) => NetConfig.RemoveCarveAllow(ip);
 
     // ---- per-app tunnel selection (plan linux-per-app-split-tunnel) ----------------------------------------------
 
@@ -378,7 +380,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         try { Routing.TeardownAppMode(); } catch (Exception ex) { AppLog.Warn($"app-mode teardown failed: {ex.Message} (cleanup-routing removes the leftovers)"); }
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + dns-forwarding provider routes (plan client-dns-modes). Spec #319: the IDNETGUARD chains are NOT drained here — every automatic drain (ExecStopPost, service start) runs through this call, and a standing block belongs to the connect desire; the manual cleanup-routing lifts the guard via CleanupLeakGuardDebris (the ILeakGuard.Remove below).
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + dns-forwarding provider routes (plan client-dns-modes). Spec #319: the IDNETGUARD chains are NOT drained here — every automatic drain (ExecStopPost, service start) runs through this call, and a standing block belongs to the connect desire; the manual cleanup-routing lifts the guard via CleanupLeakGuardDebris (the ILeakGuard.Remove below). Spec #373: the IDNETCARVE carve-out chains ARE drained here (NetConfig.CleanupRoutingCommands, both families) — the per-destination allows are session-scoped like the routes, under both --keep-leak-guard and a manual cleanup.
 
     // ---- leak guard (plan leak-guard-desktop): the IDNETGUARD filter chain (v4+v6). Install throws with the failing
     // iptables command; Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled is the cheap jump probe.
@@ -463,13 +465,22 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// <remarks>Plan leak-guard-desktop; #246: the OUTPUT jump lives on either rotation name, so the probe first reads
     /// <c>-S OUTPUT</c>, resolves the chain the jump actually targets (<see cref="LeakGuard.LiveChain"/>; unresolved =
     /// the primary name, whose absence is today's honest "not loaded" answer) and dumps THAT chain through the same
-    /// read-only <see cref="TryCapture"/> plumbing. An absent chain is a normal answer, not an error.</remarks>
+    /// read-only <see cref="TryCapture"/> plumbing. An absent chain is a normal answer, not an error. Spec #373: the
+    /// carve-out chains are read too and counted as DYNAMIC entries on the detail — they are the router's, never
+    /// compared against the policy, so a live carve-out never reads as a stale allow-list.</remarks>
     public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
     {
         var output = TryCapture("iptables", "-S OUTPUT");
         var live = LeakGuard.LiveChain(output) ?? LeakGuard.Chain;
         var chain = TryCapture("iptables", $"-S {live}");
         var (installed, allowListMatches, detail) = LinuxProbe.AssessGuard(chain, output ?? "", expected, live);
+        var carveEntries = LinuxProbe.CountCarveEntries(TryCapture("iptables", $"-S {LeakGuard.CarveChain}"))
+            + LinuxProbe.CountCarveEntries(TryCapture("ip6tables", $"-S {LeakGuard.CarveChainV6}"));
+        if (carveEntries > 0)
+        {
+            detail += $"; {carveEntries} carve-out entries (dynamic, #373)";
+        }
+
         return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 

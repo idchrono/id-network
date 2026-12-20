@@ -414,6 +414,11 @@ public sealed class Engine
     /// exists, which is why the guard arms before the dial without it and refreshes at Connected (plan leak-guard-desktop).
     /// Null while idle.</summary>
     internal string? TunInterfaceName => _session?.Tun.Name;
+    /// <summary>The live session's applied carve-out set (spec #373) — every destination whose direct route AND
+    /// leak-guard allow are live (grace-retained departures included: kernel state until removed). The guard's
+    /// arm/refresh re-syncs the platform's carve surface from it (macOS' pf runtime table). Empty while idle or
+    /// without a router.</summary>
+    internal IReadOnlyList<IPAddress> AppliedCarveOuts => _session?.LocalExit?.AppliedDirect ?? [];
     /// <summary>The live session's provider addresses in numeric form (dns-forwarding DNS egress) — the guard's exemption
     /// table needs them or DNS silently dies under the block (plan leak-guard-desktop): the pinned DoH addresses via the
     /// route table (route platforms; the socket-mark escape covers Linux dials but not the guard's block) UNIONED with the
