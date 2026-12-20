@@ -20,7 +20,7 @@ sources:
     title: The build-side manifest generator/signer — the canonical client artifact table, sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the dotnet + vitest gates, ONE build.sh --release pass, the manifest signing, gh release create
+    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), the dotnet + vitest gates, ONE build.sh --release pass, the manifest signing, gh release create (a dev tag adds --prerelease)
   - id: issue-210
     resource: https://github.com/idchrono/id-network/issues/210
     title: 'Client updates: signed downloads manifest — offer/hash must be vouched, not self-attested (strict announcement binding + pinned-key signature, desktop and Android)'
@@ -48,8 +48,10 @@ code is not touched — its `/downloads/` surface becomes legacy
 caller needs:
 
 - **`OfficialRoot`** — `https://github.com/idchrono/id-network/releases/latest/download/`: GitHub serves the latest
-  ORDINARY release's `manifest.json` asset there (302 → CDN; the clients' default handlers follow the redirect).
-  Ordinary releases only — `releases/latest` skips prereleases.
+  ORDINARY (stable) release's `manifest.json` asset there (302 → CDN; the clients' default handlers follow the
+  redirect). `releases/latest` skips prereleases, and the release workflow marks a `develop`-tagged release as a
+  prerelease — so the official feed only ever points at `master`-tagged **stable** builds (a `develop` tag publishes a
+  dev release that stays out of the feed).
 - **`OfficialReleasePublicKeyHex`** — the public half of the project's release-signing key (minted once; the private
   half lives only in the CI secret `IDNET_RELEASE_SIGN_KEY` + an offline backup). Every official-feed manifest is
   signed with the matching seed in CI (`tools/IdNet.ReleaseManifest`), and this is the key that verifies it when no
@@ -138,15 +140,23 @@ artifact it finds and writes the signed `manifest.json` the GitHub Release carri
 
 Trigger: `push: tags: ['[0-9]*']` with a guard that the tag matches `^\d{4}\.\d{2}\.\d{2}\.\d{4}$` — the tag IS the
 version stamp, NO `v` prefix (clients compare stamps ordinally via `AppVersion.Compare`, and GitHub serves the assets
-at `releases/download/<tag>/<file>`). `ubuntu-latest` (every platform cross-compiles from Linux via
-`scripts/build.sh`; no macOS/Windows runners needed), `permissions: contents: write`. Steps: checkout +
-setup-dotnet 10 + `dotnet workload install android` → `dotnet test tests/IdNet.Tests -c Release` (the release gate) →
-setup-node 20 + `npm ci` + the two vitest suites → ONE `./scripts/build.sh --release --version "$TAG" --android
---out release` pass (RID auto-detects linux-x64; macOS/Windows/Android ride the same pass; `--android` makes the APK
-mandatory) → the manifest tool signs with `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" release/*` (dotglob —
-`.release-stamp` rides along). Release assets: the 4 client artifacts + `idnet-server-linux-x64` (+ the original
-`idnet-server` and `.release-stamp`). **Server updates stay manual** — the workflow does not deploy to the VPS
+at `releases/download/<tag>/<file>`). **Channel guard:** the tagged commit must already be merged into `origin/master`
+→ a **stable** release, or into `origin/develop` → a **dev** release (`git merge-base --is-ancestor`); a tag on any
+other branch stops the run without publishing. `ubuntu-latest` (every platform cross-compiles from Linux via
+`scripts/build.sh`; no macOS/Windows runners needed), `permissions: contents: write`. Steps: checkout (full history) +
+tag-shape guard → channel guard → setup-dotnet 10 + `dotnet workload install android` →
+`dotnet test tests/IdNet.Tests -c Release` (the release gate; `TMPDIR` is pinned to the runner-owned temp dir so the
+profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → setup-node 20 + `npm ci` + the two vitest
+suites → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (RID auto-detects linux-x64;
+macOS/Windows/Android ride the same pass; `--android` makes the APK mandatory) → the manifest tool signs with
+`IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" release/*` (dotglob — `.release-stamp` rides along; a **dev** tag
+adds `--prerelease`). Release assets: the 4 client artifacts + `idnet-server-linux-x64` (+ the original `idnet-server`
+and `.release-stamp`). **Server updates stay manual** — the workflow does not deploy to the VPS
 ([deploy and run](../../guides/deploy-run.md#release-via-github-actions-the-official-client-update-feed-spec-378)).
+
+Pull requests are verified by a separate `.github/workflows/ci.yml` (`pull_request` trigger): the same dotnet + vitest
+gates and ONE `build.sh --release --android` pass over every platform, but **NO manifest signing and NO release
+publishing** — a release is cut only by this workflow's tag.
 
 Prerequisite: the repository must be **public** — private-repo release assets are not downloadable without a token.
 That flip is an operator action outside this implementation.

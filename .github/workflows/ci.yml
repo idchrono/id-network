@@ -1,0 +1,45 @@
+name: ci
+
+# Verification build for pull requests: the same gates the release runs — the dotnet suite + the two vitest suites —
+# plus ONE scripts/build.sh --release pass that cross-compiles every release platform — but WITHOUT signing a
+# manifest or publishing anything. Releases are cut only by release.yml (a version tag on a commit merged into
+# master/develop); this workflow exists so a PR proves its build + tests green before it merges.
+on:
+  pull_request:
+
+permissions:
+  contents: read # nothing is published; checkout only
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      # Same reason as release.yml: the profile-store tests chmod their temp directory 0700, and /tmp is
+      # root-owned on the runner — TMPDIR must point at a directory this job owns.
+      TMPDIR: ${{ runner.temp }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Android workload (the APK rides the release)
+        run: dotnet workload install android
+
+      - name: dotnet test suite
+        run: dotnet test tests/IdNet.Tests -c Release
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Web UI suites (client + server)
+        run: |
+          npm ci
+          npm run test --workspace @idnet/client-ui
+          npm run test --workspace @idnet/server-ui
+
+      - name: Verification build (one pass, every release platform — no signing, no publishing)
+        run: ./scripts/build.sh --release --android --out release
