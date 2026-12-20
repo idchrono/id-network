@@ -8,6 +8,9 @@ namespace IdNet.Tests;
 /// rule carries <see cref="MeshNode.SocketMark"/>, teardown removes the jump before the chain. #246 adds the atomic
 /// rotation: the command shapes through the process seam prove that the OUTPUT jump NEVER points at a half-populated
 /// chain, in either direction, and that a failure mid-refresh leaves the old chain and the jump exactly as before.
+/// Spec #373 adds the carve-out chain: the fill jumps to IDNETCARVE(-6) immediately before the DROP (both rotation
+/// slots), the rotation best-effort <c>-N</c>s it before the fill (its contents are the router's, never flushed), and
+/// the teardown flushes + deletes it after the guard chains.
 /// Pure text: no iptables is ever executed here, so these run on any host, root-free.</summary>
 public class LeakGuardLinuxTests
 {
@@ -38,6 +41,7 @@ public class LeakGuardLinuxTests
             "-t filter -A IDNETGUARD -d 203.0.113.9 -p tcp --dport 7777 -j ACCEPT",
             "-t filter -A IDNETGUARD -d 203.0.113.9 -p udp --dport 7778 -j ACCEPT",
             "-t filter -A IDNETGUARD -d 185.12.64.1 -p tcp --dport 443 -j ACCEPT",
+            "-t filter -A IDNETGUARD -j IDNETCARVE",             // #373: the router's per-destination DIRECT allows ride the carve-out chain…
             "-t filter -A IDNETGUARD -j DROP",                      // …and this last, always
         ], commands);
         // v6 addresses never leak into the v4 chain:
@@ -101,6 +105,8 @@ public class LeakGuardLinuxTests
     public void Teardown_JumpOutBeforeChainDelete()
     {
         // #246: the drain covers BOTH rotation names, every jump out first, then flush + delete — never a stranded jump.
+        // #373: the carve-out chains follow LAST — the guard chains' jumps keep them undeletable (busy) until the
+        // guard chains themselves are gone.
         Assert.Equal(
         [
             "-t filter -D OUTPUT -j IDNETGUARD",
@@ -109,6 +115,8 @@ public class LeakGuardLinuxTests
             "-t filter -X IDNETGUARD",
             "-t filter -F IDNETGUARD2",
             "-t filter -X IDNETGUARD2",
+            "-t filter -F IDNETCARVE",
+            "-t filter -X IDNETCARVE",
         ], LeakGuard.TeardownCommands());
         Assert.Equal(
         [
@@ -118,7 +126,32 @@ public class LeakGuardLinuxTests
             "-t filter -X IDNETGUARD6",
             "-t filter -F IDNETGUARD62",
             "-t filter -X IDNETGUARD62",
+            "-t filter -F IDNETCARVE6",
+            "-t filter -X IDNETCARVE6",
         ], LeakGuard.TeardownCommandsV6());
+    }
+
+    [Fact] // spec #373 AC "Guard shape (Linux)": the carve jump stands IMMEDIATELY before the catch-all DROP, in the
+    // primary AND the rotation-slot fill, in both families — a fill that forgets the jump fails closed for the
+    // carve-outs (drops, not leaks), so the exact position is pinned.
+    public void CarveJump_Stands_Immediately_Before_The_CatchAll_In_Both_Fills()
+    {
+        foreach (var chain in new[] { LeakGuard.Chain, LeakGuard.ChainAlt })
+        {
+            var commands = LeakGuard.InstallCommands(Policy(), chain);
+            var i = commands.ToList().IndexOf($"-t filter -A {chain} -j {LeakGuard.CarveChain}");
+            Assert.True(i >= 0, $"the {chain} fill must jump to the carve-out chain");
+            Assert.Equal($"-t filter -A {chain} -j DROP", commands[i + 1]);
+        }
+
+        foreach (var chain in new[] { LeakGuard.ChainV6, LeakGuard.ChainV6Alt })
+        {
+            var commands = LeakGuard.InstallCommandsV6(Policy(), chain);
+            var i = commands.ToList().IndexOf($"-t filter -A {chain} -j {LeakGuard.CarveChainV6}");
+            Assert.True(i >= 0, $"the {chain} fill must jump to the v6 carve-out chain");
+            Assert.Equal($"-t filter -A {chain} -j DROP", commands[i + 1]);
+            Assert.DoesNotContain(commands, c => c == $"-t filter -A {chain} -j {LeakGuard.CarveChain}"); // the v4 chain never leaks into the v6 fill
+        }
     }
 
     [Fact]
@@ -132,6 +165,15 @@ public class LeakGuardLinuxTests
         Assert.True(NetConfig.RoutingLeftoversPresent(null, ["-N IDNETGUARD2\n-A IDNETGUARD2 -j DROP\n", null, null]));
         Assert.True(NetConfig.RoutingLeftoversPresent(null, [null, "-N IDNETGUARD62\n", null]));
         Assert.False(NetConfig.RoutingLeftoversPresent(null, ["-P OUTPUT ACCEPT\n-N DOCKER\n", "-P OUTPUT ACCEPT\n", null]));
+    }
+
+    [Fact] // spec #373: the carve-out chains are leftovers too when the run was to lift them — carve-out debris
+    // without a guard is exactly the state cleanup-routing must report (the --keep-leak-guard gating is pinned in
+    // CleanupRoutingCommandTests, where the flag's semantics live)
+    public void LeftoversProbe_CountsCarveChainsAsMarkers()
+    {
+        Assert.True(NetConfig.RoutingLeftoversPresent(null, ["-N IDNETCARVE\n-A IDNETCARVE -d 198.51.100.7/32 -j ACCEPT\n", null, null]));
+        Assert.True(NetConfig.RoutingLeftoversPresent(null, [null, "-N IDNETCARVE6\n"]));
     }
 
     // ---- #246: the atomic rotation, proven through the fake process seam (AC1) --------------------------------------
@@ -213,6 +255,7 @@ public class LeakGuardLinuxTests
         var fill = LeakGuard.InstallCommands(Policy(v6: false), LeakGuard.ChainAlt);
         var i = args.IndexOf($"-N {LeakGuard.ChainAlt}");
         Assert.True(i > 0, "the candidate rotation slot is created first");
+        Assert.Equal($"-N {LeakGuard.CarveChain}", args[i - 1]); // #373: the carve chain is ensured (best-effort) just before — its contents are the router's, a refresh never flushes them
         Assert.Equal(fill, args.Skip(i + 1).Take(fill.Count).ToList()); // exactly the live chain's allow-list, flush-first, DROP-last
         Assert.Equal($"-R OUTPUT 1 -j {LeakGuard.ChainAlt}", args[i + 1 + fill.Count]); // in-place swap, no -D/-A window
         Assert.Equal(["-t filter -F IDNETGUARD", "-t filter -X IDNETGUARD"], args.Skip(i + 2 + fill.Count).ToList()); // retire after the jump moved
@@ -260,6 +303,7 @@ public class LeakGuardLinuxTests
         var fill = LeakGuard.InstallCommandsV6(Policy(), LeakGuard.ChainV6Alt);
         var i = v6.IndexOf($"-N {LeakGuard.ChainV6Alt}");
         Assert.True(i > 0);
+        Assert.Equal($"-N {LeakGuard.CarveChainV6}", v6[i - 1]); // #373: the v6 carve chain ensured before the v6 fill — same router-kept contents rule
         Assert.Equal(fill, v6.Skip(i + 1).Take(fill.Count).ToList());
         Assert.Equal($"-R OUTPUT 1 -j {LeakGuard.ChainV6Alt}", v6[i + 1 + fill.Count]);
         Assert.Equal(["-t filter -F IDNETGUARD6", "-t filter -X IDNETGUARD6"], v6.Skip(i + 2 + fill.Count).ToList());

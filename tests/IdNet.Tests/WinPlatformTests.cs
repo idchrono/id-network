@@ -68,6 +68,21 @@ public class WinPlatformTests
     [Fact]
     public void Cleanup_Routing_Is_Best_Effort_And_Never_Throws() => Platform.CleanupRouting(); // crash recovery calls it unconditionally
 
+    [Fact]
+    public void Cleanup_Routing_Drains_The_Carve_Out_Group_Through_Its_Seam()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // on Windows the rest of CleanupRouting would touch the REAL firewall store — and the delegation itself is OS-independent, pinned off-Windows (cf. Dns_Redirection_Refuses_Off_Windows_By_Name)
+        }
+
+        // Spec #373: the carve-out group is global firewall-store state — swept even when the state file that listed it was lost.
+        var drained = 0;
+        var platform = new IdNet.Client.Windows.WinPlatform { CarveDrain = () => drained++ };
+        platform.CleanupRouting();
+        Assert.Equal(1, drained);
+    }
+
     // ---- local-exit routing + system-DNS redirection: now supported, refused only where a session is missing --
 
     [Fact]
@@ -116,6 +131,28 @@ public class WinPlatformTests
     [Fact]
     public void Teardown_Dns_Redirection_Is_A_No_Op_Off_Windows_And_Never_Throws() =>
         Platform.TeardownDnsRedirect(); // best-effort by contract: no state file → nothing to do, on any platform
+
+    [Fact] // spec #373
+    public void Add_Carve_Allow_Refuses_Off_Windows_By_Name()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // on Windows the premise is false: this would run the REAL carve-out add — elevated, mutate this host's firewall store; the flow's posture (exact call, throw with the tool's output) is pinned on the seams in LeakGuardWinTests
+        }
+
+        Assert.Throws<PlatformNotSupportedException>(() => Platform.AddCarveAllow(IPAddress.Parse("203.0.113.9"))); // the OS gate fires before any spawn — same shape as Install
+    }
+
+    [Fact] // spec #373
+    public void Remove_Carve_Allow_Never_Throws_Off_Windows()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // on Windows this would spawn the REAL powershell firewall tooling; the never-throws posture (spawn failure, non-zero exit) is pinned on the seams in LeakGuardWinTests
+        }
+
+        Platform.RemoveCarveAllow(IPAddress.Parse("203.0.113.9")); // silent no-op by contract — crash recovery and the router call these with nothing installed
+    }
 
     [Fact]
     public void Is_Elevated_Agrees_With_The_Token_Predicate_Authority()

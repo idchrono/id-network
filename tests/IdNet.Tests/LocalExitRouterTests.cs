@@ -58,6 +58,8 @@ public sealed class LocalExitRouterTests : IDisposable
         public void AddTunnelRoute(IPAddress destination) { if (ShouldFail(destination, "add-tunnel")) { return; } Log("add-tunnel", destination); }
         public void RemoveDirectRoute(IPAddress destination) => Log("remove-direct", destination); // best effort by contract — never throws here either
         public void RemoveTunnelRoute(IPAddress destination) => Log("remove-tunnel", destination);
+        public void AddCarveAllow(IPAddress destination) => Log("add-carve", destination);   // spec #373: the guard allow rides with the direct route — recorded to pin the pairing
+        public void RemoveCarveAllow(IPAddress destination) => Log("remove-carve", destination);
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
 
@@ -296,7 +298,8 @@ public sealed class LocalExitRouterTests : IDisposable
         var p = new FakePlatform();
         using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2); // a one-second floor so the test can age entries out fast
 
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local, graceSeconds: 0);
+        // ^ grace 0: this test pins the no-grace behavior — spec #373's grace window has its own tests below
         map.Record("mail.example.com", [MailIp], 1); // clamped to the one-second floor → carved into the tunnel...
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls);
 
@@ -317,6 +320,226 @@ public sealed class LocalExitRouterTests : IDisposable
 
         map.Record("mail.example.com", [MailIp], 60); // fires Changed synchronously on this thread → Apply runs inline
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls);
+    }
+
+    // ---- spec #373: the carve-out allow + the grace window --------------------------------------------------
+
+    [Fact]
+    public void A_Direct_Carve_Out_Rides_With_Its_Guard_Allow()
+    {
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("example.ru", [RuIp], 60); // local rule → direct carve-out...
+
+        using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply();
+
+        Assert.Contains("add-carve 198.51.100.7", p.Calls);   // ...and the leak-guard allow for the very same IP
+        Assert.Contains("add-direct 198.51.100.7", p.Calls);
+        Assert.True(p.Calls.IndexOf("add-carve 198.51.100.7") < p.Calls.IndexOf("add-direct 198.51.100.7"),
+            "the allow goes first — a failed route add leaves a harmless allow behind, retried on the next change");
+        Assert.True(r.HasDirectRoute(RuIp));
+    }
+
+    [Fact]
+    public void AppliedDirect_Exposes_The_Live_Direct_Set_Including_Grace_Retained_Departures()
+    {
+        // Spec #373: the leak guard's arm/refresh re-syncs the platform's carve-out surface from the router's applied
+        // DIRECT set — so that set must be readable, must include grace-retained departures (they are kernel state
+        // until removed), and must hand out a SNAPSHOT so the re-sync can never mutate the router's live state.
+        var p = new FakePlatform();
+        using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
+
+        using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
+        Assert.Empty(r.AppliedDirect); // nothing applied yet
+
+        map.Record("example.ru", [RuIp], 1); // → direct carve-out with its allow (Changed fires inline)…
+        Assert.Equal([RuIp], r.AppliedDirect); // …and the applied set carries exactly that destination
+
+        Thread.Sleep(1_150); // the mapping expires (one-second floor)…
+        r.Apply();           // …and the router re-derives WITHIN the grace window…
+        Assert.Equal([RuIp], r.AppliedDirect); // …so the grace-retained departure is STILL in the applied set (kernel state until removed)
+
+        // The accessor hands out a fresh SNAPSHOT each read — the leak guard's re-sync iterates it without holding the
+        // router's lock, and a caller mutating the copy can never corrupt the live set.
+        var snapshot = r.AppliedDirect;
+        Assert.NotSame(r.AppliedDirect, snapshot); // a new copy each call, never the live collection itself
+        Assert.Equal([RuIp], snapshot);
+        Assert.Equal([RuIp], r.AppliedDirect);     // the live set is untouched by the copy the caller holds
+    }
+
+    [Fact]
+    public void An_Expired_Carve_Out_Outlives_Its_Mapping_For_The_Grace_Window()
+    {
+        var p = new FakePlatform();
+        using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
+
+        using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
+        map.Record("example.ru", [RuIp], 1); // → direct carve-out with its allow (Changed fires inline)…
+        Assert.Contains("add-direct 198.51.100.7", p.Calls);
+        Assert.Contains("add-carve 198.51.100.7", p.Calls);
+
+        Thread.Sleep(1_150); // the mapping expires (one-second floor)...
+        r.Apply();           // ...and the router re-derives WITHIN the grace window...
+
+        Assert.DoesNotContain("remove-direct 198.51.100.7", string.Join("\n", p.Calls)); // ...so the route outlives it...
+        Assert.DoesNotContain("remove-carve 198.51.100.7", string.Join("\n", p.Calls));   // ...and so does its guard allow
+        Assert.True(r.HasDirectRoute(RuIp)); // still applied — and mirrored to the state file (kernel state)
+
+        map.Record("example.ru", [RuIp], 1); // re-observed → the deadline refreshes: a stale one must not fire after a later departure
+        Thread.Sleep(1_150);
+        r.Apply();
+        Assert.DoesNotContain("remove-direct 198.51.100.7", string.Join("\n", p.Calls)); // still under the refreshed window
+    }
+
+    [Fact]
+    public void A_Carve_Out_The_New_Mode_Wants_In_The_Other_Set_Goes_Immediately()
+    {
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("example.ru", [RuIp], 60);
+
+        RoutePolicy? policy = Policy("gw-1", ("example\\.ru$", Gateway.Local));
+        string? preferred = null;
+        using var r = new LocalExitRouter(p, () => policy, map, () => preferred, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
+        r.Apply(); // TUN-default: the local rule carves the IP out — route + allow installed
+        Assert.Contains("add-direct 198.51.100.7", p.Calls);
+        Assert.Contains("add-carve 198.51.100.7", p.Calls);
+
+        policy = Policy("gw-1", ("example\\.ru$", "gw-2")); // the rule now names a real node…
+        preferred = Gateway.Local;                          // …and the base flips to local-default in the same change
+        r.Apply();
+
+        // LOCAL-default: the real-node rule carves the IP INTO the tunnel — the contradicting want (spec #373: "now wanted in the other set")…
+        Assert.Contains("remove-direct 198.51.100.7", p.Calls); // …takes the direct route down IMMEDIATELY — grace never holds an opposed move
+        Assert.Contains("remove-carve 198.51.100.7", p.Calls);  // …and its allow with it
+        Assert.Contains("add-tunnel 198.51.100.7", p.Calls);    // the into-tunnel route takes over on the same pass
+        Assert.False(r.HasDirectRoute(RuIp));
+    }
+
+    [Fact]
+    public void A_Mode_Switch_Reconverges_On_Its_Pass_No_Grace_Holds_Routes()
+    {
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("example.ru", [RuIp], 60);
+
+        string? preferred = null;
+        using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => preferred, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
+        r.Apply(); // TUN-default: carved direct with its allow
+        Assert.Contains("add-direct 198.51.100.7", p.Calls);
+
+        preferred = Gateway.Local; // base flips to local-default — the bypass route is redundant now (direct IS the base)…
+        r.Apply();
+
+        Assert.Contains("remove-direct 198.51.100.7", p.Calls); // …and comes down on the switched pass itself (spec #373: a mode switch re-converges, grace state cleared)
+        Assert.Contains("remove-carve 198.51.100.7", p.Calls);
+        Assert.True(r.IsLocalDefault);
+    }
+
+    [Fact]
+    public void Grace_Expiry_Fires_On_Its_Own_Timer_Without_A_New_Map_Event()
+    {
+        var p = new FakePlatform();
+        using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
+
+        using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 2);
+        map.Record("example.ru", [RuIp], 1); // installed via the Changed event…
+        Assert.Contains("add-direct 198.51.100.7", p.Calls);
+        Thread.Sleep(1_150); // …the mapping's TTL runs out…
+        r.Apply();           // …and the sweep's Changed (here: this explicit apply) registers the departure — route stays, deadline = now + 2s
+        Assert.DoesNotContain("remove-direct", string.Join("\n", p.Calls));
+
+        Thread.Sleep(2_600); // NO further map event — the router's own timer must fire the removal at the deadline
+        Assert.Contains("remove-direct 198.51.100.7", p.Calls);
+        Assert.Contains("remove-carve 198.51.100.7", p.Calls);
+        Assert.False(r.HasDirectRoute(RuIp));
+    }
+
+    [Fact]
+    public void With_No_Grace_An_Expired_Carve_Out_Goes_In_The_Same_Pass()
+    {
+        var p = new FakePlatform();
+        using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
+
+        using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 0);
+        map.Record("example.ru", [RuIp], 1); // installed via the Changed event…
+        Assert.Contains("add-direct 198.51.100.7", p.Calls);
+        Assert.Contains("add-carve 198.51.100.7", p.Calls);
+
+        Thread.Sleep(1_150); // the mapping died...
+        r.Apply();           // ...with grace 0 the route AND its allow come down in this same pass — no window at all
+
+        Assert.Contains("remove-direct 198.51.100.7", p.Calls);
+        Assert.Contains("remove-carve 198.51.100.7", p.Calls);
+        Assert.False(r.HasDirectRoute(RuIp));
+    }
+
+    [Fact]
+    public void Teardown_And_Cleanup_Remove_Carve_Allows_With_The_Routes()
+    {
+        // session end: the allow is session-scoped — it goes with its route...
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("example.ru", [RuIp], 60);
+        var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply();
+        r.Dispose();
+        Assert.Contains("remove-direct 198.51.100.7", p.Calls);
+        Assert.Contains("remove-carve 198.51.100.7", p.Calls);
+
+        // ...a grace-retained carve-out is kernel state too — teardown still takes it down, allow included
+        var g = new FakePlatform();
+        using var map2 = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
+        var r2 = new LocalExitRouter(g, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map2, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
+        map2.Record("example.ru", [RuIp], 1); // installed via the Changed event…
+        Thread.Sleep(1_150);                  // ...the mapping died…
+        r2.Apply();                           // ...the route is retained under grace…
+        Assert.Contains("add-direct 198.51.100.7", g.Calls);
+        Assert.DoesNotContain("remove-direct 198.51.100.7", string.Join("\n", g.Calls));
+        r2.Dispose();
+        Assert.Contains("remove-direct 198.51.100.7", g.Calls);
+        Assert.Contains("remove-carve 198.51.100.7", g.Calls);
+
+        // a killed run: the state file's Direct list carries the carve-outs — recovery removes their allows too
+        var live = new FakePlatform();
+        using (var map3 = new IpDomainMap())
+        {
+            var r3 = new LocalExitRouter(live, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map3, () => null, _ => { }, _statePath, initialLocalMode: false);
+            map3.Record("example.ru", [RuIp], 60); // installs the route + allow via the Changed event AND writes the state file — then this process "dies" (no Dispose)
+        }
+
+        var recovery = new FakePlatform(); // a separate `cleanup-routing` invocation with no live session at all
+        LocalExitRouter.CleanupLeftovers(recovery, _statePath);
+        Assert.Contains("remove-direct 198.51.100.7", recovery.Calls);
+        Assert.Contains("remove-carve 198.51.100.7", recovery.Calls);
+        Assert.False(File.Exists(_statePath));
+    }
+
+    [Fact]
+    public void A_Post_Dispose_Apply_Readds_Nothing_And_Recreates_No_State_File()
+    {
+        // Spec #373: a grace-timer callback that fires just before Dispose waits on the gate — by the time it gets it,
+        // teardown has removed everything. The router must not recompute from the still-live map (the engine disposes
+        // the router BEFORE the map) and the still-answering policy: the long TTL keeps the want set non-empty after
+        // dispose, so without the disposed flag this Apply would re-add the carve-out AND recreate the state file.
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("example.ru", [RuIp], 300); // long TTL — the mapping outlives the router, its want set stays non-empty
+
+        var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply();
+        Assert.Contains("add-carve 198.51.100.7", p.Calls);
+        Assert.True(File.Exists(_statePath));
+
+        r.Dispose();
+        var callsAtTeardown = p.Calls.Count;
+        Assert.False(File.Exists(_statePath)); // teardown took the route + allow down and cleared the mirror
+
+        r.Apply(); // the racing callback finally getting the gate Dispose released — a post-dispose no-op
+        Assert.Equal(callsAtTeardown, p.Calls.Count); // nothing re-added — and no remove-noise either
+        Assert.False(File.Exists(_statePath));        // the state file stays gone
+        Assert.False(r.HasDirectRoute(RuIp));
     }
 
     // ---- teardown + crash recovery -------------------------------------------------------------------------

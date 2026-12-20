@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using IdNet.Core.Net;
 using Xunit;
@@ -60,6 +61,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.Contains("-Name 'idnet-guard-doh' -DisplayName 'idnet leak guard: doh' -Direction Outbound -Action Allow -Protocol TCP -RemotePort 443 -RemoteAddress '185.12.64.1'", script);
         Assert.Contains("-Name 'idnet-guard-lan' -DisplayName 'idnet leak guard: lan' -Direction Outbound -Action Allow -RemoteAddress '192.168.1.0/24,fd00:beef::/64'", script);
         Assert.DoesNotContain("-Direction Inbound", script); // the guard filters egress ONLY
+        Assert.DoesNotContain("idnet leak guard carve", script); // spec #373 invariant: the guard's convergence touches ONLY its own literal group — the carve-out contents outlive every arm/refresh natively
     }
 
     [Fact] // plan dns-forwarding #135: one rule PAIR (UDP + TCP, entry port) per plain forwarder
@@ -83,6 +85,61 @@ public class LeakGuardWinTests : IDisposable
         Assert.Contains("-RemoteAddress '10.0.0.0/8'", script);
         Assert.Contains("idnet-guard-mesh", script); // mesh belt is unconditional
         Assert.Contains("exit 0", script);
+    }
+
+    // ---- carve-out scripts (spec #373): the per-destination guard allows' own surface -------------------------
+
+    [Fact]
+    public void CarveRuleName_Colons_Never_Reach_The_Name()
+    {
+        Assert.Equal("idnet-carve-203.0.113.9", WinLeakGuard.CarveRuleName(IPAddress.Parse("203.0.113.9"))); // dots stay — an address never contains a dash, so the name maps back to exactly one address
+        Assert.Equal("idnet-carve-2001-db8--1", WinLeakGuard.CarveRuleName(IPAddress.Parse("2001:db8::1")));
+        Assert.Equal("idnet-carve---1", WinLeakGuard.CarveRuleName(IPAddress.IPv6Loopback)); // ::1
+        Assert.DoesNotContain(':', WinLeakGuard.CarveRuleName(IPAddress.Parse("2001:db8::1"))); // the address itself rides -RemoteAddress untouched — only the NAME is sanitized
+    }
+
+    [Fact]
+    public void CarveAllowScript_ConvergesByName_ThenAdds_ToTheCarveGroup()
+    {
+        var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.CarveAllowScript(IPAddress.Parse("203.0.113.9"))));
+        Assert.Contains("$ErrorActionPreference='Stop'", script);
+        Assert.Contains("Get-NetFirewallRule -Name 'idnet-carve-203.0.113.9' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;", script); // converge first: a re-apply never fails on "rule already exists"
+        Assert.Contains("-DisplayGroup 'idnet leak guard carve' -Name 'idnet-carve-203.0.113.9' -DisplayName 'idnet leak guard carve: 203.0.113.9' -Direction Outbound -Action Allow -RemoteAddress '203.0.113.9' -Profile Any", script);
+        Assert.True(script.IndexOf("Remove-NetFirewallRule", StringComparison.Ordinal) < script.IndexOf("New-NetFirewallRule", StringComparison.Ordinal));
+        Assert.Contains("exit 0", script);
+        Assert.Contains("exit 1", script); // the ADD is not quiet: a failure fails the script so AddCarveAllow throws and the router retries
+    }
+
+    [Fact]
+    public void CarveAllowScript_V6_NameIsSanitized_AddressRidesVerbatim()
+    {
+        var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.CarveAllowScript(IPAddress.Parse("2001:db8::1"))));
+        Assert.Contains("-Name 'idnet-carve-2001-db8--1'", script); // the colons never reach the rule name
+        Assert.Contains("-RemoteAddress '2001:db8::1'", script);    // the address itself is verbatim
+        Assert.Contains("-DisplayName 'idnet leak guard carve: 2001:db8::1'", script);
+    }
+
+    [Fact]
+    public void CarveRemoveAndDrainScripts_TouchOnlyTheCarveSurface()
+    {
+        var remove = Decode(WinLeakGuard.Encoded(WinLeakGuard.CarveRemoveScript(IPAddress.Parse("203.0.113.9"))));
+        Assert.Contains("Get-NetFirewallRule -Name 'idnet-carve-203.0.113.9' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;exit 0}", remove);
+        Assert.DoesNotContain("DisplayGroup", remove); // one rule by name, nothing else in the store
+
+        var drain = Decode(WinLeakGuard.Encoded(WinLeakGuard.CarveDrainScript()));
+        Assert.Contains("Get-NetFirewallRule -DisplayGroup 'idnet leak guard carve' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;exit 0}", drain);
+        Assert.DoesNotContain("-DisplayGroup 'idnet leak guard' ", drain); // the guard group itself stands — #319: cleanup-routing never lifts the guard
+        Assert.DoesNotContain("-Name 'idnet-carve", drain); // the WHOLE group, not per-name: a state file lost to a crash still drains
+    }
+
+    [Fact]
+    public void RemoveScript_DeletesBothGroups_InOneInvocation()
+    {
+        var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.RemoveScript()));
+        Assert.Contains("Get-NetFirewallRule -DisplayGroup 'idnet leak guard' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;", script);
+        Assert.Contains("Get-NetFirewallRule -DisplayGroup 'idnet leak guard carve' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;", script); // spec #373: disarm is session teardown — the carve allows go with the guard
+        Assert.Equal(1, script.Split("try{").Length - 1); // ONE try block = ONE powershell invocation (Remove_NothingInstalled_IsSilentlyDone pins calls==1)
+        Assert.Equal(1, script.Split("exit 0").Length - 1);
     }
 
     [Fact]
@@ -241,6 +298,74 @@ public class LeakGuardWinTests : IDisposable
         {
             WinLeakGuard.Remove(StatePath); // never installed — only the group delete ran, no policy calls, no throw
             Assert.Equal(1, calls);
+        }
+        finally { WinDnsOverride.ExecOverride = null; }
+    }
+
+    [Fact] // spec #373
+    public void AddCarveAllow_RunsTheEncodedCarveScript_AndThrowsWithTheToolOutput()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // the OS gate is the production contract
+        }
+
+        var ip = IPAddress.Parse("203.0.113.9");
+        var calls = new List<string>();
+        WinDnsOverride.ExecOverride = (exe, args) =>
+        {
+            calls.Add($"{exe} {args}");
+            return new WinDnsOverride.ExecResult(0, "");
+        };
+        try
+        {
+            WinLeakGuard.AddCarveAllow(ip);
+            Assert.Equal([$"powershell {WinLeakGuard.Encoded(WinLeakGuard.CarveAllowScript(ip))}"], calls);
+        }
+        finally { WinDnsOverride.ExecOverride = null; }
+
+        WinDnsOverride.ExecOverride = (exe, args) => new WinDnsOverride.ExecResult(1, "New-NetFirewallRule: access denied");
+        try
+        {
+            var ex = Assert.Throws<Exception>(() => WinLeakGuard.AddCarveAllow(ip)); // the add is NOT quiet: the router retries on its next change
+            Assert.Contains("203.0.113.9", ex.Message);
+            Assert.Contains("access denied", ex.Message); // the failing tool's output rides the message
+        }
+        finally { WinDnsOverride.ExecOverride = null; }
+    }
+
+    [Fact] // spec #373
+    public void RemoveCarveAllow_And_Drain_NeverThrow_OnSpawnFailureOrNonZeroExit()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // the OS gate is the production contract
+        }
+
+        var ip = IPAddress.Parse("203.0.113.9");
+        WinDnsOverride.ExecOverride = (exe, args) => throw new InvalidOperationException("spawn denied");
+        try
+        {
+            WinLeakGuard.RemoveCarveAllow(ip); // best effort by contract: even a spawn failure is swallowed
+            WinLeakGuard.DrainCarveRules();
+        }
+        finally { WinDnsOverride.ExecOverride = null; }
+
+        var calls = new List<string>();
+        WinDnsOverride.ExecOverride = (exe, args) =>
+        {
+            calls.Add($"{exe} {args}");
+            return new WinDnsOverride.ExecResult(1, "boom"); // exit code ignored by contract: the scripts are silent-continue
+        };
+        try
+        {
+            WinLeakGuard.RemoveCarveAllow(ip);
+            WinLeakGuard.DrainCarveRules();
+            Assert.Equal(
+            [
+                $"powershell {WinLeakGuard.Encoded(WinLeakGuard.CarveRemoveScript(ip))}",
+                $"powershell {WinLeakGuard.Encoded(WinLeakGuard.CarveDrainScript())}",
+            ], calls);
         }
         finally { WinDnsOverride.ExecOverride = null; }
     }

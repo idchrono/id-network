@@ -298,6 +298,10 @@ public class LinuxAppSplitCommandTests
             .. NetConfig.AppModeTeardownCommands(),                                           // app rule at 97, "this device" rules at 97 / 98
             new NetCommand("ip", "rule del priority 96", Quiet: true, UntilFails: true),     // LAN bypass — no CIDR is known after a crash
             new NetCommand("ip", "rule del priority 98", Quiet: true, UntilFails: true),     // direct /32s
+            new NetCommand("iptables", "-t filter -F IDNETCARVE", Quiet: true),              // #373: the guard's carve-out surface is
+            new NetCommand("iptables", "-t filter -X IDNETCARVE", Quiet: true),              // session-scoped like the routes — it drains
+            new NetCommand("ip6tables", "-t filter -F IDNETCARVE6", Quiet: true),            // under BOTH --keep-leak-guard and a
+            new NetCommand("ip6tables", "-t filter -X IDNETCARVE6", Quiet: true),            // manual cleanup (the guard chain stands per #319)
         ], cleanup);
         Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945/0xffff priority 97 lookup 200");
         Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4946/0xffff priority 98 lookup main" && c.UntilFails);

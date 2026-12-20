@@ -224,4 +224,24 @@ public sealed class CleanupRoutingCommandTests
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules + "100:\tfrom all lookup 200\n", [null, null, null], includeLeakGuard: false));
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, ["-N IDNETAPP\n", null, "-N IDNETGUARD\n"], includeLeakGuard: false));
     }
+
+    [Fact] // spec #373: the carve-out chains ride the guard's umbrella — debris WITHOUT a guard is a leftover the
+    // plain run must report (the cleanup-routing verdict for stranded per-destination allows), while a
+    // --keep-leak-guard run's kept guard carries the jump line into IDNETCARVE (and its standing jump keeps the
+    // emptied shell undeletable — a flush succeeds, the -X fails busy), and neither may fail the run.
+    public void Carve_Chains_Follow_The_Guard_Into_Or_Out_Of_The_Marker_Set()
+    {
+        const string carveDebris = "-N IDNETCARVE\n-A IDNETCARVE -d 198.51.100.7/32 -j ACCEPT\n";
+        Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, [carveDebris, null, null])); // a plain run counts the debris…
+        Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, [carveDebris, null, null], includeLeakGuard: true));
+
+        IReadOnlyList<string?> keptGuardPlusCarveShell =
+        [
+            "-P OUTPUT ACCEPT\n",
+            "-P OUTPUT ACCEPT\n",
+            "-N IDNETGUARD6\n-A IDNETGUARD6 -j IDNETCARVE6\n-N IDNETCARVE6\n", // the kept guard's jump + its undeletable emptied shell
+        ];
+        Assert.False(NetConfig.RoutingLeftoversPresent(CleanRules, keptGuardPlusCarveShell, includeLeakGuard: false)); // …the keep run does not
+        Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, keptGuardPlusCarveShell)); // …while a plain run still counts the guard chains themselves
+    }
 }

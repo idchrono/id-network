@@ -774,6 +774,7 @@ public sealed class DesktopApp
             _guardBlockMayStand = true;
             _guardBlockStands = true; // spec #349: the verified Install puts the block on the record — /api/state mirrors it until a VERIFIED removal clears it
             AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
+            ResyncCarveOuts(); // spec #373: after the success record — its own failure path must never rewrite the arm verdict
         }
         catch (Exception ex)
         {
@@ -852,11 +853,30 @@ public sealed class DesktopApp
                 _guardArmed = true;
                 _guardBlockMayStand = true;
                 _guardBlockStands = true; // spec #349: the refresh re-confirms the standing block on the record
+                ResyncCarveOuts();        // spec #373: the refresh re-syncs the carve surface from the router's applied set
             }
         }
         catch (Exception ex)
         {
             AppLog.Warn($"leak guard: re-evaluation failed: {ex.Message} (the doctor reports the gap)");
+        }
+    }
+
+    /// <summary>Spec #373: the guard's arm/refresh re-syncs the platform's dynamic carve-out surface — the pf runtime
+    /// table on macOS, whose membership across an anchor reload is not guaranteed — to the router's applied direct
+    /// set, so the allows equal the routes at every stable point. The Linux carve-out chains outlive their own
+    /// rotation, so the seam is a no-op there. Never throws — it runs on the arm/refresh event paths; a failed
+    /// re-sync leaves the surface stale until the next change, and the pf table's contents are invisible to the
+    /// doctor, so this Warn is the only trace.</summary>
+    private void ResyncCarveOuts()
+    {
+        try
+        {
+            Engine.Platform.ResyncCarveAllows(Engine.AppliedCarveOuts);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: carve-out re-sync failed: {ex.Message} — carved destinations may stay blocked until the next routing change");
         }
     }
 

@@ -97,6 +97,7 @@ public sealed class LeakGuardLifecycleTests
         public int TunsAtLastInstall;
         public Exception? InstallThrows; // #177: the scripted arm failure (the pfctl-bug shape)
         public bool RemoveVerified = true; // spec #349: the scripted removal verdict — false makes Remove report "NOT verified" (the OS may still hold the block)
+        public readonly List<IReadOnlyList<IPAddress>> ResyncedSets = []; // spec #373: every carve-out re-sync the arm/refresh drove, in call order
 
         public string Name => "guarded-fake";
         public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
@@ -115,6 +116,7 @@ public sealed class LeakGuardLifecycleTests
         public void AddTunnelRoute(IPAddress d) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
+        public void ResyncCarveAllows(IReadOnlyList<IPAddress> destinations) => ResyncedSets.Add(destinations); // spec #373: recorded so the arm/refresh re-sync is pinned
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 
@@ -157,6 +159,11 @@ public sealed class LeakGuardLifecycleTests
         Assert.Contains("127.0.0.1", policy.ServerAddresses);  // numeric host goes straight into the allow-list
         Assert.Equal(port, policy.ControlTcpPort);
         Assert.True(fx.LeakGuardFlag());                       // /api/state carries the lifecycle truth
+
+        // Spec #373: the arm re-syncs the carve-out surface once — and at the press there is no session yet, so the
+        // set it re-syncs FROM is empty (the router has applied nothing); the dead dial below never reaches Connected.
+        Assert.Single(fx.Platform.ResyncedSets);
+        Assert.Empty(fx.Platform.ResyncedSets[0]);
     }
 
     [Fact]
@@ -314,6 +321,11 @@ public sealed class LeakGuardLifecycleTests
             Assert.Null(fx.Platform.Policies[0].TunnelInterface);
             Assert.False(string.IsNullOrEmpty(fx.Platform.Policies[1].TunnelInterface)); // the live name only a session can supply
             Assert.True(fx.LeakGuardFlag());
+
+            // Spec #373: the arm re-synced once at the press (empty — no session yet) and the Connected edge's refresh
+            // re-synced again — the carve surface is re-derived from the router's applied set at every stable point.
+            Assert.Equal(2, fx.Platform.ResyncedSets.Count);
+            Assert.Empty(fx.Platform.ResyncedSets[0]); // the press's re-sync: nothing applied yet
         }
         finally { await server.DisposeAsync(); }
     }

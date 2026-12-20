@@ -174,6 +174,23 @@ public interface IClientPlatform
     void RemoveDirectRoute(IPAddress destination);
     void RemoveTunnelRoute(IPAddress destination);
 
+    /// <summary>Allow this IP through the platform's leak guard (spec #373): the per-destination guard allow-list half of a
+    /// DIRECT carve-out — without it the guard's catch-all DROP kills the very traffic the per-destination route above sends
+    /// out this device. Idempotent (the platform's rule add is check-then-add); throws on failure (the caller retries on its
+    /// next change). Default no-op: a platform without a desktop leak guard keeps the seam inert — Android's VpnService
+    /// guard has no per-destination router at all (<see cref="LocalExitUnsupported"/> refuses the whole owner there).</summary>
+    void AddCarveAllow(IPAddress destination) { }
+
+    /// <summary>Remove the carve-out allow again (best effort, never throws) — session teardown and crash recovery go through these too.</summary>
+    void RemoveCarveAllow(IPAddress destination) { }
+
+    /// <summary>Make the platform's dynamic carve-out allow surface EXACTLY <paramref name="destinations"/> (spec
+    /// #373): the leak guard's arm/refresh re-syncs it from the router's applied direct set, so the allows equal the
+    /// routes at every stable point. macOS needs it — pf's runtime-table membership across the guard anchor's reload
+    /// is not guaranteed; a platform whose carve surface outlives its own guard refresh (Linux' IDNETCARVE chains)
+    /// keeps the default no-op. Throws on a failed add — the caller logs it and the next refresh retries.</summary>
+    void ResyncCarveAllows(IReadOnlyList<IPAddress> destinations) { }
+
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
     /// process may have left behind (incl. per-destination local-exit routes).
     /// <b>On the desktop platforms it never lifts the leak guard</b> (spec #319 — Android sits outside that spec's

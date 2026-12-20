@@ -21,7 +21,11 @@ namespace IdNet.Core.Net;
 /// and the jump EXACTLY as they were, so the block can never be downgraded to fail-open by a refresh. The first
 /// install keeps the old shape (fill, then add the jump once). Teardown stays best-effort and never throws. The
 /// command lists are pure and testable (no execution); <see cref="Install"/> and <see cref="Remove"/> run every
-/// command through one process seam (internal, fake-able by tests), production only as root.</summary>
+/// command through one process seam (internal, fake-able by tests), production only as root.
+/// <para/>Spec #373: the guard chain jumps to the carve-out chain (<see cref="CarveChain"/> / <see cref="CarveChainV6"/>)
+/// immediately before its catch-all DROP — the per-destination allows for "this device" carve-outs live THERE (the
+/// router keeps them in sync with its applied direct set), never inside the guard chain: a refresh re-rotates the
+/// static allow-list without ever touching the router's dynamic one.</summary>
 public static class LeakGuard
 {
     /// <summary>The v4 chain (filter/OUTPUT) — grep-friendly, sibling of IDNETDNS/IDNETAPP.</summary>
@@ -37,6 +41,16 @@ public static class LeakGuard
 
     /// <summary>The v6 rotation slot (#246), twin of <see cref="ChainAlt"/> for ip6tables.</summary>
     public const string ChainV6Alt = "IDNETGUARD62";
+
+    /// <summary>The v4 carve-out chain (#373): the per-destination guard allows <c>LocalExitRouter</c> keeps for
+    /// every DIRECT carve-out — the guard chain jumps to it immediately before its catch-all DROP, so a carved
+    /// destination passes while everything else still drops. Its CONTENTS belong to the router: a guard refresh
+    /// never flushes them (the rotation only best-effort <c>-N</c>s the chain), and the whole surface drains with
+    /// the session — teardown and <c>cleanup-routing</c> — never with the guard's #319 lifecycle.</summary>
+    public const string CarveChain = "IDNETCARVE";
+
+    /// <summary>The v6 twin (ip6tables) of <see cref="CarveChain"/> — the same router-kept per-destination allows.</summary>
+    public const string CarveChainV6 = "IDNETCARVE6";
 
     /// <summary>The BOUNDED xtables lock wait of the availability fallback (#245): a bare <c>-w</c> waits forever for
     /// the lock, so a stuck holder (firewalld, an iptables-restore loop) used to hang Connect indefinitely. 5 s is the
@@ -95,11 +109,11 @@ public static class LeakGuard
             throw new Exception(AvailabilityUnavailableMessage(lastProbeFailure));
         }
 
-        RotateInstall(exec, "iptables", Chain, ChainAlt, InstallCommands(policy), InstallCommands(policy, ChainAlt));
+        RotateInstall(exec, "iptables", Chain, ChainAlt, CarveChain, InstallCommands(policy), InstallCommands(policy, ChainAlt));
 
         if (policy.IncludeIpv6 && HasIp6Tables(exec))
         {
-            RotateInstall(exec, "ip6tables", ChainV6, ChainV6Alt, InstallCommandsV6(policy), InstallCommandsV6(policy, ChainV6Alt));
+            RotateInstall(exec, "ip6tables", ChainV6, ChainV6Alt, CarveChainV6, InstallCommandsV6(policy), InstallCommandsV6(policy, ChainV6Alt));
         }
     }
 
@@ -140,8 +154,10 @@ public static class LeakGuard
 
     /// <summary>The ordered iptables arguments that fill <see cref="Chain"/> (exposed for tests; no execution).
     /// Re-converging over a stale/crashed run starts with the candidate's own flush, so a rotation always lands on
-    /// exactly these rules. Order is load-bearing: every allow first, the catch-all DROP last — iptables evaluates
-    /// top-down, and the tunnel-interface ACCEPT is what keeps a working session working while the block stands.</summary>
+    /// exactly these rules. Order is load-bearing: every allow first, the carve-out jump (#373) right before the
+    /// catch-all DROP last — iptables evaluates top-down, the tunnel-interface ACCEPT is what keeps a working
+    /// session working while the block stands, and the <see cref="CarveChain"/> jump is what keeps a carved
+    /// destination working while everything else drops.</summary>
     internal static IReadOnlyList<string> InstallCommands(GuardPolicy policy) => InstallCommands(policy, Chain);
 
     /// <summary>The same allow-list aimed at <paramref name="chain"/> — the rotation slot (#246) included, so the
@@ -188,6 +204,7 @@ public static class LeakGuard
             rules.Add($"-t filter -A {chain} -d {addr} -p tcp --dport {port} -j ACCEPT"); // …and TCP answers the truncated ones
         }
 
+        rules.Add($"-t filter -A {chain} -j {CarveChain}"); // #373: the router's per-destination DIRECT allows ride the carve-out chain — jumped just before the catch-all so a carved destination is never DROPped
         rules.Add($"-t filter -A {chain} -j DROP"); // everything else: the internet is NOT reachable while the guard stands
         return rules;
     }
@@ -237,13 +254,16 @@ public static class LeakGuard
             rules.Add($"-t filter -A {chain} -d {addr} -p tcp --dport {port} -j ACCEPT");
         }
 
+        rules.Add($"-t filter -A {chain} -j {CarveChainV6}"); // #373: the v6 twin of the carve-out jump
         rules.Add($"-t filter -A {chain} -j DROP");
         return rules;
     }
 
     /// <summary>The ordered teardown for <see cref="Remove"/> (exposed for tests; no execution): jump out of both
-    /// rotation names first, then flush + delete both chains (#246) — the order that never strands a jump into a
-    /// removed chain, and the drain that also clears a chain the rotation left behind.</summary>
+    /// rotation names first, then flush + delete both chains (#246), then the carve-out chains (#373) — the order
+    /// that never strands a jump into a removed chain, and the drain that also clears a chain the rotation left
+    /// behind. The carve chains go LAST on purpose: the guard chains' jumps keep them undeletable until the guard
+    /// chains themselves are gone (an <c>-X</c> on a jumped-to chain fails busy).</summary>
     internal static IReadOnlyList<string> TeardownCommands() =>
     [
         $"-t filter -D OUTPUT -j {Chain}",
@@ -252,6 +272,8 @@ public static class LeakGuard
         $"-t filter -X {Chain}",
         $"-t filter -F {ChainAlt}",
         $"-t filter -X {ChainAlt}",
+        $"-t filter -F {CarveChain}",
+        $"-t filter -X {CarveChain}",
     ];
 
     /// <summary>Its v6 twin (exposed for tests; no execution).</summary>
@@ -263,6 +285,8 @@ public static class LeakGuard
         $"-t filter -X {ChainV6}",
         $"-t filter -F {ChainV6Alt}",
         $"-t filter -X {ChainV6Alt}",
+        $"-t filter -F {CarveChainV6}",
+        $"-t filter -X {CarveChainV6}",
     ];
 
     private static bool IsV4(string cidr) => IPAddress.TryParse(cidr, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork
@@ -292,22 +316,26 @@ public static class LeakGuard
 
     /// <summary>The atomic rotation install of one family (#246) — the invariant is that the OUTPUT jump NEVER points
     /// at a half-populated chain: the candidate (the rotation name the jump does not live on) is created and filled
-    /// COMPLETE (flush, allow-list, catch-all DROP last) while it publishes nothing; only then is the jump re-pointed
-    /// in place with <c>-R OUTPUT &lt;rulenum&gt;</c>, and the retired chain is flushed + deleted best-effort — the next
-    /// refresh swaps back. A failure before the re-point leaves the old chain AND the jump exactly as they were (the
-    /// block keeps standing); the half-filled candidate is inert — the next rotation flushes it, <c>cleanup-routing</c>
-    /// drains it. With no live jump this is the first install and keeps the pre-#246 shape: fill, then add the jump
-    /// last. A jump the rule dump cannot locate fails loudly instead of falling back to -D/-A, which would re-open
-    /// the fail-open window this rotation removes. The rule dump falls back to the bounded <c>-w</c> probe (#245) —
-    /// never the bare <c>-w</c> that waits forever for the xtables lock.</summary>
+    /// COMPLETE (flush, allow-list, carve-out jump, catch-all DROP last) while it publishes nothing; only then is the
+    /// jump re-pointed in place with <c>-R OUTPUT &lt;rulenum&gt;</c>, and the retired chain is flushed + deleted
+    /// best-effort — the next refresh swaps back. A failure before the re-point leaves the old chain AND the jump
+    /// exactly as they were (the block keeps standing); the half-filled candidate is inert — the next rotation
+    /// flushes it, <c>cleanup-routing</c> drains it. With no live jump this is the first install and keeps the
+    /// pre-#246 shape: fill, then add the jump last. A jump the rule dump cannot locate fails loudly instead of
+    /// falling back to -D/-A, which would re-open the fail-open window this rotation removes. The rule dump falls
+    /// back to the bounded <c>-w</c> probe (#245) — never the bare <c>-w</c> that waits forever for the xtables
+    /// lock. <paramref name="carveChain"/> (#373) is best-effort <c>-N</c>'d before the fill: the fill's carve jump
+    /// needs its target, and an EXISTING carve chain is the router's — its contents are never touched by a refresh.
+    /// </summary>
     private static void RotateInstall(Func<string, string, ExecOutcome> exec, string program, string primary, string alt,
-        IReadOnlyList<string> fillPrimary, IReadOnlyList<string> fillAlt)
+        string carveChain, IReadOnlyList<string> fillPrimary, IReadOnlyList<string> fillAlt)
     {
         var output = CaptureQuiet(exec, program, "-S OUTPUT") ?? CaptureQuiet(exec, program, $"-w {LockWaitSeconds} -S OUTPUT");
         var (live, jumpRule) = LiveJump(output, primary, alt);
         var candidate = live == primary ? alt : primary;
         var fill = live == primary ? fillAlt : fillPrimary;
 
+        Quiet(exec, program, $"-N {carveChain}"); // absent → create; exists → the router's carve-out chain, contents NEVER flushed by a refresh (#373)
         Quiet(exec, program, $"-N {candidate}"); // absent → create; exists = last cycle's retired (or a crashed run's half-filled, inert) slot
         foreach (var arguments in fill)
         {
