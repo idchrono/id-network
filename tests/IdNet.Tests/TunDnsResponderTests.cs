@@ -564,7 +564,7 @@ public class TunDnsResponderTests
         (_, rcode, _, _) = ParseDnsResponse(Await(3));
         Assert.Equal(DnsWire.RcodeServFail, rcode); // known host, empty pin: fail fast, never recurse
 
-        Assert.Equal(0, requests.Count); // none of the pin answers went over DoH — and unknown names still would
+        Assert.Empty(requests); // none of the pin answers went over DoH — and unknown names still would
         Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 8), DnsWire.BuildQuery(0x19, "www.example.com", DnsWire.TypeA))));
         (_, rcode, _, answers) = ParseDnsResponse(Await(4));
         Assert.Equal(AnswerIp, Assert.Single(answers).A); // foreign names keep flowing through the forwarder

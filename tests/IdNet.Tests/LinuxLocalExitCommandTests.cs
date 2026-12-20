@@ -59,4 +59,45 @@ public class LinuxLocalExitCommandTests
             [new NetCommand("ip", "rule del to 192.168.1.0/24 priority 96 lookup main", Quiet: true)],
             NetConfig.LanBypassRemoveCommands(["192.168.1.0/24"])); // never 98: a live flip must keep the session's direct carve-outs
     }
+
+    // ---- the guard carve-out allow (spec #373): the per-destination half of a DIRECT carve-out ------------------
+
+    [Fact]
+    public void Carve_Allow_Is_Chain_Ensure_Then_Delete_Then_Add_At_32()
+    {
+        // the allow rides the guard's IDNETCARVE chain (the guard chain jumps to it before its catch-all DROP) —
+        // chain ensured first (quiet), then delete-then-add so a re-apply converges like the route itself; the ADD
+        // is not quiet: a failure throws for the router to retry on its next change.
+        Assert.Equal(
+        [
+            new NetCommand("iptables", "-t filter -N IDNETCARVE", Quiet: true),
+            new NetCommand("iptables", "-t filter -D IDNETCARVE -d 198.51.100.7/32 -j ACCEPT", Quiet: true),
+            new NetCommand("iptables", "-t filter -A IDNETCARVE -d 198.51.100.7/32 -j ACCEPT"),
+        ], NetConfig.CarveAllowCommands(Dest));
+    }
+
+    [Fact]
+    public void Carve_Allow_V6_Rides_Ip6Tables_At_128()
+    {
+        var dest = IPAddress.Parse("2001:db8::7");
+        Assert.Equal(
+        [
+            new NetCommand("ip6tables", "-t filter -N IDNETCARVE6", Quiet: true),
+            new NetCommand("ip6tables", "-t filter -D IDNETCARVE6 -d 2001:db8::7/128 -j ACCEPT", Quiet: true),
+            new NetCommand("ip6tables", "-t filter -A IDNETCARVE6 -d 2001:db8::7/128 -j ACCEPT"),
+        ], NetConfig.CarveAllowCommands(dest));
+    }
+
+    [Fact]
+    public void Carve_Allow_Removal_Deletes_The_Exact_Rule_Quietly()
+    {
+        // best effort by contract — and the delete names exactly the rule the add wrote, so nothing else in the
+        // chain (and no other family) is ever touched
+        Assert.Equal(
+            [new NetCommand("iptables", "-t filter -D IDNETCARVE -d 198.51.100.7/32 -j ACCEPT", Quiet: true)],
+            NetConfig.CarveAllowRemoveCommands(Dest));
+        Assert.Equal(
+            [new NetCommand("ip6tables", "-t filter -D IDNETCARVE6 -d 2001:db8::7/128 -j ACCEPT", Quiet: true)],
+            NetConfig.CarveAllowRemoveCommands(IPAddress.Parse("2001:db8::7")));
+    }
 }

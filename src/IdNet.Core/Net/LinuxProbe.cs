@@ -323,6 +323,21 @@ public static class LinuxProbe
             : (true, false, "missing: " + string.Join(", ", missing.Take(4)) + (missing.Count > 4 ? $" (+{missing.Count - 4} more)" : ""));
     }
 
+    /// <summary>Spec #373: the DYNAMIC carve-out entries — the per-destination ACCEPT rules <c>LocalExitRouter</c>
+    /// keeps in the guard's carve-out chain (<c>iptables -S IDNETCARVE</c> / the ip6tables twin; null = chain absent,
+    /// the way <c>TryCapture</c> reports it → 0). These are session-scoped router state, never allow-list drift:
+    /// the count rides the probe's detail so the doctor can show the live surface, and NOTHING compares them against
+    /// the <see cref="GuardPolicy"/> — a live entry must never read as a stale allow-list. A non-ACCEPT line (the
+    /// chain holds allows by construction; anything else is not an entry) does not count.</summary>
+    public static int CountCarveEntries(string? carveDump) =>
+        carveDump?.Split('\n').Count(l =>
+        {
+            var trimmed = l.Trim();
+            return trimmed.StartsWith("-A ", StringComparison.Ordinal)
+                && trimmed.Contains("-d ", StringComparison.Ordinal)
+                && trimmed.EndsWith("-j ACCEPT", StringComparison.Ordinal);
+        }) ?? 0;
+
     /// <summary>DNS-redirection reality (plan #171, the doctor's <c>system-dns-path</c>): the pure reading of
     /// <c>iptables -t nat -S {DnsRedirect.Chain}</c> (null = chain absent, the way <c>TryCapture</c> reports it),
     /// <c>iptables -t nat -S OUTPUT</c> and <c>iptables -S {guardChain}</c> (null = guard not armed) against the

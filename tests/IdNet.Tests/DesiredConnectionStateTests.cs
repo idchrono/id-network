@@ -4,6 +4,7 @@ using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Coordination;
 using IdNet.Core.Tun;
 using Xunit;
 
@@ -11,15 +12,16 @@ namespace IdNet.Tests;
 
 /// <summary>Plan client-desired-state-reconnect, the DesktopApp half: every successful connect request records
 /// "wanted connected with THIS profile" in connection-state.json, a request that fails validation never records anything,
-/// an explicit disconnect clears the desire, and deleting the desired profile clears it (deleting a different one keeps
-/// it). TryRestoreConnection — ClientHost's start-up decision, unit-tested here so ClientHost.RunAsync (which has no test
-/// seam) stays out of it — restores a standing desire (connect attempted, desire kept), clears one whose profile vanished,
-/// and is a no-op for idle starts, post-disconnect restarts and starts that already requested a connect (the first-boot
-/// --config import). Service mode restores like any other start — plan #205: the profile store is authoritative and
-/// --config is bootstrap-only, so the standing desire is the service's reconnect mechanism. The connect is driven with the
-/// ClientDnsModesTests-style recording platform (loopback TUN, no real server): the tests assert the INTENT, not the session
-/// outcome — a connect may still fail during its later handshake while the desire it recorded stands (that is exactly the
-/// retry-on-next-restart semantics this plan pins).</summary>
+/// an explicit disconnect clears the desire, and #351's replacing import clears a desire keyed to the REPLACED identity
+/// (an in-place re-import of the same device keeps it). TryRestoreConnection — ClientHost's start-up decision,
+/// unit-tested here so ClientHost.RunAsync (which has no test seam) stays out of it — restores a standing desire
+/// (connect attempted, desire kept), clears one whose profile vanished, and is a no-op for idle starts,
+/// post-disconnect restarts and starts that already requested a connect (the first-boot --config import). Service mode
+/// restores like any other start — plan #205: the profile store is authoritative and --config is bootstrap-only, so the
+/// standing desire is the service's reconnect mechanism. The connect is driven with the ClientDnsModesTests-style
+/// recording platform (loopback TUN, no real server): the tests assert the INTENT, not the session outcome — a connect
+/// may still fail during its later handshake while the desire it recorded stands (that is exactly the retry-on-next-
+/// restart semantics this plan pins).</summary>
 public sealed class DesiredConnectionStateTests
 {
     // ---- fixture: one DesktopApp (recording platform, isolated files), no web server needed ----------------------
@@ -37,10 +39,9 @@ public sealed class DesiredConnectionStateTests
             ConnectionStatePath = Path.Combine(Dir, "connection-state.json");
             Platform = new RecordingPlatform(); // CreateTun records every call — the restore tests' observability of "a connect was really attempted"
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), ConnectionStatePath);
             // Keep every engine-side state file out of the real user config dir (same discipline as FullTunnelEngineTests):
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => []; // failed DoH pre-resolution → gateway-served DNS: no network, no local resolver in this test
@@ -122,34 +123,53 @@ public sealed class DesiredConnectionStateTests
         }
     }
 
-    // ---- deleting the desired profile clears the desire ---------------------------------------------------------------
+    // ---- #351: replacing imports and the desire ---------------------------------------------------------------
+
+    /// <summary>A one-time config JSON for a device with this identity — #351's import is the only way in, so the
+    /// desire tests drive replacement through it (AddProfile stays the fixture shortcut for the neutral cases).</summary>
+    private static string CfgJson(string name, string clientId, string nodeKeyHex) => new ClientConfig
+    {
+        Server = "127.0.0.1",
+        TcpPort = 1,
+        UdpPort = 1,
+        ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+        Name = name,
+        Network = "default",
+        ClientId = clientId,
+        NodeKeyHex = nodeKeyHex,
+    }.ToJson();
 
     [Fact]
-    public void DeleteProfile_Of_A_Different_Profile_Keeps_The_Desire()
+    public void Reimport_Of_The_Same_Device_Keeps_The_Desire()
     {
         using var fx = new Fixture();
         var desired = fx.AddProfile("wanted");
-        var other = fx.AddProfile("spare");
         fx.App.ConnectionState.MarkConnected(desired.Id); // a live desire from an earlier session of this process's life
 
-        Assert.True(fx.App.DeleteProfile(other.Id)); // deleting the OTHER profile must not touch the desire — it is keyed to its own profile id
+        var again = fx.App.ImportConfig(CfgJson("wanted", "c-wanted", new string('b', 64))); // same identity — #351's in-place update keeps the Id
 
+        Assert.Equal(desired.Id, again.Id); // …so the desire keyed to it stays valid
         Assert.True(fx.App.ConnectionState.ConnectOnStart);
         Assert.Equal(desired.Id, fx.App.ConnectionState.ProfileId);
     }
 
     [Fact]
-    public void DeleteProfile_Of_The_Desired_Profile_Clears_It()
+    public void Replacing_The_Desired_Profile_With_A_Different_Device_Clears_It()
     {
         using var fx = new Fixture();
         var desired = fx.AddProfile("wanted");
         fx.App.ConnectionState.MarkConnected(desired.Id);
         Assert.True(fx.App.ConnectionState.ConnectOnStart);
 
-        Assert.True(fx.App.DeleteProfile(desired.Id)); // the deleted profile can no longer be the restore target
+        var replaced = fx.App.ImportConfig(CfgJson("laptop", "c-laptop", new string('d', 64))); // #351 AC5: a different device REPLACES the one profile
 
-        Assert.False(fx.App.ConnectionState.ConnectOnStart);
-        Assert.Null(fx.App.ConnectionState.ProfileId);
+        Assert.NotEqual(desired.Id, replaced.Id);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the replaced profile can no longer be the restore target…
+        Assert.Null(fx.App.ConnectionState.ProfileId);       // …the desire died with it — no auto-connect with an unknown identity (Q5)
+        using (var doc = JsonDocument.Parse(File.ReadAllText(fx.ConnectionStatePath))) // cleared on disk too — a restart sees no desire either
+        {
+            Assert.False(doc.RootElement.GetProperty("connectOnStart").GetBoolean());
+        }
     }
 
     // ---- start-up restore (ClientHost's decision, unit-tested on DesktopApp) ---------------------------------------
@@ -174,7 +194,7 @@ public sealed class DesiredConnectionStateTests
     public void TryRestoreConnection_With_An_Unknown_Desired_Profile_Clears_The_Desire_And_Attempts_Nothing()
     {
         using var fx = new Fixture();
-        fx.App.ConnectionState.MarkConnected("gone"); // a desire naming a profile that no longer exists (deleted while the client was down)
+        fx.App.ConnectionState.MarkConnected("gone"); // a desire naming a profile that no longer exists (replaced or deleted while the client was down)
         var before = fx.Platform.TunCreations;
 
         var err = fx.App.TryRestoreConnection(connectAlreadyRequested: false);

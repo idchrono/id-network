@@ -38,10 +38,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// #148 container case, wanted) exactly when its parent is PID 1: the service start-time routing drain keys on this
     /// once #277 scrubbed the <c>--config</c> argument. A <c>sudo</c> start from a terminal has the shell as its parent,
     /// so it never drains a live service's state.</summary>
-    public bool IsServiceProcess => (ParentPidProvider ?? GetParentPid)() == 1;
-
-    /// <summary>Test seam (house style, cf. <see cref="NatRunner"/>): the parent PID probe; null = the libc call.</summary>
-    internal Func<int>? ParentPidProvider { get; set; }
+    public bool IsServiceProcess => GetParentPid() == 1;
 
     private static int GetParentPid()
     {
@@ -141,6 +138,8 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     public void AddTunnelRoute(IPAddress ip) => Routing.AddTunnelRoute(ip);
     public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
     public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
+    public void AddCarveAllow(IPAddress ip) => NetConfig.AddCarveAllow(ip);   // spec #373: the guard's IDNETCARVE allow rides with the direct route — the chain the guard chain jumps to before its DROP
+    public void RemoveCarveAllow(IPAddress ip) => NetConfig.RemoveCarveAllow(ip);
 
     // ---- per-app tunnel selection (plan linux-per-app-split-tunnel) ----------------------------------------------
 
@@ -164,6 +163,18 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// <summary>Plan traffic-rules-app-groups: an app group can name its own exit node wherever apps can be selected at all (cgroup v2 —
     /// the group's node rides the SNAT port-range slot of its cgroup mark); otherwise the same reason as <see cref="AppSplitUnsupported"/>.</summary>
     public string? AppExitNodesUnsupported => AppSplitUnsupported;
+
+    /// <inheritdoc />
+    /// <remarks>Spec #370: the port-slot mechanism IS the cgroup-v2 kernel split — wherever app groups can name their own exit
+    /// node, the host answers with its node-slot count (<see cref="Rt.AppSlots"/> − 1 = 15); a cgroup v1/hybrid host answers null
+    /// with the <see cref="AppSplitUnsupported"/> reason next door. A capability, not a session state: it answers while idle too,
+    /// so the SPA's draft-time capacity advisory never needs a live session.</remarks>
+    public int? AppExitNodeSlots => AppExitNodesUnsupported is null ? Rt.AppSlots - 1 : null;
+
+    /// <inheritdoc />
+    /// <remarks>Spec #370: the live session's slot table — null outside app mode (no session), empty while every node holds a
+    /// slot. Lock-free like <see cref="GatewayFor"/>: one volatile read of the platform field, then the slots' immutable snapshot.</remarks>
+    public IReadOnlyList<string>? AppFlowSlotOverflow => _appFlow?.Slots.OverflowNodes;
 
     /// <summary>The reason kept by the #285 refusal's wording pin — the cgroup-v2 answer of <see cref="AppBlockUnsupported"/>.</summary>
     internal const string KernelSplitBlockReason = "the kernel split carries no per-flow identity, so an app “block” row cannot be enforced here";
@@ -369,13 +380,13 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         try { Routing.TeardownAppMode(); } catch (Exception ex) { AppLog.Warn($"app-mode teardown failed: {ex.Message} (cleanup-routing removes the leftovers)"); }
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + dns-forwarding provider routes (plan client-dns-modes). Spec #319: the IDNETGUARD chains are NOT drained here — every automatic drain (ExecStopPost, service start) runs through this call, and a standing block belongs to the connect desire; the manual cleanup-routing lifts the guard via CleanupLeakGuardDebris (the ILeakGuard.Remove below).
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + dns-forwarding provider routes (plan client-dns-modes). Spec #319: the IDNETGUARD chains are NOT drained here — every automatic drain (ExecStopPost, service start) runs through this call, and a standing block belongs to the connect desire; the manual cleanup-routing lifts the guard via CleanupLeakGuardDebris (the ILeakGuard.Remove below). Spec #373: the IDNETCARVE carve-out chains ARE drained here (NetConfig.CleanupRoutingCommands, both families) — the per-destination allows are session-scoped like the routes, under both --keep-leak-guard and a manual cleanup.
 
     // ---- leak guard (plan leak-guard-desktop): the IDNETGUARD filter chain (v4+v6). Install throws with the failing
     // iptables command; Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled is the cheap jump probe.
     public void Install(GuardPolicy policy) => LeakGuard.Install(policy);
     public void Refresh(GuardPolicy policy) => LeakGuard.Install(policy); // the atomic rotation (#246): candidate chain refilled off-jump, jump swapped in place — never a fail-open window
-    public void Remove() => LeakGuard.Remove();
+    public bool Remove() { LeakGuard.Remove(); return true; } // spec #349: mechanics untouched — the doctor's chain+jump+deny probe stays the truth (the spec's exclusion); the drain itself remains best effort
     public bool GuardInstalled => LeakGuard.IsInstalled();
 
     /// <inheritdoc />
@@ -390,6 +401,14 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         // includeLeakGuard = false drops them (and the rotation slots' substring twins) from the marker set.
         NetConfig.RoutingLeftoversPresent(TryCapture("ip", "rule show"),
             [TryCapture("iptables", "-t nat -S"), TryCapture("iptables", "-t mangle -S"), TryCapture("ip6tables", "-S")], includeLeakGuard);
+
+    /// <summary>Spec #337: the reset drains kernel routing/firewall state, so it needs root — the same privilege every
+    /// install here needs. Running as the service or with sudo is the remedy; otherwise the web action must say so
+    /// instead of offering a teardown the kernel will refuse.</summary>
+    public string? NetworkResetUnavailableReason =>
+        (IsRootProbe?.Invoke() ?? Environment.IsPrivilegedProcess)
+            ? null
+            : "network settings reset needs root — run the client as its service or with sudo";
 
     private static string? TryCapture(string fileName, string arguments)
     {
@@ -446,13 +465,22 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// <remarks>Plan leak-guard-desktop; #246: the OUTPUT jump lives on either rotation name, so the probe first reads
     /// <c>-S OUTPUT</c>, resolves the chain the jump actually targets (<see cref="LeakGuard.LiveChain"/>; unresolved =
     /// the primary name, whose absence is today's honest "not loaded" answer) and dumps THAT chain through the same
-    /// read-only <see cref="TryCapture"/> plumbing. An absent chain is a normal answer, not an error.</remarks>
+    /// read-only <see cref="TryCapture"/> plumbing. An absent chain is a normal answer, not an error. Spec #373: the
+    /// carve-out chains are read too and counted as DYNAMIC entries on the detail — they are the router's, never
+    /// compared against the policy, so a live carve-out never reads as a stale allow-list.</remarks>
     public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
     {
         var output = TryCapture("iptables", "-S OUTPUT");
         var live = LeakGuard.LiveChain(output) ?? LeakGuard.Chain;
         var chain = TryCapture("iptables", $"-S {live}");
         var (installed, allowListMatches, detail) = LinuxProbe.AssessGuard(chain, output ?? "", expected, live);
+        var carveEntries = LinuxProbe.CountCarveEntries(TryCapture("iptables", $"-S {LeakGuard.CarveChain}"))
+            + LinuxProbe.CountCarveEntries(TryCapture("ip6tables", $"-S {LeakGuard.CarveChainV6}"));
+        if (carveEntries > 0)
+        {
+            detail += $"; {carveEntries} carve-out entries (dynamic, #373)";
+        }
+
         return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 

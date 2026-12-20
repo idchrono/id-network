@@ -7,8 +7,9 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan manage-running-client task 01 — the <c>-h</c> command table of <see cref="CliUsage"/> is honest:
-/// every dispatched command is listed with its real subverbs and required flags (<c>port-forwards list|add|remove</c>,
-/// the one <c>rules</c> table owns routing.json (plan one-routing-table #283), access-rules documents the <c>*</c> wildcard and its outranking),
+/// every dispatched command is listed with its real subverbs and required flags (the one <c>rules</c> table owns
+/// routing.json (plan one-routing-table #283); #361: the retired <c>access-rules</c>/<c>port-forwards</c> rows are
+/// gone with the commands — the table names no command the dispatch does not have),
 /// removed route modes are gone, the new one-shot session commands appear with the status-echo vs doctor-suite
 /// distinction, token acquisition reads flag/env/token-file, and the Linux-only <c>run</c> row is toggled per
 /// platform. The pinned table is then printed for real through <see cref="ClientHost.RunAsync"/> with the
@@ -23,18 +24,18 @@ public class CliUsageTests
     // ---- criterion 1: the pinned command table ------------------------------------------------------------------
 
     [Fact]
-    public void Usage_Lists_PortForwards_With_Its_Real_Subverbs()
+    public void Usage_Names_No_Retired_Store_Command()
     {
-        var block = Block("port-forwards");
-
-        Assert.Contains("list", block);
-        Assert.Contains("add <listenPort> <targetIp> <targetPort>", block);
-        Assert.Contains("update <id> [--listen N] [--ip X] [--port N]", block);
-        Assert.Contains("remove <id|listenPort>", block);
+        // #361: the access rules and the port forwards left end to end — the help table carries no row for either
+        // command any more (the dispatch has no case for them; CliHelpTests pins the fall-through).
+        Assert.DoesNotContain("access-rules", Usage);
+        Assert.DoesNotContain("port-forwards", Usage);
+        Assert.Null(CmdLine("access-rules"));
+        Assert.Null(CmdLine("port-forwards"));
     }
 
     [Fact]
-    public void Usage_Shows_The_One_Rules_Table()
+    public void Usage_Keeps_The_One_Rules_Table_Self_Contained()
     {
         // Plan one-routing-table #283: ONE command owns the file — the old exit-rules/internet-filter rows are gone.
         var block = Block("rules");
@@ -42,19 +43,10 @@ public class CliUsageTests
         Assert.Contains("add <app|domain|ip> <match> <local|block|gateway[:nodeId]> [--before ruleId]", block);
         Assert.Contains("move <ruleId> up|down|before <targetId>", block);
         Assert.Contains("test [--app id] [--domain name] [--ip addr]", block);
-        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", block);
+        Assert.DoesNotContain("observe on|off", block); // the capture subcommands are retired (#353)
+        Assert.DoesNotContain("add-from-capture", block);
         Assert.DoesNotContain("exit-rules", Usage);
         Assert.DoesNotContain("internet-filter", Usage);
-    }
-
-    [Fact]
-    public void Usage_Documents_The_AccessRules_Wildcard_And_Its_Outranking()
-    {
-        var block = Block("access-rules");
-
-        Assert.Contains("add <nodeId|*>", block);
-        Assert.Contains("\"*\" covers every peer", block);
-        Assert.Contains("exact-node rules outrank it", block);
     }
 
     [Fact]
@@ -130,7 +122,8 @@ public class CliUsageTests
 
         Assert.Equal(0, code);
         Assert.Contains(Usage, @out); // the whole table, header to footer
-        Assert.Contains("port-forwards", @out);
+        Assert.DoesNotContain("access-rules", @out); // #361: the retired commands' rows are gone from the printed table too
+        Assert.DoesNotContain("port-forwards", @out);
         Assert.Contains("Needs root or CAP_NET_ADMIN", @out); // Options + footer survive the rebuild
     }
 

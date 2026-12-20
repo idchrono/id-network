@@ -1,6 +1,6 @@
 // Plan #206: the Devices peer row copies its overlay IP by clicking the address itself (the CopyButton
-// idiom of the Connection hero); the dedicated "ip"/"ssh"/"dns+ssh" copy buttons are gone, block/unblock
-// is the row's only action, and a peer without an address stays a plain em dash.
+// idiom of the Connection hero); the dedicated "ip"/"ssh"/"dns+ssh" copy buttons are gone, and #361 left the row
+// action-free — a pure peer list, no block/unblock toggle. A peer without an address stays a plain em dash.
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -24,7 +24,7 @@ const STATE = {
 async function openDevices() {
   stubServer({ "/api/state": STATE });
   const { view } = await renderAuthed();
-  fireEvent.click(view.container.querySelector<HTMLElement>('[data-page="firewall"]')!);
+  fireEvent.click(view.container.querySelector<HTMLElement>('[data-page="devices"]')!);
   await settle();
   return view;
 }
@@ -51,14 +51,15 @@ describe("Devices peer row: click-to-copy overlay IP (plan #206)", () => {
     expect(cell.textContent).toBe("copied");
   });
 
-  it("the ip/ssh copy buttons are gone; block remains the row's action", async () => {
+  it("the ip/ssh copy buttons are gone; the row carries no action at all (#361: a pure peer list)", async () => {
     const view = await openDevices();
     const row = rowFor(view, "laptop");
     for (const name of ["ip", "ssh", "dns+ssh"]) {
       expect(row.querySelector(`button[aria-label="${name}"]`), `no "${name}" copy button remains`).toBeNull();
       expect(row.textContent, `no "${name}" copy label remains`).not.toContain(name);
     }
-    expect(row.querySelector('td.row-actions button[aria-label="block"]')).not.toBeNull();
+    expect(row.querySelector("td.row-actions")).toBeNull(); // the block/unblock toggle left with the access rules
+    expect(row.querySelector("button"), "the row's only button is the IP copy").toBe(row.querySelector('td[data-label="overlay ip"] button'));
   });
 
   it("a peer without an overlay IP renders a plain em dash, not a button", async () => {

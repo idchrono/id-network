@@ -28,19 +28,12 @@ const string Usage = """
                                          web ui (--web-port/--web-token as for peers); prints a LAYER/CHECK/STATUS/
                                          DETAIL table with hints under failures; exit 0 = no failing check, 1 = any
                                          fail or unreachable; --json prints the raw report body
-       idnet-client-win access-rules …             manage per-peer allow/block rules (%LOCALAPPDATA%\idnet\access-rules.json):
-         list                               show the current rules
-         add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
-                                            hot-reloads this file automatically
-         remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
        idnet-client-win rules …                manage the ONE ordered routing table (%LOCALAPPDATA%\idnet\routing.json):
          list                             show the domain rules switch, the default, groups + rules (switched-off ones marked "(off)"); a running instance hot-reloads this file automatically
          on|off                           switch the domain rules on/off (off keeps every group and rule, not applied); a running client in full tunnel applies it live — enable|disable are aliases
          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
          remove <ruleId|pattern>          drop one rule by id — or every rule with that pattern
          default set <nodeId>|clear       fallback exit-node for unmatched traffic (cleared = auto-pick as before)
-         observe on|off                   capture mode: run DNS observation even with ZERO rules, so a fresh device can start capturing; nothing is routed by it until you add rules (list cleared each connect)
-         add-from-capture <nodeId> [--all|--domain a,b]   one rule per captured domain — pattern matches that domain + its subdomains only; idempotent re-runs
 
     Options:
       --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config

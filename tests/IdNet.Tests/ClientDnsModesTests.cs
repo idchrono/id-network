@@ -18,7 +18,7 @@ namespace IdNet.Tests;
 /// setting, not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
 /// provider-route owner, the local-exit exclusion, and the Engine's two-mode matrix end-to-end against a real
 /// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
-[Collection("engine-session")] // runs a real Engine that can log "routing rules inert" to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts those lines (see its class comment)
+[Collection("engine-session")] // runs a real Engine that can log "routing rules inert" to the process-wide AppLog — serialized with DnsWishIntegrationTests, which counts those lines (see its class comment)
 public sealed class ClientDnsModesTests
 {
     private const string DohUrl = "https://doh.test/dns-query";
@@ -70,12 +70,12 @@ public sealed class ClientDnsModesTests
         Assert.Null(ClientDnsModes.TryParse("gateway"));
         Assert.Null(ClientDnsModes.TryParse("split"));
         Assert.Null(ClientDnsModes.TryParse("direct-doh")); // the retired name (plan dns-forwarding #135) is unknown to the strict parse…
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("tunnel-doh")); // old stored values read as the new default
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("gateway"));
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("split"));
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("direct-doh")); // …and reads as system tolerantly — like any removed name, nothing resolves it (#134)
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault(null));
-        Assert.Equal(ClientDnsMode.System, ClientDnsModes.Default);
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("tunnel-doh")); // #352: old stored values read as the FIXED default — every session forwards through this device's resolver
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("gateway"));
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("split"));
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault("direct-doh")); // …and reads as forwarding tolerantly — like any removed name, nothing resolves it (#134, now #352)
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.ParseOrDefault(null));
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.Default); // #352: the fixed mode — the choice is retired, the constant only feeds the tolerant parses
     }
 
     // ---- DnsServer: no plaintext fallback ---------------------------------------------------------------------------------
@@ -189,7 +189,7 @@ public sealed class ClientDnsModesTests
         var policy = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], Gateway.Local);
         string? preferred = null;
         var switches = new List<bool>();
-        using var r = new LocalExitRouter(p, () => policy, map, () => preferred, _ => { }, TempFile(), initialLocalMode: true, excluded: ip => ip.Equals(Ip("192.0.2.2")));
+        using var r = new LocalExitRouter(p, () => policy, map, () => preferred, _ => { }, TempFile(), initialLocalMode: true, excluded: ip => ip.Equals(Ip("192.0.2.2")), connectDefault: Gateway.Local); // #347: the frozen default slot
         r.ModeChanged += switches.Add;
         r.Apply();
         Assert.Equal(1, p.Count("add-tunnel 192.0.2.1"));
@@ -283,7 +283,6 @@ public sealed class ClientDnsModesTests
         var lookups = new List<string>();
         var engine = new Engine(platform)
         {
-            CapturedDomainsPath = TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = TempFile(),
             LocalExitStatePath = TempFile(),
@@ -780,7 +779,7 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public async Task Doh_Answers_Feed_Observation_When_Capture_Is_Wished()
+    public async Task Doh_Answers_Feed_Observation_When_A_Domain_Row_Is_Stored()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -788,20 +787,20 @@ public sealed class ClientDnsModesTests
         Directory.CreateDirectory(dir);
         var settings = new RoutingSettings(Path.Combine(dir, "routing.json"));
         var platform = new RecordingPlatform();
-        var engine = NewEngine(platform, TempFile(), out var handler, Path.Combine(dir, "captured-domains.json"));
+        var engine = NewEngine(platform, TempFile(), out _);
         try
         {
-            engine.ExitRouting = settings.Policy; // flag off first: DoH resolves, nothing is captured
+            // #353: an enabled domain row IS the observation wish — no flag to flip; the DoH resolver records from
+            // the first answer and the count rides the status (the list surface is retired).
+            Assert.Null(settings.MergeRules([new RoutingSettings.RuleRecord("d1", "domain", "^captured[.]", "block", Enabled: true)], false, null));
+            engine.ExitRouting = settings.Policy;
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
-            await QueryAsync(engine.DnsStatus!.Port, "unseen.example");
-            Assert.Empty(engine.CapturedDomains);
+            Assert.True(engine.DnsStatus!.ObservationActive); // the stored row arms the session
 
-            Assert.Null(settings.SetObserveDns(true)); // observe-only capture: the SAME resolver now feeds the map — no rebuild
             var port = engine.DnsStatus!.Port;
-            await WaitUntilAsync(() => engine.ExitRouting is { ObservesDns: true }, cts.Token);
             await QueryAsync(port, "captured.example");
-            await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "captured.example"), cts.Token);
+            await WaitUntilAsync(() => engine.DnsStatus!.CapturedDomainCount >= 1, cts.Token);
             Assert.Equal("doh", engine.DnsStatus!.Mode);
             Assert.Equal(1, platform.Count("dns-redirect")); // installed once — observation composes instead of duplicating
             await engine.DisconnectAsync();
@@ -1125,6 +1124,31 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
+    public async Task Sole_System_Alias_With_Detection_Forwards_Through_The_Detected_Servers() // #352
+    {
+        // The FIXED egress (#352): every non-exit session connects with the system-only chain — the session's
+        // forwarders ARE this machine's detected servers, in place, dialed by number. This is the exact shape
+        // DesktopApp passes for every profile now; the mechanism itself is #167's alias expansion.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform { SystemDns = [new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")] };
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(),
+            _ => throw new InvalidOperationException("plain entries are dialed by number — no hostname resolution anywhere"));
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["system"])); // the fixed chain — nothing else
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            var established = platform.Established!;
+            Assert.Equal(ClientDnsMode.DnsForwarding, established.Mode); // survivors exist — no degrade
+            Assert.Equal(["192.168.1.1", "8.8.8.8"], established.Providers.Select(p => p.Entry)); // the detected servers, in place
+            Assert.All(established.Providers, p => Assert.NotNull(p.Endpoint)); // every one rides the dial-by-number path
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsProviders: ["192.168.1.1", "8.8.8.8"] }, cts.Token, 15_000);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
     public async Task System_Detection_Runs_Once_Per_Connect()
     {
         // One snapshot per connect: a second alias in the chain re-expands the SAME list and dedupe leaves no second dial.
@@ -1191,8 +1215,9 @@ public sealed class ClientDnsModesTests
     [Fact]
     public async Task Null_Provider_Chain_At_Connect_Pins_The_Default_Chain()
     {
-        // #138: a never-configured (null) list reads DohProviders.DefaultProviders — the cloudflare, google, adguard chain,
-        // the same shape RoutingSettings.DnsProviders returns when never set.
+        // #138: a never-configured (null) list reads DohProviders.DefaultProviders — the cloudflare, google, adguard chain.
+        // (#352: this is the engine's defensive default now — RoutingSettings.DnsProviders answers the fixed ["system"]
+        // projection and never the unset shape, so only a directly-built ConnectParams reaches this path.)
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
@@ -1252,13 +1277,12 @@ public sealed class ClientDnsModesTests
 
     // ---- helpers ----------------------------------------------------------------------------------------------------------
 
-    private static Engine NewEngine(IClientPlatform platform, string routesState, out FakeProvider handler, string? capturePath = null)
+    private static Engine NewEngine(IClientPlatform platform, string routesState, out FakeProvider handler)
     {
         var provider = new FakeProvider();
         handler = provider;
         return new Engine(platform)
         {
-            CapturedDomainsPath = capturePath ?? TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = routesState,
             LocalExitStatePath = TempFile(), // never the real client state dir
@@ -1273,7 +1297,6 @@ public sealed class ClientDnsModesTests
         // plan dns-doh-failover-cache: the multi-provider shape of NewEngine — one scripted endpoint per provider URL.
         var engine = new Engine(platform)
         {
-            CapturedDomainsPath = TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = TempFile(),
             LocalExitStatePath = TempFile(),

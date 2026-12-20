@@ -4,7 +4,7 @@ title: Route trace (Diagnostics → Route trace)
 description: 'Request one http(s) URL through the live desktop session and show the path its packets took — the resolver that answered, the kernel layer and table row that decided, the exit node the engine really used (one-shot flow tap) against the prediction from the packet path''s own walk, whether the site answered, whether DNS observation is proven, and whether the mapping predates the trace''s own lookup (mappedBefore); POST /api/diag/trace, SSE trace-progress, a secret-free Markdown report, the SPA sub-tab.'
 tags: [diagnostics, routing, dns, web-api, ui, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T01:13:07+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
 sources:
   - id: issue-312
     resource: https://github.com/idchrono/id-network/issues/312
@@ -41,7 +41,7 @@ sources:
     title: DesktopApp.RouteTracer, TraceProgressChanged, /api/state platform.routeTrace / routeTraceReason
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
-    title: Engine pass-throughs — ExplainRoute, ArmFlowTap, ResolveAsync, ObservedDomainsFor, PreferredGatewayNodeId, KernelLocalReason
+    title: Engine pass-throughs — ExplainRoute, ArmFlowTap, ResolveAsync, ObservedDomainsFor, ConnectTarget, KernelLocalReason
   - id: local-exit-router
     resource: src/IdNet.Client.Core/Tunnel/LocalExitRouter.cs
     title: LocalExitRouter.HasDirectRoute / HasTunnelRoute (read-only)
@@ -79,7 +79,7 @@ sources:
 
 # Purpose
 
-The Rules page's dry run (`POST /api/routing/check`) answers "which row would match", but it sends nothing and knows no DNS, no node liveness, no runtime preferred gateway and no kernel carve. **Route trace** answers "where did my traffic actually go": the user enters a URL on **Diagnostics → Route trace**, presses **Test**, and the running desktop client really requests that URL through the live session. It then shows which resolver answered and with which address, which kernel layer and table row decided, which exit node the engine really used, and whether the destination answered.
+The Rules page's dry run (`POST /api/routing/check`) answers "which row would match", but it sends nothing and knows no DNS, no node liveness and no kernel carve. **Route trace** answers "where did my traffic actually go": the user enters a URL on **Diagnostics → Route trace**, presses **Test**, and the running desktop client really requests that URL through the live session. It then shows which resolver answered and with which address, which kernel layer and table row decided, which exit node the engine really used, and whether the destination answered.
 
 The client predicts the path first, using the same walk code the packet path runs. It then observes the engine's real verdict for the probe's own flow through a one-shot **flow tap**, and compares the two. When they differ, or the site does not answer, the trace is a **problem**, and a self-contained Markdown report can be downloaded for a human or an AI agent to debug from.
 
@@ -111,7 +111,7 @@ Only the last completed trace is kept (`RouteTracer.Last`), together with a `Rou
 | any other name, effective DNS mode `dns-forwarding` | `forwarder` | `DnsServer.ResolveAsync` — `answeredBy` names the forwarder entry, `fromCache` marks a cache hit |
 | any other name, `system` mode (or a zone-only / absent session resolver) | `os` | `Dns.GetHostAddressesAsync`; `answeredBy` lists the detected system servers (`DetectSystemDns`, "system DNS (servers not detected)" when detection fails) |
 
-`DnsServer.ResolveAsync(name, ct)` is the in-process twin of a UDP query. It builds an A query and runs it through `AnswerAsync`, the path the UDP handler itself now uses: count the query, answer `*.idnet` from the directory, forward everything else through the `DnsForwarder`, and on success feed the observation sink (`NoteForwardedAnswer` → `onForwardedAnswer` → the session's IP→domain map). A trace's lookup therefore records the name→IP mapping **exactly as a browser's lookup would**, and domain rows can match the probe's flow — which is also why the trace can earn a false `ok`: it feeds the map it then predicts from (#312). See [client DNS modes](../system-dns/client-dns-modes.md) for the resolver itself. The forwarder's provenance comes from `DnsForwarder.ForwardTracedAsync`, described there.
+`DnsServer.ResolveAsync(name, ct)` is the in-process twin of a UDP query. It builds an A query and runs it through `AnswerAsync`, the path the UDP handler itself now uses: count the query, answer `*.idnet` from the directory, forward everything else through the `DnsForwarder`, and on success feed the observation sink (`NoteForwardedAnswer` → `onForwardedAnswer` → the session's IP→domain map). A trace's lookup therefore records the name→IP mapping **exactly as a browser's lookup would**, and domain rows can match the probe's flow — which is also why the trace can earn a false `ok`: it feeds the map it then predicts from (#312). See [client DNS egress](../system-dns/client-dns-modes.md) for the resolver itself. The forwarder's provenance comes from `DnsForwarder.ForwardTracedAsync`, described there.
 
 The resolution has an 8 s cap (`DnsBudget`). Every address is listed in answer order (`dns.addresses`). The **first IPv4** address is the one probed (`dns.probedAddress`). `dns.observedDomains` are the names the session's observation maps that address to, which is what domain rows match on. `dns.mappedBefore` (#312) says whether that mapping **predates the trace's own lookup**: it is decided against the observation ring captured when the trace started (`TraceSessionFacts.ObservationBefore`, read before `ResolveAsync` can feed the same map), requires an entry naming the very address whose name is still live for it and no older than the map's TTL cap (`IpDomainMap.DefaultMaxTtlSeconds`) — a mapping only the latest `IpDomainMap.RecentLimit` observations ride reads `false`, because the trace must under-claim rather than earn an `ok` from its own lookup. Two cases are problems, and no connection is attempted in either: a failure (`DNS failure: <error>`, for example NXDOMAIN, an exhausted chain or a timeout), and an answer without an A record (`no IPv4 address — the data plane is IPv4`).
 
@@ -138,7 +138,7 @@ Before the walk, the tracer checks **observation** (#312): when the table has at
 
 `Engine.ArmFlowTap(ip, port, ttl)` → `MeshNode.ArmFlowTap(dest, destPort, ttl)` returns an `IFlowTap`. Only **one tap** exists at a time: arming while another is live throws `InvalidOperationException`, and the tracer records that as a problem. The tap disarms on `Dispose` or after its TTL, which is the 10 s probe budget plus 5 s, so late answers still count. The flow key is the destination, the destination port and the source port that the probe binds with `BindSourcePort`. Until a port is bound, nothing matches.
 
-- **Outbound.** `OnTunPacketAsync` asks `TapOutbound(span)` for each TUN packet. When the tap is disarmed this costs one volatile read of a null field: no parse and no allocation, which an allocation test pins. On a match the tap counts the packet and records the engine's **first** verdict for the flow: `peer` (with the node it was sent to — an exit node or a mesh member), `reflected` (handed to the local-egress sink), `refused` (a block row or default, or a member's access rules) or `no-route`.
+- **Outbound.** `OnTunPacketAsync` asks `TapOutbound(span)` for each TUN packet. When the tap is disarmed this costs one volatile read of a null field: no parse and no allocation, which an allocation test pins. On a match the tap counts the packet and records the engine's **first** verdict for the flow: `peer` (with the node it was sent to — an exit node or a mesh member), `reflected` (handed to the local-egress sink), `refused` (a block row or default) or `no-route`.
 - **Inbound.** The inbound delivery path (`OnData`) calls `TapInbound(packet)` right before the TUN write, which counts the flow's answers.
 - `FlowTapResult(Verdict, NodeId, PacketsOut, PacketsIn)` stays readable after the tap disarms. It is null when the engine never saw an outbound packet of the flow.
 
@@ -258,10 +258,10 @@ A throwing listener never disturbs the trace. The frames only drive the live ste
 The report is one UTF-8 Markdown file with LF line endings, rendered from the typed `RouteTraceReportInput`. Like the doctor's `DiagReportBuilder`, it is secret-free **by construction**: no key, token or profile secret has a field, and the URL exists only in its elided form. A `Location` header is elided the same way (`ElideUrl`). The sections, in order:
 
 - **header**: trace id, start, duration and verdict.
-- **Session**: version, OS, profile, server host, state, transport, DNS mode + chain, preferred gateway, `Default`, and the table fingerprint, marked `CHANGED during the trace` when it moved. It also carries the "app rows are not evaluated" note.
+- **Session**: version, OS, profile, server host, state, transport, DNS mode + chain, the session's FROZEN exit target (#347 — reported as `Default`; the `PreferredGateway` slot is always null now, the runtime pick being gone) and the table fingerprint (the live rows + the frozen target), marked `CHANGED during the trace` when it moved. It also carries the "app rows are not evaluated" note.
 - **Target**: url, host, port.
 - **DNS**: resolver, answeredBy, cache, addresses, probed address, observed domains, `mappedBefore` (yes/no — whether the mapping predates the trace), system DNS servers, error.
-- **Routing table**: every row as `#N [on|off] kind `match` → action node-name`, plus the `Default` and the preferred gateway.
+- **Routing table**: every row as `#N [on|off] kind `match` → action node-name`, plus the `Default` (the session's frozen target, #347).
 - **Gateways**: name · node id · online/offline · last seen · approved/not advertised.
 - **Prediction**: layer, action, source, node and the steps.
 - **Observation**.
@@ -295,7 +295,7 @@ The demo scripts the `trace-progress` frames, keeps the last trace for `GET /api
 # Dependencies
 
 - Core gains no Client dependency. The seams live in `IdNet.Core` and the tracer in `IdNet.Client.Core`: `MeshNode.ExplainRoute` / `ArmFlowTap` (`Mesh/RouteTrace.cs`, `Mesh/FlowTap.cs`), `DnsServer.ResolveAsync` + `DnsResolution` and `DnsForwarder.ForwardTracedAsync` (internal).
-- `Engine` exposes the live, not-torn-down session read-only. `ExplainRoute`, `ArmFlowTap` and `ResolveAsync` return null while idle, `ObservedDomainsFor` returns empty, and the other two members are `PreferredGatewayNodeId` and `KernelLocalReason`. `AppRouteTraceHost.SessionFacts()` also reads the live `DnsStatus` — `ObservationActive`, `ObservationInertReason` and the `Recent` observation ring — the last **before** any trace lookup can feed the same map (#312).
+- `Engine` exposes the live, not-torn-down session read-only. `ExplainRoute`, `ArmFlowTap` and `ResolveAsync` return null while idle, `ObservedDomainsFor` returns empty, and the other two members are `ConnectTarget` (the session's frozen exit target, #347 — `PreferredGatewayNodeId` left with the runtime pick) and `KernelLocalReason`. `AppRouteTraceHost.SessionFacts()` also reads the live `DnsStatus` — `ObservationActive`, `ObservationInertReason` and the `Recent` observation ring — the last **before** any trace lookup can feed the same map (#312).
 - The trace uses no existing doctor check; it shares the doctor's conventions: single flight with 409, per-step SSE progress, the pass/warn/fail/skip vocabulary, a typed secret-free report input ([diagnostics](diagnostics-doctor.md)).
 
 # Tests

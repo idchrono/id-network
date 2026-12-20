@@ -1,18 +1,13 @@
-// The Routing page (Traffic): Traffic rules | DNS observation, with the page head and the policy strip above the
-// sub-tab panels. Plan one-routing-table #283: the Internet filter card and the Local subnets card are gone — a
-// block row and an "ip → local" row are those features now, inside the one table. Every panel stays mounted; only .hidden moves.
-import DnsObservationPanel from "./routing/DnsObservationPanel";
+// The Routing page (Traffic): the ONE rules table, with the page head and the policy strip above it. Plan
+// one-routing-table #283: the Internet filter card is gone — a block row is that feature now, inside the one table.
+// Spec #358 retired the Local network card (spec #345, kept across #352): the `ip → local` rows are edited in the ONE
+// table and via the CLI, and the table's save inherited the card's next-connect signal. #353 retired the DNS
+// observation sub-tab with the capture surface — the page is the rules table only, no sub-tab NavBar.
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
-import { InlineNotice, NavBar, PageHeader, Section, Stack, SummaryStrip, SummaryTile } from "@idnet/ui";
-import { useClient } from "../client";
+import { InlineNotice, PageHeader, Section, Stack, SummaryStrip, SummaryTile } from "@idnet/ui";
 import { exitRoleBanner } from "./connection/exitRole";
 import { routingInertHint } from "./connection/routingInert";
-import { shallowEqual, type RoutingSub, useStore } from "../store";
-
-const SUB_TABS: { sub: RoutingSub; label: string }[] = [
-  { sub: "rules", label: "Traffic rules" },
-  { sub: "dns", label: "DNS observation" },
-];
+import { shallowEqual, useStore } from "../store";
 
 function TrafficPolicyStrip() {
   // The saved table's shape at a glance (never the draft): rows split by what they do, the Default, and the live
@@ -37,12 +32,10 @@ function TrafficPolicyStrip() {
 }
 
 export default function RoutingPage({ hidden }: { hidden: boolean }) {
-  const { d } = useClient();
-  const routingSub = useStore((x) => x.routingSub);
   const inertHint = useStore((x) => routingInertHint(x.st.platform));
   // Plan exit-node-role honesty (#181): under the exit ROLE the whole page is informational — one disabled <fieldset>
-  // natively disables every control inside (sub-tabs, the table — rows stay VISIBLE, nothing is applied),
-  // and the banner names --exit-node, the restart-to-leave path and any recorded NAT degradation. No child edits, no page CSS.
+  // natively disables every control inside (the table — rows stay VISIBLE, nothing is applied), and the banner names
+  // --exit-node, the restart-to-leave path and any recorded NAT degradation. No child edits, no page CSS.
   const exitRole = useStore((x) => x.st.exitNode === true);
   const banner = useStore((x) => exitRoleBanner(x.st));
   return (
@@ -55,21 +48,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
           <Stack gap="md">
             {inertHint && <p id="routing-inert" className="dim hint">{inertHint}</p>}
             <Section>
-            <NavBar
-              tag="div"
-              className="subtabs"
-              role="tablist"
-              ariaLabel="routing sections"
-              items={SUB_TABS.map((t) => ({ id: t.sub, label: t.label, attrs: { id: "subtab-" + t.sub, "data-routing-sub": t.sub } }))}
-              current={routingSub}
-              onSelect={(id) => d({ type: "page", page: "routing", routingSub: id as RoutingSub })}
-            />
-            <div id="routing-panel-rules" role="tabpanel" data-routing-panel="rules" aria-labelledby="subtab-rules" className={routingSub === "rules" ? undefined : " hidden"}>
               <TrafficRulesPanel />
-            </div>
-            <div id="routing-panel-dns" role="tabpanel" data-routing-panel="dns" aria-labelledby="subtab-dns" className={routingSub === "dns" ? undefined : " hidden"}>
-              <DnsObservationPanel />
-            </div>
             </Section>
           </Stack>
         </fieldset>

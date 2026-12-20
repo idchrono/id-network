@@ -107,15 +107,38 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void A_File_Without_A_Rules_Key_Reads_As_An_Empty_Table_Not_A_Second_Seed()
+    public void A_File_Without_A_Rules_Key_Reads_With_The_Seed_Row()
     {
         var path = TempPath();
         try
         {
             File.WriteAllText(path, """{"DnsMode":"system"}""");
             using var r = new RoutingSettings(path);
-            Assert.Empty(r.Rules); // the seed row belongs to a MISSING file only
+            var row = Assert.Single(r.Rules); // #345: a parsed file with NO Rules key is a pre-#283 file — the seed returns (#307's empty-table load reverted for the key-absent case)
+            Assert.Equal("ip", row.Kind);
+            Assert.Equal(RoutingSettings.DefaultLan, row.Match);
+            Assert.Equal("local", row.Action);
+            Assert.Equal(RoutingSettings.DefaultLan, Assert.Single(r.Policy.Plan().DirectCidrs)); // the kernel prefix comes back with it
             Assert.Null(r.Default);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void An_Explicit_Empty_Rules_Table_Loads_Empty_And_Is_Never_Re_Seeded()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"Rules":[],"DnsMode":"system"}""");
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.Rules); // an explicit "Rules": [] is a stored choice — the key-absent seed does not touch it
+            Assert.Null(r.Default);
+
+            Assert.Null(r.MergeRules([], setDefault: false, defaultRaw: null)); // a later save keeps it explicit…
+            Assert.Contains("\"Rules\":[]", File.ReadAllText(path));            // …and a reload stays empty
+            using var reloaded = new RoutingSettings(path);
+            Assert.Empty(reloaded.Rules);
         }
         finally { File.Delete(path); }
     }
@@ -384,7 +407,7 @@ public class RoutingSettingsTests
     // ---- retired keys: silent on load, gone on the next save -----------------------------------------------------------
 
     [Fact]
-    public void Retired_Keys_Read_As_An_Empty_Table_And_The_Next_Save_Drops_Them_Silently()
+    public void Retired_Keys_Seed_The_Table_And_The_Next_Save_Drops_Them_Silently()
     {
         var path = TempPath();
         var logMark = IdNet.Client.AppLog.Entries().Count; // the ring is global — count only what this test logs
@@ -399,17 +422,22 @@ public class RoutingSettingsTests
                  "InternetFilter":{"Mode":"blacklist","Domains":["^blocked\\."],"Cidrs":["9.9.9.9/32"]}}
                 """);
             using var r = new RoutingSettings(path);
-            Assert.Empty(r.Rules);
+            var row = Assert.Single(r.Rules); // #345: no Rules key → the pre-#283 file seeds again (the #307 revert)
+            Assert.Equal("ip", row.Kind);
+            Assert.Equal(RoutingSettings.DefaultLan, row.Match);
+            Assert.Equal("local", row.Action);
             Assert.Null(r.Default);
             Assert.DoesNotContain(IdNet.Client.AppLog.Entries().Skip(logMark).Select(e => e.Message), m => m.Contains("routing.json:")); // silence, not migration
 
             Assert.Contains("ExitNodes", File.ReadAllText(path)); // a load never rewrites
-            Assert.Null(r.SetObserveDns(true));                   // the next save rewrites the store's shape…
+            Assert.Null(r.MergeRules(null, setDefault: false, defaultRaw: null)); // the next save rewrites the store's shape…
             var saved = File.ReadAllText(path);
             foreach (var gone in new[] { "ExitNodes", "InternetFilter", "LocalSubnets", "ExitRulesEnabled", "FullTunnel" })
             {
                 Assert.DoesNotContain(gone, saved);               // …and every retired key vanishes for good
             }
+
+            Assert.Contains("\"Rules\":[{", saved); // …while the seed row is persisted like any other row (#345)
         }
         finally
         {
@@ -423,27 +451,28 @@ public class RoutingSettingsTests
         var profiles = TempPath("profiles");
         var routing = TempPath();
         var stats = TempPath("stats");
-        var access = TempPath("access");
         try
         {
             // Retired profiles.json keys: the file-level Mode plus per-profile Stealth, LocalSubnets and DnsMode/DohProvider.
             File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","Host":"192.0.2.7","Stealth":true,"LocalSubnets":["10.20.30.0/24"],"DnsMode":"gateway","DohProvider":"google"}],"Active":"p1","Mode":"extended"}""");
-            // Retired routing.json keys (all of them, plan one-routing-table #283): the app reads as an empty table and an auto default.
+            // Retired routing.json keys (all of them, plan one-routing-table #283): no Rules key → the app seeds the
+            // LAN row again (#345, the #307 revert) and reads an auto default.
             File.WriteAllText(routing, """{"LocalSubnets":["10.9.8.0/24"],"FullTunnel":true,"AllowedApps":["com.a"],"ExitRulesEnabled":false,"RouteMode":"apps","ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"old\\.example$","Gateway":"gw-2"}]},"InternetFilter":{"Mode":"blacklist","Domains":[],"Cidrs":[]}}""");
 
-            var app = new DesktopApp(profilesPath: profiles, statsPath: stats, accessRulesPath: access, routingPath: routing, updateSettingsPath: TempPath("updates"));
+            var app = new DesktopApp(profilesPath: profiles, statsPath: stats, routingPath: routing, updateSettingsPath: TempPath("updates"));
             try
             {
                 var p = Assert.IsType<Profile>(app.ActiveProfile); // the profile itself loads…
                 Assert.Equal(("p1", "192.0.2.7"), (p.Id, p.Host));
-                Assert.Empty(app.Routing.Rules);                   // …the routing file reads as an empty table,
+                var row = Assert.Single(app.Routing.Rules);        // …the pre-#283 routing file seeds the LAN row (#345),
+                Assert.Equal(RoutingSettings.DefaultLan, row.Match);
                 Assert.Null(app.Routing.Default);                  // the retired default is gone — auto.
             }
             finally { app.Dispose(); }
         }
         finally
         {
-            foreach (var f in new[] { profiles, routing, stats, access })
+            foreach (var f in new[] { profiles, routing, stats })
             {
                 if (File.Exists(f))
                 {
@@ -496,40 +525,28 @@ public class RoutingSettingsTests
         }
     }
 
-    // ---- observation (plan exit-node-domain-capture, decision 11) -------------------------------------------------------
+    // ---- observation (#353 retired the flag — the domain rows carry the wish) ------------------------------------------
 
     [Fact]
-    public void ObserveDns_Flag_Roundtrips_And_Files_Without_The_Key_Read_As_Off()
+    public void Legacy_ObserveDns_Key_Is_Ignored_On_Load_And_Dropped_On_Save()
     {
         var path = TempPath();
         try
         {
-            // A file with no ObserveDns key at all — it must read as OFF (observation follows domain-row presence)…
-            File.WriteAllText(path, """{"Rules":[]}""");
-            using (var plain = new RoutingSettings(path))
-            {
-                Assert.False(plain.ObserveDns);
-                Assert.False(plain.Policy.ObservesDns); // zero rows + flag off: no observation
-            }
+            // #353: the observe flag left the persisted shape — a file still carrying it loads as if it were not there…
+            File.WriteAllText(path, """{"Rules":[],"ObserveDns":true}""");
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.Rules);
+            Assert.False(r.Policy.ObservesDns); // …the stored key never surfaces — observation follows domain-row presence only
 
-            // …and a table save must not start writing an ObserveDns key (the file stays minimal).
-            using (var seed = new RoutingSettings(path))
-            {
-                Assert.Null(seed.MergeRules([Row("l1", "ip", "10.0.0.0/8", "local")], setDefault: false, defaultRaw: null));
-            }
-
+            // …and the next save drops it from the file (the one-shot shape self-heal, the #352 pattern).
+            Assert.Null(r.MergeRules(null, setDefault: false, defaultRaw: null));
             Assert.DoesNotContain("ObserveDns", File.ReadAllText(path));
 
-            // Setting it ON persists and survives a restart; setting OFF again removes the key (WhenWritingNull keeps the file minimal).
-            using var r = new RoutingSettings(path);
-            Assert.Null(r.SetObserveDns(true));
-            Assert.True(r.ObserveDns);
-            Assert.True(r.Policy.ObservesDns);
-            Assert.Contains("\"ObserveDns\":true", File.ReadAllText(path));
-
-            using (var reloaded = new RoutingSettings(path)) { Assert.True(reloaded.ObserveDns); } // a fresh process sees the flag…
-            Assert.Null(r.SetObserveDns(false));
-            Assert.False(new RoutingSettings(path).ObserveDns);
+            using var reloaded = new RoutingSettings(path); // the dropped key stays dropped — an unrelated save never brings it back
+            Assert.False(reloaded.Policy.ObservesDns);
+            Assert.Null(reloaded.MergeRules(null, setDefault: false, defaultRaw: null));
+            Assert.DoesNotContain("ObserveDns", File.ReadAllText(path));
         }
         finally
         {
@@ -541,16 +558,16 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void A_Domain_Row_Presence_Alone_Wants_Observation_A_Disabled_One_Does_Not_And_The_Flag_Ors_In()
+    public void A_Domain_Row_Presence_Alone_Wants_Observation_A_Disabled_One_Does_Not()
     {
-        // Decision 11: observation runs when the flag is on OR ANY enabled domain row exists; ip/app rows never ask for DNS.
+        // Decision 11 as #353 left it: observation runs when ANY enabled domain row exists; ip/app rows never ask for
+        // DNS. (The explicit capture flag that used to OR in is retired — a row IS the wish.)
         var path = TempPath();
         try
         {
             using var r = new RoutingSettings(path);
             Assert.Null(r.MergeRules([Row("d1", "domain", "^mail\\.", "gateway", "gw-1")], setDefault: false, defaultRaw: null));
             Assert.True(r.Policy.ObservesDns); // a domain row steers via DNS → observation
-            Assert.False(r.ObserveDns);        // the FLAG is still off — presence alone is enough
 
             Assert.Null(r.MergeRules([Row("d1", "domain", "^mail\\.", "gateway", "gw-1", enabled: false)], setDefault: false, defaultRaw: null));
             Assert.False(r.Policy.ObservesDns); // disabled rows answer nothing — not even the wish
@@ -558,39 +575,41 @@ public class RoutingSettingsTests
             Assert.Null(r.MergeRules([Row("i1", "ip", "10.0.0.0/8", "local"), Row("a1", "app", "one", "block")], setDefault: false, defaultRaw: null));
             Assert.False(r.Policy.ObservesDns); // ip/app rows never need DNS…
 
-            Assert.Null(r.SetObserveDns(true));
-            Assert.True(r.Policy.ObservesDns); // …while the capture flag turns it on with zero domain rows (the chicken-and-egg solver)
+            Assert.Null(r.MergeRules([Row("d1", "domain", "^mail\\.", "gateway", "gw-1")], setDefault: false, defaultRaw: null));
+            Assert.True(r.Policy.ObservesDns); // …and re-adding the domain row re-arms it — the wish rides the table alone
         }
         finally { File.Delete(path); }
     }
 
-    // ---- DNS egress (plan client-dns-modes / dns-doh-failover-cache / dns-forwarding #135) ---------------------------
+    // ---- DNS egress — fixed since #352 (the keys left the persisted shape) ------------------------------------------------
 
     [Fact]
-    public void Dns_Keys_Read_As_Defaults_Until_Set_And_Roundtrip()
+    public void Dns_Keys_Are_Ignored_On_Load_And_Never_Written_Again()
     {
         var path = TempPath();
         try
         {
+            // #352: DNS egress is FIXED — a file still carrying the retired keys loads as if they were not there…
+            File.WriteAllText(path, """{"DnsMode":"system","DnsProviders":["cloudflare","ftp://nope/"]}""");
             using var r = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // a pre-move file has no DNS keys — the defaults apply…
-            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders); // …the never-set chain (plan dns-doh-failover-cache)
-            r.SetObserveDns(true); // …and an unrelated save must not start writing them (old shape kept)
-            var shape = File.ReadAllText(path);
-            Assert.DoesNotContain("DnsMode", shape);
-            Assert.DoesNotContain("DnsProviders", shape);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode); // …the fixed projection answers…
+            Assert.Equal(["system"], r.DnsProviders); // …the fixed chain — the stored mode and chain never surface.
+            // The self-heal logs what it drops (the spec #352's mitigation). The ring is global and 500 lines deep, so the
+            // phrase is matched over the WHOLE ring — an index mark would go stale (or empty) under parallel test load.
+            Assert.Contains(IdNet.Client.AppLog.Entries(),
+                e => e.Level == IdNet.Core.Logging.LogLevel.Warn && e.Message.Contains("retired DNS egress keys"));
 
-            Assert.Null(r.SetDns("dns-forwarding", ["google", "https://dns.example/dns-query"])); // an ORDERED list of presets and URLs
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
-            Assert.Equal(["google", "https://dns.example/dns-query"], r.DnsProviders);
-            var raw = File.ReadAllText(path); // once set, the keys land in the store's PascalCase shape…
-            Assert.Contains("\"DnsMode\":\"dns-forwarding\"", raw);
-            Assert.Contains("\"DnsProviders\":[\"google\",\"https://dns.example/dns-query\"]", raw);
-            Assert.Contains("\"ObserveDns\":true", raw); // …without disturbing the other slots
+            // …and the next save drops them from the file (the one-shot shape self-heal).
+            Assert.Null(r.MergeRules(null, setDefault: false, defaultRaw: null));
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("DnsMode", raw);
+            Assert.DoesNotContain("DnsProviders", raw);
 
-            using var reloaded = new RoutingSettings(path); // a fresh process reads the same choice back — order kept
+            using var reloaded = new RoutingSettings(path); // the dropped keys stay dropped — and an unrelated save never brings them back
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, reloaded.DnsMode);
-            Assert.Equal(["google", "https://dns.example/dns-query"], reloaded.DnsProviders);
+            Assert.Equal(["system"], reloaded.DnsProviders);
+            Assert.Null(r.MergeRules(null, setDefault: false, defaultRaw: null));
+            Assert.DoesNotContain("DnsMode", File.ReadAllText(path));
         }
         finally
         {
@@ -717,7 +736,7 @@ public class RoutingSettingsTests
             using var r = new RoutingSettings(path); // unknown keys: read straight through
             Assert.Empty(r.Rules);
             Assert.Equal(DataTransport.Udp, r.Transport);
-            Assert.Null(r.SetObserveDns(true)); // the next save rewrites the store's own shape…
+            Assert.Null(r.MergeRules(null, setDefault: false, defaultRaw: null)); // the next save rewrites the store's own shape…
             var saved = File.ReadAllText(path);
             Assert.DoesNotContain("FullTunnel", saved); // …and both dead keys are gone
             Assert.DoesNotContain("RouteMode", saved);
@@ -834,15 +853,11 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetDns("dns-forwarding", ["google"]));
-            Assert.Equal(ClientDnsMode.DnsForwarding, r.DnsMode);
-            Assert.Equal(["google"], r.DnsProviders);
             Assert.Null(r.SetDirect("off"));
             Assert.False(r.Direct);
             Assert.Null(r.SetTransport("tcp"));
             Assert.Equal(DataTransport.Tcp, r.Transport);
-            Assert.Null(r.SetObserveDns(true));
-            Assert.True(r.ObserveDns);
+            Assert.Null(r.MergeRules([Row("d1", "domain", "^mail\\.", "block")], setDefault: false, defaultRaw: null));
             Assert.True(r.Policy.ObservesDns); // the policy re-apply ran after the failed write — a live session installs its DNS plumbing
         }
         finally { Directory.Delete(dir, recursive: true); }
@@ -872,7 +887,7 @@ public class RoutingSettingsTests
         const UnixFileMode secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
         var path = TempPath();
-        new RoutingSettings(path).SetObserveDns(true);
+        new RoutingSettings(path).MergeRules(null, setDefault: false, defaultRaw: null); // any save will do — the file is born here
         Assert.Equal(secret, File.GetUnixFileMode(path)); // #211: born 0600, not published at umask mode and chmod'd after
     }
 }

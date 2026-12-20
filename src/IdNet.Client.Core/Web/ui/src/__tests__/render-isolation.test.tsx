@@ -2,8 +2,8 @@
 // are pushed through the real App wiring. Every page is wrapped in a <Profiler> that counts its commits (the page AND
 // everything under it); the heavy routing cards count their OWN render calls (a card's children are not the card). A
 // `stats` frame must not re-render pages or cards that don't render stats (the rules table included). Plan
-// exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: the card's DNS line
-// must not drag the picker into its renders, and a state frame the picker follows must not re-render the card.
+// exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: a
+// state frame the picker follows must not re-render the card.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -39,15 +39,24 @@ const { renders, ctxSeen, wrap, wrapSelf } = vi.hoisted(() => {
 
 vi.mock("../pages/ConnectionPage", async (orig) => wrap("connection", await orig()));
 vi.mock("../pages/RoutingPage", async (orig) => wrap("routing", await orig()));
-vi.mock("../pages/FirewallPage", async (orig) => wrap("firewall", await orig()));
+vi.mock("../pages/DevicesPage", async (orig) => wrap("devices", await orig()));
 vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig())); // Diagnostics sub-panels since plan #124 — the wrappers still count their commits
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
-vi.mock("../pages/dns/DnsCard", async (orig) => wrapSelf("dns", await orig())); // plan #124: the two cards moved back onto Connection — their isolation coverage moved with them
 vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", await orig())); // the Connection page's Updates panel (plan #144) — a stats frame must not wake it either
-vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic rules sub-tab
-vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
+vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic table (#353 retired the sub-tab strip around it)
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
-vi.mock("../pages/connection/ProfilesTable", async (orig) => wrapSelf("profiles", await orig()));
+// #351: the profile card replaced the profile table — count the card's OWN renders so the isolation assertions below stay honest
+vi.mock("../pages/connection/ProfileCard", async (orig) => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the vi.mock factory hands the module back untyped; any card, whatever its props
+  const mod = (await orig()) as { ProfileCardConnected: (props: any) => ReactNode };
+  const Inner = mod.ProfileCardConnected;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- wraps the card, whatever its props
+  const Counted = (props: any) => {
+    renders["profileCard"] = (renders["profileCard"] || 0) + 1;
+    return Inner(props);
+  };
+  return { ...mod, ProfileCardConnected: Counted };
+});
 vi.mock("../pages/connection/ExitNodeSetting", async (orig) => wrapSelf("exitNode", await orig()));
 
 const reset = () => Object.keys(renders).forEach((k) => delete renders[k]);
@@ -68,15 +77,14 @@ afterEach(() => {
 });
 
 describe("render isolation", () => {
-  it("a stats frame re-renders Statistics but not Logs or Firewall", async () => {
+  it("a stats frame re-renders Statistics but not Logs or Devices", async () => {
     const { es } = await renderAuthed();
     expect(count("updates")).toBeGreaterThan(0); // sanity: the Updates panel is mounted and counted, so its 0 below is not vacuous
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, cumulative: { rxBytes: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
     expect(count("logs")).toBe(0);
-    expect(count("firewall")).toBe(0);
-    expect(count("dns")).toBe(0); // plan #124: a stats frame must not commit the two cards moved onto Connection either
+    expect(count("devices")).toBe(0);
     expect(count("updates")).toBe(0);
   });
 
@@ -88,11 +96,10 @@ describe("render isolation", () => {
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, dns: { mode: "doh", forwardedQueries: 5, capturedDomainCount: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // allowed: it renders stats
-    expect(count("dnsObs")).toBeGreaterThan(0); // allowed — and proves the card counters do see card renders
-    expect(count("rulesPanel")).toBe(0); // plan one-routing-table #283: the rules editor ignores stats frames
+    expect(count("rulesPanel")).toBe(0); // plan one-routing-table #283: the rules editor ignores stats frames — #353: a dns slice included (the DNS-observation panel that used to read it is retired)
   });
 
-  it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile table", async () => {
+  it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile card", async () => {
     const { view, es } = await renderAuthed();
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
     act(() => es.emit("stats", { rxBps: 10, txBps: 20, session }));
@@ -104,7 +111,7 @@ describe("render isolation", () => {
     expect(view.container.querySelectorAll(".metric-value")[0]?.textContent).toContain("100 B/s"); // the rates did update
     expect(view.container.querySelector(".st-spark")).toBeNull(); // no second live sparkline on Statistics
     expect(count("hero")).toBe(0);
-    expect(count("profiles")).toBe(0);
+    expect(count("profileCard")).toBe(0);
   });
 
   it("a stats frame re-renders the hero's ping badge, not the hero itself or other pages", async () => {
@@ -118,9 +125,9 @@ describe("render isolation", () => {
     expect(view.container.querySelector("#hero-ping")?.textContent).toBe("44 ms"); // the metric did update
     expect(view.container.querySelector("#hero-ping")?.closest(".metric")?.textContent).toContain("avg 45 ms · ±3 ms");
     expect(count("hero")).toBe(0);
-    expect(count("profiles")).toBe(0);
+    expect(count("profileCard")).toBe(0);
     expect(count("logs")).toBe(0);
-    expect(count("firewall")).toBe(0);
+    expect(count("devices")).toBe(0);
   });
 
   it("the ping badge shows last alone before 2 samples, the aggregates once they exist, and hides without a ping", async () => {
@@ -176,17 +183,7 @@ describe("render isolation", () => {
     expect(view.container.querySelector("#hero-exit-ping")).toBeNull();
   });
 
-  it("a stats frame that changes the Connection card's DNS line does not re-render the exit-node picker inside it", async () => {
-    const { view, es } = await renderAuthed();
-    expect(view.container.querySelector("#settings-card #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in settings
-    act(() => es.emit("stats", { rxBps: 1, dns: { doH: { errorCount: 1, lastErrorMessage: "refused" } } }));
-    reset();
-    act(() => es.emit("stats", { rxBps: 2, dns: { doH: { errorCount: 3, lastErrorMessage: "timeout" } } })); // plan #102: the line is the DoH warning — an error frame moves it…
-    expect(view.container.querySelector("#dns-summary .mini-warn")?.textContent).toContain("3 DoH error(s), last: timeout"); // …the summary line did change…
-    expect(count("exitNode")).toBe(0);
-  });
-
-  it("a state frame re-renders the exit-node picker, not the Connection card or the profile table", async () => {
+  it("a state frame re-renders the exit-node picker, not the Connection card or the profile card", async () => {
     const { view, es } = await renderAuthed();
     reset();
     act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
@@ -194,14 +191,14 @@ describe("render isolation", () => {
     expect([...view.container.querySelectorAll("#gateway-select option")].map((o) => o.textContent)).toContain("frankfurt (10.0.0.11)"); // the picker followed
     expect(count("exitNode")).toBeGreaterThan(0);
     expect(count("connCard")).toBe(0);
-    expect(count("profiles")).toBe(0);
+    expect(count("profileCard")).toBe(0);
   });
 
   it("the ClientCtx value is referentially stable across entry, SSE frames and navigation", async () => {
     const { view, es } = await renderAuthed();
     act(() => es.emit("stats", { rxBps: 1 }));
     act(() => es.emit("peers", { peers: [] }));
-    act(() => (view.container.querySelector('[data-page="firewall"]') as HTMLButtonElement).click()); // re-renders the shell → every wrapper
+    act(() => (view.container.querySelector('[data-page="devices"]') as HTMLButtonElement).click()); // re-renders the shell → every wrapper
     await settle();
     expect(ctxSeen.size).toBe(1);
   });

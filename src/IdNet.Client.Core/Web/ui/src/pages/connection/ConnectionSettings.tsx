@@ -55,7 +55,8 @@ export default function ConnectionSettings() {
         </SettingRow>
       )}
       <InlineNotice title="Apply semantics">
-        transport applies at the next connect. The exit node switches a live session immediately.
+        transport and the exit-node target both apply at the next connect — a change saved while a session runs raises the
+        shell&apos;s reconnect banner.
       </InlineNotice>
     </Panel>
   );

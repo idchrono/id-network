@@ -21,15 +21,17 @@ using IdNet.Client.Updates;
 namespace IdNet.Client.App;
 
 /// <summary>The desktop client's orchestrator: owns the profile store, the local routing settings and the tunnel
-/// <see cref="Engine"/>, and is the single surface the web API (and tests) drive. Profile edits are persisted immediately (0600 file — the imported
-/// one-time configs carry the device's private key); connect requests resolve a profile into engine params.</summary>
+/// <see cref="Engine"/>, and is the single surface the web API (and tests) drive. #351: ONE profile per device — imports
+/// replace it, there is no selection/rename/delete surface. Store writes persist immediately (0600 file — the imported
+/// one-time configs carry the device's private key); connect requests resolve the profile into engine params.</summary>
 public sealed class DesktopApp
 {
     private readonly object _gate = new();
+    private readonly object _resetGate = new(); // spec #337 F1: serializes a network-settings reset against every connect press — a connect waits for the drain (then dials a clean host), a reset that loses the race sees Connecting/Connected or the desire and refuses
     private readonly string _profilesPath;
     private readonly string _meshCachePath; // plan lan-direct #178: mesh-cache.json next to routing.json — the outage directory cache
-    private List<Profile> _profiles;
-    private string? _activeId; // the last-selected connection target (profile id)
+    private List<Profile> _profiles; // #351: at most ONE profile (the list shape is the store's file history)
+    private string? _activeId; // the one profile's id (#351 — kept for the wire shape and the persisted desire)
 
     // plan android-notification-tap-shows-disconnected task 03: capture-time stamp for EVERY producer of the /api/state shape.
     // Both the GET handler and the SSE/bridge "state" frames render through GetState(), so one counter orders them all: the SPA
@@ -37,12 +39,19 @@ public sealed class DesktopApp
     // transition can no longer resolve after (and clobber) the fresher live push it raced with.
     private long _stateSeq;
 
+    // #339: the control-link flap must reach the card the SPA renders. A session whose control link died still reports Connected,
+    // so without an overlay the hero keeps claiming "connected — <ip>" while the link has been gone for minutes — and no state frame
+    // is emitted at all (measured: 121 s of complete silence after the server died). One volatile int carries both halves of the fact
+    // for GetState()'s lock-free read: 0 = the link is up, N>0 = down and its redial ladder is at attempt N of THIS outage.
+    private volatile int _linkReconnectAttempt;
+    private int _linkAttemptBase; // what the link loop's own lifetime counter read when this outage began — its numbers restart per outage on the card
+
     // ---- plan startup-connect-self-heal: desired-state supervisor -------------------------------------------------
     // One long-lived task keeps retrying a standing desire while failures are transient — no busy polling. It acts ONLY when
     // the engine is Idle AND not owned by an in-session auto-reconnect loop, so it never fights ArmReconnect mid-budget and takes
     // over exactly where that bounded loop gives up (budget exhaustion) or was never armed (a first connect that failed).
 
-    private readonly Func<int, TimeSpan> _desiredBackoff;   // set in the ctor — MeshNode.ReconnectBackoff by default so one curve paces every death (2^(n−1) s, cap 30 s); tests inject ~ms schedules
+    private readonly Func<int, TimeSpan> _desiredBackoff;   // set in the ctor — DesiredReconnectBackoff by default (2^(n−1) s, cap 300 s, #339); tests inject ~ms schedules
     private readonly CancellationTokenSource _desiredCts = new();
     private readonly object _desiredGate = new();           // guards everything below: engine worker threads write it from event handlers, the supervisor task reads/acts on it
 
@@ -61,18 +70,10 @@ public sealed class DesktopApp
     /// persisted to <c>~/.config/idnet/stats.json</c> (see <see cref="StatsStore"/>).</summary>
     public StatsStore Stats { get; }
 
-    /// <summary>The per-peer access rules (plan mesh-inter-device-access): file-backed + hot-reloaded, and shared with
-    /// every session the engine starts through its policy. Null path = <c>~/.config/idnet/access-rules.json</c>.</summary>
-    public AccessRuleStore AccessRules { get; }
-
     /// <summary>The machine-local routing settings (LAN-bypass subnets + exit-node rules/default, plan
     /// exit-node-domain-rules) — not part of a profile, because they have no server-side meaning. File-backed and
     /// hot-reloaded; the engine shares its policy object so edits apply to the live session without reconnect.</summary>
     public RoutingSettings Routing { get; }
-
-    /// <summary>The port forwards (plan port-forwarding): file-backed + hot-reloaded; a live relay reads the rules
-    /// live and reconciles through <see cref="PortForwardStore.Changed"/>. Null path = <c>~/.config/idnet/port-forwards.json</c>.</summary>
-    public PortForwardStore PortForwards { get; }
 
     /// <summary>The client self-update service (plan client-auto-update): offers come only from the update source's manifest
     /// (plan client-update-sources #38), checked by this app's update-check loop. The web UI layer reads its state and runs downloads through it.</summary>
@@ -153,13 +154,13 @@ public sealed class DesktopApp
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     /// <param name="desiredReconnectBackoff">The desired-state supervisor's retry curve: attempt number → wait before the next try.
-    /// Defaults to <see cref="MeshNode.ReconnectBackoff"/> so one policy paces every death (2^(n−1) s, cap 30 s); tests inject a ~ms schedule.</param>
+    /// Defaults to <see cref="DesiredReconnectBackoff"/> (2^(n−1) s, cap 300 s — #339); tests inject a ~ms schedule.</param>
     /// <param name="updateCheckInterval">Cadence of the update-check trigger loop (plan #28): defaults to <see cref="DefaultUpdateCheckInterval"/>
     /// (~6 h); tests inject a tiny interval so periodic re-checks are observable without waiting for production's cadence.</param>
     /// <param name="manifestFetcher">Test seam wired straight into <c>Updates.ManifestFetcher</c> BEFORE the trigger task starts,
     /// so the start-of-life check is already observed; null = the production bounded http(s) GET default.</param>
-    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
-        string? portForwardsPath = null, string? routingPath = null, IClientPlatform? platform = null,
+    public DesktopApp(string? profilesPath = null, string? statsPath = null,
+        string? routingPath = null, IClientPlatform? platform = null,
         string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
         TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null)
     {
@@ -168,12 +169,8 @@ public sealed class DesktopApp
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Routing = new RoutingSettings(routingPath ?? RoutingSettings.DefaultPath);
         _meshCachePath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(routingPath ?? RoutingSettings.DefaultPath) ?? ".", "mesh-cache.json"); // plan lan-direct #178: the outage directory cache lives next to routing.json — the Android files-dir relocation (ConfigPaths override / routingPath seam) carries it without a second switch
-        AccessRules = new AccessRuleStore(accessRulesPath);
-        PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
-        Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules, the ONE table since one-routing-table #283): hot reloads reach the live session, incl. DNS-plumbing re-apply — block rows ride the same object's verdict
         RouteTracer = new RouteTracer(new AppRouteTraceHost(this)); // spec #300: reads Engine + Routing lazily per trace
-        Engine.Forwards = PortForwards; // plan port-forwarding: one shared store — the relay reads the rules live at every apply, so mid-session edits reach it without reconnect
 
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
@@ -187,6 +184,14 @@ public sealed class DesktopApp
         Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
         Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
+
+        // #339: the same two link edges plus the redial-attempt announcement also drive the main card, and each one raises StateChanged
+        // so a "state" frame really goes out — the loss, every later attempt, and the restore (whose frame is the re-baseline the
+        // frozen UI never got). The stats store keeps its own subscriptions untouched above.
+        Engine.LinkLost += OnEngineLinkLost;
+        Engine.ControlLinkReconnecting += OnEngineLinkReconnecting;
+        Engine.LinkRestored += _ => OnEngineLinkRestored();
+        Engine.SessionStarted += _ => ClearLinkLossOverlay(); // #339 F1: a session torn down while its link is down never sees LinkRestored (the redial loop leaves by cancellation, the next registration is "a fresh start, not a restore") — so the outage is cleared at the NEXT session's start instead of freezing onto it
 
         Updates = new UpdateService(); // plan client-auto-update; plan #53: the announced update source's manifest is its only offer feed
         // spec #237 S3: the storage panel's inventory over this machine's debris — the state directory the stores resolve
@@ -213,7 +218,7 @@ public sealed class DesktopApp
 
         _ = Task.Run(() => RunUpdateCheckLoopAsync(_updateCheckCts.Token));   // long-lived with this app; cancelled silently in Dispose (same teardown discipline as the desired-state supervisor below)
 
-        _desiredBackoff = desiredReconnectBackoff ?? MeshNode.ReconnectBackoff; // plan startup-connect-self-heal: production keeps the in-session curve so one policy paces every death
+        _desiredBackoff = desiredReconnectBackoff ?? DesiredReconnectBackoff; // plan startup-connect-self-heal: production keeps one curve for every failure this supervisor paces; #339 raised its ceiling to 300 s
         Engine.ConnectFailed += OnDesiredConnectFailure;   // typed outcome of any failed async connect attempt — supervisor's own, a user's or an in-session reconnect pump's (the latter only matters at budget exhaustion)
         Engine.StateChanged += () => DesiredWakeUp();      // the other half of that wake-up pair: state settling at Idle after a failure — and every auto-reconnect loop end fires one too
         Engine.StateChanged += ReevaluateLeakGuard;        // plan leak-guard-desktop: a settled session REFRESHES the guard (the live TUN interface + DoH pins materialize at Connected), and a live gateway/mode switch that moves the effective target off the tunnel path removes it (the engine fires this event when such a change settles)
@@ -293,12 +298,50 @@ public sealed class DesktopApp
     /// <summary>Fires one <see cref="TraceProgressChanged"/> frame — the progress callback the diag API hands the tracer.</summary>
     internal void ReportTraceProgress(string step, string status) => TraceProgressChanged?.Invoke(step, status);
 
+    /// <summary>#339: the control link died inside a live session — the card starts counting THIS outage at attempt 1. The link loop's
+    /// own counter runs across the node's life (the <see cref="ControlLinkLost.ReconnectAttempt"/> it just reported is that number), so
+    /// the card keeps its own base rather than showing "attempt 7" for the first retry after a second flap.</summary>
+    private void OnEngineLinkLost(ControlLinkLost d)
+    {
+        lock (_gate)
+        {
+            _linkAttemptBase = Math.Max(0, d.ReconnectAttempt - 1); // what the loop had already dialled before this outage began
+            _linkReconnectAttempt = 1;                              // …and its very next dial is this outage's first
+        }
+        StateChanged?.Invoke(); // the frame the frozen UI never got: the hero stops promising a healthy connection
+    }
+
+    /// <summary>#339: another redial started while the link stayed down — the card re-renders with the higher attempt number of this outage.</summary>
+    private void OnEngineLinkReconnecting(int loopAttempt)
+    {
+        lock (_gate) { _linkReconnectAttempt = Math.Max(1, loopAttempt - _linkAttemptBase); }
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>#339: the link re-registered — the overlay is gone, and this very frame is the re-baseline the incident was missing
+    /// (peers and ping start moving again, the hero returns to "connected — <ip>" on its own).</summary>
+    private void OnEngineLinkRestored()
+    {
+        lock (_gate) { _linkReconnectAttempt = 0; _linkAttemptBase = 0; }
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>#339 F1: an outage belongs to the session it happened in. When that session is torn down with the link still down —
+    /// Disconnect during a flap (the hero's Disconnect is always clickable, #196), or any other session death — no LinkRestored ever
+    /// fires, so the card clears the overlay at the next session's start (Engine.SessionStarted fires at connect START, before any
+    /// Connected frame can render). No StateChanged here: the engine fires its own for the Connecting edge this rides.</summary>
+    private void ClearLinkLossOverlay()
+    {
+        lock (_gate) { _linkReconnectAttempt = 0; _linkAttemptBase = 0; }
+    }
+
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
     {
         var e = Engine;
         var appExitNodesUnsupported = e.Platform.AppExitNodesUnsupported; // plan traffic-rules-app-groups: read once (Linux probes the cgroup tree)
         var appLocalUnsupported = e.Platform.AppLocalUnsupported; // plan macos-app-groups: read once, like the line above
+        var networkResetUnavailable = e.Platform.NetworkResetUnavailableReason; // spec #337: read once, like the lines above (the reason probe may cost an elevation check)
         return new
         {
             stateSeq = Interlocked.Increment(ref _stateSeq), // monotonic per-process capture order shared by every producer (see _stateSeq); the SPA's staleness guard compares it
@@ -306,10 +349,15 @@ public sealed class DesktopApp
             // plan leak-guard-desktop: the block's truth rides the state frame (lifecycle state; the doctor probes reality).
             // While it stands and no session holds, the projected status stops promising "press Connect" — the engine's
             // exhausted-budget string stays true for guard-less hosts, the overlay tells THIS host's truth.
-            status = _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
-                ? "leak guard active — internet blocked, retrying"
-                : e.Status,
-            leakGuard = _guardArmed,
+            // #339: the other overlay is the control link inside a live session — the session's own line still says "connected — <ip>"
+            // while the link has been dead for minutes, so the card says what the link is doing instead. The two never overlap:
+            // this one needs State == Connected, the guard one needs it not Connected.
+            status = e.State == TunnelState.Connected && _linkReconnectAttempt > 0
+                ? $"control link lost — reconnecting (attempt {_linkReconnectAttempt})…"
+                : _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
+                    ? "leak guard active — internet blocked, retrying"
+                    : e.Status,
+            leakGuard = _guardArmed || _guardBlockStands, // spec #349: the intent OR a verified standing block — a removal that did not verify never reads as restoration
             profile = e.ProfileLabel,
             exitNode = ExitNode, // #181: the PROCESS role (the --exit-node launch flag ClientHost stamped) — an idle exit process reports true too, and the value survives connect/disconnect. (platform.exitNode below stays the OS capability.)
             exitNat = e.ExitNat is { } nat ? new { ok = nat.Ok, reason = nat.Reason } : null, // #181: last exit-role session's platform NAT outcome; null (omitted) while none ran or the last session was full tunnel
@@ -334,11 +382,14 @@ public sealed class DesktopApp
                 appsReason = Apps is null ? AppsUnsupported : null, // plan route-mode-selector: why the app list is unavailable, when the host knows (Linux cgroup v1); null = no specific reason (the SPA shows a generic text) — plan full-tunnel-app-domain-rules: explains the Routing → Apps sub-tab
                 appExitNodes = Apps is not null && appExitNodesUnsupported is null, // plan traffic-rules-app-groups: can an app group name its own exit node (Linux cgroup v2, Android 10+)?
                 appExitNodesReason = Apps is not null ? appExitNodesUnsupported : null, // …why not while the app list itself works (Android 8–9); null otherwise
+                appExitNodeSlots = Apps is not null ? e.Platform.AppExitNodeSlots : null, // spec #370: how many port slots this host gives one app session (Linux cgroup v2: 15); null = no slot mechanism — the SPA's capacity advisory stays away
                 appLocal = Apps is not null && appLocalUnsupported is null, // plan macos-app-groups: can an app group take "this device" (not on macOS phase 1)?
                 appLocalReason = Apps is not null ? appLocalUnsupported : null, // …why not while the app list itself works; null otherwise
                 appPaths = Apps is not null && e.Platform.AppPaths, // plan macos-app-groups: may an app id be an absolute executable path (macOS CLI tools)?
                 routeTrace = e.Platform is IClientDiagnostics, // spec #300: the Diagnostics → Route trace sub-tab (desktops only — Android implements no diagnostics seam)
                 routeTraceReason = e.Platform is IClientDiagnostics ? null : AppRouteTraceHost.DesktopOnly,
+                networkReset = networkResetUnavailable is null, // spec #337: the Diagnostics → Network reset action (the manual cleanup-routing remedy, same sequence)
+                networkResetReason = networkResetUnavailable,   // …and why not on a phone or an unprivileged/unwired host
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
@@ -349,6 +400,7 @@ public sealed class DesktopApp
                 g.Version,
             }),
             activeGateway = e.ActiveGatewayNodeId,
+            appSlotOverflow = e.Platform.AppFlowSlotOverflow, // spec #370: node ids that got no port slot in the LIVE app session (hand-edited routing.json) — null when idle; the Traffic page's overflow banner + row markers
         };
     }
 
@@ -393,144 +445,53 @@ public sealed class DesktopApp
         }
     }
 
-    /// <summary>The currently selected profile — what a connect without an explicit id would use (null only when the store is empty).
-    /// The diag API resolves the server control endpoint from it (plan diagnostics-doctor-page check #1).</summary>
+    /// <summary>The one stored profile — what a connect without an explicit id would use (null only when the store is
+    /// empty). The diag API resolves the server control endpoint from it (plan diagnostics-doctor-page check #1).</summary>
     public Profile? ActiveProfile
     {
         get
         {
             lock (_gate)
             {
-                return _profiles.FirstOrDefault(p => p.Id == _activeId);
+                return _profiles.FirstOrDefault(p => p.Id == _activeId) ?? _profiles.FirstOrDefault(); // #351: the one profile, whatever id the file carries
             }
         }
     }
 
-    /// <summary>Persist the UI's selection: which profile to connect with next (null keeps the current one). Returns an error
-    /// message or null when persisted.</summary>
-    public string? SetSelection(string? profileId)
-    {
-        lock (_gate)
-        {
-            if (profileId is not null && profileId.Length > 0)
-            {
-                if (_profiles.All(p => p.Id != profileId))
-                {
-                    return $"unknown profile '{profileId}'";
-                }
-
-                _activeId = profileId;
-            }
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            return null;
-        }
-    }
-
-    /// <summary>Rename a stored profile — the only hand edit left (plan #20 import-only profiles): the server address, ports, server
-    /// key and identity all come from an import. The name is trimmed and made unique among the OTHER profiles, so keeping its own name
-    /// is a no-op. Returns the stored profile, or null for an unknown id; an empty/whitespace name throws
-    /// <see cref="ArgumentException"/> (the API rejects it with a 400 before calling).</summary>
-    public Profile? RenameProfile(string id, string name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            throw new ArgumentException("'name' is required", nameof(name));
-        }
-
-        lock (_gate)
-        {
-            var existing = _profiles.FirstOrDefault(x => x.Id == id);
-            if (existing is null)
-            {
-                return null;
-            }
-
-            var renamed = existing with { Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != id), name.Trim()) };
-            _profiles[_profiles.IndexOf(existing)] = renamed;
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            return renamed;
-        }
-    }
-
-    /// <summary>Add a NEW profile (test fixtures — the public way in is <see cref="ImportConfig"/>). The name is made
-    /// unique; the profile becomes active only when no valid active profile exists. Returns the stored profile.</summary>
+    /// <summary>Store <paramref name="p"/> as THE profile (test fixtures — the public way in is <see cref="ImportConfig"/>).
+    /// #351: one profile per device — a stored profile is REPLACED, never joined; the replacement becomes the active one.</summary>
     internal Profile AddProfile(Profile p)
     {
         lock (_gate)
         {
-            var result = AddProfileLocked(p);
-            if (_activeId is null || !_profiles.Any(x => x.Id == _activeId))
-            {
-                _activeId = result.Id;
-            }
-
+            _profiles.Clear();
+            _profiles.Add(p);
+            _activeId = p.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            return result;
+            return p;
         }
     }
 
-    /// <summary>Appends <paramref name="p"/> with a unique name. Caller holds <c>_gate</c> and saves the store.</summary>
-    private Profile AddProfileLocked(Profile p)
-    {
-        p = p with { Name = ProfileStore.UniqueName(_profiles, p.Name) };
-        _profiles.Add(p);
-        return p;
-    }
-
-    public bool DeleteProfile(string id)
-    {
-        bool clearedDesired = false; // plan startup-connect-self-heal: the generation bump must run OUTSIDE _gate (the supervisor's evaluation nests gate inside its own — one lock order everywhere, no deadlock), so it is flagged here and applied after release
-        lock (_gate)
-        {
-            var i = _profiles.FindIndex(x => x.Id == id);
-            if (i < 0)
-            {
-                return false;
-            }
-
-            if (Engine.State != TunnelState.Idle && _profiles[i].Id == _activeId && Engine.ProfileLabel == _profiles[i].Name)
-            {
-                throw new InvalidOperationException("this profile is in use by the live tunnel — disconnect first");
-            }
-
-            var name = _profiles[i].Name;
-            _profiles.RemoveAt(i);
-            if (_activeId == id)
-            {
-                _activeId = _profiles.FirstOrDefault()?.Id; // no re-seed: deleting the last profile leaves an empty list and no selection
-            }
-
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
-            if (ConnectionState.ProfileId == id)
-            {
-                ConnectionState.Clear(); // plan client-desired-state-reconnect: the deleted profile can no longer be the restore target — the pending desire dies with it (deleting a DIFFERENT profile keeps a live desire, it is keyed to its own id)
-                clearedDesired = true;   // …and any in-flight supervisor retry for it must die too — "no longer wanted" until the next user Connect
-            }
-
-            AppLog.Info($"profile '{name}' deleted");
-        }
-        if (clearedDesired) { BumpDesireGeneration(); }
-        return true;
-    }
-
-    /// <summary>Import a server-generated one-time config (the web UI's "Add device" JSON). Re-importing the same
-    /// device (same client id or same node key) updates the existing profile in place. The imported profile becomes
-    /// the active one — that is the profile the user just got.</summary>
+    /// <summary>Import a server-generated one-time config (the web UI's "Add device" JSON). #351: one device,
+    /// ONE profile — the import REPLACES the stored profile: the same device (same client id or same node key)
+    /// keeps its Id and only refreshes its fields (an existing path — a standing connect desire for it stays
+    /// valid), a different identity replaces the profile wholesale. The imported profile becomes the active one
+    /// — that is the profile the user just got.</summary>
     public Profile ImportConfig(string configJson)
     {
         var cfg = ClientConfig.Parse(configJson); // validates keys/ports/network — human-readable errors
         var imported = ProfileStore.FromClientConfig(cfg);
         Profile result;
+        bool staleDesire = false; // #351 Q5: a desire keyed to the REPLACED identity must not auto-connect with an unknown profile
         lock (_gate)
         {
             var existing = _profiles.FirstOrDefault(x => x.ClientId == cfg.ClientId)
                 ?? _profiles.FirstOrDefault(x => x.NodeKeyHex == cfg.NodeKeyHex);
             if (existing is not null)
             {
-                var idx = _profiles.IndexOf(existing); // capture BEFORE the 'with' — records compare by value, the copy no longer matches
-                existing = existing with
+                result = existing with // same device — in-place update, Id stable (records compare by value; the copy is a NEW profile, not the stored one)
                 {
-                    Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != existing.Id), imported.Name),
+                    Name = imported.Name,
                     Host = imported.Host,
                     TcpPort = imported.TcpPort,
                     UdpPort = imported.UdpPort,
@@ -540,16 +501,25 @@ public sealed class DesktopApp
                     Network = imported.Network,
                     DeviceName = imported.DeviceName,
                 };
-                _profiles[idx] = existing;
-                result = existing;
             }
             else
             {
-                result = AddProfileLocked(imported);
+                // different device — the one profile is replaced; a desire for the old identity dies with it
+                result = imported;
+                staleDesire = ConnectionState.ConnectOnStart && ConnectionState.ProfileId != result.Id;
             }
+
+            _profiles.Clear(); // #351: at most ONE profile, whatever the store held before
+            _profiles.Add(result);
             _activeId = result.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
+
+            if (staleDesire)
+            {
+                ConnectionState.Clear(); // plan client-desired-state-reconnect: the replaced profile can no longer be the restore target — the pending desire dies with it, and any in-flight supervisor retry for it must die too ("no longer wanted" until the next user Connect)
+            }
         }
+        if (staleDesire) { BumpDesireGeneration(); } // outside _gate — the supervisor's evaluation nests gate inside its own (one lock order everywhere, no deadlock)
         AppLog.Info($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
     }
@@ -574,42 +544,23 @@ public sealed class DesktopApp
     /// <c>POST /api/connect</c> maps it to 400.</summary>
     public const string NoProfileError = "no profile — import a config first";
 
-    /// <summary>Connect using the active (or given) profile. Connections are full tunnel (all traffic routes
-    /// through the mesh's advertised exit node). Returns an error message or null when connecting.</summary>
+    /// <summary>Connect using the ONE stored profile (#351). <paramref name="profileId"/> is a compatibility seam —
+    /// older clients (the Android bridge, stale UI bookmarks) may still send an id, and a missing/unknown/stale id
+    /// all resolve to the one profile; only an EMPTY store refuses (profiles come only from an import).</summary>
     public string? RequestConnect(string? profileId = null)
     {
-        string? target;
-        lock (_gate)
-        {
-            target = profileId is null || profileId.Length == 0 ? _activeId : profileId;
-        }
-
-        if (target is null || target.Length == 0)
-        {
-            return NoProfileError; // the selection is null only when the store has no profiles
-        }
-
-        Profile? p;
-        lock (_gate)
-        {
-            p = _profiles.FirstOrDefault(x => x.Id == target);
-        }
-
-        if (p is null)
-        {
-            return $"unknown profile '{target}'";
-        }
-
-        return RequestConnect(p);
+        var p = ActiveProfile; // #351: the one profile, whatever id the request carries — Q3/AC4
+        return p is null ? NoProfileError : RequestConnect(p);
     }
 
-    /// <summary>Connect using the given profile. A started connection persists the selection, so a reopened UI
-    /// restores it. Returns an error message or null when connecting.</summary>
+    /// <summary>Connect using the given profile. #351: the store holds ONE profile, so the stored profile is what
+    /// every connect rides (the `active` id is the store's answer to "the profile", not a user selection). Returns an
+    /// error message or null when connecting.</summary>
     public string? RequestConnect(Profile p)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
         {
-            return $"profile '{p.Name}' has no server host — edit it first";
+            return $"profile '{p.Name}' has no server host — import a fresh config from the server's web ui";
         }
 
         byte[] serverPub;
@@ -625,31 +576,36 @@ public sealed class DesktopApp
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
         }
 
-        ArmLeakGuard(p); // plan leak-guard-desktop: armed at the CONNECT PRESS, before the dial — no window ever hands the host a plain route again; a throw is logged, never fails the connect (the desire stands, the doctor reports the gap)
-        var err = Engine.Connect(new ConnectParams(
-            p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
-            p.NodeKeyHex, p.Network,
-            string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            ExitNode: ExitNode, LocalSubnets: Routing.Policy.Plan().DirectCidrs, // plan one-routing-table #283: the LEADING local rows are the kernel carve-outs
-                                                                                 // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
-            DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
-                                                                               // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
-            Transport: TransportOverride ?? Routing.Transport,
-            // Plan lan-direct #178: the LAN direct policy — CLI --direct wins, else routing.json (never set → on).
-            Direct: DirectOverride ?? Routing.Direct,
-            DirectoryCachePath: _meshCachePath, // plan lan-direct #178: persist the directory for outage handshakes
-                                                // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
-            AppsOnlyVpn: ConnectAppsOnlyVpn(),
-            // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
-            AppMode: ConnectAppMode()));
-        if (err is null)
+        // Spec #337 F1: the reset and a connect press share ONE gate, so their state-touching bodies never interleave —
+        // a reset's drain cannot remove routing a session installed between its gate check and the drain.
+        lock (_resetGate)
         {
-            PersistSelection(p.Id);
-            ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
-            BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
-        }
+            ArmLeakGuard(p); // plan leak-guard-desktop: armed at the CONNECT PRESS, before the dial — no window ever hands the host a plain route again; a throw is logged, never fails the connect (the desire stands, the doctor reports the gap)
+            var err = Engine.Connect(new ConnectParams(
+                p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
+                p.NodeKeyHex, p.Network,
+                string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
+                ExitNode: ExitNode, LocalSubnets: Routing.Policy.Plan().DirectCidrs, // plan one-routing-table #283: the LEADING local rows are the kernel carve-outs
+                                                                                     // #352: DNS egress is FIXED — Routing's fixed projections read dns-forwarding + the system-only chain;
+                DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // every non-exit session forwards foreign names through this device's detected resolver (expanded at connect)
+                                                                                   // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
+                Transport: TransportOverride ?? Routing.Transport,
+                // Plan lan-direct #178: the LAN direct policy — CLI --direct wins, else routing.json (never set → on).
+                Direct: DirectOverride ?? Routing.Direct,
+                DirectoryCachePath: _meshCachePath, // plan lan-direct #178: persist the directory for outage handshakes
+                                                    // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
+                AppsOnlyVpn: ConnectAppsOnlyVpn(),
+                // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
+                AppMode: ConnectAppMode()));
+            if (err is null)
+            {
+                PersistSelection(p.Id);
+                ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
+                BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
+            }
 
-        return err;
+            return err;
+        }
     }
 
     /// <summary>Whether a connect starting NOW runs a per-app tunnel (plan full-tunnel-app-domain-rules under plan
@@ -687,11 +643,15 @@ public sealed class DesktopApp
     private bool _guardArmed; // the lifecycle truth /api/state mirrors (the OS-state probe the doctor refines into a verdict)
     private string? _guardArmError; // #177: the failed Install message of a STILL-STANDING connect desire — the doctor must report the gap, silence here is what hid the pfctl bug
     private bool _guardLive; // previous-Connected memory: the refresh rides the edge INTO a session, not every settle
-    private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false after a lift was attempted). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
+    private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false only after a lift VERIFIED — spec #349). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
+    private bool _guardBlockStands; // spec #349: the DISPLAY truth /api/state mirrors — false at start, true on a verified Install, converging from the VERIFIED removal result (a lift that does not verify keeps it standing; the doctor probes reality)
 
     /// <summary>Does a connect starting NOW need the guard: this platform implements the seam and the effective
     /// unmatched-traffic target is the tunnel — the "this device" target never guards (its internet is not the
-    /// tunnel's job to carry).</summary>
+    /// tunnel's job to carry). #347: a LIVE full-tunnel session answers with the target FROZEN at its connect —
+    /// a saved Default moved mid-session does not lift the block (the session still runs the base it connected
+    /// with; a frozen auto is the tunnel base and keeps qualifying). Idle and exit-role sessions keep today's
+    /// behavior: the saved Default decides (an exit node ignores the table entirely).</summary>
     internal bool LeakGuardQualifies()
     {
         if (Guard is null)
@@ -699,12 +659,18 @@ public sealed class DesktopApp
             return false;
         }
 
+        if (Engine.State is not TunnelState.Idle && !ExitNode)
+        {
+            return Engine.ConnectTarget != Gateway.Local;
+        }
+
         return Routing.Default != Gateway.Local;
     }
 
     /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
-    /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has already been
-    /// attempted since the last Install (the seam contract makes Remove converge a quiet state, but the latch keeps
+    /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has VERIFIED since the
+    /// last Install — spec #349 closes the latch on the VERIFIED removal result, so a removal that does not verify keeps
+    /// it open and a later event retries (the seam contract makes Remove converge a quiet state, the latch keeps
     /// per-event noise at zero). Resets the lifecycle fields either way. Never throws (runs on platform-event and
     /// routing-event paths).</summary>
     private void LiftLeakGuardBlock(string restoredLine)
@@ -719,14 +685,25 @@ public sealed class DesktopApp
             return;
         }
 
-        _guardBlockMayStand = false;
         try
         {
-            guard.Remove();
-            AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
+            if (guard.Remove())
+            {
+                _guardBlockMayStand = false;
+                _guardBlockStands = false;
+                AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
+                return;
+            }
+
+            // spec #349: the removal did not verify — the OS may still hold the block. The latch STAYS OPEN (a later
+            // event retries), the display truth keeps the block standing, and one honest Warn names the remedy: no
+            // silent success.
+            _guardBlockStands = true;
+            AppLog.Warn("leak guard: the lift did not verify — the block may still stand; cleanup-routing or Diagnostics → Network settings drains it");
         }
         catch (Exception ex)
         {
+            _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
             AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
         }
     }
@@ -795,7 +772,9 @@ public sealed class DesktopApp
             guard.Install(_guardPolicy);
             _guardArmed = true;
             _guardBlockMayStand = true;
+            _guardBlockStands = true; // spec #349: the verified Install puts the block on the record — /api/state mirrors it until a VERIFIED removal clears it
             AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
+            ResyncCarveOuts(); // spec #373: after the success record — its own failure path must never rewrite the arm verdict
         }
         catch (Exception ex)
         {
@@ -807,7 +786,10 @@ public sealed class DesktopApp
     }
 
     /// <summary>The one intent that restores plain internet: an explicit Disconnect. Removal is attempted even when this
-    /// process never armed anything (a crashed predecessor's block, a service-mode arm) — best effort, never throws.</summary>
+    /// process never armed anything (a crashed predecessor's block, a service-mode arm) — best effort, never throws.
+    /// Spec #349: the #172 latch and the display truth converge from the VERIFIED removal result — a removal that does
+    /// not verify keeps the latch open (a later event retries), keeps /api/state reading the guard as standing, and says
+    /// so in one Warn naming the remedy; no silent success.</summary>
     private void RemoveLeakGuard()
     {
         _guardProfile = null;
@@ -816,11 +798,20 @@ public sealed class DesktopApp
         _guardArmError = null; // an explicit Disconnect IS the intent — any failed-arm story dies with it (#177)
         try
         {
-            Guard?.Remove();
-            _guardBlockMayStand = false; // an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent) and the seam is converged after it
+            var removed = Guard?.Remove(); // null on a guard-less host — there is nothing there to verify
+            if (removed == false)
+            {
+                _guardBlockStands = true; // the OS may still hold the block — the honest reading until it verifies gone
+                AppLog.Warn("leak guard: the removal did not verify — the block may still stand; run cleanup-routing or use Diagnostics → Network settings");
+                return; // the #172 latch stays OPEN: a later event retries the lift
+            }
+
+            _guardBlockMayStand = false; // verified gone (or no seam): the latch closes and the display truth clears — an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent), and only the VERIFIED result converges the seam
+            _guardBlockStands = false;
         }
         catch (Exception ex)
         {
+            _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
             AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
         }
     }
@@ -847,8 +838,8 @@ public sealed class DesktopApp
             if (!LeakGuardQualifies())
             {
                 // the target moved (or was found) off the tunnel path — lift whatever may stand, latched so the repeated
-                // routing events one save produces cost at most one Remove (the live SelectGateway("local") switch and
-                // the idle picker persist both land here)
+                // routing events one save produces cost at most one Remove (the idle picker persist and the reconnect
+                // that lands a stored "this device" both reach here; a MID-session save does not — #347 froze the target)
                 LiftLeakGuardBlock("the effective target is off the tunnel path now");
                 return;
             }
@@ -857,15 +848,35 @@ public sealed class DesktopApp
             {
                 // the edge INTO a session refreshes the guard with the now-live TUN interface + DoH pins; a block that
                 // came off while the target moved away re-arms the moment the tunnel path is back under a live session
-                _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses);
+                _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses, Engine.PlainDnsEntries);
                 guard.Install(_guardPolicy); // idempotent converge
                 _guardArmed = true;
                 _guardBlockMayStand = true;
+                _guardBlockStands = true; // spec #349: the refresh re-confirms the standing block on the record
+                ResyncCarveOuts();        // spec #373: the refresh re-syncs the carve surface from the router's applied set
             }
         }
         catch (Exception ex)
         {
             AppLog.Warn($"leak guard: re-evaluation failed: {ex.Message} (the doctor reports the gap)");
+        }
+    }
+
+    /// <summary>Spec #373: the guard's arm/refresh re-syncs the platform's dynamic carve-out surface — the pf runtime
+    /// table on macOS, whose membership across an anchor reload is not guaranteed — to the router's applied direct
+    /// set, so the allows equal the routes at every stable point. The Linux carve-out chains outlive their own
+    /// rotation, so the seam is a no-op there. Never throws — it runs on the arm/refresh event paths; a failed
+    /// re-sync leaves the surface stale until the next change, and the pf table's contents are invisible to the
+    /// doctor, so this Warn is the only trace.</summary>
+    private void ResyncCarveOuts()
+    {
+        try
+        {
+            Engine.Platform.ResyncCarveAllows(Engine.AppliedCarveOuts);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: carve-out re-sync failed: {ex.Message} — carved destinations may stay blocked until the next routing change");
         }
     }
 
@@ -910,8 +921,7 @@ public sealed class DesktopApp
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (ni.OperationalStatus != OperationalStatus.Up
-                    || ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                if (!MacProbe.IsPhysicalLanInterface(ni.Name, ni.NetworkInterfaceType, ni.OperationalStatus))
                 {
                     continue;
                 }
@@ -958,7 +968,7 @@ public sealed class DesktopApp
         return b.Length == 16 && b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
     }
 
-    /// <summary>Persist the last-used selection so a reopened UI restores it. A no-op when nothing changed.</summary>
+    /// <summary>Self-heal sync of the store's ONE profile id — the active field follows the stored profile (#351: there is no selection to restore). A no-op when nothing changed.</summary>
     private void PersistSelection(string targetId)
     {
         lock (_gate)
@@ -977,7 +987,8 @@ public sealed class DesktopApp
     /// <paramref name="keepLeakGuard"/> — the user never said "stop", the connect press follows in seconds — so the OS block
     /// STANDS through the gap (a window handing the host a plain route is exactly what this guard exists to close) and that
     /// press re-installs it (idempotent converge). Both halves else identical: the desire clears, pending retries die, the
-    /// engine tears down.</summary>
+    /// engine tears down — and one state frame reports the new truth BEFORE the async teardown rides (spec #349: the UI
+    /// follows state via SSE; the frozen hero was the frame that never arrived).</summary>
     public void RequestDisconnect(bool keepLeakGuard = false)
     {
         ConnectionState.Clear(); // plan client-desired-state-reconnect: an explicit disconnect IS the user saying "no longer wanted" — the intent is recorded before/regardless of the teardown's outcome (task 02's restore must honor exactly this)
@@ -986,11 +997,49 @@ public sealed class DesktopApp
         {
             RemoveLeakGuard();    // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; removal rides the seam even when this process never armed the guard (a restored/crashed predecessor's block is cleared by the same explicit intent), and it goes BEFORE the async engine teardown
         }
+
+        StateChanged?.Invoke();   // spec #349: the new truth — desire cleared, guard lifted or honestly unverified — reaches the UI at once, unconditionally (both halves clear the desire); the SPA's stateSeq staleness guard makes the extra frames harmless
+
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }
             catch (Exception e) { AppLog.Warn($"disconnect: {e.Message}"); }
         });
+    }
+
+    /// <summary>Spec #337: the manual network-settings reset behind the web action — the same ONE sequence the CLI's
+    /// <c>cleanup-routing</c> runs (<see cref="NetworkReset.Run"/>). Refused while the tunnel is up (state must be Idle) or
+    /// while a connect desire stands (<see cref="ConnectionStateStore.ConnectOnStart"/>): both mean a session is wanted, and a
+    /// drain under a wanted connection would tear down routing the desire still owns. A platform that cannot reset at all
+    /// answers its own reason verbatim. On success the leak guard goes too (an explicit user remedy IS the "restore my
+    /// internet" intent, exactly like Disconnect), and one state frame reports the new truth. Returns the run's verified
+    /// verdict, or null plus the refusal sentence.</summary>
+    public (NetworkResetResult? Result, string? Refused) ResetNetworkSettings()
+    {
+        // Spec #337 F1: the same gate a connect press takes — the gate check, the blocking drain and the guard
+        // convergence are one critical section, so nothing can start a session under the drain.
+        lock (_resetGate)
+        {
+            if (Engine.State != TunnelState.Idle)
+            {
+                return (null, "disconnect first — network settings are reset only while the tunnel is down");
+            }
+
+            if (ConnectionState.ConnectOnStart)
+            {
+                return (null, "the client is set to reconnect — press Disconnect first");
+            }
+
+            if (Engine.Platform.NetworkResetUnavailableReason is { } unavailable)
+            {
+                return (null, unavailable);
+            }
+
+            var result = NetworkReset.Run(Engine.Platform);
+            RemoveLeakGuard(); // spec #349: the latch and the display converge from the VERIFIED removal result alone — an unverified removal here keeps the #172 latch open so a later event retries
+            StateChanged?.Invoke();
+            return (result, null);
+        }
     }
 
     /// <summary>The start-up restore (plan client-desired-state-reconnect): ClientHost calls this once per process start,
@@ -1047,6 +1096,13 @@ public sealed class DesktopApp
 
     /// <summary>Test seam (plan startup-connect-self-heal): true once Dispose has cancelled the supervisor's token — from then on no retry can fire, whatever events still arrive.</summary>
     internal bool DesiredSupervisorStopped => _desiredCts.IsCancellationRequested;
+
+    /// <summary>The supervisor's production retry curve (#339): attempt n waits 2^(n−1) s, capped at 300 s. It is deliberately NOT
+    /// <see cref="MeshNode.ReconnectBackoff"/> (cap 30 s): that curve still paces the Engine's bounded in-session reconnect loop,
+    /// whose 10 attempts must stay quick. A dead server used to be re-dialled every 30 s forever AND (with the storm bug below) every
+    /// second — the supervisor now backs away to one attempt every 5 minutes, and user intent (Connect / WakeReconnect /
+    /// ForceReconnect / a network change) still resets the ladder to its first second.</summary>
+    internal static TimeSpan DesiredReconnectBackoff(int attempt) => TimeSpan.FromSeconds(Math.Min(300d, Math.Pow(2, attempt - 1)));
 
     /// <summary>The typed connect-failure outcome lands here from an engine worker thread. It only RECORDS and wakes: all decisions happen in the supervisor task, because at this moment the session may still be tearing down (state not yet Idle) — acting inline would race our own teardown.</summary>
     private void OnDesiredConnectFailure(Engine.ConnectFailureInfo info)
@@ -1126,7 +1182,7 @@ public sealed class DesktopApp
                 return; // stand down for this wake-up — nothing to schedule while someone else owns re-establishment
             }
 
-            if (!ConnectionState.ConnectOnStart)   // no desire stands (never wanted, explicit disconnect, deleted profile): nothing to keep alive until the next user Connect bumps a fresh generation and its own failure events re-arm us
+            if (!ConnectionState.ConnectOnStart)   // no desire stands (never wanted, explicit disconnect, profile replaced by a #351 import): nothing to keep alive until the next user Connect bumps a fresh generation and its own failure events re-arm us
             {
                 _retryScheduled = false; _scheduledGeneration = 0; _retryAtUtc = null; // drop any stale schedule defensively — a bump should already have
                 return;
@@ -1175,7 +1231,17 @@ public sealed class DesktopApp
 
             AppLog.Info($"desired connect retry {attemptNumber} after backoff — attempting");   // one line per supervisor attempt, stable wording for journal greps (the status line itself stays engine-owned: Engine.Status has no host-writable seam)
             var err = RequestConnect(target);    // success branch bumps the generation + marks the desire again — a new failure sequence starts on its own events; validation refusals return an error string instead of throwing
-            if (err is not null)   // treated as fatal-stop for this generation per the plan's decision record: log once, stop pacing until a fresh user Connect. Self-correcting even in the "already connected or connecting" race — that session's own outcome re-emits events and re-arms us
+            if (err is null)
+            {
+                // #339 (the retry storm): that success branch also zeroes _supervisorAttempts, but here the request was OURS — it only
+                // means the dial was handed to the engine, whose failure lands a moment later as a fresh ConnectFailed. Without re-claiming
+                // the number, every self-initiated retry paced from 1 s again and the loop ran the whole OS sequence (guard rebuild, TUN
+                // recreate, DNS) once per second for as long as the server stayed down. Restore the counter only when the generation we
+                // acted on is still current, i.e. the single bump came from this very request: user intent that moved in between owns its
+                // own fresh pacing and keeps the reset.
+                lock (_desiredGate) { if (_desireGeneration == genAtRead + 1) { _supervisorAttempts = attemptNumber; } }
+            }
+            else   // treated as fatal-stop for this generation per the plan's decision record: log once, stop pacing until a fresh user Connect. Self-correcting even in the "already connected or connecting" race — that session's own outcome re-emits events and re-arms us
             {
                 AppLog.Warn($"desired connect stopped (request refused): {err}");
                 lock (_desiredGate) { _lastConnectFailure = null; } // consumed for this generation
@@ -1374,35 +1440,6 @@ public sealed class DesktopApp
         }
     }
 
-    // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------
-
-    /// <summary>The current per-peer access rules.</summary>
-    public IReadOnlyList<PeerAccessRule> GetAccessRules() => AccessRules.Rules;
-
-    /// <summary>Adds a rule. Returns the stored rule, or null when an identical one already exists (the API maps that to 409).</summary>
-    public PeerAccessRule? AddAccessRule(string nodeId, PeerAccessAction action, List<PortRange>? ports = null) => AccessRules.Add(nodeId, action, ports);
-
-    /// <summary>Removes a rule by its id — or every rule for that node when given a node id. True when anything was removed.</summary>
-    public bool RemoveAccessRule(string idOrNodeId) => AccessRules.Remove(idOrNodeId);
-
-    /// <summary>Sets the action of one rule (the peer panel's allow/block switch). Returns the updated rule or null when unknown.</summary>
-    public PeerAccessRule? SetAccessRuleAction(string id, PeerAccessAction to) => AccessRules.SetAction(id, to);
-
-    // ---- Port forwards (plan port-forwarding) ----------------------------------------------
-
-    /// <summary>The current port forward rules.</summary>
-    public IReadOnlyList<PortForwardRule> GetPortForwards() => PortForwards.Forwards;
-
-    /// <summary>Adds a forward. Returns the stored rule, or null when the listen port is already taken (the API maps that to 409).</summary>
-    public PortForwardRule? AddPortForward(int listenPort, string targetIp, int targetPort) => PortForwards.Add(listenPort, targetIp, targetPort);
-
-    /// <summary>The PUT contract: present args replace, nulls keep — (null rule, NotFound) is an unknown id (404) and (null rule, Duplicate) a colliding listen port (409).</summary>
-    public (PortForwardRule? Rule, PortForwardUpdateResult Result) UpdatePortForward(string id, int? listenPort, string? targetIp, int? targetPort) =>
-        PortForwards.Update(id, listenPort, targetIp, targetPort);
-
-    /// <summary>Removes one forward by its id. True when it existed.</summary>
-    public bool RemovePortForward(string id) => PortForwards.Remove(id);
-
     /// <summary>Cancels the desired-state supervisor and the update-check trigger (plan startup-connect-self-heal, plan #28) — silently, before anything else: their tokens are ours alone and cancelled loops exit at their next check without logging or acting. ClientHost's teardown runs Engine.Shutdown first, so any racing wake-up dies on those same checks; no retry can outlive this process.</summary>
-    public void Dispose() { _desiredCts.Cancel(); _updateCheckCts.Cancel(); AccessRules.Dispose(); PortForwards.Dispose(); Routing.Dispose(); }
+    public void Dispose() { _desiredCts.Cancel(); _updateCheckCts.Cancel(); Routing.Dispose(); }
 }

@@ -103,9 +103,10 @@ public sealed class MeshNodeLocalEgressTests
         Assert.Contains("no-peer=0 no-exit=0", client.FormatStatsHeartbeat(tcp: false));
     }
 
-    /// <summary>The default step: "this device" as the effective default (the runtime preference, else the policy default while no
-    /// preference is set) reflects an unmatched packet; a real preference replaces a local policy default; a dead rule node falls through
-    /// to a local default. Switched live on one client — the closures read the policy and the preference per packet.</summary>
+    /// <summary>The default step: "this device" as the effective default reflects an unmatched packet; a real default node
+    /// replaces it; a dead default node falls through to the first gateway. #347: the preference is no longer switched live —
+    /// the scenarios ride the same tail slot through the policy's default (the closure reads it per packet; the engine freezes
+    /// it at connect). Switched live on one client — the closures read the policy per packet.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -145,18 +146,17 @@ public sealed class MeshNodeLocalEgressTests
         await SendAsync("default-local", Unmapped, withEgress ? Via.Local : Via.Selection);
         await SendAsync("dead-rule-then-local-default", RuDst, withEgress ? Via.Local : Via.Selection);
 
-        // A real preference replaces the default (LocalExitRouter's effective default): never reflected.
-        client.SetPreferredGateway(gwSel.NodeIdHex, notifyServer: false);
-        await SendAsync("preferred-node-over-local-default", Unmapped, Via.Selection);
+        // A real default node replaces the local one (#347 — the frozen slot): never reflected.
+        policy.Set([new RouteRule("r-dead", true, RouteMatchKind.Domain, "dead\\.test$", RouteActionKind.Gateway, DeadId)], gwSel.NodeIdHex);
+        await SendAsync("node-default-over-local-default", Unmapped, Via.Selection);
 
-        // …even when that preferred node is offline: the local default stays replaced, the pick falls to the first gateway as today.
-        client.SetPreferredGateway(DeadId, notifyServer: false);
-        await SendAsync("dead-preferred-over-local-default", Unmapped, Via.Selection);
+        // …even when that node is offline: the local default stays replaced, the pick falls to the first gateway as today.
+        policy.Set([new RouteRule("r-dead", true, RouteMatchKind.Domain, "dead\\.test$", RouteActionKind.Gateway, DeadId)], DeadId);
+        await SendAsync("dead-node-default-over-local", Unmapped, Via.Selection);
 
-        // Target "this device" as the runtime preference beats a node policy default.
-        policy.Set([new RouteRule("r-dead", true, RouteMatchKind.Domain, "dead\\.test$", RouteActionKind.Gateway, DeadId)], @default: gwSel.NodeIdHex);
-        client.SetPreferredGateway(Gateway.Local, notifyServer: false);
-        await SendAsync("preferred-local", Unmapped, withEgress ? Via.Local : Via.Selection);
+        // "This device" as the frozen default reflects again — even with a rule row naming a node.
+        policy.Set([new RouteRule("r-dead", true, RouteMatchKind.Domain, "dead\\.test$", RouteActionKind.Gateway, DeadId)], Gateway.Local);
+        await SendAsync("frozen-local-default", Unmapped, withEgress ? Via.Local : Via.Selection);
 
         AssertOneExitEach(collectors, expected);
         Assert.Contains($", reflected={(withEgress ? 3 : 0)}", client.FormatStatsHeartbeat(tcp: false));

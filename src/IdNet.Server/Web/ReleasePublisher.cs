@@ -715,7 +715,8 @@ public class ReleasePublisher : IDisposable
                     continue; // replaced by this publish, or its dir is gone from disk
                 }
 
-                var surviving = (older.Artifacts ?? [])
+                var artifacts = older.Artifacts ?? []; // null Artifacts (a hand-edited or truncated manifest) degrades to no survivors — the hoist keeps the deref off the nullable property (CS8602)
+                var surviving = artifacts
                     .Where(a => a is not null && DownloadsCatalog.IsSafeName(a.File) && File.Exists(Path.Combine(_downloadsDir, older.Version, a.File)))
                     .ToList();
                 if (surviving.Count == 0)
@@ -723,7 +724,7 @@ public class ReleasePublisher : IDisposable
                     continue; // every artifact was superseded by a newer release — the entry collapses with its files
                 }
 
-                versions.Add(surviving.Count == older.Artifacts.Count ? older : older with { Artifacts = surviving });
+                versions.Add(surviving.Count == artifacts.Count ? older : older with { Artifacts = surviving });
             }
         }
 
@@ -733,7 +734,7 @@ public class ReleasePublisher : IDisposable
         return WriteManifestAtomic(merged);
     }
 
-    /// <summary>Temp file + <c>File.Move(overwrite)</c> — the repo store convention (cf. AccessRuleStore): a reader never sees a partial manifest.</summary>
+    /// <summary>Temp file + <c>File.Move(overwrite)</c> — the repo store convention: a reader never sees a partial manifest.</summary>
     private DownloadsManifest WriteManifestAtomic(DownloadsManifest manifest)
     {
         // The single write point signs (spec #210): whatever Publish merged or Delete rewrote, the document that lands on disk is

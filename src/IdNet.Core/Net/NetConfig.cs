@@ -47,28 +47,28 @@ public static class Rt
     public const int AppLocalMark = 0x4946;
 
     /// <summary>The mark bits every app <c>ip rule</c> compares (<c>fwmark 0x4945/0xffff</c>): the slot number above them is ignored,
-    /// so one rule routes all nine tunnel slots.</summary>
+    /// so one rule routes all sixteen tunnel slots.</summary>
     public const int AppMarkMask = 0xffff;
 
     /// <summary>Where a tunnel slot's number sits in its mark: slot k → <c>0x4945 | k &lt;&lt; 16</c>.</summary>
     public const int AppSlotShift = 16;
 
-    /// <summary>Tunnel slots: 0 (no node of its own — also the range of non-app traffic) and 1–8, one per distinct exit node the app
-    /// groups use.</summary>
-    public const int AppSlots = 9;
+    /// <summary>Tunnel slots: 0 (no node of its own — also the range of non-app traffic) and 1–15, one per distinct exit node the app
+    /// groups use (spec #370: 16 slots — the exact tiling 16 × 4032 = 64512 = 65536 − 1024).</summary>
+    public const int AppSlots = 16;
 
     /// <summary>First port of the SNAT source-port space the slots split: 1024–65535 in <see cref="AppSlots"/> ranges of
     /// <see cref="AppPortSpan"/> ports (<see cref="AppPortRange"/>).</summary>
     public const int AppPortBase = 1024;
 
-    /// <summary>Ports per slot: (65536 − 1024) / 9.</summary>
-    public const int AppPortSpan = 7168;
+    /// <summary>Ports per slot: (65536 − 1024) / 16 = 4032 — the ranges tile 1024–65535 exactly, no clamp.</summary>
+    public const int AppPortSpan = 4032;
 
-    /// <summary>The mark of tunnel slot <paramref name="slot"/> (0–8): <c>0x4945 | slot &lt;&lt; 16</c> — slot 0 is <see cref="AppMark"/>,
-    /// slot 8 is 0x84945.</summary>
+    /// <summary>The mark of tunnel slot <paramref name="slot"/> (0–15): <c>0x4945 | slot &lt;&lt; 16</c> — slot 0 is <see cref="AppMark"/>,
+    /// slot 15 is 0xF4945.</summary>
     public static int AppTunnelMark(int slot) => AppMark | CheckedSlot(slot) << AppSlotShift;
 
-    /// <summary>The SNAT source-port range of tunnel slot <paramref name="slot"/>: 0 → 1024–8191, 1 → 8192–15359 … 8 → 58368–65535.</summary>
+    /// <summary>The SNAT source-port range of tunnel slot <paramref name="slot"/>: 0 → 1024–5055, 1 → 5056–9087 … 15 → 61504–65535.</summary>
     public static (int First, int Last) AppPortRange(int slot)
     {
         var first = AppPortBase + CheckedSlot(slot) * AppPortSpan;
@@ -244,6 +244,47 @@ public static class NetConfig
     public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet(TunnelRouteDeleteCommand(ip)); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
     public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet(TunnelRouteDeleteCommand(ip));
 
+    // ---- per-destination guard allows (spec #373): the leak guard's carve-out chains ----------------------------
+    // The guard's catch-all DROP would kill the very traffic AddDirectRoute sends out this device, so every DIRECT
+    // carve-out rides an ACCEPT in the guard's carve-out chain (LeakGuard.CarveChain, jumped from the guard chain
+    // just before its DROP). The chains' CONTENTS belong to LocalExitRouter — a guard refresh never flushes them —
+    // and they drain with the session: the guard's teardown removes the whole surface, CleanupRouting drains both
+    // families. v4 → iptables/IDNETCARVE/32, v6 → ip6tables/IDNETCARVE6/128.
+
+    /// <summary>The guard-allow commands for one destination (exposed for tests; no execution): the chain ensured
+    /// first (quiet <c>-N</c> — it normally already stands under the guard's umbrella), then delete-then-add so a
+    /// re-apply converges like <see cref="AddDirectRoute"/>. The add is NOT quiet: a failure throws for the router
+    /// to retry on its next change.</summary>
+    internal static IReadOnlyList<NetCommand> CarveAllowCommands(IPAddress ip)
+    {
+        var v6 = ip.AddressFamily == AddressFamily.InterNetworkV6;
+        var (tool, chain, prefix) = v6 ? ("ip6tables", LeakGuard.CarveChainV6, 128) : ("iptables", LeakGuard.CarveChain, 32);
+        return
+        [
+            new(tool, $"-t filter -N {chain}", Quiet: true),
+            new(tool, $"-t filter -D {chain} -d {ip}/{prefix} -j ACCEPT", Quiet: true),
+            new(tool, $"-t filter -A {chain} -d {ip}/{prefix} -j ACCEPT"),
+        ];
+    }
+
+    /// <summary>Its delete (exposed for tests; no execution) — quiet and by the exact rule, so a re-run never fails
+    /// and nothing else in the chain is touched; a stale allow is inert without its route.</summary>
+    internal static IReadOnlyList<NetCommand> CarveAllowRemoveCommands(IPAddress ip)
+    {
+        var v6 = ip.AddressFamily == AddressFamily.InterNetworkV6;
+        var (tool, chain, prefix) = v6 ? ("ip6tables", LeakGuard.CarveChainV6, 128) : ("iptables", LeakGuard.CarveChain, 32);
+        return [new(tool, $"-t filter -D {chain} -d {ip}/{prefix} -j ACCEPT", Quiet: true)];
+    }
+
+    /// <summary>Allow one destination through the guard's carve-out chain (spec #373). Throws on failure — the
+    /// router composes allow-then-route, so a failed allow leaves no half-carved destination and retries on its
+    /// next change.</summary>
+    public static void AddCarveAllow(IPAddress ip) => RunAll(CarveAllowCommands(ip));
+
+    /// <summary>Remove the carve-out allow again (best effort, never throws) — session teardown and crash recovery
+    /// go through these too.</summary>
+    public static void RemoveCarveAllow(IPAddress ip) => RunAll(CarveAllowRemoveCommands(ip));
+
     // ---- per-app split tunnel: cgroup-scoped marking (plan linux-per-app-split-tunnel) ------------------------------
     // Only used while app groups route an app (plan traffic-rules-app-groups); without any none of this runs and every builder above
     // is unchanged.
@@ -273,10 +314,10 @@ public static class NetConfig
     /// <summary>The transport protocols iptables accepts a SNAT port range for (the slots ride the source port).</summary>
     private static readonly string[] PortProtocols = ["tcp", "udp"];
 
-    /// <summary>Every value a scope's connection can carry: the nine tunnel slots, then "this device".</summary>
+    /// <summary>Every value a scope's connection can carry: the sixteen tunnel slots, then "this device".</summary>
     private static IEnumerable<int> AppMarks() => Enumerable.Range(0, Rt.AppSlots).Select(Rt.AppTunnelMark).Append(Rt.AppLocalMark);
 
-    /// <summary>The port range of a slot in SNAT form (<c>1024-8191</c>).</summary>
+    /// <summary>The port range of a slot in SNAT form (<c>1024-5055</c>).</summary>
     private static string SlotPorts(int slot)
     {
         var (first, last) = Rt.AppPortRange(slot);
@@ -290,7 +331,7 @@ public static class NetConfig
     /// iptables-legacy every edit of a table fails while a crashed run's stale cgroup rule (for a vanished scope) is still in it
     /// (spike finding 2b).
     /// <para/>
-    /// Plan traffic-rules-app-groups: the mark restore is one exact rule per value (nine tunnel slots + "this device") — still never a
+    /// Plan traffic-rules-app-groups: the mark restore is one exact rule per value (sixteen tunnel slots + "this device") — still never a
     /// bare <c>--restore-mark</c>, which would clobber idnet's 0x4944. <see cref="AppNatChain"/> is static for the session: per slot k
     /// the TCP and UDP SNAT into <see cref="Rt.AppPortRange"/>(k) — the engine reads the app's node back from that source port — then a
     /// tunnel app's other protocols (ICMP…; port ranges need tcp / udp) to the plain overlay IP, then the non-app catch-all: TCP/UDP
@@ -358,14 +399,21 @@ public static class NetConfig
 
     /// <summary>What <see cref="CleanupRouting"/> runs on Linux before the full-tunnel teardown (exposed for tests; no execution):
     /// the app-mode teardown (app rule at 97, every "this device" rule at 97 / 98), then drain the
-    /// LAN bypass slot (96) and the direct slot (98). After a crash no CIDR or IP is known, so
+    /// LAN bypass slot (96) and the direct slot (98), then the guard's carve-out chains (#373). After a crash no CIDR or IP is known, so
     /// these deletes are selector-less and repeat until the slot is empty; both slots are idnet's own, like 99/100 which
-    /// <see cref="TeardownFullTunnel"/> deletes that way.</summary>
+    /// <see cref="TeardownFullTunnel"/> deletes that way. The carve chains (#373) are session-scoped like the routes, so they
+    /// drain under BOTH <c>--keep-leak-guard</c> and a manual cleanup — the guard chain itself stands per #319; a flush
+    /// empties them and the delete fails quiet (busy) while a standing guard still jumps in, leaving an emptied shell
+    /// the guard's own teardown removes once its jumps are gone.</summary>
     internal static IReadOnlyList<NetCommand> CleanupRoutingCommands() =>
     [
         .. AppModeTeardownCommands(),
         new("ip", $"rule del priority {Rt.PrioLanBypass}", Quiet: true, UntilFails: true),
         new("ip", $"rule del priority {Rt.PrioDirect}", Quiet: true, UntilFails: true),
+        new("iptables", $"-t filter -F {LeakGuard.CarveChain}", Quiet: true),   // #373: the per-destination allows are
+        new("iptables", $"-t filter -X {LeakGuard.CarveChain}", Quiet: true),   // session-scoped — they drain with the
+        new("ip6tables", $"-t filter -F {LeakGuard.CarveChainV6}", Quiet: true), // routes, under both flags
+        new("ip6tables", $"-t filter -X {LeakGuard.CarveChainV6}", Quiet: true),
     ];
 
     /// <summary>The <c>iptables-restore --noflush</c> input that rewrites <see cref="AppScopeChain"/> atomically: flush, then one
@@ -456,18 +504,6 @@ public static class NetConfig
         RunAll(AppModeSetupCommands(iface, overlayIp));
     }
 
-    /// <summary>Rewrite the per-scope chains for the given scope → mark set. Throws when a restore fails (e.g. a scope vanished
-    /// meanwhile — the old content is kept; rescan and retry).</summary>
-    public static void ApplyAppScopes(IReadOnlyDictionary<string, int> scopeMarks)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            throw new PlatformNotSupportedException("per-app split tunnel needs Linux (iptables + cgroup v2)");
-        }
-
-        RunAll(AppScopeRestoreCommands(scopeMarks));
-    }
-
     /// <summary>Best-effort app-mode teardown (never throws; no-op off Linux).</summary>
     public static void TeardownAppMode()
     {
@@ -505,18 +541,22 @@ public static class NetConfig
     /// kernel markers survived the best-effort teardown — a rule in one of the priority slots this product owns
     /// (<see cref="Rt.PrioLanBypass"/> … <see cref="Rt.PrioTunnel"/>; idnet's own slots per <see cref="Rt"/>) or one of its named
     /// chains (the app-mode chains + <see cref="DnsRedirect.Chain"/> + the leak-guard chains <see cref="LeakGuard.Chain"/> /
-    /// <see cref="LeakGuard.ChainV6"/> — removed by the guard debris half of <c>cleanup-routing</c>, and by it only, spec #319) in an
+    /// <see cref="LeakGuard.ChainV6"/> + the carve-out chains <see cref="LeakGuard.CarveChain"/> / <see cref="LeakGuard.CarveChainV6"/> —
+    /// removed by the guard debris half of <c>cleanup-routing</c>, and by it only, spec #319/#373) in an
     /// <c>iptables -S</c> / <c>ip6tables -S</c> listing. A pure
     /// parser over captured command output: the Linux platform layer probes, unit tests feed realistic text without root; a probe
     /// that could not run arrives as null and reads as CLEAN — verification only ever turns a claimed success into an honest
     /// failure, never the reverse. The exit node's IDNET/IDFWD chains are NOT markers: <see cref="CleanupRouting"/> never claims to remove them.
     /// <paramref name="includeLeakGuard"/> = false (the <c>--keep-leak-guard</c> run, spec #319) drops the guard chains — and
-    /// their rotation-slot substring twins — from the marker set: they stand ON PURPOSE there, so they must not fail the run.</summary>
+    /// their rotation-slot substring twins — AND the carve-out chains from the marker set: the carves stand under the
+    /// guard's umbrella (#373), so the run's kept guard carries the jump line into them (and its standing jump keeps
+    /// the emptied shell undeletable), and neither may fail the run.</summary>
     public static bool RoutingLeftoversPresent(string? ipRuleShow, IReadOnlyList<string?>? iptablesListings = null, bool includeLeakGuard = true) =>
         IpRuleIdnetSlotsOccupied(ipRuleShow)
         || (iptablesListings?.Any(l => l is not null && (l.Contains(AppChain) || l.Contains(AppScopeChain)
                || l.Contains(AppNatChain) || l.Contains(AppV6Chain) || l.Contains(DnsRedirect.Chain)
-               || (includeLeakGuard && (l.Contains(LeakGuard.Chain) || l.Contains(LeakGuard.ChainV6))))) ?? false);
+               || (includeLeakGuard && (l.Contains(LeakGuard.Chain) || l.Contains(LeakGuard.ChainV6)
+                   || l.Contains(LeakGuard.CarveChain) || l.Contains(LeakGuard.CarveChainV6))))) ?? false);
 
     /// <summary>True when <c>ip rule show</c> output holds any rule in the priority slots idnet owns
     /// (<see cref="Rt.PrioLanBypass"/>–<see cref="Rt.PrioTunnel"/>): the kernel prints one rule per line, priority first

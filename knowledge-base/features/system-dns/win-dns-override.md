@@ -4,8 +4,11 @@ title: Windows adapter-DNS override (system DNS redirection)
 description: 'Windows system-DNS redirection: every up DNS-carrying adapter pointed at the resolver''s loopback address via Set-DnsClientServerAddress, with a :53 bind-fallback chain, per-adapter snapshot/restore and crash recovery.'
 tags: [core, net, dns, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T03:36:10Z }
 sources:
+  - id: issue-352-fixed-dns-egress
+    resource: https://github.com/idchrono/id-network/issues/352
+    title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the override is installed for every forwarding session, which since #352 is every non-exit session'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -22,9 +25,9 @@ sources:
 
 # Purpose
 
-Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while a redirecting resolver is wanted (the `dns-forwarding` [client DNS mode](client-dns-modes.md) + the table's observation wish — the observe flag or an enabled domain row, [#283](https://github.com/idchrono/id-network/issues/283)), EVERY UP adapter that carries a DNS server list gets that list pointed at this host, so every name lookup asks our resolver. It is deliberately multi-adapter: the Windows DNS Client queries all adapters' server lists in parallel (weak host model), so the former single-adapter (default-route-only) override let answers from the other adapters race past the IP→domain map unobserved — one of the stacked defects behind plan windows-exit-rules-dns-observation (rules silently inert on a real host).
+Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while a redirecting resolver is wanted (a forwarding session — since [#352](https://github.com/idchrono/id-network/issues/352) DNS egress is fixed, so EVERY non-exit session is one, [client DNS egress](client-dns-modes.md)), EVERY UP adapter that carries a DNS server list gets that list pointed at this host, so every name lookup asks our resolver. It is deliberately multi-adapter: the Windows DNS Client queries all adapters' server lists in parallel (weak host model), so the former single-adapter (default-route-only) override let answers from the other adapters race past the IP→domain map unobserved — one of the stacked defects behind plan windows-exit-rules-dns-observation (rules silently inert on a real host).
 
-**Default path since plan [client-dns-modes](client-dns-modes.md):** the override is installed for every session in the `dns-forwarding` client DNS mode, not only while exit-routing observation is wished. A plain forwarder entry (plan [#135](https://github.com/idchrono/id-network/issues/135)) dials its configured `IPv4[:port]` directly and is unaffected by adapter DNS — the override only shapes WHO asks our resolver.
+**Always-armed path:** the override is installed for every `dns-forwarding` session — since #352 that is every non-exit session, not a mode the operator opts into — and not only while exit-routing observation is wished. A plain forwarder entry (plan [#135](https://github.com/idchrono/id-network/issues/135)) dials its configured `IPv4[:port]` directly and is unaffected by adapter DNS — the override only shapes WHO asks our resolver. Since #352 the fixed chain's entries ARE the detected servers' plain endpoints, so the override points every adapter at the resolver that forwards through the machine's own resolvers.
 
 # How it works
 
@@ -45,7 +48,7 @@ Per-domain exit routing observes what this machine resolves — which requires s
 
 # Inert rules are never silent
 
-When the observation wish is ON (an enabled domain row or the observe flag) but an apply ends without observation — upstream capture empty (zone-only), the bind chain exhausted, or redirection not installed after its retries — the Engine logs `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` **once per apply**, and `DnsObservationStatus` carries `ObservationActive` + `ObservationInertReason` (stats frame + `/api/state`; the Routing page shows an amber `routing rules inert — <reason>` label). Observe-only capture (zero domain rows) never warns — zone-only is its intended state. Mechanism: [exit-node domain routing](../exit-routing/exit-node-domain-routing.md).
+When the observation wish is ON (≥1 enabled `domain` row — #353 retired the observe flag that could wish with zero rows) but an apply ends without observation — upstream capture empty (zone-only), the bind chain exhausted, or redirection not installed after its retries — the Engine logs `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` **once per apply**, and `DnsObservationStatus` carries `ObservationActive` + `ObservationInertReason` (stats frame + `/api/state`; the doctor's `system-dns-path` fails with the reason — the Routing page's amber label left with #353). A table with no enabled domain row never warns — zone-only is its intended state. Mechanism: [exit-node domain routing](../exit-routing/exit-node-domain-routing.md).
 
 # Dependencies & scope
 

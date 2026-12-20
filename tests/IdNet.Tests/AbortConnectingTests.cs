@@ -34,11 +34,10 @@ public sealed class AbortConnectingTests
             Dir = Directory.CreateTempSubdirectory("idnet-abort-connecting-").FullName;
             Platform = new GuardPlatform();
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1)); // a background retry firing mid-test would blur the no-retry pin
 
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => []; // no real DNS: every DoH host drops, the session degrades to system DNS
@@ -95,7 +94,7 @@ public sealed class AbortConnectingTests
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 
         public void Install(GuardPolicy policy) { Installs++; }
-        public void Remove() { Removes++; }
+        public bool Remove() { Removes++; return true; }
         public bool GuardInstalled => Installs > Removes;
     }
 

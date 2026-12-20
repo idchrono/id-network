@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -29,6 +30,14 @@ public static class WinLeakGuard
 {
     /// <summary>Every rule this guard creates carries it — deletion-by-group needs no state file.</summary>
     internal const string RuleGroup = "idnet leak guard";
+
+    /// <summary>Spec #373: the carve-out rules' own display group — the per-destination guard allows
+    /// <c>LocalExitRouter</c> installs for DIRECT carve-outs. A SEPARATE group on purpose: the guard's convergence
+    /// (<see cref="InstallScript"/>) deletes ONLY <see cref="RuleGroup"/> — a literal display-group match never
+    /// reaches this one — so the carve contents outlive every arm/refresh natively (Windows keeps the default no-op
+    /// <c>ResyncCarveAllows</c>, the same reason Linux' IDNETCARVE chains do). Group-deletable without a state file,
+    /// the same posture as <see cref="RuleGroup"/>.</summary>
+    internal const string CarveRuleGroup = "idnet leak guard carve";
 
     /// <summary>The guard's rule-name suffixes (<c>idnet-guard-&lt;name&gt;</c>) in install order — the probe enumerates
     /// exactly these; conditional ones (tunnel/server/doh/lan) are only required when the expected policy has their data,
@@ -78,8 +87,9 @@ public static class WinLeakGuard
         }
     }
 
-    /// <summary>Disarm (explicit Disconnect and the crash drain): delete the rule group (always — no state needed),
-    /// restore the saved policy when the snapshot is trustworthy, and only then forget it. A corrupt snapshot is deleted
+    /// <summary>Disarm (explicit Disconnect and the crash drain): delete the rule group AND the carve-out group
+    /// (always — no state needed; spec #373: the carve allows are session-scoped, they go with the guard they existed
+    /// for), restore the saved policy when the snapshot is trustworthy, and only then forget it. A corrupt snapshot is deleted
     /// but its block is left standing: restoring an UNKNOWN policy could hand back a wider-open state than the user had,
     /// and an honest block beats a guess (the doctor points at <c>cleanup-routing</c>). Best-effort, never throws.</summary>
     public static void Remove(string statePath)
@@ -116,6 +126,58 @@ public static class WinLeakGuard
     /// <summary>Cheap installed-ness the lifecycle mirrors into the status: our snapshot standing (the doctor's probe
     /// checks the actual profile + rules against it).</summary>
     public static bool IsInstalled(string statePath) => OperatingSystem.IsWindows() && File.Exists(statePath);
+
+    // ---- per-destination guard allows (spec #373): the WFP rules in the guard's carve-out group -------------------
+    // The guard's profile block would kill the very traffic AddDirectRoute sends out this device, so every DIRECT
+    // carve-out rides an Outbound-Allow rule in CarveRuleGroup (LocalExitRouter composes allow-then-route). The
+    // group's contents belong to the router — the guard's convergence touches ONLY RuleGroup, so they outlive every
+    // arm/refresh — and they drain with the session: disarm deletes the whole group, cleanup-routing drains it.
+
+    /// <summary>Spec #373: allow one destination through the guard's carve-out group (Windows, needs elevation — the
+    /// service already is): converge its rule (delete-then-add, so a re-apply never fails on "rule already exists").
+    /// Throws with the failing tool's output when the add fails — the router retries on its next change.</summary>
+    public static void AddCarveAllow(IPAddress ip)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("the Windows carve-out allow needs WFP (powershell) — run it on Windows");
+        }
+
+        var result = Exec("powershell", Encoded(CarveAllowScript(ip)));
+        if (result.ExitCode != 0)
+        {
+            throw new Exception($"adding the carve-out allow for {ip} failed: {Tail(result.Output)}");
+        }
+    }
+
+    /// <summary>Spec #373: remove one carve-out allow again (best effort, never throws — the quiet twin of
+    /// <see cref="AddCarveAllow"/>; a stale rule is inert without its route). Session teardown and crash recovery go
+    /// through this too.</summary>
+    public static void RemoveCarveAllow(IPAddress ip)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try { Exec("powershell", Encoded(CarveRemoveScript(ip))); } // the exit code is ignored by contract: the script is silent-continue, and a failure here is the drain's problem, not the session's
+        catch { /* best effort by contract */ }
+    }
+
+    /// <summary>Spec #373: the cleanup-routing drain of the carve-out group — the per-destination allows are
+    /// session-scoped kernel state, so they die with the session even when the state file that listed them was lost.
+    /// The guard group itself is NOT touched (#319: cleanup-routing never lifts the guard — the disarm's
+    /// <see cref="RemoveScript"/> removes both). Best effort, never throws; off-Windows a no-op, like <see cref="Remove"/>.</summary>
+    public static void DrainCarveRules()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try { Exec("powershell", Encoded(CarveDrainScript())); }
+        catch { /* best effort by contract */ }
+    }
 
     // ---- pure / testable off-Windows ---------------------------------------------------------------
 
@@ -200,10 +262,44 @@ public static class WinLeakGuard
             .Append(conditions).Append(" -Profile Any | Out-Null;");
     }
 
-    /// <summary>The PowerShell that deletes the guard's rule group (exposed for tests) — silent-continue: absent rules
-    /// are the expected case (crash drain).</summary>
+    /// <summary>The PowerShell that deletes the guard's rule group AND the carve-out group (spec #373: disarm is
+    /// session teardown — the carve allows are session-scoped, they go with the guard they existed for) — exposed for
+    /// tests, silent-continue: absent rules are the expected case (crash drain). ONE invocation, both groups.</summary>
     internal static string RemoveScript() =>
         "$ErrorActionPreference='Stop';try{Get-NetFirewallRule -DisplayGroup '" + RuleGroup +
+        "' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;" +
+        "Get-NetFirewallRule -DisplayGroup '" + CarveRuleGroup +
+        "' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;exit 0}catch{Write-Output $_;exit 1}";
+
+    /// <summary>The WFP rule name for one carve-out destination (exposed for tests): <c>idnet-carve-{address}</c>
+    /// with colons → dashes — a v6 address's colons never reach the name (the address itself rides -RemoteAddress
+    /// untouched); the mapping is unambiguous because an address never contains a dash.</summary>
+    internal static string CarveRuleName(IPAddress ip) => "idnet-carve-" + ip.ToString().Replace(':', '-');
+
+    /// <summary>The PowerShell that converges ONE carve-out allow (spec #373): delete the named rule first (a re-apply
+    /// or a crashed run's leftover converges — silent-continue, an absent rule is the expected case), then add it to
+    /// the carve group. The add is NOT quiet: a failure fails the script (exit 1) so <see cref="AddCarveAllow"/>
+    /// throws and the router retries on its next change (exposed for tests).</summary>
+    internal static string CarveAllowScript(IPAddress ip)
+    {
+        var name = CarveRuleName(ip);
+        var address = PsQuote(ip.ToString());
+        return "$ErrorActionPreference='Stop';try{" +
+            $"Get-NetFirewallRule -Name '{name}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;" +
+            $"New-NetFirewallRule -DisplayGroup '{CarveRuleGroup}' -Name '{name}' -DisplayName '{CarveRuleGroup}: {ip}' -Direction Outbound -Action Allow -RemoteAddress '{address}' -Profile Any | Out-Null;" +
+            "exit 0}catch{Write-Output $_;exit 1}";
+    }
+
+    /// <summary>The PowerShell that deletes ONE carve-out rule by name (exposed for tests) — silent-continue: an
+    /// absent rule is the expected case (double-remove, crash drain); nothing else in the store is touched.</summary>
+    internal static string CarveRemoveScript(IPAddress ip) =>
+        "$ErrorActionPreference='Stop';try{Get-NetFirewallRule -Name '" + CarveRuleName(ip) +
+        "' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;exit 0}catch{Write-Output $_;exit 1}";
+
+    /// <summary>The PowerShell that drains the WHOLE carve-out group (exposed for tests) — cleanup-routing's sweep;
+    /// silent-continue, and it never touches <see cref="RuleGroup"/>: the guard itself stands per #319.</summary>
+    internal static string CarveDrainScript() =>
+        "$ErrorActionPreference='Stop';try{Get-NetFirewallRule -DisplayGroup '" + CarveRuleGroup +
         "' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;exit 0}catch{Write-Output $_;exit 1}";
 
     /// <summary>PowerShell single-quoted-string escaping (double the quote).</summary>

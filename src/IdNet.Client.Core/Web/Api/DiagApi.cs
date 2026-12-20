@@ -49,9 +49,26 @@ internal static class DiagApi
                 ? ApiResponse.Attachment(RouteTraceReportBuilder.FileName(t.StartedUtc), "text/markdown; charset=utf-8",
                     RouteTraceReportBuilder.Build(RouteTraceReportInput.From(app, t)))
                 : ApiResponse.Err("no trace yet", ApiStatus.NotFound))),
+
+        // POST /api/diag/reset-network — spec #337: the manual network-settings reset (the CLI cleanup-routing remedy, one
+        // shared NetworkReset.Run sequence). 200 { ok, leftovers, detail } carries the verified verdict (ok:false + leftovers:true
+        // names the administrator-rights remedy); 409 { error } is a refusal — the tunnel is up or a connect desire stands, or
+        // this host cannot reset at all (its NetworkResetUnavailableReason verbatim, e.g. Android).
+        new("POST", "/api/diag/reset-network", (_, app) => Task.FromResult(ResetNetwork(app))),
     ];
 
     private sealed record TraceRequestDto(string? Url);
+
+    /// <summary>Spec #337: the reset action split out for tests — a refusal maps to 409 with its sentence, a run to 200 with
+    /// the verified verdict ({ ok, leftovers, detail }). The app refuses the unsafe states itself (see
+    /// <see cref="DesktopApp.ResetNetworkSettings"/>), so this is only the wire mapping.</summary>
+    internal static ApiResponse ResetNetwork(DesktopApp app)
+    {
+        var (result, refused) = app.ResetNetworkSettings();
+        return refused is not null
+            ? ApiResponse.Err(refused, ApiStatus.Conflict)
+            : ApiResponse.Ok(new { ok = result!.Ok, leftovers = result.Leftovers, detail = result.Detail });
+    }
 
     /// <summary>The trace pipeline split out for tests: parse → run on the single-flight tracer → 200 / 400 / 409.</summary>
     internal static async Task<ApiResponse> TraceAsync(ApiRequest req, RouteTracer tracer, Action<string, string>? progress)

@@ -140,13 +140,13 @@ function DiagButton() {
 
 export default function ConnectionHero() {
   const { api, toast, doConnect } = useClient();
-  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, connectError: x.connectError, exitDefault: x.exitDefault }), shallowEqual);
+  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, connectError: x.connectError, exitDefault: x.exitDefault }), shallowEqual);
   const [busy, setBusy] = useState(false);
   const up = s.st.state === "connected";
   const connecting = s.st.state === "connecting";
   const err = s.st.state !== "connected" && (!!s.connectError || connStateKind(s.st) === "error");
   const none = s.profiles.length === 0;
-  const sel = s.profiles.find((p) => p.id === s.activeId) || s.profiles[0];
+  const sel = s.profiles[0]; // #351: the device's ONE profile — the hero names it (or the live session's label while connected)
   const liveName = up ? s.st.profile : null;
   const switchName = up && !!liveName && !!sel && sel.name !== liveName ? sel.name : null;
   // plan #196: the ONE toggle contract (utils.primaryToggle) — while Connecting this is a live

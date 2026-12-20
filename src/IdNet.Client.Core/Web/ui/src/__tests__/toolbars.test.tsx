@@ -28,9 +28,9 @@ const shape = (bar: Element) =>
 
 describe("client toolbars are grid-toolbars (plan #125 C3)", () => {
   it("peer bar: the search fills, the chip groups are their own cells", async () => {
-    const c = await boot("/#/firewall");
+    const c = await boot("/#/devices");
     const search = c.querySelector<HTMLInputElement>("#peer-search");
-    expect(search, "firewall page renders the peer bar").not.toBeNull();
+    expect(search, "devices page renders the peer bar").not.toBeNull();
     const bar = search!.closest(".grid-toolbar")!;
     expect(bar.classList.contains("peer-bar")).toBe(true);
     expect(search!.classList.contains("gt-fill")).toBe(true);

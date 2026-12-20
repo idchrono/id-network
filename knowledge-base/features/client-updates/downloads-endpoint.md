@@ -4,7 +4,7 @@ title: Public downloads endpoint (server artifact hosting)
 description: 'The server''s one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate) serving client + server artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-25T14:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-12-03T11:49:06+05:00 }
 sources:
   - id: spec-320
     resource: https://github.com/idchrono/id-network/issues/320
@@ -96,9 +96,6 @@ sources:
   - id: program
     resource: src/IdNet.Server/Program.cs
     title: Flag/env resolution (env IDNET_DL hard-overrides the settings switch, IDNET_DL_PORT port values ignored; IDNET_DL_DIR > settings dir; runtime flag --public-url pin), live holder DownloadsRuntime + announcement wiring (spec #236)
-  - id: deploy
-    resource: scripts/deploy-server.sh
-    title: Release staging (--publish-clients DIR, local-only) + default remote publish into the target's <dl-dir> on every server deploy
 ---
 
 # Purpose

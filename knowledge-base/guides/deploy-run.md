@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
 sources:
+  - id: spec-337
+    resource: https://github.com/idchrono/id-network/issues/337
+    title: 'Network settings reset — cleanup-routing runs the one shared NetworkReset.Run sequence (drain, guard lift, exit-node NAT in both modes, leftover probe) that the web UI Diagnostics → Network settings action runs too'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: "Server: restore the always-on embedded exit node — the server is the mesh's built-in internet exit once its `server` record is approved; install-service persists forwarding in /etc/sysctl.d/90-idnet-server.conf and uninstall-service reverts it"
@@ -373,20 +376,17 @@ The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0
   to the single current row; old `clients.json` rows (extra `network` field) deserialize-tolerated. See
   [security-and-limitations.md](../core/security-and-limitations.md) for what the single network changes in the trust model.
 
-### DNS (client-side; plan dns-two-mode-unification)
+### DNS (client-side; fixed egress since #352)
 
 The server serves no DNS — there is no `:53` on the embedded node, no `Register.Dns` capability, no DNS push on the
-wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made on each device
-([client DNS modes](../features/system-dns/client-dns-modes.md)):
-
-- **`system` (default)** — the client never touches the machine's DNS; `*.idnet` names do not resolve for
-  applications (peers stay reachable by overlay IP). Full-tunnel exit egress carries :53 like any other traffic.
-- **`dns-forwarding`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
-  device-name conventions below still hold) plus DoH forwarding for foreign names from the client's own connection,
-  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS active-service DNS override with the
-  resolver on loopback:53, Windows adapter
-  DNS override; Android points the tunnel's resolver at the in-tunnel responder). Failures degrade to `system`
-  automatically.
+wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS egress is FIXED client-side
+([#352](https://github.com/idchrono/id-network/issues/352); [client DNS egress](../features/system-dns/client-dns-modes.md)):
+every non-exit session runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
+device-name conventions below still hold), forwards foreign names through **this device's detected DNS servers** (the
+`system` chain alias, expanded at connect) and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS active-service DNS override with the
+resolver on loopback:53, Windows adapter
+DNS override; Android points the tunnel's resolver at the in-tunnel responder). There is no mode to pick and nothing stored — failures degrade to the engine-internal `system` shape
+automatically, with a log line.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
   collision resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
@@ -450,7 +450,10 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
   the Linux unit's `ExecStopPost` stop hook runs, so crash/`restart`/self-update restarts no longer fail open until the next
   start re-arms); the routing/DNS drain itself runs automatically on **every service start** before connecting — keyed on
   the service shape (`--config` present, the Windows `--service` entry, or a Unix parent PID 1), not on `--config`, which
-  #277 scrubs after the first boot — and that automatic drain never touches the guard.
+  #277 scrubs after the first boot — and that automatic drain never touches the guard. Since [#337](https://github.com/idchrono/id-network/issues/337)
+  the manual command runs the one shared `NetworkReset.Run` sequence, which the web UI's **Diagnostics → Network settings**
+  action runs too (idle only, desktops with the teardown privilege), and it also tears down the **exit-node NAT** — in both
+  modes, `--keep-leak-guard` included, because that NAT is crash debris rather than state a standing connect desire owns.
 - **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
   its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
   profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit
@@ -736,7 +739,7 @@ Notes:
   `net.ipv4.ip_forward=1` in `/etc/sysctl.d/90-idnet.conf`.
 - With `--join` the unit's `--config` carries the config / join link — the whole credential. The import happens only on
   first boot (empty profile store, [#205](https://github.com/idchrono/id-network/issues/205)); later starts and updates
-  never re-read it (a deleted profile stays deleted, a one-time link is burned once), and reconnect is the store's
+  never re-read it (the stored profile stays as it is — #351: one profile per device, a re-import replaces it; a one-time link is burned once), and reconnect is the store's
   desired-state restore. Without it the client starts web-UI driven (import a link in the UI).
 - The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path, and
   `ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` — quoted like `ExecStart`, and since

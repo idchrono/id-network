@@ -14,27 +14,18 @@ export interface ClientCtx {
   getState: () => Store;
   api: ApiFn;
   toast: (msg: string, isErr?: boolean) => void;
-  /** GET /api/profiles + the activeId fallback chain from app.js's refreshProfiles/renderProfiles. */
-  refreshProfiles: () => Promise<{ profiles: Profile[]; activeId: string | null }>;
+  /** GET /api/profiles → the device's one profile list (#351: no selection to resolve any more). */
+  refreshProfiles: () => Promise<Profile[]>;
   /** GET /api/routing → canonicalized working set (refreshRoutingSettings). */
   refreshRoutingSettings: () => Promise<void>;
-  /** GET /api/access-rules (silent — the poll must never toast). */
-  refreshAccessRules: () => Promise<void>;
-  /** GET /api/port-forwards (silent, like refreshAccessRules — plan port-forwarding). */
-  refreshPortForwards: () => Promise<void>;
-  /** Fire-and-forget POST /api/selection so a reopened window restores the pick. */
-  pushSelection: (profileId: string | null) => void;
-  /** POST /api/connect with the active profile (toasts on failure). */
+  /** POST /api/connect with the one stored profile (toasts on failure). */
   doConnect: () => Promise<void>;
   /** The reconnect banner: POST /api/disconnect → wait until no longer connected → doConnect, ~20 s overall. true = connect issued. */
   reconnect: () => Promise<boolean>;
-  /** POST /api/gateway/select — accepts the "local" sentinel without a gateway check (plan local-exit-node). */
-  selectGateway: (nodeIdHex: string | null) => Promise<void>;
   /** The routing table's whole-draft save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing
-   *  + a re-fetch for minted ids, validated atomically — a 400 writes nothing and keeps the draft. true = saved. */
+   *  + a re-fetch for minted ids, validated atomically — a 400 writes nothing and keeps the draft. A moved Default also
+   *  feeds the reconnect banner (spec #347). true = saved. */
   saveTrafficRules: () => Promise<boolean>;
-  /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
-  togglePeerAccess: (nodeId: string) => Promise<void>;
   /** Clipboard write through @idnet/ui's copyText (clipboard API + execCommand fallback) + toast. `what` names a bulky
    *  payload in the toast ("copied: 400 log line(s)") instead of echoing the text itself. */
   copyText: (text: string, what?: string) => Promise<void>;

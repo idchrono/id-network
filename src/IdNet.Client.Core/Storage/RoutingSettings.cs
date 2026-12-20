@@ -14,11 +14,13 @@ namespace IdNet.Client.Storage;
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
 /// ONE ordered rule table (plan one-routing-table #283 — flat <see cref="Rules"/> first-match-wins with
 /// <c>app | domain | ip</c> matchers and <c>gateway | local | block</c> actions, plus <see cref="Default"/> for the
-/// unmatched traffic) and the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DnsProviders"/>, plan
-/// dns-two-mode-unification widened by dns-doh-failover-cache and renamed by dns-forwarding #135 — one for every
-/// profile, applied at connect time). The retired keys <c>ExitNodes</c>, <c>InternetFilter</c> and <c>LocalSubnets</c>
-/// (and the section switches / off-lists under <c>ExitNodes</c>) are ignored on load and dropped by the next save —
-/// losing old settings is policy, not an oversight (#5), silent. Hot-reloaded through a FileSystemWatcher when edited
+/// unmatched traffic. DNS egress is FIXED (#352): every non-exit session forwards foreign names through this device's
+/// detected resolver — the <c>DnsMode</c>/<c>DnsProviders</c> keys left the persisted shape entirely, the store answers
+/// them as fixed projections (<see cref="DnsMode"/>, <see cref="DnsProviders"/>) and a load that still finds the keys
+/// logs one line naming the drop. The retired keys <c>ExitNodes</c>, <c>InternetFilter</c>, <c>LocalSubnets</c>
+/// (and the section switches / off-lists under <c>ExitNodes</c>), <c>DnsMode</c>/<c>DnsProviders</c> and <c>ObserveDns</c>
+/// (#353 — observation rides domain-row presence only) are ignored on load and dropped by the next save — losing old
+/// settings is policy, not an oversight (#5). Hot-reloaded through a FileSystemWatcher when edited
 /// externally (the CLI's <c>rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped in
 /// place so live sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or
 /// partial disk read keeps the last good state.</summary>
@@ -28,9 +30,6 @@ public sealed class RoutingSettings : IDisposable
     private readonly string _path;
     private List<RuleRecord> _rules;
     private string? _default; // null = auto (the key is written only when set); "local" / "block" / a node id
-    private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows domain-row presence only (decision 11)
-    private string? _dnsMode;     // null = never set (pre-move file) — reads as system; wire name, normalized on load/save (plan dns-two-mode-unification)
-    private List<string>? _dnsProviders; // null = never set — reads as DohProviders.DefaultProviders; ordered preset names / http(s) URLs, each validated on load/save (plan dns-doh-failover-cache)
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
     private string? _direct;    // null = never set (pre-feature file) or set back to lan — treated as on; only an explicit "off" lands in the file (plan lan-direct #178)
     private FileSystemWatcher? _watcher;
@@ -46,7 +45,7 @@ public sealed class RoutingSettings : IDisposable
     public static string DefaultPath => ConfigPaths.File("routing.json");
 
     /// <summary>The live compiled policy handed to every session the engine starts — the TUN path reads it on every
-    /// packet, so a hot reload takes effect without reconnect (same shared-object pattern as AccessRuleStore): one
+    /// packet, so a hot reload takes effect without reconnect: one
     /// instance, swapped contents via <see cref="RoutePolicy.Set"/> on every settled change (fingerprint no-op inside).</summary>
     public RoutePolicy Policy { get; } = new([], null);
 
@@ -70,7 +69,7 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_rules, _default, _observeDns, _dnsMode, _dnsProviders, _transport, _direct) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_rules, _default, _transport, _direct) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -85,25 +84,6 @@ public sealed class RoutingSettings : IDisposable
     /// the local-default base), <c>"block"</c> (refuse), anything else = that node id. The file writes the key only
     /// when set; <c>"auto"</c> normalizes to unset.</summary>
     public string? Default { get { lock (_gate) { return _default; } } }
-
-    /// <summary>The observe-only capture flag (plan exit-node-domain-capture): when on, DNS observation runs even with
-    /// ZERO domain rows — solving the chicken-and-egg where a fresh machine cannot start capturing before it has
-    /// something to rule. A missing key reads as off: observation follows domain-row presence (decision 11).</summary>
-    public bool ObserveDns { get { lock (_gate) { return _observeDns ?? false; } } }
-
-    /// <summary>Sets the observe flag and re-applies the shared policy in place — flipping it alone changes the policy's
-    /// fingerprint, so a live session installs/removes its DNS plumbing hot (no reconnect), like any rule edit. Returns null when persisted.</summary>
-    public string? SetObserveDns(bool on)
-    {
-        lock (_gate)
-        {
-            _observeDns = on;
-            PersistLocked();
-            ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
-        }
-
-        return null;
-    }
 
     /// <summary>Replaces the whole ordered table and/or the default under the store lock (the web PUT's and the CLI's
     /// one write): a null <paramref name="rules"/> keeps the stored table, a present list replaces it wholesale
@@ -137,69 +117,18 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
-    // ---- DNS egress / transport / direct — unchanged slots (kept per #283 scope) -----------
+    // ---- DNS egress (fixed, #352) / transport / direct ------------------------------------------------
 
-    /// <summary>Where this machine's foreign-name lookups go while connected (plan dns-two-mode-unification): one
-    /// machine-wide choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps
-    /// the mode it connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>, system);
-    /// an unparseable hand edit — and a stored removed name (tunnel-doh/gateway) — reads as the default too. Wire
-    /// names: dns-forwarding | system. The DoH provider is not required for system; whatever is stored is kept.</summary>
-    public ClientDnsMode DnsMode { get { lock (_gate) { return ClientDnsModes.ParseOrDefault(_dnsMode); } } }
+    /// <summary>The fixed forwarder chain — the <c>system</c> alias alone, expanded at connect into this machine's
+    /// detected DNS servers (#352, on the #167 alias mechanism). Stored chains are ignored on load and dropped on save.</summary>
+    public IReadOnlyList<string> DnsProviders { get; } = ["system"];
 
-    /// <summary>The ordered forwarder chain for the dns-forwarding mode (plan dns-doh-failover-cache, renamed by
-    /// dns-forwarding #135): preset names (<see cref="DohProviders.PresetNames"/>) or http(s) URLs, tried in order. A
-    /// never-set key (or a file still carrying the retired scalar) reads as <see cref="DohProviders.DefaultProviders"/>.</summary>
-    public IReadOnlyList<string> DnsProviders { get { lock (_gate) { return _dnsProviders ?? IdNet.Core.Dns.DohProviders.DefaultProviders; } } }
-
-    /// <summary>Merges one DNS-egress write (the web PUT's path): each non-null argument replaces its slot, a null keeps
-    /// what is stored; a present-but-blank provider resets to the default preset. BOTH values are validated before
-    /// anything is written, so a rejected edit never leaves a half-applied state on disk or in memory. The policy is
-    /// not touched — the choice applies at connect time only. Returns an error message, or null when persisted.</summary>
-    public string? SetDns(string? dnsMode, IReadOnlyList<string>? providers)
-    {
-        ClientDnsMode? mode = null;
-        if (dnsMode is not null)
-        {
-            mode = ClientDnsModes.TryParse(dnsMode);
-            if (mode is null)
-            {
-                return $"unknown DNS mode '{dnsMode.Trim()}' — use dns-forwarding or system";
-            }
-        }
-
-        List<string>? list = null;
-        if (providers is not null)
-        {
-            list = [];
-            foreach (var raw in providers) // each entry trimmed + resolvable; the FIRST bad entry rejects the whole write (nothing half-applied)
-            {
-                var entry = (raw ?? "").Trim();
-                if (!IdNet.Core.Dns.DnsForwarderGrammar.TryParseEntry(entry, out _, out _))
-                {
-                    return IdNet.Core.Dns.DnsForwarderGrammar.Error(entry); // the shared wording — every door says it verbatim (plan dns-forwarding #135)
-                }
-
-                list.Add(entry);
-            }
-        }
-
-        lock (_gate)
-        {
-            if (mode is not null)
-            {
-                _dnsMode = mode.Value.ToWire(); // normalized: a tolerant input (" Tunnel-DOH ") lands canonical
-            }
-
-            if (list is not null)
-            {
-                _dnsProviders = list; // an empty list is legal — the engine degrades when no provider survives connect
-            }
-
-            PersistLocked();
-        }
-
-        return null;
-    }
+    /// <summary>Where this machine's foreign-name lookups go while connected — FIXED by #352: every non-exit session
+    /// forwards through this device's detected resolver (<see cref="ClientDnsMode.DnsForwarding"/> with the system-only
+    /// chain <see cref="DnsProviders"/>). The choice left routing.json entirely; this projection (like the chain's) exists
+    /// for the connect params and the diagnostics that read "what is configured" — an exit-node session still forces
+    /// <see cref="ClientDnsMode.System"/> at connect as an engine fact.</summary>
+    public ClientDnsMode DnsMode => ClientDnsMode.DnsForwarding;
 
     /// <summary>The data-plane transport for the next connect (plan tcp-data-transport): <see cref="DataTransport.Udp"/>
     /// (every frame as a UDP datagram to the server relay) or <see cref="DataTransport.Tcp"/> (every frame over one TCP
@@ -278,11 +207,11 @@ public sealed class RoutingSettings : IDisposable
     // ---- internals ------------------------------------------------------------------------
 
     /// <summary>Swaps the shared policy to match current state: the whole table (row <c>Enabled</c> carries the per-row
-    /// switch — the section switches died with the old shape) + the default + the explicit observation wish (decision
-    /// 11 combines it with the domain-row presence inside the policy). Called with <c>_gate</c> held from every
-    /// mutation and reload. The policy is ALWAYS built; the Engine decides per session (only a rule-applying session
-    /// applies it — an exit-node one ignores it).</summary>
-    private void ApplyPolicyLocked() => Policy.Set(ToRouteRules(_rules), _default, _observeDns == true);
+    /// switch — the section switches died with the old shape) + the default. DNS observation is DERIVED inside the
+    /// policy from the domain-row presence (decision 11 — #353 retired the explicit observe flag). Called with
+    /// <c>_gate</c> held from every mutation and reload. The policy is ALWAYS built; the Engine decides per session
+    /// (only a rule-applying session applies it — an exit-node one ignores it).</summary>
+    private void ApplyPolicyLocked() => Policy.Set(ToRouteRules(_rules), _default);
 
     /// <summary>Stored rows → compiled rows. Every row here has passed (or survived leniently as already dropped by)
     /// validation, so the parses below cannot fail; an unparseable residue would simply not compile into a matcher —
@@ -319,10 +248,10 @@ public sealed class RoutingSettings : IDisposable
     private sealed record FileShape(
         List<RuleRecord?>? Rules,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Default,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
-        // DNS egress (plan client-dns-modes): omitted while never set, so a pre-move file keeps its exact old shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DnsProviders,
+        // #352: the retired DNS egress keys — DETECTED on load only, to log the drop (the values are ignored, never
+        // applied); the save passes null, so they never come back into the file (the one-shot shape self-heal).
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DnsProviders = null,
         // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
         // LAN direct path (plan lan-direct #178): omitted unless off — a machine that never disables it keeps the exact old file shape.
@@ -342,9 +271,6 @@ public sealed class RoutingSettings : IDisposable
 
             _rules = fresh.Value.Rules;
             _default = fresh.Value.Default;         // a hand edit that drops the key falls back to auto
-            _observeDns = fresh.Value.Observe;
-            _dnsMode = fresh.Value.Dns;             // a hand edit that drops the key resets to the default at the next connect
-            _dnsProviders = fresh.Value.Providers;
             _transport = fresh.Value.Transport;     // likewise: a dropped key resets to udp at the next connect
             _direct = fresh.Value.Direct;           // plan lan-direct #178: a dropped key turns direct back on at the next connect
             ApplyPolicyLocked();
@@ -356,23 +282,39 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file seeds the one
-    /// <c>ip 192.168.1.0/24 → local</c> row and an unset default (plan one-routing-table #283). The retired keys
-    /// <c>ExitNodes</c> / <c>InternetFilter</c> / <c>LocalSubnets</c> (+ their sub-keys) are unknown keys — ignored on
-    /// load, dropped on the next save, silently (#5). DNS/transport/direct normalize exactly as before. Rows read
+    /// <c>ip 192.168.1.0/24 → local</c> row and an unset default (plan one-routing-table #283) — and so does a
+    /// file that parses but carries NO <c>Rules</c> key: a pre-#283 file whose table was never written (#345,
+    /// reverting #307's empty-table load for the key-absent case; an explicit <c>"Rules": []</c> is a stored
+    /// choice and stays empty, a stored table is never auto-modified). The retired keys
+    /// <c>ExitNodes</c> / <c>InternetFilter</c> / <c>LocalSubnets</c> (+ their sub-keys) and — since #352 — the DNS
+    /// egress keys <c>DnsMode</c> / <c>DnsProviders</c> are unknown keys — ignored on load, dropped on the next save;
+    /// the DNS pair logs ONE line naming the drop (the spec #352's "self-heal logs what was dropped" — a stored custom
+    /// chain is lost permanently, the log is the record). Rows read
     /// LENIENTLY (see <see cref="ReadRules"/>): a bad hand-edited row drops with one Warn naming it; a table with a
     /// <c>local</c> row after a flow row loads and warns — <c>Matches</c> answers the rows as stored while
     /// <see cref="RoutePolicy.Plan"/> honors only the leading local run.</summary>
-    private static (List<RuleRecord> Rules, string? Default, bool? Observe, string? Dns, List<string>? Providers, string? Transport, string? Direct)? TryLoadAll(string path)
+    private static (List<RuleRecord> Rules, string? Default, string? Transport, string? Direct)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([SeedRow()], null, null, null, null, null, null);
+            return ([SeedRow()], null, null, null);
         }
 
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
-            var rules = ReadRules(shape?.Rules);
+            if (shape?.DnsMode is not null || shape?.DnsProviders is not null)
+            {
+                // #352: the DNS egress choice is fixed — the stored mode/chain are ignored and the next save drops them
+                // from the file; one line per load that still finds them, naming what was dropped.
+                AppLog.Warn("routing.json: the retired DNS egress keys (DnsMode/DnsProviders) were ignored — DNS forwarding through this device's resolver is now fixed; the next save drops the keys from the file");
+            }
+
+            // #345: the key is the discriminator — absent (a pre-#283 file) seeds the row again (#307's
+            // empty-table load reverted for this case); an explicit table, empty or not, is a stored choice.
+            List<RuleRecord> rules = shape?.Rules is null
+                ? [SeedRow()]
+                : ReadRules(shape.Rules);
             var def = CleanDefault(shape?.Default);
             var inert = rules.Where(r => r.IsEnabled && r.Action == "block").Select(r => $"“{r.Id}”").ToList();
             if (def == Gateway.Local && inert.Count > 0)
@@ -385,12 +327,7 @@ public sealed class RoutingSettings : IDisposable
 
             return (rules,
                 def,
-                shape?.ObserveDns,
-                ClientDnsModes.TryParse(shape?.DnsMode)?.ToWire(),
-                shape?.DnsProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
-                    ? ReadDnsProviders(dpl) // the two drop classes — silent for garbage, one Warn per once-valid http→public entry (plan #221)
-                    : null,
-                // Normalized like the DNS keys: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
+                // Normalized like the transport key: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
                 ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
                 // LAN direct (plan lan-direct #178): only an explicit "off" survives; lan or garbage reads as null (= on).
                 string.Equals(shape?.Direct?.Trim(), "off", StringComparison.OrdinalIgnoreCase) ? "off" : null);
@@ -399,11 +336,11 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start (the seed row included).</summary>
-    private static (List<RuleRecord>, string?, bool?, string?, List<string>?, string?, string?) LoadAll(string path) =>
-        TryLoadAll(path) ?? ([SeedRow()], null, null, null, null, null, null);
+    private static (List<RuleRecord>, string?, string?, string?) LoadAll(string path) =>
+        TryLoadAll(path) ?? ([SeedRow()], null, null, null);
 
-    /// <summary>The one row a missing file seeds: "keep the LAN off the tunnel out of the box" (plan
-    /// one-routing-table #283).</summary>
+    /// <summary>The one row a missing file — and a pre-#283 file with no <c>Rules</c> key (#345) — seeds:
+    /// "keep the LAN off the tunnel out of the box" (plan one-routing-table #283).</summary>
     private static RuleRecord SeedRow() => new(Guid.NewGuid().ToString("N"), "ip", DefaultLan, "local");
 
     /// <summary>The table as loaded, read LENIENTLY like every other key: non-string parts and unparseable rows drop
@@ -512,32 +449,6 @@ public sealed class RoutingSettings : IDisposable
         return rows;
     }
 
-    /// <summary>A DNS-chain entry list as loaded — the two drop classes: an entry that never was valid drops silently
-    /// — garbage reads as the defaults, as always — while a stored <c>http</c>-to-public entry, which every pre-#221
-    /// build accepted and the grammar now rejects, drops with ONE <see cref="AppLog.Warn"/> naming it (a configured
-    /// chain losing a member is not the silent garbage path). Runs on every settled load — initial and hot reload
-    /// alike — one line per offending entry per load.</summary>
-    private static List<string> ReadDnsProviders(IReadOnlyList<string?> stored)
-    {
-        var kept = new List<string>(stored.Count);
-        foreach (var raw in stored)
-        {
-            var entry = (raw ?? "").Trim();
-            if (IdNet.Core.Dns.DnsForwarderGrammar.IsEntry(entry))
-            {
-                kept.Add(entry);
-                continue;
-            }
-
-            if (IdNet.Core.Dns.DnsForwarderGrammar.IsNonPrivateHttpEntry(entry))
-            {
-                AppLog.Warn($"routing.json: {IdNet.Core.Dns.DnsForwarderGrammar.Error(entry)} — dropped from the DNS chain (plain http is allowed only to a LAN/private address)");
-            }
-        }
-
-        return kept;
-    }
-
     /// <summary>One incoming row in its stored form (the caller's already-shape-checked values): trims, normalizes the
     /// kind/action to their wire lowercase, canonicalizes ip matches (<see cref="Validate"/> catches what cannot
     /// normalize), mints a missing id and drops an inert node id from non-gateway rows.</summary>
@@ -569,8 +480,10 @@ public sealed class RoutingSettings : IDisposable
     {
         try
         {
-            WriteFile(_path, new FileShape([.. _rules], _default, _observeDns == true ? true : null,
-                _dnsMode, _dnsProviders, _transport, _direct));
+            // #352/#353: the retired DNS egress keys and the observe flag are never written — a stored DnsMode/
+            // DnsProviders/ObserveDns drops out of the file at the next save (the one-shot shape self-heal); the
+            // nulls serialize as NO key (WhenWritingNull).
+            WriteFile(_path, new FileShape([.. _rules], _default, null, null, _transport, _direct));
         }
         catch (Exception e)
         {

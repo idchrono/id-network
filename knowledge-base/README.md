@@ -10,9 +10,9 @@ always-on **embedded mesh node** (device `server`) — the admin UI's overlay ho
 gateway claim on every registration and, once the operator approves its device record ([#213](https://github.com/idchrono/id-network/issues/213)),
 forwards and MASQUERADEs full-tunnel members' traffic out the server host. External `idnet-client-linux --exit-node`
 hosts remain supported exits; a coordination-only server is an unapproved `server` record (the role goes inert, the
-host plumbing stays). DNS is client-side: every
-device resolves the `<name>.default.idnet` zone itself and chooses how foreign names leave ([client DNS
-modes](features/system-dns/client-dns-modes.md)).
+host plumbing stays). DNS is client-side and FIXED ([#352](https://github.com/idchrono/id-network/issues/352)): every
+device resolves the `<name>.default.idnet` zone itself and forwards foreign names through **this device's detected DNS
+servers** ([client DNS egress](features/system-dns/client-dns-modes.md)).
 
 > This knowledge base describes the code as implemented in this repository. Where something is an MVP simplification or
 > not yet built, it says so explicitly — do not assume production features that aren't documented here.
@@ -31,10 +31,9 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs NoiseIK.cs Elligator2.cs
                  SessionKeys.cs SessionCipher.cs DatagramPlane.cs ReplayWindow.cs Tai64N.cs   # client ↔ server session layer (core/PROTOCOL.md)
   Dns/           DnsServer.cs DnsForwarder.cs DnsForwarderGrammar.cs DohClient.cs PlainDnsClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs DnsResolution.cs DnsInFlightLimiter.cs   # zone resolver + mixed DoH/plain forwarder stack + the Android in-tunnel responder; DnsResolution: the provenance of DnsServer.ResolveAsync (route trace #300)
-  Mesh/          MeshNode.cs MeshNodeContext.cs PeerDirectory.cs EgressRouter.cs ExitProber.cs DataLinkPump.cs ControlPlaneLink.cs RoutePolicy.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs RouteTrace.cs FlowTap.cs   # MeshNode.cs: façade over the #294 collaborators (context/directory/egress-router/exit-prober/data-link-pump/control-plane); RoutePolicy: the ONE compiled routing table (plan #283); FlowKey/FragmentAffinity: the per-flow app-identity hooks; InboundSourcePolicy: inbound source-IP anti-spoofing; RouteTrace/FlowTap: the walk recorder + RouteExplanation and the one-shot flow tap behind MeshNode.ExplainRoute / ArmFlowTap (route trace #300)
+  Mesh/          MeshNode.cs MeshNodeContext.cs PeerDirectory.cs EgressRouter.cs ExitProber.cs DataLinkPump.cs ControlPlaneLink.cs RoutePolicy.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs RouteTrace.cs FlowTap.cs   # MeshNode.cs: façade over the #294 collaborators (context/directory/egress-router/exit-prober/data-link-pump/control-plane); RoutePolicy: the ONE compiled routing table (plan #283); FlowKey/FragmentAffinity: the per-flow app-identity hooks; InboundSourcePolicy: inbound source-IP anti-spoofing; RouteTrace/FlowTap: the walk recorder + RouteExplanation and the one-shot flow tap behind MeshNode.ExplainRoute / ArmFlowTap (route trace #300)
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
                  PfAnchor.cs PfLeakGuard.cs DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs MacDnsOverride.cs MacResolverBind.cs PfNat.cs PfAppDirect.cs   # system-DNS redirection (Linux chain / Windows adapter override / macOS active-service DNS override with the loopback:53 ladder) + macOS runtime pf anchors (leak guard / exit NAT share PfAnchor: com.apple/000.idnet*; the retired DNS anchor is only flushed) + macOS exit NAT + the cleanup-only macOS app-direct pf marker pair
-                 PortForward.cs PortForwarder.cs   # mesh → LAN port-forward relay (features/port-forwarding/)
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
   Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs Ipv4Cidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
@@ -59,14 +58,14 @@ src/IdNet.Client.Core/           # everything the desktop clients share
                  ClientSettings.cs ServiceArgs.cs ShutdownGuard.cs StartupLogLevel.cs
                  StartupWarnings.cs VersionInfo.cs   # start-time capability/exposure lines (stderr, once) + the --version --verbose environment block (plan #73)
                  HostCapabilities.cs AppVpnMembership.cs AppFlowGatewayResolver.cs   # app inventory / app routes / IAppFlowGateways / IAppLocalEgress seams + the pure Android tunnel membership and the owner lookup (Android uid, macOS pid)
-  Cli/           CliOptions.cs CliOutput.cs CliUsage.cs PeersCommand.cs AccessRulesCommand.cs RulesCommand.cs PortForwardsCommand.cs DiagCommand.cs
+  Cli/           CliOptions.cs CliOutput.cs CliUsage.cs PeersCommand.cs RulesCommand.cs DiagCommand.cs
                  OneShotClient.cs StatusCommand.cs ConnectCommand.cs DisconnectCommand.cs   # shared running-instance plumbing + the status/connect/disconnect one-shots (plan #73)
   Diagnostics/   DiagModels.cs IDiagCheck.cs DiagContext.cs DiagRunner.cs DiagSuite.cs Checks/ Trace/   # layered doctor checks (features/observability/diagnostics-doctor.md); Trace/: RouteTracer + records, host/probe seams, report builder (features/observability/route-trace.md)
   Platform/      IClientPlatform.cs IClientDiagnostics.cs    # the OS seam: TUN, routing, system DNS, exit-node role (+ read-only doctor probes on Linux/Mac/Win)
-  Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs PortForwardStore.cs RoutingSettings.cs
-                 CapturedDomainsFile.cs UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
-  Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs EgressRefusal.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
-                 LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161, SYN-acknowledging RST #297)
+  Storage/       ProfileStore.cs StatsStore.cs RoutingSettings.cs
+                 UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
+  Tunnel/        Engine.cs AppRouting.cs ClientDnsMode.cs DirectEndpointRoutes.cs DohProviderRoutes.cs EgressRefusal.cs IpDomainMap.cs
+                 LocalExitRouter.cs   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161, SYN-acknowledging RST #297)
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
   Maintenance/   TempFilesService.cs   # the client's declared debris classes (downloaded updates, exe replace siblings, state-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S3)
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)

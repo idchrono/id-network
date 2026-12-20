@@ -39,7 +39,7 @@ public class DesktopOffMeshTriggerTests
     /// <paramref name="manifest"/> answers per manifest URL (default: a newer linux-x64 release — every check of a selected source lands an offer).</summary>
     private static DesktopApp NewApp(string dir, TimeSpan interval, ConcurrentQueue<string> fetched, Func<string, string?>? manifest = null) => new(
         Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
-        Path.Combine(dir, "rules.json"), Path.Combine(dir, "port-forwards.json"), Path.Combine(dir, "routing.json"),
+        Path.Combine(dir, "routing.json"),
         updateSettingsPath: Path.Combine(dir, "update-settings.json"), connectionStatePath: Path.Combine(dir, "connection-state.json"),
         updateCheckInterval: interval, // tests never wait on production's ~6 h cadence
         manifestFetcher: url =>
@@ -257,12 +257,11 @@ public sealed class DesktopUpdateSourceSessionTests
             seed?.Invoke(new UpdateSettings(SettingsPath));
 
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
+                Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 updateSettingsPath: SettingsPath, connectionStatePath: Path.Combine(Dir, "connection-state.json"),
                 updateCheckInterval: TimeSpan.FromHours(6), // no timer fire inside a test: every check below is event-driven
                 manifestFetcher: manifest is null ? null : url => { Fetched.Enqueue(url); return Task.FromResult(manifest(url)); });
             App.Updates.RidProvider = () => "linux-x64";
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json"); // keep engine-side state out of the real user config dir
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => [];

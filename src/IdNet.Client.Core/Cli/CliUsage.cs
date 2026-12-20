@@ -59,7 +59,7 @@ public static class CliUsage
             "gateway, web UI URL — a pure state echo; doctor is the active checklist suite.",
             "exits 1 when no instance is running (start the client first)",
         ]),
-        (false, "connect [profile-name]", ["ask the running instance to connect now, with that profile when given"]),
+        (false, "connect [profile-name]", ["ask the running instance to connect now — one profile per device (#351), so the name argument is accepted for compatibility"]),
         (false, "disconnect", ["stop the running instance's mesh session — the app and its web UI keep running"]),
         (false, "install-service …",
         [
@@ -72,7 +72,7 @@ public static class CliUsage
         ]),
         (false, "cleanup-routing [--keep-leak-guard]",
         [
-            "remove full-tunnel / proxy-mode ip rules, the DNS-redirection iptables",
+            "remove full-tunnel ip rules, the DNS-redirection iptables",
             "chain AND a standing leak-guard block left behind (crash recovery);",
             "--keep-leak-guard drains the routing only and keeps the block (the",
             "service stop hook: a wanted connection still owns it)",
@@ -97,18 +97,10 @@ public static class CliUsage
             "counters incl. receiveErrors, last doctor run, platform probes, warn/error",
             "log tail) to stdout or FILE — hand it to a human or an AI agent as-is",
         ]),
-        (false, "access-rules …", ["manage per-peer allow/block rules (~/.config/idnet/access-rules.json):"]),
-        (true, "list", ["show the current rules"]),
-        (true, "add <nodeId|*> allow|block [--ports 22,80-90]",
-        [
-            "\"*\" covers every peer — exact-node rules outrank it; e.g. --ports 22,80-90",
-            "(default: all ports); a running instance hot-reloads this file automatically",
-        ]),
-        (true, "remove <ruleId|nodeId>", ["drop one rule by id — or every rule for that node"]),
         (false, "rules …", ["manage the ONE ordered routing table (~/.config/idnet/routing.json):"]),
         (true, "list",
         [
-            "show the default, the capture flag and the rows in the order they apply;",
+            "show the default and the rows in the order they apply;",
             "a running instance hot-reloads this file automatically",
         ]),
         (true, "add <app|domain|ip> <match> <local|block|gateway[:nodeId]> [--before ruleId]",
@@ -125,26 +117,6 @@ public static class CliUsage
             "answer one probe against the saved table: which row wins and where that",
             "sends the traffic (gateway id, local, block, or the ordinary exit pick)",
         ]),
-        (true, "observe on|off",
-        [
-            "capture mode: run DNS observation even with ZERO domain rows, so a fresh device",
-            "can start capturing; nothing is routed by it until you add rows (list cleared each connect)",
-        ]),
-        (true, "add-from-capture <nodeId|local> [--all|--domain a,b]",
-        [
-            "one domain row per captured domain — pattern matches that domain + its",
-            "subdomains only; idempotent re-runs; 'local' rows leave the tunnel (this",
-            "machine's own internet), any nodeId sends its match to that gateway",
-        ]),
-        (false, "port-forwards …",
-        [
-            "manage port forwards (~/.config/idnet/port-forwards.json) — a running",
-            "instance hot-reloads this file and reconciles the listeners without reconnect:",
-        ]),
-        (true, "list", ["show the current forwards: id, listen port, target"]),
-        (true, "add <listenPort> <targetIp> <targetPort>", ["forward a local TCP port to a target host/port"]),
-        (true, "update <id> [--listen N] [--ip X] [--port N]", ["change one or more fields of an existing forward"]),
-        (true, "remove <id|listenPort>", ["drop one forward by id — or by its listen port"]),
     ];
 
     /// <summary>One row: the command (binary-prefixed at the top level, indented for sub-verbs) with its first

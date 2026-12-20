@@ -227,9 +227,16 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         DirectEndpointRoutes.CleanupLeftovers(this, Path.Combine(stateDir, DirectEndpointRoutes.StateFileName));
     }
 
+    /// <summary>Test seam for the carve-out group's cleanup-routing drain (spec #373): production is
+    /// <see cref="WinLeakGuard.DrainCarveRules"/> — the cleanup-routing sweep of the global carve-out group; tests record
+    /// it instead of touching the firewall store.</summary>
+    internal Action? CarveDrain { get; set; }
+
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: flush the full-tunnel /1 halves (stateless,
-    /// destination-matched — they live in the route table, not in a state dir), drain the invoking user's state dir,
-    /// and under the #319 stop rule (<see cref="ServiceStateDrainAllowed"/> plus a confirmed-stopped probe) the
+    /// destination-matched — they live in the route table, not in a state dir), drain the guard's carve-out group
+    /// (spec #373: the per-destination allows are session-scoped kernel state — they die with the session even when
+    /// the state file that listed them was lost; the guard group itself stands, #319), drain the invoking user's state
+    /// dir, and under the #319 stop rule (<see cref="ServiceStateDrainAllowed"/> plus a confirmed-stopped probe) the
     /// LocalSystem service's dir too — where a crashed service run left its DNS snapshot and route files (#247).
     /// A running service's dir is never drained: the note names the remedy for once it is down (#247 H1).
     /// Spec #319: it NEVER lifts the leak guard — the start-time drain runs this on every service start, and a standing block
@@ -237,6 +244,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     public void CleanupRouting()
     {
         WinNetConfig.CleanupRouting();
+        (CarveDrain ?? WinLeakGuard.DrainCarveRules)(); // spec #373: the carve-out rules are global firewall-store state, not per-dir — one sweep covers every state dir's leftovers
         CleanupRoutingIn(ConfigPaths.Directory); // the caller's own dir — always this process's business
         if (!ServiceStateDrainAllowed())
         {
@@ -274,8 +282,22 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     // CleanupRouting never touches the guard, #319); GuardInstalled = snapshot standing.
     public void Install(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy);
     public void Refresh(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy); // the rule group converges; the snapshot keeps the true original policy
-    public void Remove() => WinLeakGuard.Remove(GuardStatePath);
+    public bool Remove() { WinLeakGuard.Remove(GuardStatePath); return true; } // spec #349: mechanics untouched — the doctor's snapshot+rule-group probe stays the truth (the spec's exclusion)
     public bool GuardInstalled => WinLeakGuard.IsInstalled(GuardStatePath);
+
+    // ---- per-destination guard allows (spec #373) -----------------------------------------------------------
+    // Both forward to WinLeakGuard's public statics (IdNet.Core exposes its internals only to IdNet.Tests, so the
+    // flows live there — the same shape Linux' NetConfig and macOS' MacNetConfig take). NO ResyncCarveAllows override
+    // is needed: the guard's convergence deletes ONLY the literal -DisplayGroup 'idnet leak guard' — a literal match
+    // never reaches the carve-out group — so its contents outlive every arm/refresh natively (the spec's invariant
+    // line: Windows keeps the default no-op, like Linux' IDNETCARVE chains). The drain lives in CleanupRouting above;
+    // disarm's RemoveScript deletes both groups in one invocation.
+
+    /// <inheritdoc />
+    public void AddCarveAllow(IPAddress ip) => WinLeakGuard.AddCarveAllow(ip);
+
+    /// <inheritdoc />
+    public void RemoveCarveAllow(IPAddress ip) => WinLeakGuard.RemoveCarveAllow(ip);
 
     /// <summary>The manual command's guard half (#319 — overrides the <see cref="IClientPlatform"/> default): lift the
     /// caller's standing block, and under the same stop rule as <see cref="CleanupRouting"/> also restore the profile
@@ -290,6 +312,14 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             removeGuard(Path.Combine(LocalSystemStateDirectory, GuardStateFileName));
         }
     }
+
+    /// <summary>Spec #337: the reset drains routes, the adapter DNS override and firewall snapshots — all of which need
+    /// administrator rights (the same privilege every install here needs). Running as the service or elevated is the
+    /// remedy; otherwise the web action must say so instead of offering a teardown Windows will refuse.</summary>
+    public string? NetworkResetUnavailableReason =>
+        (IsAdminProbe?.Invoke() ?? Environment.IsPrivilegedProcess)
+            ? null
+            : "network settings reset needs administrator rights — run the client as its service or elevated";
 
     /// <summary>Test seam for the per-state-dir guard debris removal (#319): the real <see cref="WinLeakGuard.Remove"/>
     /// is OS-gated by its own contract — off-Windows it is a no-op — so the off-Windows suite records WHICH guard

@@ -44,11 +44,10 @@ public sealed class LeakGuardLifecycleTests
             }
 
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
 
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => [];
@@ -72,7 +71,7 @@ public sealed class LeakGuardLifecycleTests
         /// the new app's start-time reconcile sees exactly what a real service restart sees.</summary>
         public DesktopApp Restart() =>
             new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
 
@@ -97,6 +96,8 @@ public sealed class LeakGuardLifecycleTests
         public int Removes;
         public int TunsAtLastInstall;
         public Exception? InstallThrows; // #177: the scripted arm failure (the pfctl-bug shape)
+        public bool RemoveVerified = true; // spec #349: the scripted removal verdict — false makes Remove report "NOT verified" (the OS may still hold the block)
+        public readonly List<IReadOnlyList<IPAddress>> ResyncedSets = []; // spec #373: every carve-out re-sync the arm/refresh drove, in call order
 
         public string Name => "guarded-fake";
         public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
@@ -115,6 +116,7 @@ public sealed class LeakGuardLifecycleTests
         public void AddTunnelRoute(IPAddress d) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
+        public void ResyncCarveAllows(IReadOnlyList<IPAddress> destinations) => ResyncedSets.Add(destinations); // spec #373: recorded so the arm/refresh re-sync is pinned
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 
@@ -128,7 +130,7 @@ public sealed class LeakGuardLifecycleTests
                 throw boom; // #177: scripted arm failure — the lifecycle must keep the desire and mark it failed
             }
         }
-        public void Remove() { Removes++; }
+        public bool Remove() { Removes++; return RemoveVerified; }
         public bool GuardInstalled => Installs > Removes;
     }
 
@@ -157,6 +159,11 @@ public sealed class LeakGuardLifecycleTests
         Assert.Contains("127.0.0.1", policy.ServerAddresses);  // numeric host goes straight into the allow-list
         Assert.Equal(port, policy.ControlTcpPort);
         Assert.True(fx.LeakGuardFlag());                       // /api/state carries the lifecycle truth
+
+        // Spec #373: the arm re-syncs the carve-out surface once — and at the press there is no session yet, so the
+        // set it re-syncs FROM is empty (the router has applied nothing); the dead dial below never reaches Connected.
+        Assert.Single(fx.Platform.ResyncedSets);
+        Assert.Empty(fx.Platform.ResyncedSets[0]);
     }
 
     [Fact]
@@ -228,6 +235,41 @@ public sealed class LeakGuardLifecycleTests
     }
 
     [Fact]
+    public async Task Unverified_Removal_Keeps_The_Flag_Standing_And_A_Later_Event_Retries()
+    {
+        // Spec #349 (AC3): a removal that does NOT verify is not a restoration — /api/state keeps the guard standing,
+        // the #172 latch stays open so a later lift event retries, and a VERIFIED removal converges the truth once
+        // the OS finally lets go. No silent success anywhere in the chain.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        var frames = 0;
+        fx.App.StateChanged += () => Interlocked.Increment(ref frames);
+        Assert.Null(fx.App.RequestConnect(p)); // armed — install #1
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the refused dial settles — no state event will blur the counts
+        Assert.True(fx.LeakGuardFlag());
+        var atDisconnect = Volatile.Read(ref frames);
+
+        fx.Platform.RemoveVerified = false; // the scripted pf shape: the flush ran, the anchor read-back still shows the deny
+        fx.App.RequestDisconnect();         // the explicit intent — removal attempted, NOT verified
+        Assert.Equal(1, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag());    // AC3: no silent success — /api/state keeps the guard standing
+
+        // Drain the press's TWO frames (the synchronous app frame + the Engine no-session branch's own, spec #349)
+        // before the target moves — a late engine event meeting an off-tunnel target with the latch open would retry
+        // the lift and blur the counts below.
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref frames) >= atDisconnect + 2, CancellationToken.None, 5_000);
+
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // a later lift event (the picker's persist)
+        Assert.Equal(2, fx.Platform.Removes); // the latch stayed OPEN — the retry happened inside the save itself
+        Assert.True(fx.LeakGuardFlag());      // still unverified → still standing
+
+        fx.Platform.RemoveVerified = true;  // the OS converges (cleanup-routing finally lifts it)
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // another save → another event (every save fires Changed)
+        Assert.Equal(3, fx.Platform.Removes);
+        Assert.False(fx.LeakGuardFlag());   // VERIFIED → the truth clears
+    }
+
+    [Fact]
     public async Task Reconnect_Drop_Half_Keeps_The_Block_Through_The_Gap()
     {
         // The reconnect banner automates disconnect → connect; the user never said "stop", so the block must never
@@ -279,21 +321,30 @@ public sealed class LeakGuardLifecycleTests
             Assert.Null(fx.Platform.Policies[0].TunnelInterface);
             Assert.False(string.IsNullOrEmpty(fx.Platform.Policies[1].TunnelInterface)); // the live name only a session can supply
             Assert.True(fx.LeakGuardFlag());
+
+            // Spec #373: the arm re-synced once at the press (empty — no session yet) and the Connected edge's refresh
+            // re-synced again — the carve surface is re-derived from the router's applied set at every stable point.
+            Assert.Equal(2, fx.Platform.ResyncedSets.Count);
+            Assert.Empty(fx.Platform.ResyncedSets[0]); // the press's re-sync: nothing applied yet
         }
         finally { await server.DisposeAsync(); }
     }
 
     [Fact]
-    public async Task Live_Target_Switch_Off_The_Tunnel_Lifts_The_Block_Back_Off_Waits_For_A_Dial()
+    public async Task This_Device_Saved_Mid_Flight_Lifts_Only_At_The_Settled_Edge()
     {
+        // #347: the live switch is gone — a saved "this device" no longer lifts a LIVE session's block (the frozen
+        // target keeps carrying it; the strict mid-session pin lives in FullTunnelEngineTests' AC5 test on a real
+        // session). With a dead profile the session cannot stay live: whichever order the refused dial's settle and
+        // the save land in, the SETTLED edge is what lifts — and the latch keeps the lift to exactly one Remove.
         using var fx = new Fixture();
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p));
         Assert.Equal(1, fx.Platform.Installs);
 
-        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // "this device" while the block stands (the engine fires the real event on a live switch; this drives the same seam)
-        fx.App.ReevaluateLeakGuard();
-        Assert.Equal(1, fx.Platform.Removes);
+        Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // saved mid-flight (or after the settle — the outcome converges either way; the seam is the RoutingSettings.Changed event)
+        await ControlClient.WaitUntilAsync(() => fx.Platform.Removes >= 1, CancellationToken.None, 20_000); // the refused dial settles at Idle; the settled re-evaluation lifts the block
+        Assert.Equal(1, fx.Platform.Removes);            // exactly one Remove — the latch keeps the follow-on events silent
         Assert.False(fx.LeakGuardFlag());
 
         Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: null)); // back to the tunnel target — while IDLE the guard does not sneak back on…
@@ -301,14 +352,14 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(1, fx.Platform.Installs);
 
         await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles first — the press must find it idle (the other tests in this class follow the same discipline)
-        Assert.Null(fx.App.RequestConnect(p)); // …the next press arms again (AC: back under a dial re-arms)
+        Assert.Null(fx.App.RequestConnect(p)); // …the next press under the tunnel target arms again (AC: back under a dial re-arms)
         Assert.Equal(2, fx.Platform.Installs);
     }
 
     // ---- plan leak-guard-yields-this-device #172: convergence on the "this device" intent -------------------------
 
     [Fact]
-    public void Idle_Target_Switch_To_This_Device_Lifts_The_Block_At_Once()
+    public async Task Idle_Target_Switch_To_This_Device_Lifts_The_Block_At_Once()
     {
         // Spec AC1/AC2 (idle picker persist, no session, no engine event, no manual re-evaluation): the
         // RoutingSettings.Changed subscription lifts the standing block within the save itself.
@@ -317,6 +368,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Null(fx.App.RequestConnect(p));
         Assert.Equal(1, fx.Platform.Installs);
         Assert.True(fx.LeakGuardFlag());
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the refused dial settles — the block stands through the failure, and the save below meets a truly IDLE app (#347: a mid-flight save would NOT lift)
 
         Assert.Null(fx.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // the picker's persist half, nothing else
         Assert.Equal(1, fx.Platform.Removes);                          // …lifted by the changed event itself…
@@ -397,14 +449,24 @@ public sealed class LeakGuardLifecycleTests
     public async Task Restart_Without_A_Connect_Desire_Lifts_The_Standing_Block_Once()
     {
         // AC: ConnectionState.ConnectOnStart == false while a block stands → one Remove() + the reason line. Real
-        // sequence: the desired profile was deleted (that clears the desire but never touches the OS block — the gap
-        // #319 closes), so the next start finds a block nobody wants and drains it, once.
+        // sequence: the desired profile was replaced by a different device's import (#351 — that clears the desire but
+        // never touches the OS block — the gap #319 closes), so the next start finds a block nobody wants and drains it, once.
         using var fx = new Fixture();
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p)); // block armed + desire stands
-        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles (delete refuses while the tunnel lives)
-        Assert.True(fx.App.DeleteProfile(p.Id)); // desire cleared with the profile…
-        Assert.Equal(0, fx.Platform.Removes);    // …and the delete alone never lifts the block
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles
+        fx.App.ImportConfig(new ClientConfig // #351: a different device replaces the profile…
+        {
+            Server = "127.0.0.1",
+            TcpPort = FreeLoopbackPort(),
+            UdpPort = FreeLoopbackPort(),
+            ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+            Name = "laptop",
+            Network = "default",
+            ClientId = "c-laptop",
+            NodeKeyHex = new string('d', 64),
+        }.ToJson());                                       // …and the desire dies with the replaced identity…
+        Assert.Equal(0, fx.Platform.Removes);              // …neither the replacement nor the cleared desire ever lifts the block
 
         var app2 = fx.Restart(); // new process: no desire on disk, the block outlived it
         app2.ReconcileLeakGuardForLocalTarget();

@@ -8,28 +8,38 @@ namespace IdNet.Client.Tunnel;
 
 /// <summary>The dynamic per-destination routes of the local exit node (plan local-exit-node): the kernel decides, PER DESTINATION IP, whether traffic leaves through this machine's own internet or enters the tunnel — driven by what the session's DNS observation has seen and where its policy says to send it.
 /// <para/>
-/// Two modes, chosen by the EFFECTIVE default (the runtime preferred gateway when set, else the persisted one):
+/// Two modes, chosen by the EFFECTIVE default (the runtime preferred gateway when set, else the FROZEN connect target —
+/// #347: a policy hot-reload moves the rows, never the default slot):
 /// <list type="bullet">
 /// <item><b>TUN-default</b> — a global default-via-tunnel is installed; an IP gets a bypass route only while its first matching rule says <see cref="Gateway.Local"/>.</item>
 /// <item><b>LOCAL-default</b> — no global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node.</item>
 /// </list>
 /// A REAL preferred gateway only replaces the default (plan rules-override-gateway-pick): it keeps the TUN-default base, yet per-destination bypass routes for local rules stay installed — matched rules outrank the selection, which covers unmatched traffic only. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
 /// <para/>
-/// Every change source (connect, preferred-gateway switch, policy hot-reload, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.</summary>
+/// Every change source (connect, policy hot-reload — the rows —, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.
+/// <para/>A DIRECT carve-out is a route AND a leak-guard allow (spec #373): <see cref="IClientPlatform.AddCarveAllow"/> rides with the direct set so the two never diverge at a stable point. And a departed mapping's route (and allow) survives for <see cref="DefaultGraceSeconds"/> — a short-TTL domain's connection must not drop the moment its observation expires; the deadline fires on the router's own timer, and a contradicting observation removes it immediately.</summary>
 public sealed class LocalExitRouter : IDisposable
 {
+    /// <summary>Spec #373: how long a carved route (and its guard allow) survives its mapping's expiry without a contradicting observation — long enough to bridge a browser's DNS-cache cycle for a short-TTL domain, short enough that a moved address stops steering quickly. Tests inject smaller values.</summary>
+    public const int DefaultGraceSeconds = 120;
+
     private readonly IClientPlatform _platform;
     private readonly Func<RoutePolicy?> _policyProvider; // the shared compiled table, read live (hot reloads included)
     private readonly IpDomainMap? _map;                        // null = no observation this session — nothing to route per-destination
-    private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick)
+    private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick) — connect-frozen since #347 removed the runtime setter
+    private readonly string? _connectDefault;                  // #347: the session's FROZEN exit target (the routing table's Default at connect) — the default slot every apply reads
     private readonly Action<string> _diag;
     private readonly string _statePath;
     private readonly Func<IPAddress, bool>? _excluded;         // IPs another session-owned helper routes (plan client-dns-modes: pinned DoH provider addresses) — never ours to add or remove
     private readonly string? _missingDefault;                  // plan route-mode-selector: what an unset policy default means; null = no default (auto — the engine passes null since plan full-tunnel-app-domain-rules)
     private readonly bool _noCarveOuts;                        // plan macos-app-groups: app mode — the effective default is tracked, but no route is ever installed or removed
+    private readonly int _graceSeconds;                        // spec #373: how long a departed carve-out (route + allow) outlives its expired mapping
+    private readonly Dictionary<IPAddress, DateTime> _grace = []; // spec #373: departed IPs still under grace → their removal deadline (one dict for both sets — an IP is wanted in at most one of them)
+    private Timer? _graceTimer;                                // spec #373: single-shot, rescheduled to the earliest deadline — an expiry must not wait for the next map event
 
     private readonly object _gate = new();
     private bool _isLocalMode;          // which base this session runs under — drives Install/RemoveGlobalTunnelDefault on a switch
+    private bool _disposed;             // spec #373: teardown ran — an Apply that waited the gate out recomputes nothing (ApplyLocked returns)
     private HashSet<IPAddress> _appliedDirect = [];  // what the kernel currently has, per our last successful apply: diff source AND state-file content
     private HashSet<IPAddress> _appliedTunnel = [];
 
@@ -41,12 +51,18 @@ public sealed class LocalExitRouter : IDisposable
     /// (<see cref="IsLocalDefault"/>, what the API reports as the active gateway): it never calls <c>Install/RemoveGlobalTunnelDefault</c>,
     /// <c>AddDirectRoute</c> or <c>AddTunnelRoute</c>. <paramref name="initialLocalMode"/> is then the effective
     /// default at connect, not the base. False = the routing router above, unchanged.</param>
+    /// <param name="connectDefault">#347: the session's FROZEN exit target — the routing table's <c>Default</c> as it stood at
+    /// connect (<c>"local"</c> | a node id | <c>"block"</c> | null = auto). The default slot every apply reads: a policy
+    /// hot-reload moves the rows (read live), never this. Null = the engine froze no target (auto or an exit-role session).</param>
+    /// <param name="graceSeconds">Spec #373: how long a departed carve-out (its route and its guard allow) survives its expired mapping before the router removes it. 0 = no grace — an expired mapping's route dies on the next apply. Tests inject small values.</param>
     public LocalExitRouter(IClientPlatform platform, Func<RoutePolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
-        Func<IPAddress, bool>? excluded = null, string? missingDefault = null, bool noCarveOuts = false)
+        Func<IPAddress, bool>? excluded = null, string? missingDefault = null, bool noCarveOuts = false, string? connectDefault = null, int graceSeconds = DefaultGraceSeconds)
     {
         _noCarveOuts = noCarveOuts;
+        _graceSeconds = Math.Max(0, graceSeconds);
         _missingDefault = missingDefault;
         _excluded = excluded;
+        _connectDefault = connectDefault;
         _platform = platform;
         _policyProvider = policyProvider;
         _map = map;
@@ -78,6 +94,11 @@ public sealed class LocalExitRouter : IDisposable
     /// <paramref name="ip"/> (local-default mode carves only these into the tunnel).</summary>
     public bool HasTunnelRoute(IPAddress ip) { lock (_gate) { return _appliedTunnel.Contains(ip); } }
 
+    /// <summary>Spec #373: the applied DIRECT set — every destination whose bypass route AND guard allow are live,
+    /// grace-retained departures included (they are kernel state until removed). The leak guard's arm/refresh
+    /// re-syncs the platform's carve-out surface (macOS' pf runtime table) from it; read-only.</summary>
+    internal IReadOnlyList<IPAddress> AppliedDirect { get { lock (_gate) { return [.. _appliedDirect]; } } }
+
     /// <summary>(Re-)compute the desired routing from live policy + observation and apply only the delta. Called on connect, after a preferred-gateway switch, on policy hot-reload, and from the map's Changed event — all marshalled through one lock.</summary>
     public void Apply()
     {
@@ -89,12 +110,20 @@ public sealed class LocalExitRouter : IDisposable
 
     private void ApplyLocked()
     {
+        // Spec #373: teardown owns the session now — a grace-timer callback or map event that fired just before Dispose
+        // waits on the gate and must not recompute the want sets from the still-live map/policy provider (the engine
+        // disposes the router before the map) and re-add the routes + carve allows teardown just removed, nor recreate
+        // the state file via SaveState.
+        if (_disposed) { return; }
+
         var policy = _policyProvider();
         var preferred = _preferredProvider();
 
-        // A real (non-local) pick forces the TUN-default base (it replaces the policy default); per-IP rule routes below still apply.
+        // #347: the default slot is FROZEN at connect — the engine hands the session's frozen target in, and a hot reload
+        // moves the rows (read live below) but never this. A real (non-local) frozen target forces the TUN-default base;
+        // per-IP rule routes below still apply.
         var globalPickActive = preferred is not null && preferred != Gateway.Local;
-        var wantLocalMode = !globalPickActive && (preferred ?? policy?.Default ?? _missingDefault) == Gateway.Local;
+        var wantLocalMode = !globalPickActive && (preferred ?? _connectDefault ?? _missingDefault) == Gateway.Local;
 
         if (_noCarveOuts)
         {
@@ -120,6 +149,10 @@ public sealed class LocalExitRouter : IDisposable
         }
         var switched = wantLocalMode != _isLocalMode;
         IsLocalDefault = wantLocalMode;
+        if (switched)
+        {
+            _grace.Clear(); // spec #373: the base moved — every applied route re-converges on this pass; a stale deadline would hold a route the new mode does not want (and its timer is rescheduled below)
+        }
 
         var wantDirect = new HashSet<IPAddress>();
         var wantTunnel = new HashSet<IPAddress>();
@@ -152,24 +185,64 @@ public sealed class LocalExitRouter : IDisposable
             }
         }
 
-        ApplySet(ref _appliedTunnel, wantTunnel, _platform.AddTunnelRoute, _platform.RemoveTunnelRoute, "tunnel");
-        ApplySet(ref _appliedDirect, wantDirect, _platform.AddDirectRoute, _platform.RemoveDirectRoute, "direct");
+        ApplySet(ref _appliedTunnel, wantTunnel, wantDirect, _platform.AddTunnelRoute, _platform.RemoveTunnelRoute, "tunnel", switched ? null : _grace);
+        // Spec #373: a direct carve-out is a route AND a guard allow — the allow rides with the route (allow first: a failed
+        // route leaves a harmless allow, retried on the next change; the route first on removal: a stale allow is inert without it).
+        ApplySet(ref _appliedDirect, wantDirect, wantTunnel, AddDirectWithCarveAllow, RemoveDirectWithCarveAllow, "direct", switched ? null : _grace);
 
         SaveState();
+        RescheduleGraceTimer(); // spec #373: deadline-driven removals fire on their own — no waiting for the next map event
         if (switched)
         {
             try { ModeChanged?.Invoke(wantLocalMode); } catch (Exception e) { _diag($"a mode-change listener failed: {e.Message}"); } // after our own sets converged — the listener's routes never race ours
         }
     }
 
-    private void ApplySet<T>(ref HashSet<T> applied, HashSet<T> wanted, Action<T> add, Action<T> remove, string what) where T : notnull
+    /// <summary>Spec #373: the direct set's add/remove composed with the leak-guard allow — the two move together so they never diverge at a stable point.</summary>
+    private void AddDirectWithCarveAllow(IPAddress ip) { _platform.AddCarveAllow(ip); _platform.AddDirectRoute(ip); }
+    private void RemoveDirectWithCarveAllow(IPAddress ip) { _platform.RemoveDirectRoute(ip); _platform.RemoveCarveAllow(ip); }
+
+    private void ApplySet(ref HashSet<IPAddress> applied, HashSet<IPAddress> wanted, HashSet<IPAddress> opposed, Action<IPAddress> add, Action<IPAddress> remove, string what, Dictionary<IPAddress, DateTime>? grace = null)
     {
-        foreach (var item in applied.Except(wanted).ToList()) { remove(item); applied.Remove(item); } // removes are best-effort by platform contract — drop either way; a stale route dies with cleanup-routing
+        var now = DateTime.UtcNow;
+        foreach (var item in applied.Except(wanted).ToList())
+        {
+            if (opposed.Contains(item)) { remove(item); applied.Remove(item); grace?.Remove(item); continue; } // spec #373: the policy moved it to the other set — no grace, it goes now
+            if (grace is { } g && g.TryGetValue(item, out var deadline))
+            {
+                if (deadline > now) { continue; } // spec #373: still under grace — the route (and its allow) outlives the expired mapping until the deadline
+                g.Remove(item);                  // grace expired — this pass removes it
+            }
+            else if (grace is not null)
+            {
+                var fresh = now.AddSeconds(_graceSeconds);
+                if (fresh > now) { grace[item] = fresh; continue; } // first departure — the grace window starts now (grace 0 falls through: no window at all)
+            }
+
+            remove(item); applied.Remove(item); // removes are best-effort by platform contract — drop either way; a stale route dies with cleanup-routing
+        }
+
+        if (grace is { } g2) { foreach (var item in wanted) { g2.Remove(item); } } // spec #373: re-observed — a stale deadline must not fire after a later departure
+
         foreach (var item in wanted.Except(applied))
         {
             try { add(item); applied.Add(item); }   // throws on failure → stays out of "applied" and is retried on the next change
             catch (Exception e) { _diag($"could not install a {what} route for {item}: {e.Message}"); }
         }
+    }
+
+    /// <summary>Spec #373: the grace deadlines get their own single-shot timer — an expired mapping's route must come down at
+    /// its deadline even when nothing else fires <see cref="IpDomainMap.Changed"/> (a quiet session with one departed IP).
+    /// Rescheduled on every apply; disposed with the router. Called under <see cref="_gate"/>.</summary>
+    private void RescheduleGraceTimer()
+    {
+        _graceTimer?.Dispose();
+        _graceTimer = null;
+        if (_grace.Count == 0 || _graceSeconds <= 0) { return; }
+
+        var due = _grace.Values.Min() - DateTime.UtcNow;
+        if (due < TimeSpan.Zero) { due = TimeSpan.Zero; }
+        _graceTimer = new Timer(_ => { try { Apply(); } catch { /* Apply never throws by contract — its failure paths diagnose; a bare timer callback that threw would take the process down */ } }, null, due, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>Session end: remove everything we installed (best effort, never throws), stop listening for map changes and clear the state file. The global rule itself is removed by TeardownFullTunnel.</summary>
@@ -182,6 +255,10 @@ public sealed class LocalExitRouter : IDisposable
 
         lock (_gate)
         {
+            _disposed = true; // spec #373: first — any ApplyLocked waiting on this gate (timer callback, map event) recomputes nothing once it gets it
+            _graceTimer?.Dispose(); // spec #373: stop the deadline fires before the sets come down — the flag above makes any already-in-flight callback a no-op
+            _graceTimer = null;
+
             foreach (var ip in _appliedTunnel.ToList())
             {
                 _platform.RemoveTunnelRoute(ip); // best effort — a failure must not block teardown; cleanup-routing covers the rest
@@ -190,8 +267,10 @@ public sealed class LocalExitRouter : IDisposable
             foreach (var ip in _appliedDirect.ToList())
             {
                 _platform.RemoveDirectRoute(ip);
+                _platform.RemoveCarveAllow(ip); // spec #373: the guard allow is session-scoped — it goes with its route (and with grace-retained entries too: they are kernel state)
             }
 
+            _grace.Clear();
             _appliedTunnel = []; _appliedDirect = [];
         }
         DeleteStateFile(_statePath);
@@ -225,6 +304,7 @@ public sealed class LocalExitRouter : IDisposable
                         if (Parse(s) is { } ip)
                         {
                             RemoveQuietly(() => platform.RemoveDirectRoute(ip));
+                            RemoveQuietly(() => platform.RemoveCarveAllow(ip)); // spec #373: the state file's Direct list is the carved set — its guard allows go with it
                         }
                     }
                 }

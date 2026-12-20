@@ -6,13 +6,12 @@ namespace IdNet.Client.Web.Api;
 /// moved out of <c>TunnelEndpoints</c>' endpoint lambdas into plain functions over <see cref="App.DesktopApp"/>, registered through
 /// <see cref="Routes"/> so both hosts serve identical bytes. The bodies were already transport-light — what moved here is only the parsing
 /// that used to sit inline in the lambda (<see cref="ConnectBody"/> binding). Bearer auth stays host-side on purpose: desktop enforces it
-/// in the adapter before the handler runs, Android trusts its in-process origin. Task 03 completes the area with the exit-node gateway
-/// selection pair (/api/gateways, /api/gateway/select), hand-mapped in TunnelEndpoints until now.</summary>
+/// in the adapter before the handler runs, Android trusts its in-process origin. Task 03 completes the area with the gateway listing
+/// (/api/gateways), hand-mapped in TunnelEndpoints until now. #347 removed the live /api/gateway/select pair with the client's
+/// live-switch path — the exit target now saves and applies at the next connect.</summary>
 internal static class TunnelApi
 {
     private sealed record ConnectBody(string? ProfileId);
-
-    private sealed record SelectGatewayBody(string? NodeIdHex);
 
     private sealed record DisconnectBody(bool? KeepLeakGuard);
 
@@ -32,13 +31,15 @@ internal static class TunnelApi
         catch (JsonException) { return false; }
     }
 
-    /// <summary>This area's routes in their original registration order (state first, then connect, disconnect, gateways, select).</summary>
+    /// <summary>This area's routes in their original registration order (state first, then connect, disconnect, gateways).</summary>
     public static IReadOnlyList<ApiClientRoute> Routes { get; } =
     [
         new("GET", "/api/state", (_, app) => Task.FromResult(ApiResponse.Ok(app.GetState()))),
 
         new("POST", "/api/connect", async (req, app) =>
         {
+            // #351: the body's profileId is a compatibility seam — any/missing/stale id resolves to the ONE profile,
+            // so the only 400 left here is the empty store's NoProfileError; validation refusals stay 409.
             var err = app.RequestConnect(req.Bind<ConnectBody>()?.ProfileId);
             if (err is null)
             {
@@ -63,20 +64,6 @@ internal static class TunnelApi
             gateways = app.Engine.AvailableGateways.Select(g => new { g.NodeIdHex, g.Name, g.OverlayIp, g.Version }),
             activeGateway = app.Engine.ActiveGatewayNodeId,
         }))),
-
-        new("POST", "/api/gateway/select", async (req, app) =>
-        {
-            var body = req.Bind<SelectGatewayBody>();
-            var err = app.Engine.SelectGateway(body?.NodeIdHex);
-            if (err == Tunnel.Engine.AppliesAtNextConnect)
-            {
-                // Plan full-tunnel-app-domain-rules: not a failure — the pick crosses a boundary baked at connect (Android's per-app tunnel)
-                // and applies at the next connect; the SPA shows that instead of an error.
-                return ApiResponse.Ok(new { ok = true, appliesAtNextConnect = true, message = err });
-            }
-
-            return err is null ? ApiResponse.Ok(new { ok = true }) : ApiResponse.Err(err, ApiStatus.BadRequest);
-        })
-        { ConsumesJson = true },
+        // #347: no /api/gateway/select — the exit target saves through /api/routing and applies at the next connect.
     ];
 }

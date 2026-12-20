@@ -30,33 +30,15 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 /* Plan exit-node-role honesty (#181): a disabled exit-role gate dims the whole surface to the house off-level (.72, as
    .policy-card.off) — entries stay readable while the page is clearly inert. */
 fieldset.role-gate:disabled { opacity: .72; }
-#dns-provider-url { margin-top: var(--s2); }
-
-/* transport chip per saved entry (plan dns-forwarding #135): DoH presets/URLs vs plain IPv4 forwarders, same pill shape,
-   tinted by kind — token colors only, like every other status pill on the page. */
-.dns-entry-chip {
-  flex: 0 0 auto;
-  padding: 0 var(--s2);
-  border: 1px solid var(--border-soft, #333);
-  border-radius: 8px;
-  font-size: 11px;
-  line-height: 16px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.dns-entry-chip.doh {
-  color: var(--accent, #7aa2ff);
-}
-.dns-entry-chip.plain {
-  color: var(--ok, #4ec97a);
-}
+/* #352: the DNS page's input/chip rules retired with the page — #dns-provider-url and the transport chip
+   (.dns-entry-chip + .doh/.plain, plan dns-forwarding #135) have no surface any more: DNS egress is fixed. */
 .status { font-size: 15px; margin: var(--s1) 0 0; }
 .status.ok { color: var(--accent); }
 .status.err { color: var(--err); }
 /* .hint / details.hint rules live in @idnet/ui's ui.css P1-atoms zone (kit Hint); .toggle-line in its forms zone (kit SettingLine) */
 .section h3 { margin: var(--s4) 0 var(--s2); }
-/* .section.inset is the bordered sub-panel inside a card (#dns-obs, #capture) — the kit Section's inset (plan #66 task 12); its one client hook: */
-.section.inset .toggle-line { margin-bottom: var(--s3); }
+/* #353: the .section.inset client hook (margin under a toggle-line) left with the DNS-observation panel — its one inset
+   user; the kit Section keeps the inset variant itself (ui.css carries the chrome). */
 
 /* ---- status hero (top of the Connection page) ---- */
 .hero-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
@@ -95,11 +77,6 @@ td.name .ver { font-weight: 400; }
 /* row-action icons (plan dashboard-redesign item 8): same button box, the glyph centred inside it — hover colours stay per the existing conventions (button:hover / button.danger:hover) */
 /* the .icon sizing lives in @idnet/ui's ui.css P1-atoms zone (kit Icon) */
 .row-actions button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; gap: var(--s1); }
-tr.active-prof td.name::after { content: " ●"; color: var(--accent); }
-/* a profile row is a button (click / Enter / Space picks it) */
-tr.prof-row { cursor: pointer; }
-tr.prof-row:hover > td { background: var(--panel-2); }
-tr.prof-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* one ordered routing rule table (plan one-routing-table #283) — the pinned Direct band is the kit RuleGroup, rows are kit
    RuleMembers; the app half only lays the row out. The dry-run check (POST /api/routing/check) is ADVISORY: the check's own
@@ -117,8 +94,14 @@ tr.prof-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2
 input.input-error, input.input-error:focus { border-color: var(--err); }
 .er-error { color: var(--err); font-size: 12px; margin-top: var(--s1); }
 .er-test { margin-top: var(--s2); grid-template-columns: minmax(var(--w-control-min), 1fr) minmax(var(--w-control-min), 1fr) auto; } /* plan #125 C3/C7: kit grid-toolbar tracks — the two test inputs share the fill tracks, the result line wraps on an auto track */
+/* text mode (issue #366): the box rides the kit's element-level textarea rule (mono, 100 % width) — taller than a
+   one-field box because it holds the whole table; the per-line error list wears the check's own words (.rr-error's
+   err colour + 12 px) on the spacing scale */
+.rules-text { min-height: 320px; resize: vertical; }
+.rules-text-errors { list-style: none; margin: var(--s2) 0 0; padding: 0; color: var(--err); font-size: 12px; }
+.rules-text-errors li + li { margin-top: var(--s1); }
 
-/* the firewall's peer list: search + all/online/blocked chips + the "online first" sort */
+/* the devices peer list: search + all/online chips + the "online first" sort (#361: the page is a pure peer list — the rules and the forwards cards left with them) */
 /* .chips + button.chip(+.active) live in @idnet/ui's ui.css P1-atoms zone (kit ChipGroup) */
 
 /* captured-domain families (plan captured-domains-grouping): a band per registrable domain, its member names indented below */
@@ -133,9 +116,7 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
   .capture-bar { grid-template-columns: minmax(180px, 1fr) auto auto; row-gap: var(--s1); } /* the medium belt: filter | sort | target on the line, the note + add button flow to the second — the flex-wrap behaviour this bar had, on grid tracks */
 }
 
-/* the DNS-observation panel (#dns-obs): the health dot's colour stays inline — it is the one dynamic value */
-#dns-obs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
-#dns-obs-recent { margin-top: var(--s2); white-space: pre-line; }
+/* #353: the DNS-observation panel's #dns-obs-dot / #dns-obs-recent rules left with the panel. */
 
 /* ---- toasts — every toast rule (the #toasts/.toast/.toast.err shell + entry animation AND the flex/count/close
    parts the kit Toasts renders) lives in @idnet/ui's ui.css since plan #66 P5; only the client-only extras stay:
@@ -153,9 +134,9 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
 /* the kit Banner's .reconnect-banner strip rules live in ui.css since plan #66 P5 — no client copy */
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
 
-/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Only Firewall uses the grid; Connection/Routing/DNS/Updates/Logs/Statistics are not in its selector, so they never see it ---- */
+/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. #361: the grid's last user — the Firewall page's rules + forwards cards — left with the features, so no page's selector carries it now; Connection/Routing/DNS/Updates/Logs/Statistics never were in it ---- */
 @media (min-width: 1200px) {
-  /* two card columns on Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto. Connection left the grid with plan exit-node-picker-in-connection-card: the Exit Node card that filled column 2 became a line of the Connection card, so the hero, the connect bar and that card stack in the plain .single column */
+  /* the grid's two card columns belonged to the old Firewall page (Devices' rules + forwards cards — gone with #361); minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto. Connection left the grid with plan exit-node-picker-in-connection-card: the Exit Node card that filled column 2 became a line of the Connection card, so the hero, the connect bar and that card stack in the plain .single column */
   /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush. Sticky works the same in the flex column ---- */
   #connect-bar { position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
 }
@@ -233,20 +214,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 }
 
 /* ---- plan #144: Profiles page and Connection profile dropdown ---- */
-.profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--s3); }
-.profile-manage-card { padding: var(--s4) var(--s5); }
-.profile-manage-card.selected { border-color: var(--accent-dim); box-shadow: inset 3px 0 0 var(--accent); }
-.profile-manage-card.live:not(.selected) { border-color: var(--accent-dim); }
-.profile-manage-card .pm-head { display: flex; align-items: flex-start; gap: var(--s2); }
-.profile-manage-card .pm-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
-.profile-manage-card .pm-actions { display: flex; gap: var(--s1); flex: none; }
-.profile-manage-card .pm-server { margin-top: var(--s1); color: var(--dim); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
-.profile-manage-card .pm-meta { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; margin-top: var(--s3); }
-.profile-manage-card .profiles-note { margin-top: var(--s2); }
-.profiles-page-note { color: var(--dim); font-size: 11.5px; line-height: 1.5; margin: 0; max-width: 74ch; }
-.profile-empty-action { margin-top: var(--s3); }
 .profile-select-card { padding: var(--s4) var(--s5); }
-.profile-select-card select { width: 100%; min-width: 0; max-width: none; font-size: 13px; padding: var(--s2) var(--s3); }
 .profile-select-meta { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; margin-top: var(--s2); font-size: 11px; }
 .profile-select-card .profiles-note { margin-top: var(--s2); }
 .card2 { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: var(--s4); }
@@ -257,16 +225,12 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 .btn-link:hover { text-decoration: underline; }
 .count { display: inline-flex; align-items: center; justify-content: center; min-width: 19px; height: 18px; padding: 0 var(--s1); border-radius: 999px; background: var(--panel-2); color: var(--dim); font-size: 10.5px; font-weight: 600; }
 @media (max-width: 599.98px) {
-  .profile-grid { grid-template-columns: 1fr; }
-  .profile-select-card, .profile-manage-card { padding: var(--s3) var(--s4); }
+  .profile-select-card { padding: var(--s3) var(--s4); }
+  .profiles-empty { grid-template-columns: minmax(0, 1fr); } /* #351: the one-profile onboarding stacks on phones — the two-column copy|action grid overflowed the viewport at 390 px (the max-content copy column squeezed the CTA) */
 }
 
-/* ---- plan #144: DNS page summary ---- */
-.dns-summary-mode { margin: var(--s2) 0; font-size: 12.5px; }
-.dns-summary-chain { display: flex; gap: var(--s1); flex-wrap: wrap; }
-.dns-summary-chain .badge { border: 1px solid var(--line); background: var(--bg); padding: var(--s1) var(--s2); }
-.dns-page-chain { margin-top: var(--s4); }
-.dns-provider-name { display: inline-flex; align-items: center; gap: var(--s1); min-width: 0; }
+/* #352: the plan #144 DNS page summary rules retired with DnsSummary/DnsPage — .dns-summary-mode,
+   .dns-summary-chain (+ .badge), .dns-page-chain and .dns-provider-name have no surface any more. */
 
 /* ---- plan #144: Connection two-column composition and hero-owned primary action ---- */
 .connection-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
@@ -280,8 +244,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   .connection-grid .col-main { order: 2; }
   .connection-grid .profile-select-card { order: 1; }
   .connection-grid .col-side { order: 2; }
-  .connection-grid #dns-summary { order: 3; }
-  .connection-grid .update-panel { order: 4; }
+  .connection-grid .update-panel { order: 4; } /* #352: the order-3 #dns-summary slot left with the DNS card */
 }
 @media (max-width: 599.98px) {
   body:has(#page-connection:not(.hidden)) #toasts { bottom: var(--s3); }

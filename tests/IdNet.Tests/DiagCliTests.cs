@@ -161,7 +161,7 @@ public class DiagCliTests
 
     private static string PortOf(string prefix) => new Uri(prefix).Port.ToString();
 
-    /// <summary>Runs DiagCommand with both consoles redirected (same pattern as the port-forwards CLI facts).</summary>
+    /// <summary>Runs DiagCommand with both consoles redirected (same pattern as the doctor CLI facts).</summary>
     private static async Task<(string Out, string Error, int Code)> RunCli(string[] args)
     {
         var @out = new StringWriter();

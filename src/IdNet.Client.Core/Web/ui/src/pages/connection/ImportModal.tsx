@@ -6,7 +6,7 @@ import { useClient } from "../../client";
 import type { Profile } from "../../types";
 
 export default function ImportModal({ onClose }: { onClose: () => void }) {
-  const { api, d, toast, refreshProfiles } = useClient();
+  const { api, toast, refreshProfiles } = useClient();
   const [link, setLink] = useState("");
   const [json, setJson] = useState("");
   const [err, setErr] = useState("");
@@ -33,9 +33,8 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
         ({ profile } = await api<{ profile: Profile }>("/api/import", { method: "POST", body: text }));
       }
       onClose();
-      await refreshProfiles();
-      d({ type: "active-id", id: profile.id });
-      toast(`imported “${profile.name}” — select it and press Connect`);
+      await refreshProfiles(); // #351: the import REPLACES the stored profile (the server's answer) — the list is re-read, nothing to select
+      toast(`imported “${profile.name}” — it is the device's profile now; press Connect to use it`);
     } catch (e) {
       setBusy(false); // error → re-enable for a retry; on success the unmount already dropped the latch
       setErr((e as Error).message);

@@ -16,7 +16,7 @@ public sealed record CachedPeer(
 
 /// <summary>The persisted directory: own assignment (the TUN keeps its address across an outage) plus the members (plan
 /// lan-direct #178). Written atomically (tmp + rename) with owner-only mode after every directory change to
-/// <c>&lt;config dir&gt;/mesh-cache.json</c> — the access-rules.json write pattern; a cache is a hint, never authority:
+/// <c>&lt;config dir&gt;/mesh-cache.json</c>; a cache is a hint, never authority:
 /// the next successful registration replaces it wholesale.</summary>
 public sealed record CachedDirectory(
     [property: JsonPropertyName("OverlayIp")] string? OverlayIp,
@@ -60,13 +60,16 @@ internal static class MeshDirectoryCache
 
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(directory, Json));
-        try
+        if (!OperatingSystem.IsWindows()) // modes do not exist on Windows — the guard both skips the call there (CA1416) and keeps the best-effort catch for POSIX only, same posture as ServiceFiles.TightenSecretMode
         {
-            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-        catch
-        {
-            // best effort (Windows)
+            try
+            {
+                File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            catch
+            {
+                // best effort — a POSIX filesystem may refuse the mode; the write still lands
+            }
         }
 
         File.Move(tmp, path, overwrite: true); // rename is atomic on POSIX

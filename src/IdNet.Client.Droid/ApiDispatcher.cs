@@ -291,7 +291,7 @@ internal static class ApiDispatcher
     {
         string? profileId = null;
         try { profileId = JsonSerializer.Deserialize<ConnectBody>(req.Body ?? "", ApiJson.Options)?.ProfileId; }
-        catch (JsonException) { /* absent/garbage body → connect with the persisted selection, like RequestConnect(null) */ }
+        catch (JsonException) { /* absent/garbage body → connect with the ONE stored profile (#351 — RequestConnect resolves any id to it) */ }
         bool granted;
         try
         {

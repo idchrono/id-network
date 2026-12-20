@@ -75,12 +75,13 @@ public sealed class DiagChecksLeakGuardTests
     }
 
     [Fact]
-    public async Task Debris_While_Disconnected_Fails_Naming_Cleanup_Routing()
+    public async Task Debris_While_Disconnected_Fails_Naming_Both_Remedies()
     {
         var r = await Run(armed: false, new(true, true, "31 rules, deny in force"));
         Assert.Equal(DiagStatus.Fail, r.Status);
         Assert.Contains("debris", r.Detail);
         Assert.Contains("cleanup-routing", r.Detail + r.Hint);
+        Assert.Contains("Network settings", r.Hint); // spec #349: BOTH restore remedies named — the CLI and the #337 web action
     }
 
     [Fact]
@@ -154,7 +155,8 @@ public sealed class DiagChecksLeakGuardTests
             LeakGuardProvider = () => new DiagLeakGuardWanted(true, Policy()),
             Platform = new FakeGuardPlatform { Observed = new(true, true, "in force") },
         };
-        var report = (await runner.TryStart(ctx, null, CancellationToken.None))!;
+        var run = runner.TryStart(ctx, null, CancellationToken.None)!; // a fresh runner never rejects a concurrent start — the `!` is the test's premise
+        var report = (await run)!;
 
         Assert.Equal(DiagLayer.LeakGuard, report.Layers[0].Layer); // FIRST in the walk
         Assert.NotEqual(DiagStatus.Skip, report.Layers[0].Checks[0].Status);
@@ -172,10 +174,9 @@ public sealed class DiagChecksLeakGuardTests
         {
             var platform = new GuardedProbePlatform();
             var app = new DesktopApp(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
-                Path.Combine(dir, "rules.json"), Path.Combine(dir, "port-forwards.json"), Path.Combine(dir, "routing.json"), platform,
+                Path.Combine(dir, "routing.json"), platform,
                 Path.Combine(dir, "update-settings.json"), Path.Combine(dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
-            app.Engine.CapturedDomainsPath = Path.Combine(dir, "captured-domains.json");
             app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
             app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
             app.Engine.ProviderHostResolver = _ => [];
@@ -237,7 +238,7 @@ public sealed class DiagChecksLeakGuardTests
 
         public bool Armed;
         public void Install(GuardPolicy policy) => Armed = true;
-        public void Remove() => Armed = false;
+        public bool Remove() { Armed = false; return true; }
         public bool GuardInstalled => Armed;
 
         public DiagProbeResult TunProbe() => new(false, "fake");
@@ -251,6 +252,8 @@ public sealed class DiagChecksLeakGuardTests
     // The verbatim `iptables -S IDNETGUARD` output (iptables 1.8.11 nf_tables) of what LeakGuard.InstallCommands(Policy("idnet0"))
     // writes: host destinations saved with /32, protocol rules with the explicit -m tcp/-m udp match module — the save-dialect
     // the probes must read (#175: matching these lines against install-dialect fragments reported every host entry missing forever).
+    // Spec #373: the chain now carries the carve-out jump right before the DROP — the router's per-destination allows live in
+    // IDNETCARVE itself, and the jump line is NOT an allow: the parser must never read it as drift.
     private const string LinuxChainOk = """
         -P IDNETGUARD ACCEPT
         -A IDNETGUARD -o idnet0 -j ACCEPT
@@ -263,6 +266,7 @@ public sealed class DiagChecksLeakGuardTests
         -A IDNETGUARD -m mark --mark 0x4944/0xffffffff -j ACCEPT
         -A IDNETGUARD -d 203.0.113.9/32 -p tcp -m tcp --dport 7098 -j ACCEPT
         -A IDNETGUARD -d 203.0.113.9/32 -p udp -m udp --dport 7099 -j ACCEPT
+        -A IDNETGUARD -j IDNETCARVE
         -A IDNETGUARD -j DROP
         """;
 
@@ -349,6 +353,35 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("'IDNETGUARD' not loaded", LinuxProbe.AssessGuard(null, "", Policy()).Detail);
     }
 
+    [Fact] // spec #373: the carve-out surface is DYNAMIC router state, never allow-list drift — the guard chain's
+    // jump line is not an allow (the fixture above carries it and still reads as a full match), and the carve chain's
+    // own entries are counted for the detail and compared against NOTHING: a live carve-out must never read as a
+    // stale allow-list (the AC's first clause), while debris without a guard stays the cleanup-routing verdict's
+    // (NetConfig.RoutingLeftoversPresent's — pinned in CleanupRoutingCommandTests)
+    public void LinuxParser_CarveOutEntries_Are_Dynamic_Never_Stale()
+    {
+        var ok = LinuxProbe.AssessGuard(LinuxChainOk, LinuxOutputJumped, Policy("idnet0"));
+        Assert.True(ok.Installed);
+        Assert.True(ok.AllowListMatches, ok.Detail); // the #373 jump line changed nothing — the jump is not an allow and drops nothing
+
+        const string carveDump = """
+            -P IDNETCARVE ACCEPT
+            -A IDNETCARVE -d 198.51.100.7/32 -j ACCEPT
+            -A IDNETCARVE -d 203.0.113.5/32 -j ACCEPT
+            """;
+        Assert.Equal(2, LinuxProbe.CountCarveEntries(carveDump)); // the count rides the probe's detail…
+        Assert.Equal(0, LinuxProbe.CountCarveEntries(null));      // …absent chain (TryCapture's null) = no entries…
+        Assert.Equal(0, LinuxProbe.CountCarveEntries("-P IDNETCARVE ACCEPT\n")); // …an emptied shell counts nothing…
+        Assert.Equal(0, LinuxProbe.CountCarveEntries("-A IDNETCARVE -j RETURN\n")); // …and only per-destination ACCEPTs are entries
+
+        // …and the count never feeds the verdict: the platform probe appends it to the DETAIL only, and the verdict
+        // table reads Installed/AllowListMatches alone — an armed guard with live carve-out entries is a Pass.
+        var judged = LeakGuardCheck.Judge(true, new LeakGuardObserved(true, true,
+            "13 rules, deny in force, allow-list matches; 2 carve-out entries (dynamic, #373)"));
+        Assert.Equal(DiagStatus.Pass, judged.Status);
+        Assert.DoesNotContain("stale", judged.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
     // The verbatim shape of `pfctl -a com.apple/000.idnet -s rules` (issue #254): pfctl's normalized kernel rule text. A
     // single port prints as `port = N`, an unset address family as `all`, and a `proto { udp, tcp }` list is expanded at
     // load time; the const tables print as <idnetguard>/<idnetguard_doh> — their CONTENTS never do.
@@ -396,6 +429,32 @@ public sealed class DiagChecksLeakGuardTests
         Assert.True(plainVerdict.Installed);
         Assert.False(plainVerdict.AllowListMatches);
         Assert.Contains("plain 192.168.1.1/5300", plainVerdict.Detail);
+    }
+
+    [Fact] // spec #373: the guard's carve-out passes (the runtime table <idnetguard_carve>) are DYNAMIC router state,
+    // never allow-list drift — the kernel dump carries the table-referencing passes and the verdict still reads as a
+    // full match. The allow-list checks name `to <idnetguard>` WITH the closing bracket, so they cannot substring-match
+    // `to <idnetguard_carve>`; the passes match no expected signature, and a live carve-out never reads as stale.
+    public void MacParser_CarveOut_Passes_Are_Dynamic_Never_Stale()
+    {
+        const string withCarve = """
+            pass in quick all flags S/SA keep state
+            pass out quick on lo0 all flags S/SA keep state
+            pass out quick on utun4 all flags S/SA keep state
+            pass out quick inet from any to 192.168.0.0/24 flags S/SA keep state
+            pass out quick inet from any to 255.255.255.255/32 flags S/SA keep state
+            pass out quick inet from any to 224.0.0.0/4 flags S/SA keep state
+            pass out quick proto tcp from any to <idnetguard> port = 7098 flags S/SA keep state
+            pass out quick proto udp from any to <idnetguard> port = 7099 flags S/SA keep state
+            pass out quick proto tcp from any to <idnetguard_doh> port = 443 flags S/SA keep state
+            pass out quick inet from any to <idnetguard_carve> flags S/SA keep state
+            pass out quick inet6 from any to <idnetguard_carve> flags S/SA keep state
+            block drop out quick all
+            """;
+        var verdict = MacProbe.ParseGuard(withCarve, pfEnabled: true, Policy("utun4"));
+        Assert.True(verdict.Installed);
+        Assert.True(verdict.AllowListMatches, verdict.Detail); // the #373 passes changed nothing — dynamic state, not drift
+        Assert.DoesNotContain("missing", verdict.Detail);
     }
 
     [Fact] // issue #254: an anchor the live main ruleset does not attach is inert — never "installed", and it names the fix

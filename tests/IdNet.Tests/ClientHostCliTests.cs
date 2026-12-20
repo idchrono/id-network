@@ -127,7 +127,9 @@ public class ClientHostCliTests : IDisposable
     [Fact]
     public async Task Deep_Link_With_No_Running_Instance_Exits_Two_Before_The_Host_Starts()
     {
-        InstanceChannels.Enabled = false; // documented host opt-in (IInstanceChannel): every process owns its instance — the state after a scheme-handler click while the client is down
+        var dir = Directory.CreateTempSubdirectory("idnet-deeplink-").FullName;
+        var prevDir = ConfigPaths.OverrideDirectory; // own config dir: its ctl.sock has no live peer, so this process owns its instance — the state after a scheme-handler click while the client is down
+        ConfigPaths.OverrideDirectory = dir;
         try
         {
             var (output, error, code) = await RunHostAsync(Host(new DispatchPlatform()), DeepLink);
@@ -138,7 +140,8 @@ public class ClientHostCliTests : IDisposable
         }
         finally
         {
-            InstanceChannels.Enabled = null;
+            ConfigPaths.OverrideDirectory = prevDir;
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         }
     }
 

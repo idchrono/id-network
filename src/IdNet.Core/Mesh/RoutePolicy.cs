@@ -5,7 +5,7 @@ using IdNet.Core.Protocol;
 namespace IdNet.Core.Mesh;
 
 // plan one-routing-table #283: the enums, records and the compiled policy live in IdNet.Core so
-// MeshNode never depends on Client.Core (the same placement rule as PeerAccessPolicy).
+// MeshNode never depends on Client.Core (the same placement rule as the engine's policy objects).
 
 /// <summary>What a routing row matches: a per-app id (Android package / Linux desktop id), a
 /// destination-domain regex fed by DNS observation, or an IPv4 CIDR judged from the packet alone.</summary>
@@ -47,8 +47,8 @@ public enum RouteBase
 public sealed record RouteRule(string Id, bool Enabled, RouteMatchKind Kind, string Match, RouteActionKind Action, string? NodeId = null);
 
 /// <summary>One routing question. The caller states only what THIS consultation knows: a packet
-/// knows destination + app + observed domains; the kernel route pass knows no app; a name
-/// resolution sets <see cref="IsNameResolution"/> so the caller can keep its DNS machinery outside
+/// knows destination + app + observed domains; the kernel route pass knows no app; the caller marks
+/// a name resolution with <see cref="IsNameResolution"/> so it can keep its DNS machinery outside
 /// the refusal business; the "which gateway is active" state read knows nothing. Nulls never match
 /// an <c>app</c>/<c>domain</c>/<c>ip</c> row.</summary>
 public readonly record struct RouteQuery
@@ -68,9 +68,6 @@ public readonly record struct RouteQuery
     /// <summary>A data packet leaving the TUN: destination, the flow's app (null where none), the destination's observed domains (null where no observation).</summary>
     public static RouteQuery ForPacket(IPAddress dest, string? app, IReadOnlyCollection<string>? domains) =>
         new() { Destination = dest, App = app, Domains = domains };
-
-    /// <summary>A DNS query toward a configured resolver.</summary>
-    public static RouteQuery ForNameResolution(IPAddress dest) => new() { Destination = dest, IsNameResolution = true };
 
     /// <summary>The kernel route pass (per-destination routes, Android membership): no app identity exists at the kernel level.</summary>
     public static RouteQuery ForKernel(IPAddress dest, IReadOnlyCollection<string>? domains) =>
@@ -104,8 +101,7 @@ public sealed record RoutingPlan(
 /// evaluated by ONE query API — <see cref="Matches"/> answers every row matching a
 /// <see cref="RouteQuery"/> in file order (a caller with liveness of its own, like
 /// <see cref="MeshNode"/>, walks them; <see cref="Effective"/> answers the plain "where does this go"
-/// question). Same hot-swap shape as <see cref="PeerAccessPolicy"/> / the retired
-/// <c>ExitRoutingPolicy</c>: one immutable snapshot (rows, compiled regexes/CIDRs, the memoized
+/// question). Same hot-swap shape as the retired <c>ExitRoutingPolicy</c>: one immutable snapshot (rows, compiled regexes/CIDRs, the memoized
 /// <see cref="Plan"/>) swapped atomically via <see cref="Volatile"/>, a content fingerprint so an
 /// equivalent re-set is silent, and <see cref="Changed"/> on real change — a live session sees an
 /// edit on its next packet without reconnect. Invalid rows never reach a policy in production: the

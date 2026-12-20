@@ -1,5 +1,8 @@
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using IdNet.Core.Install;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Core.Net;
 
@@ -41,7 +44,8 @@ public static class MacNetConfig
     /// interface names as gateways, so the utun's own <paramref name="overlayIp"/> is used instead.</summary>
     public static void SetupFullTunnel(string iface, IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
     {
-        TeardownFullTunnel(serverIp, localSubnets);
+        var directlyConnected = DirectlyConnectedCidrs();
+        TeardownFullTunnel(serverIp, localSubnets, directlyConnected);
         var gw = ResolveGateway(serverIp);
         // Without the physical gateway there is no escape route for idnet's own traffic — installing the /1
         // defaults would black-hole the control link within a minute. Refuse; the caller falls back to split mode.
@@ -50,31 +54,23 @@ public static class MacNetConfig
             throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
         }
 
-        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets))
+        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets, directlyConnected))
         {
             RunIpc(cmd, args);
         }
     }
 
     /// <summary>The ordered commands for <see cref="SetupFullTunnel"/> (exposed for tests; no execution).</summary>
-    internal static IReadOnlyList<(string Cmd, string Args)> FullTunnelCommands(string iface, IPAddress serverIp, IPAddress? gw, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
+    internal static IReadOnlyList<(string Cmd, string Args)> FullTunnelCommands(string iface, IPAddress serverIp, IPAddress? gw, IPAddress overlayIp,
+        IReadOnlyList<string>? localSubnets = null, IReadOnlyCollection<string>? directlyConnected = null)
     {
         var tunGw = overlayIp.ToString();
         var list = new List<(string, string)>();
-        if (localSubnets is not null)
+        if (gw is not null)
         {
-            foreach (var cidr in localSubnets)
+            foreach (var cidr in LanBypassTargets(localSubnets, directlyConnected))
             {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                if (gw is not null)
-                {
-                    list.Add(("route", $"add -net {trimmed} {gw}"));
-                }
+                list.Add(("route", $"add -net {cidr} {gw}"));
             }
         }
         // The escape is installed BEFORE the /1 flip (the #177 invariant, matching InstallGlobalTunnelDefault and the
@@ -92,12 +88,110 @@ public static class MacNetConfig
 
     /// <summary>Remove the full-tunnel routes. With <paramref name="serverIp"/> the per-server escape route is
     /// removed too; without it the /1 defaults are flushed (crash recovery — <c>cleanup-routing</c>).</summary>
-    public static void TeardownFullTunnel(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
+    public static void TeardownFullTunnel(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null) =>
+        TeardownFullTunnel(serverIp, localSubnets, DirectlyConnectedCidrs());
+
+    private static void TeardownFullTunnel(IPAddress? serverIp, IReadOnlyList<string>? localSubnets, IReadOnlyCollection<string>? directlyConnected)
     {
-        foreach (var (cmd, args) in TeardownCommands(serverIp, localSubnets))
+        foreach (var (cmd, args) in TeardownCommands(serverIp, localSubnets, directlyConnected))
         {
             RunIpcQuiet(cmd, args);
         }
+    }
+
+    /// <summary>The LAN bypass CIDRs that actually need a route out the physical gateway: the configured local-row CIDRs
+    /// minus any already covered by a directly-connected physical subnet. A connected subnet's own route is more specific
+    /// than the /1 split already, so it stays bypassed without help; adding a gateway route for it would replace that
+    /// connected route with a self-referential one (the gateway resolves through the route being replaced), which reads
+    /// as "Network is unreachable" / "No route to host" for the LAN, the DNS server and the server escape alike.</summary>
+    internal static IReadOnlyList<string> LanBypassTargets(IReadOnlyList<string>? localSubnets, IReadOnlyCollection<string>? directlyConnected)
+    {
+        var direct = new List<Ipv4Cidr.Parsed>();
+        foreach (var cidr in directlyConnected ?? [])
+        {
+            if (Ipv4Cidr.TryParse(cidr, out var parsed))
+            {
+                direct.Add(parsed);
+            }
+        }
+
+        var targets = new List<string>();
+        foreach (var raw in localSubnets ?? [])
+        {
+            var trimmed = raw.Trim();
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            if (Ipv4Cidr.TryParse(trimmed, out var candidate)
+                && direct.Any(d => d.PrefixLen <= candidate.PrefixLen && Ipv4Cidr.Contains(d, candidate.Network)))
+            {
+                continue; // already on-link: the connected route beats the /1 split without a gateway route
+            }
+
+            targets.Add(trimmed);
+        }
+
+        return targets;
+    }
+
+    /// <summary>The live directly-connected IPv4 subnets of the physical interfaces (loopback and tunnel interfaces
+    /// excluded) — the same interface-table truth the leak guard's LAN allow-list uses. Best effort: an unreadable table
+    /// reads as none, keeping the bypass commands unchanged.</summary>
+    internal static IReadOnlyList<string> DirectlyConnectedCidrs()
+    {
+        var cidrs = new List<string>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (!MacProbe.IsPhysicalLanInterface(ni.Name, ni.NetworkInterfaceType, ni.OperationalStatus))
+                {
+                    continue;
+                }
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork)
+                    {
+                        continue;
+                    }
+
+                    var mask = ua.IPv4Mask;
+                    if (mask is null && ua.PrefixLength is > 0 and <= 32)
+                    {
+                        mask = IPAddress.Parse(Netmask(ua.PrefixLength));
+                    }
+
+                    if (mask is null)
+                    {
+                        continue;
+                    }
+
+                    var bytes = ua.Address.GetAddressBytes();
+                    var maskBytes = mask.GetAddressBytes();
+                    var net = new byte[4];
+                    var prefix = 0;
+                    for (var i = 0; i < 4; i++)
+                    {
+                        net[i] = (byte)(bytes[i] & maskBytes[i]);
+                        prefix += System.Numerics.BitOperations.PopCount(maskBytes[i]);
+                    }
+
+                    if (prefix is > 0 and <= 32)
+                    {
+                        cidrs.Add($"{new IPAddress(net)}/{prefix}");
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // interface table unreadable — no direct CIDRs known; the bypass list is then kept verbatim
+        }
+
+        return cidrs;
     }
 
     /// <summary>Re-establish the server escape route after an OS network change (plan #177): converge the escape host route
@@ -162,21 +256,13 @@ public static class MacNetConfig
         return result.StandardOutput;
     }
 
-    internal static IReadOnlyList<(string Cmd, string Args)> TeardownCommands(IPAddress? serverIp, IReadOnlyList<string>? localSubnets = null)
+    internal static IReadOnlyList<(string Cmd, string Args)> TeardownCommands(IPAddress? serverIp, IReadOnlyList<string>? localSubnets = null,
+        IReadOnlyCollection<string>? directlyConnected = null)
     {
         var list = new List<(string, string)>();
-        if (localSubnets is not null)
+        foreach (var cidr in LanBypassTargets(localSubnets, directlyConnected))
         {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                list.Add(("route", $"delete -net {trimmed}"));
-            }
+            list.Add(("route", $"delete -net {cidr}"));
         }
         if (serverIp is not null)
         {
@@ -209,18 +295,9 @@ public static class MacNetConfig
         }
 
         RunIpcQuiet("route", $"delete -host {serverIp}"); // converge over stale state, like SetupFullTunnel's teardown-first
-        if (localSubnets is not null)
+        foreach (var cidr in LanBypassTargets(localSubnets, DirectlyConnectedCidrs()))
         {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                RunIpc("route", $"add -net {trimmed} {gw}"); // LAN stays physical — mirrors FullTunnelCommands' order (before the /1s)
-            }
+            RunIpc("route", $"add -net {cidr} {gw}"); // LAN stays physical — mirrors FullTunnelCommands' order (before the /1s)
         }
 
         RunIpc("route", $"add -host {serverIp} {gw}");
@@ -233,18 +310,9 @@ public static class MacNetConfig
     /// <summary>Remove ONLY the global tunnel default (best effort, never throws) — the live full-tunnel → local-default switch; session end is covered by <see cref="TeardownFullTunnel"/>.</summary>
     public static void RemoveGlobalTunnelDefault(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
-        if (localSubnets is not null)
+        foreach (var cidr in LanBypassTargets(localSubnets, DirectlyConnectedCidrs()))
         {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                RunIpcQuiet("route", $"delete -net {trimmed}"); // stale ones are harmless either way — this keeps `route -n get` honest
-            }
+            RunIpcQuiet("route", $"delete -net {cidr}"); // stale ones are harmless either way — this keeps `route -n get` honest
         }
 
         RunIpcQuiet("route", "delete -net 0.0.0.0/1");

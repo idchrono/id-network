@@ -1,9 +1,0 @@
-{
-  "method": "POST",
-  "path": "/api/selection",
-  "status": 400,
-  "contentType": "application/json; charset=utf-8",
-  "body": {
-    "error": "unknown profile 'nope'"
-  }
-}

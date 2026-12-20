@@ -453,7 +453,7 @@ public sealed class RouteTracer
     {
         if (o.Verdict != FlowTapResult.VerdictPeer || o.NodeId is not { } node)
         {
-            return o.Verdict == FlowTapResult.VerdictRefused ? "a block row or default, or a member's access rules" : "the engine's walk";
+            return o.Verdict == FlowTapResult.VerdictRefused ? "a block row or default" : "the engine's walk";
         }
 
         if (node == facts.PreferredGateway)

@@ -75,8 +75,12 @@ public sealed class ApiContractGoldenTests
         });
 
     [Fact]
-    public async Task Connect_Unknown_Profile_Golden()
-        => await CaptureAsync("connect-unknown-profile", HttpMethod.Post, "/api/connect", fx => fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" }));
+    public async Task Connect_Stale_Profile_Id_Golden()
+        => await CaptureAsync("connect-stale-profile-id", HttpMethod.Post, "/api/connect", async fx =>
+        {
+            fx.AddProfile("golden-tunnel"); // #351: the store holds the ONE profile…
+            return await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" }); // …and a stale id resolves to it — the answer is the plain 202, not the old 409
+        });
 
     [Fact]
     public async Task Connect_Missing_Server_Key_Golden()
@@ -110,54 +114,15 @@ public sealed class ApiContractGoldenTests
     public async Task Disconnect_Unauthorized_Golden()
         => await CaptureAsync("disconnect-unauthorized", HttpMethod.Post, "/api/disconnect", fx => fx.Http.PostAsync("/api/disconnect", null));
 
-    // ---- gateway selection (task 03) ---------------------------------------------------------------
+    // ---- gateway listing (task 03) ---------------------------------------------------------------
+    // #347 removed the /api/gateway/select goldens with the client's live-switch path: the exit target saves through
+    // /api/routing (its own goldens + the save-time gates in DesktopWebApiTests) and applies at the next connect.
 
     [Fact]
     public async Task Gateways_Idle_Golden()
         => await CaptureAsync("gateways-idle", HttpMethod.Get, "/api/gateways", fx => fx.SendAsync(HttpMethod.Get, "/api/gateways"));
 
-    [Fact]
-    public async Task GatewaySelect_Unknown_Node_Golden()
-        => await CaptureAsync("gateway-select-unknown", HttpMethod.Post, "/api/gateway/select", fx => fx.SendAsync(HttpMethod.Post, "/api/gateway/select", new { nodeIdHex = "deadbeef" }));
-
-    // #317: "this device" over an enabled block row is refused live with the save's wording — under the local default the
-    // block row would go silently inert (the refusal rides the tunnel). The refusal only exists on a CONNECTED full-tunnel
-    // session, so this scenario dials a real CoordinationServer with a minted profile; the block row is stored before connect.
-    [Fact]
-    public async Task GatewaySelect_Local_Over_A_Block_Row_Golden()
-        => await CaptureAsync("gateway-select-local-blocked", HttpMethod.Post, "/api/gateway/select", async fx =>
-        {
-            await using var server = MeshServerFixture.Create();
-            var put = await fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"rules":[{"id":"b1","kind":"domain","match":"^ads\\.","action":"block"}]}""");
-            Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-
-            var (cfg, _) = server.Mint();
-            var profile = fx.App.AddProfile(new Profile
-            {
-                Name = "golden-blocked",
-                Host = "127.0.0.1",
-                TcpPort = server.Server.TcpPort,
-                UdpPort = server.Server.UdpPort,
-                ServerPubHex = cfg.ServerPubHex,
-                NodeKeyHex = cfg.NodeKeyHex,
-                Network = cfg.Network,
-            });
-            fx.App.Engine.DnsBindPort = FreeUdpPort(); // the session's resolver binds a free loopback port, never 53
-            Assert.Equal(HttpStatusCode.Accepted, (await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = profile.Id })).StatusCode);
-
-            var deadline = DateTime.UtcNow.AddSeconds(15);
-            while (fx.App.Engine.State != TunnelState.Connected)
-            {
-                Assert.True(DateTime.UtcNow < deadline, "the full-tunnel session never connected");
-                await Task.Delay(20);
-            }
-
-            var res = await fx.SendAsync(HttpMethod.Post, "/api/gateway/select", new { nodeIdHex = "local" });
-            await fx.App.Engine.DisconnectAsync(); // before the server goes away — the body is already buffered
-            return res;
-        });
-
-    // ---- profiles + selection -----------------------------------------------------------------------
+    // ---- profiles (#351: the list route only — selection/rename/delete are gone) --------------------------------
 
     [Fact]
     public async Task Profiles_Empty_Golden()
@@ -171,9 +136,19 @@ public sealed class ApiContractGoldenTests
             return await fx.SendAsync(HttpMethod.Get, "/api/profiles");
         });
 
+    // #351: the selection route, the profile rename (PUT) and the profile delete (DELETE) are retired with the
+    // multi-profile surface — they answer the host's unknown-route text (404 family), pinned like the create-route gap.
     [Fact]
-    public async Task Selection_Unknown_Profile_Golden()
-        => await CaptureAsync("selection-unknown-profile", HttpMethod.Post, "/api/selection", fx => fx.SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "nope" }));
+    public async Task Selection_Gone_Golden()
+        => await CaptureTextAsync("selection-gone", HttpMethod.Post, "/api/selection", fx => fx.SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "nope" }));
+
+    [Fact]
+    public async Task ProfileUpdate_Gone_Golden()
+        => await CaptureTextAsync("profile-update-gone", HttpMethod.Put, "/api/profiles/{id}", fx => fx.SendAsync(HttpMethod.Put, "/api/profiles/golden-profile", new { name = "x" }));
+
+    [Fact]
+    public async Task ProfileDelete_Gone_Golden()
+        => await CaptureTextAsync("profile-delete-gone", HttpMethod.Delete, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Delete, "/api/profiles/no-such-id"));
 
     // Plan #20 (import-only profiles): no create route — POST /api/profiles falls through to the host's unknown-route answer, pinned
     // as text because that answer need not be JSON (desktop: ASP.NET's 405 for a known path under an unregistered method).
@@ -181,38 +156,6 @@ public sealed class ApiContractGoldenTests
     public async Task ProfileCreate_Gone_Golden()
         => await CaptureTextAsync("profile-create-gone", HttpMethod.Post, "/api/profiles", fx => fx.SendAsync(HttpMethod.Post, "/api/profiles",
             new { name = "golden", host = "h.example", tcpPort = 7000, udpPort = 7001, pskHex = new string('a', 64) }));
-
-    [Fact]
-    public async Task ProfileRename_Ok_Golden()
-        => await CaptureAsync("profile-rename-ok", HttpMethod.Put, "/api/profiles/{id}", async fx =>
-        {
-            var id = fx.AddProfile("golden-profile");
-            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "  golden-renamed  " }); // trimmed; every other field kept
-        });
-
-    [Fact]
-    public async Task ProfileUpdate_Forbidden_Field_Golden()
-        => await CaptureAsync("profile-update-forbidden-field", HttpMethod.Put, "/api/profiles/{id}", async fx =>
-        {
-            var id = fx.AddProfile("golden-profile");
-            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "x", host = "h.example" });
-        });
-
-    [Fact]
-    public async Task ProfileUpdate_Empty_Name_Golden()
-        => await CaptureAsync("profile-update-empty-name", HttpMethod.Put, "/api/profiles/{id}", async fx =>
-        {
-            var id = fx.AddProfile("golden-profile");
-            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "  " });
-        });
-
-    [Fact]
-    public async Task ProfileUpdate_Unknown_Golden()
-        => await CaptureAsync("profile-update-unknown", HttpMethod.Put, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x" }));
-
-    [Fact]
-    public async Task ProfileDelete_Unknown_Golden()
-        => await CaptureAsync("profile-delete-unknown", HttpMethod.Delete, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Delete, "/api/profiles/no-such-id"));
 
     // ---- routing -------------------------------------------------------------------------------------
 
@@ -235,7 +178,7 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task Routing_Put_Full_Golden() // plan one-routing-table #283: the ONE table, kinds/actions/rows in order + the default
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"rules":[{"kind":"ip","match":"192.168.0.0/24","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gw-a"},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block","enabled":false}],"default":"gw-def","observeDns":true,"transport":"tcp","dnsMode":"dns-forwarding","dnsProviders":["cloudflare"]}"""));
+            """{"rules":[{"kind":"ip","match":"192.168.0.0/24","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gw-a"},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block","enabled":false}],"default":"gw-def","transport":"tcp","dnsMode":"dns-forwarding","dnsProviders":["cloudflare"]}"""));
 
     [Fact]
     public async Task Routing_Disabled_Row_Golden() // plan one-routing-table #283: a disabled row rides the table (enabled:false), never applied
@@ -269,16 +212,6 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task RoutingCheck_No_Domain_Golden()
         => await CaptureAsync("routing-check-no-domain", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check", """{"rules":[{"kind":"domain","match":"*","action":"block"}]}"""));
-
-    // ---- captured domains ------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task Domains_Empty_Golden()
-        => await CaptureAsync("domains-empty", HttpMethod.Get, "/api/domains", fx => fx.SendAsync(HttpMethod.Get, "/api/domains"));
-
-    [Fact]
-    public async Task Domains_Clear_Golden()
-        => await CaptureAsync("domains-clear", HttpMethod.Post, "/api/domains/clear", fx => fx.SendAsync(HttpMethod.Post, "/api/domains/clear"));
 
     // ---- import ------------------------------------------------------------------------------------------
 
@@ -336,109 +269,14 @@ public sealed class ApiContractGoldenTests
     public async Task LogsDownload_Empty_Window_Golden()
         => await CaptureTextAsync("logs-download-empty-window", HttpMethod.Get, "/api/logs/download" + PastWindow, fx => fx.SendAsync(HttpMethod.Get, "/api/logs/download" + PastWindow));
 
-    // ---- peers + access rules ------------------------------------------------------------------------------
+    // ---- peers ------------------------------------------------------------------------------------------
 
     [Fact]
     public async Task Peers_Idle_Golden()
         => await CaptureAsync("peers-idle", HttpMethod.Get, "/api/peers", fx => fx.SendAsync(HttpMethod.Get, "/api/peers"));
 
-    [Fact]
-    public async Task AccessRules_Empty_Golden()
-        => await CaptureAsync("access-rules-empty", HttpMethod.Get, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Get, "/api/access-rules"));
-
-    [Fact]
-    public async Task AccessRule_Missing_Node_Golden()
-        => await CaptureAsync("access-rule-missing-node", HttpMethod.Post, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Post, "/api/access-rules", new { action = "allow" }));
-
-    [Fact]
-    public async Task AccessRule_Bad_Action_Golden()
-        => await CaptureAsync("access-rule-bad-action", HttpMethod.Post, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "aa", action = "permit" }));
-
-    [Fact]
-    public async Task AccessRule_Add_Golden()
-        => await CaptureAsync("access-rule-add", HttpMethod.Post, "/api/access-rules", fx => fx.SendAsync(HttpMethod.Post, "/api/access-rules",
-            new { nodeId = "aabbcc", action = "block", ports = new[] { new { start = 80, end = 90 } } }));
-
-    [Fact]
-    public async Task AccessRule_Duplicate_Golden()
-        => await CaptureAsync("access-rule-duplicate", HttpMethod.Post, "/api/access-rules", async fx =>
-        {
-            var body = new { nodeId = "aabbcc", action = "block", ports = (object[])[] };
-            await fx.SendAsync(HttpMethod.Post, "/api/access-rules", body);
-            return await fx.SendAsync(HttpMethod.Post, "/api/access-rules", body); // the store rejects an identical rule with 409
-        });
-
-    [Fact]
-    public async Task AccessRule_Put_Flip_Golden()
-        => await CaptureAsync("access-rule-put-flip", HttpMethod.Put, "/api/access-rules/{id}", async fx =>
-        {
-            var made = await fx.SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "aabbcc", action = "block" });
-            var id = JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement.GetProperty("rule").GetProperty("id").GetString();
-            return await fx.SendAsync(HttpMethod.Put, $"/api/access-rules/{id}", new { action = "allow" });
-        });
-
-    [Fact]
-    public async Task AccessRule_Put_Unknown_Golden()
-        => await CaptureAsync("access-rule-put-unknown", HttpMethod.Put, "/api/access-rules/nope", fx => fx.SendAsync(HttpMethod.Put, "/api/access-rules/nope", new { action = "allow" }));
-
-    [Fact]
-    public async Task AccessRule_Delete_Unknown_Golden()
-        => await CaptureAsync("access-rule-delete-unknown", HttpMethod.Delete, "/api/access-rules/nope", fx => fx.SendAsync(HttpMethod.Delete, "/api/access-rules/nope"));
-
-    // ---- port forwards ---------------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task PortForwards_Empty_Golden()
-        => await CaptureAsync("port-forwards-empty", HttpMethod.Get, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Get, "/api/port-forwards"));
-
-    [Fact]
-    public async Task PortForward_Missing_Fields_Golden()
-        => await CaptureAsync("port-forward-missing-fields", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { }));
-
-    [Fact]
-    public async Task PortForward_Add_Golden()
-        => await CaptureAsync("port-forward-add", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
-            new { listenPort = 9001, targetIp = "10.0.0.5", targetPort = 8080 }));
-
-    // Issue #191: loopback is a valid target — a rule may expose a local-only service (the client web UI on
-    // 127.0.0.1:8788) to mesh peers. The shape is the same as port-forward-add; the pinned value is the accepted 127.0.0.1.
-    [Fact]
-    public async Task PortForward_Add_Loopback_Golden()
-        => await CaptureAsync("port-forward-add-loopback", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
-            new { listenPort = 8788, targetIp = "127.0.0.1", targetPort = 8788 }));
-
-    [Fact]
-    public async Task PortForward_Duplicate_Listen_Golden()
-        => await CaptureAsync("port-forward-duplicate-listen", HttpMethod.Post, "/api/port-forwards", async fx =>
-        {
-            await fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 9001, targetIp = "10.0.0.5", targetPort = 8080 });
-            return await fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 9001, targetIp = "10.0.0.6", targetPort = 1 });
-        });
-
-    [Fact]
-    public async Task PortForward_Put_Empty_Body_Golden()
-        => await CaptureAsync("port-forward-put-empty-body", HttpMethod.Put, "/api/port-forwards/{id}", async fx =>
-        {
-            var id = await AddForwardAsync(fx, 9001);
-            return await fx.SendAsync(HttpMethod.Put, $"/api/port-forwards/{id}", new { }); // nothing to update — the CLI-parity 400
-        });
-
-    [Fact]
-    public async Task PortForward_Put_Collision_Golden()
-        => await CaptureAsync("port-forward-put-collision", HttpMethod.Put, "/api/port-forwards/{id}", async fx =>
-        {
-            var first = await AddForwardAsync(fx, 9001);
-            await AddForwardAsync(fx, 9002);
-            return await fx.SendAsync(HttpMethod.Put, $"/api/port-forwards/{first}", new { listenPort = 9002 });
-        });
-
-    [Fact]
-    public async Task PortForward_Put_Unknown_Golden()
-        => await CaptureAsync("port-forward-put-unknown", HttpMethod.Put, "/api/port-forwards/nope", fx => fx.SendAsync(HttpMethod.Put, "/api/port-forwards/nope", new { targetPort = 1 }));
-
-    [Fact]
-    public async Task PortForward_Delete_Unknown_Golden()
-        => await CaptureAsync("port-forward-delete-unknown", HttpMethod.Delete, "/api/port-forwards/nope", fx => fx.SendAsync(HttpMethod.Delete, "/api/port-forwards/nope"));
+    // #361: the access-rules and port-forwards goldens left with the routes — every port to every peer is open,
+    // and the 404 the unregistered routes answer is pinned in DesktopWebApiTests (the spec's AC).
 
     // ---- self update ------------------------------------------------------------------------------------------
 
@@ -504,6 +342,17 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task DiagRun_Unauthorized_Golden()
         => await CaptureAsync("diag-run-unauthorized", HttpMethod.Post, "/api/diag/run", fx => fx.Http.PostAsync("/api/diag/run", null));
+
+    // Spec #337: the manual network-settings reset (the CLI cleanup-routing remedy over the API). The recording host is
+    // reset-capable and clean, so the 200 pins the verified-verdict envelope; the second pins the auth wall every registry
+    // route inherits. A refusal (409) is body-shape-identical to the other 409s, covered by DiagnosticsApiTests.
+    [Fact]
+    public async Task ResetNetwork_Ok_Golden()
+        => await CaptureAsync("reset-network-ok", HttpMethod.Post, "/api/diag/reset-network", fx => fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network"));
+
+    [Fact]
+    public async Task ResetNetwork_Unauthorized_Golden()
+        => await CaptureAsync("reset-network-unauthorized", HttpMethod.Post, "/api/diag/reset-network", fx => fx.Http.PostAsync("/api/diag/reset-network", null));
 
     // ---- route trace (spec #300) ----------------------------------------------------------------------------------
     // The tracer runs over the RouteTracerTests fakes (scripted engine, probe and clock — no network): the trace JSON shape is
@@ -660,20 +509,7 @@ public sealed class ApiContractGoldenTests
         Assert.Equal(File.ReadAllText(file), actual);
     }
 
-    /// <summary>A port forward straight through the API; returns its generated id for chained scenarios.</summary>
-    private static async Task<string> AddForwardAsync(Fixture fx, int listenPort)
-    {
-        var made = await fx.SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort, targetIp = "10.0.0.5", targetPort = 8080 });
-        return JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement.GetProperty("rule").GetProperty("id").GetString()!;
-    }
-
     private static StringContent Content(object body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-
-    private static int FreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
-    }
 
     private static string GoldenDir()
     {
@@ -699,10 +535,9 @@ public sealed class ApiContractGoldenTests
         {
             Dir = Directory.CreateTempSubdirectory("idnet-golden-").FullName;
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
+                Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
             // Keep every engine-side state file out of the real user config dir (the DesiredConnectionStateTests discipline):
-            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => []; // no network, no local resolver in this test

@@ -1,9 +1,0 @@
-{
-  "method": "DELETE",
-  "path": "/api/access-rules/nope",
-  "status": 404,
-  "contentType": "application/json; charset=utf-8",
-  "body": {
-    "error": "unknown rule or node 'nope'"
-  }
-}

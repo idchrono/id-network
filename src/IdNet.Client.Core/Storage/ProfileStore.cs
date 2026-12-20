@@ -43,8 +43,8 @@ public sealed record Profile
     // No local-subnet field either: LAN bypass is machine-local routing state, not server configuration — it lives in
     // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile.
 
-    // No DNS fields: where foreign-name lookups go (plan client-dns-modes) is machine-local routing state too — one
-    // choice for every connection this device makes, in RoutingSettings (DnsMode/DohProvider).
+    // No DNS fields: where foreign-name lookups go is machine-local routing state too — and since #352 it is FIXED
+    // (forwarding through this device's detected resolver), not a per-profile or even a stored machine-wide choice.
 }
 
 /// <summary>A profile as the web API shows it (plan per-client-keys): everything but the device's private node key — the API
@@ -56,19 +56,21 @@ public sealed record ProfileView(string Id, string Name, string Host, int TcpPor
 }
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the
-/// Android client keeps in SharedPreferences, flattened into one object), plus the last UI selection —
-/// the active profile. The web-UI one-time config is credential material (it carries the device's private key)
-/// — the store file is created 0600 for the same reason.</summary>
+/// Android client keeps in SharedPreferences, flattened into one object), plus the active profile id. #351:
+/// ONE profile per device — the store never holds more; a multi-profile file migrates on load (the active one,
+/// else the first remaining, survives). The web-UI one-time config is credential material (it carries the
+/// device's private key) — the store file is created 0600 for the same reason.</summary>
 public static class ProfileStore
 {
     private sealed record FileShape(List<Profile> Profiles, string? Active);
 
     public static string DefaultPath => ConfigPaths.File("profiles.json");
 
-    /// <summary>Load the stored profiles and selection. Profiles come only from importing a server config, so nothing is
+    /// <summary>Load the stored profile and selection. Profiles come only from importing a server config, so nothing is
     /// seeded: a missing, corrupt or empty file yields an empty list and a null selection (the UI points at "import config").
-    /// A stored profile with neither a node key nor a host — the blank seed older builds created — is dropped. The selection
-    /// is the stored one while it still exists, else the first remaining profile, else null.</summary>
+    /// A stored profile with neither a node key nor a host — the blank seed older builds created — is dropped. #351: the
+    /// one-profile rule migrates a multi-profile file here — the stored <c>Active</c> profile survives (else the first
+    /// remaining), the rest are dropped and named in the log; re-importing their configs is the documented way back.</summary>
     public static (List<Profile> Profiles, string? ActiveId) Load(string? path = null)
     {
         path ??= DefaultPath;
@@ -81,13 +83,23 @@ public static class ProfileStore
         }
 
         var list = (shape?.Profiles ?? []).Where(p => p is not null && !IsBlankSeed(p)).ToList();
-        var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list.FirstOrDefault()?.Id;
-        return (list, active);
+        var keep = shape?.Active is string a && list.Any(p => p.Id == a)
+            ? list.First(p => p.Id == a)
+            : list.FirstOrDefault();
+        if (keep is not null && list.Count > 1)
+        {
+            var dropped = list.Where(p => p.Id != keep.Id).Select(p => $"'{p.Name}'").ToArray();
+            AppLog.Info($"profiles: one profile per device — keeping '{keep.Name}', dropping {string.Join(", ", dropped)} (re-import their configs to use them again)");
+        }
+
+        return (keep is null ? [] : [keep], keep?.Id);
     }
 
     /// <summary>The blank profile older builds seeded into an empty store: no imported identity and no server host.</summary>
     private static bool IsBlankSeed(Profile p) => string.IsNullOrWhiteSpace(p.NodeKeyHex) && string.IsNullOrWhiteSpace(p.Host);
 
+    /// <summary>Writes the store: at most ONE profile (the list shape stays for the file's history — #351 enforces the
+    /// count at every writer) and its id as the active one.</summary>
     public static void Save(List<Profile> profiles, string? activeId, string? path = null)
     {
         path ??= DefaultPath;
@@ -135,16 +147,4 @@ public static class ProfileStore
         DeviceName = cfg.Name ?? "",
         UpdateSignPublicHex = cfg.UpdateSignPublicHex ?? "", // absent on a keyless server's config — the pin is learned on registration instead (#210)
     };
-
-    /// <summary>A unique display name: appends -2, -3… until it does not collide.</summary>
-    public static string UniqueName(IEnumerable<Profile> profiles, string baseName)
-    {
-        var name = baseName;
-        for (var n = 2; profiles.Any(p => p.Name == name); n++)
-        {
-            name = $"{baseName}-{n}";
-        }
-
-        return name;
-    }
 }

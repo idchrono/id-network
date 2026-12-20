@@ -159,24 +159,104 @@ public class MacPlatformTests
     {
         // Spec #322 AC4b/AC7: the start-time drain restores a killed session's DNS snapshot (the same state file the
         // install wrote) and still flushes an older build's com.apple/000.idnet-dns anchor — while installing no rule itself.
+        // Spec #373 delegation pin: the carve-table drain is CleanupRouting's OWN step (not inside the stubbed
+        // HostStateCleanup), so recording the quiet pfctl seam pins it end-to-end — the stub is what keeps the moved
+        // drain from running the real pfctl on a macOS dev host.
         var statePath = TempPath();
         File.WriteAllText(statePath, """{"services":[{"name":"Wi-Fi","previous":["8.8.8.8"]}]}"""); // a session killed after the install
         var removed = new List<string>();
         var hostCleanups = 0;
         var flushes = 0;
+        var carveFlushes = new List<string>();
         var platform = new MacPlatform
         {
             DnsOverrideStatePathOverride = statePath,
             DnsOverrideRemover = path => removed.Add(path),
             HostStateCleanup = () => hostCleanups++,  // the routing rules / pf NAT / leak guard / host routes: recorded, never run
             LegacyDnsAnchorFlush = () => flushes++,   // the only pf touch left on the macOS DNS path
+            PfctlQuiet = (cmd, args) => carveFlushes.Add($"{cmd} {args}"), // spec #373: the carve-table drain rides the quiet pfctl seam — recorded, never run for real
         };
 
         platform.CleanupRouting();
 
         Assert.Equal(1, hostCleanups);
         Assert.Equal(1, flushes);
+        Assert.Equal([$"pfctl {PfLeakGuard.CarveTableFlushArgs}"], carveFlushes); // CleanupRouting drains the carve-out table through its own step, not the stubbed CleanupHostState
         Assert.Equal([statePath], removed); // the crashed session's snapshot is restored by name from exactly that file
+    }
+
+    // ---- the guard's carve-out table (spec #373): the pfctl seams the router's per-destination allows ride ----
+
+    [Fact]
+    public void Carve_Allow_Rides_The_Throwing_Seam_And_Remove_The_Quiet_One()
+    {
+        // The router composes allow-then-route, so the ADD throws on failure (a failed allow leaves no half-carved
+        // destination and the router retries on its next change); the REMOVE is best-effort — the quiet runner swallows
+        // every failure, a stale entry is inert without its route.
+        var pfctl = new List<string>();
+        var quiet = new List<string>();
+        var platform = new MacPlatform
+        {
+            Pfctl = (cmd, args) => pfctl.Add($"{cmd} {args}"),
+            PfctlQuiet = (cmd, args) => quiet.Add($"{cmd} {args}"),
+        };
+
+        platform.AddCarveAllow(IPAddress.Parse("198.51.100.7"));
+        Assert.Equal([$"pfctl {PfLeakGuard.CarveTableAddArgs(IPAddress.Parse("198.51.100.7"))}"], pfctl);
+        Assert.Empty(quiet); // the allow never rides the quiet seam
+
+        platform.RemoveCarveAllow(IPAddress.Parse("198.51.100.7"));
+        Assert.Equal([$"pfctl {PfLeakGuard.CarveTableRemoveArgs(IPAddress.Parse("198.51.100.7"))}"], quiet);
+        Assert.Single(pfctl); // the remove never touches the throwing seam
+
+        // A failing add propagates — the router's retry-on-next-change contract depends on it. The remove's best effort
+        // is the quiet seam's: production pairs it with MacNetConfig.RunIpcQuiet (swallows every failure), so a stale
+        // entry's delete failure never escapes into session teardown (cf. RemoveDirectRoute, best effort by contract).
+        var throwing = new MacPlatform { Pfctl = (_, _) => throw new Exception("pfctl add failed") };
+        Assert.Throws<Exception>(() => throwing.AddCarveAllow(IPAddress.Parse("198.51.100.7")));
+    }
+
+    [Fact]
+    public void Resync_Carve_Allows_Flushes_Then_Adds_Every_Destination_And_An_Empty_Set_Only_Flushes()
+    {
+        // pf's runtime-table membership across the guard anchor's reload is not guaranteed, so the re-sync is
+        // deterministic: flush FIRST (quiet — a table pf already garbage-collected fails silently), then add every
+        // applied destination (throwing — the arm/refresh path logs it and the next refresh retries). One recording
+        // tagged by seam pins the whole sequence: the flush precedes the adds, and the adds follow the set's order.
+        var calls = new List<string>();
+        var platform = new MacPlatform
+        {
+            Pfctl = (cmd, args) => calls.Add($"throwing {cmd} {args}"),
+            PfctlQuiet = (cmd, args) => calls.Add($"quiet {cmd} {args}"),
+        };
+
+        platform.ResyncCarveAllows([IPAddress.Parse("198.51.100.7"), IPAddress.Parse("203.0.113.5")]);
+        Assert.Equal([
+            $"quiet pfctl {PfLeakGuard.CarveTableFlushArgs}",
+            $"throwing pfctl {PfLeakGuard.CarveTableAddArgs(IPAddress.Parse("198.51.100.7"))}",
+            $"throwing pfctl {PfLeakGuard.CarveTableAddArgs(IPAddress.Parse("203.0.113.5"))}",
+        ], calls); // flush first (quiet), then one add per destination (throwing), in order
+
+        platform.ResyncCarveAllows([]); // the last destination gone: the table empties, nothing is added
+        Assert.Equal([
+            $"quiet pfctl {PfLeakGuard.CarveTableFlushArgs}",
+            $"throwing pfctl {PfLeakGuard.CarveTableAddArgs(IPAddress.Parse("198.51.100.7"))}",
+            $"throwing pfctl {PfLeakGuard.CarveTableAddArgs(IPAddress.Parse("203.0.113.5"))}",
+            $"quiet pfctl {PfLeakGuard.CarveTableFlushArgs}",
+        ], calls); // the second re-sync is a lone flush — no adds touch the throwing seam
+    }
+
+    [Fact]
+    public void Cleanup_Drain_Empties_The_Carve_Table_Through_The_Quiet_Seam()
+    {
+        // The cleanup-routing drain (CleanupRouting → DrainCarveOuts) empties the guard's carve-out table through the
+        // QUIET seam — production pairs it with MacNetConfig.RunIpcQuiet (swallows every failure), so cleanup never fails
+        // on a table pf already drained; the per-destination allows are session-scoped kernel state and die with the
+        // session under BOTH --keep-leak-guard and a manual cleanup, while the guard anchor itself stands (#319).
+        var quiet = new List<string>();
+        var platform = new MacPlatform { PfctlQuiet = (cmd, args) => quiet.Add($"{cmd} {args}") };
+        platform.DrainCarveOuts();
+        Assert.Equal([$"pfctl {PfLeakGuard.CarveTableFlushArgs}"], quiet);
     }
 
     [Fact]
@@ -404,7 +484,7 @@ public class MacPlatformTests
     public void Host_Wiring_Publishes_The_Inventory_And_The_App_Group_Capabilities()
     {
         var platform = new MacPlatform();
-        var app = new DesktopApp(TempPath(), statsPath: TempPath(), accessRulesPath: TempPath(), routingPath: TempPath(), platform: platform, updateSettingsPath: TempPath()); // a temp routing.json — the real ~/.config/idnet must stay untouched
+        var app = new DesktopApp(TempPath(), statsPath: TempPath(), routingPath: TempPath(), platform: platform, updateSettingsPath: TempPath()); // a temp routing.json — the real ~/.config/idnet must stay untouched
 
         Assert.True(platform.CurrentAppRoutes().IsEmpty); // not wired yet
         ClientHost.WireAppSplitTunnel(app, platform);
@@ -709,7 +789,7 @@ public class MacPlatformTests
     private static DesktopApp NewApp(out string profilesPath)
     {
         profilesPath = TempPath();
-        return new DesktopApp(profilesPath, statsPath: TempPath(), accessRulesPath: TempPath(), platform: new MacPlatform(), updateSettingsPath: TempPath());
+        return new DesktopApp(profilesPath, statsPath: TempPath(), platform: new MacPlatform(), updateSettingsPath: TempPath());
     }
 
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-client-mac-test-" + Guid.NewGuid().ToString("N") + ".json");

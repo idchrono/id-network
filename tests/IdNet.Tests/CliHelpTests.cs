@@ -1,9 +1,10 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Cli;
-using IdNet.Client.Storage;
-using IdNet.Client.Tunnel;
+using IdNet.Client.Platform;
+using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -119,22 +120,6 @@ public class CliHelpTests : IDisposable
     [Theory]
     [InlineData("-h")]
     [InlineData("--help")]
-    public void AccessRules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
-    {
-        var path = TempPath($"ar-{flag}.json");
-
-        var (output, error, code) = RunCli(() => AccessRulesCommand.Run(["access-rules", flag], Binary, path));
-
-        Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} access-rules list | add <nodeId|*> allow|block [--ports 22,80-90] | remove <ruleId|nodeId>", output);
-        Assert.DoesNotContain("no access rules", output); // a bare list prints state — none did
-        Assert.Equal("", error);
-        Assert.False(File.Exists(path));
-    }
-
-    [Theory]
-    [InlineData("-h")]
-    [InlineData("--help")]
     public void Rules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
     {
         var path = TempPath($"er-{flag}.json");
@@ -143,61 +128,57 @@ public class CliHelpTests : IDisposable
 
         Assert.Equal(0, code);
         Assert.Contains($"usage: {Binary} rules list", output);
-        Assert.Contains("add-from-capture <nodeId|local> [--all|--domain a,b]", output); // every subverb is named — one command for the whole table (plan one-routing-table #283)
+        Assert.DoesNotContain("observe on|off", output); // the capture subcommands are retired (#353) — every remaining subverb is still named
+        Assert.DoesNotContain("add-from-capture", output);
         Assert.DoesNotContain("--group", output);
         Assert.DoesNotContain("domain rules:", output); // a bare list prints state — none did
         Assert.Equal("", error);
         Assert.False(File.Exists(path));
     }
 
+    // #361: the access-rules and port-forwards commands left with the per-peer rules and the relay — the dispatch has
+    // no case for them, so their args fall through to start-up handling exactly like any unknown command. With an
+    // instance ahead of the single-instance gate the run stops at "already running" (exit 1, the ClientHostCliTests
+    // bare-run proof) instead of ever reaching a command — and a dispatched command would have exited before the gate.
     [Theory]
-    [InlineData("-h")]
-    [InlineData("--help")]
-    public void PortForwards_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
+    [InlineData("access-rules")]
+    [InlineData("port-forwards")]
+    public async Task Retired_Store_Commands_Are_Unknown_And_Fall_Through_Usage_Dispatch(string command)
     {
-        var path = TempPath($"pf-{flag}.json");
+        using var owner = new UnixInstanceChannel();
+        owner.TryBind(); // the default per-user channel; if a real client owns it, RunAsync still finds a non-owner and the asserts hold
 
-        var (output, error, code) = RunCli(() => PortForwardsCommand.Run(["port-forwards", flag], Binary, path));
+        var (output, error, code) = await RunCliAsync(() => ClientHost.RunAsync([command, "list"], new ClientHostOptions(Binary, CliUsage.For(Binary, "idnet mesh client for test", includeRun: false), new RefusingPlatform())));
 
-        Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} port-forwards list | add <listenPort> <targetIp> <targetPort> | update <id>", output);
-        Assert.DoesNotContain("no port forwards", output); // a bare list prints state — none did
-        Assert.Equal("", error);
-        Assert.False(File.Exists(path));
+        Assert.Equal(1, code);
+        Assert.DoesNotContain($"usage: {Binary} {command}", output); // no command usage was printed — there is no command
+        Assert.Contains("already running", error);
+        Assert.DoesNotContain(command, output); // the help text the fall-through could print names no such command either
     }
 
-    // ---- AC 2: the idempotent add-from-capture no-op counts the domains with no stray '$' -------------------------
-
-    [Fact]
-    public void Rules_AddFromCapture_Idempotent_Rerun_Counts_Domains_Without_A_Dollar_Sign()
+    /// <summary>A platform no fall-through run may reach: every member refuses by name, so the asserts above passing IS
+    /// the proof the run stopped at the instance gate before anything OS-facing (the same stand-in ClientHostCliTests uses).</summary>
+    private sealed class RefusingPlatform : IClientPlatform
     {
-        // The capture file lives at CapturedDomainsFile.DefaultPath — redirected through the Android seam
-        // (ConfigPaths.OverrideDirectory), the ConfigPathsTests save/restore pattern, so the real config dir is untouched.
-        var prev = ConfigPaths.OverrideDirectory;
-        try
-        {
-            ConfigPaths.OverrideDirectory = _dir;
-            CapturedDomainsFile.Write(CapturedDomainsFile.DefaultPath,
-            [
-                new IpDomainMap.CapturedDomain("one.example", 3, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow),
-                new IpDomainMap.CapturedDomain("two.example", 1, DateTime.UtcNow, DateTime.UtcNow),
-            ]);
-
-            var routing = TempPath("routing-add-from-capture.json");
-            var (firstOut, _, firstCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing)); // the positional nodeId is the gateway the rows name
-            Assert.Equal(0, firstCode);
-            Assert.Contains("+2 rule(s)", firstOut); // both captured domains became rules
-            Assert.Contains("for gateway gw-1", firstOut);
-
-            var (secondOut, _, secondCode) = RunCli(() => RulesCommand.Run(["rules", "add-from-capture", "gw-1", "--all"], Binary, null, routing));
-            Assert.Equal(0, secondCode); // an idempotent no-op re-run is still success
-            var line = Assert.Single(secondOut.Split('\n'), l => l.StartsWith("nothing to add", StringComparison.Ordinal));
-            Assert.Contains("all 2 selected domain(s)", line); // the count reads as a count…
-            Assert.DoesNotContain("$", line); // …not "$2" — the literal '$' before {res.Skipped} is gone
-        }
-        finally
-        {
-            ConfigPaths.OverrideDirectory = prev;
-        }
+        public string Name => "test";
+        public void CleanupRouting() => throw new PlatformNotSupportedException("an unknown-command test must not touch routing");
+        public bool RoutingLeftoversPresent() => throw new PlatformNotSupportedException();
+        public ITun CreateTun() => throw new PlatformNotSupportedException("an unknown-command test must not open a TUN");
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public string? ExitNodeUnsupported => "test platform";
+        public void SetupExitNodeNat() => throw new PlatformNotSupportedException();
+        public void SetupDnsRedirect(int localPort, System.Net.IPAddress? serverAddress = null) => throw new PlatformNotSupportedException();
+        public void TeardownDnsRedirect() => throw new PlatformNotSupportedException();
+        public string? LocalExitUnsupported => "test platform";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new PlatformNotSupportedException();
+        public void RemoveGlobalTunnelDefault() => throw new PlatformNotSupportedException();
+        public void AddDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void RemoveDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void RemoveTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 }

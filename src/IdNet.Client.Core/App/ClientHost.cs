@@ -61,19 +61,19 @@ public static class ClientHost
                     // anymore (the service stop hook and the start-time drain call ONLY that half), so the guard's
                     // debris removal is this command's own second call. --keep-leak-guard skips it: the standing block
                     // belongs to a still-wanted connection, only the routing/DNS debris goes.
+                    // Spec #337: the sequence itself (drain, guard lift, exit-node NAT, leftover probe) is the one shared
+                    // NetworkReset.Run the web action calls too — the two surfaces cannot drift. The exit-node NAT now
+                    // leaves in BOTH modes: it is crash debris, not routing state a standing desire owns.
                     var keepLeakGuard = args.Length > 1 && args[1..].Contains("--keep-leak-guard", StringComparer.Ordinal);
-                    o.Platform.CleanupRouting();
-                    if (!keepLeakGuard)
-                    {
-                        o.Platform.CleanupLeakGuardDebris();
-                    }
+                    var reset = NetworkReset.Run(o.Platform, keepLeakGuard);
 
                     // Task 04: the teardown is best-effort — verify it actually drained what idnet owns, so an
                     // unprivileged run says so (exit 1 + the sudo hint) instead of claiming "removed.". The guard
                     // chains are markers only when this run was allowed to lift them (#319).
-                    if (o.Platform.RoutingLeftoversPresent(includeLeakGuard: !keepLeakGuard))
+                    if (!reset.Ok)
                     {
                         Console.Error.WriteLine($"error: idnet routing rules are still present — the best-effort teardown was not permitted; re-run with sudo: sudo {o.Binary} cleanup-routing");
+                        Console.Error.WriteLine(reset.Detail); // spec #337 F2: the drain's own message (e.g. the exception) must not vanish behind the sudo hint
                         return 1;
                     }
 
@@ -82,9 +82,9 @@ public static class ClientHost
                         : "full-tunnel routing rules and any system-DNS redirection left behind removed.");
                     return 0;
 
-                // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) -----------------
-                // One-shot commands: `peers` reads the RUNNING instance's web API, `access-rules` edits the shared rule
-                // file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms.
+                // ---- mesh peers (#361: the per-peer access control left with the rules) ----------------------
+                // One-shot commands: `peers` reads the RUNNING instance's web API (the `access-rules` editor
+                // retired with #361 — every port to every peer is open, there is no rule file left to edit).
 
                 case "peers": return await PeersCommand.RunAsync(args, o.Binary);
                 // Diagnostics (plan diagnostics-doctor-page): one-shot checklist through the running instance's POST /api/diag/run.
@@ -94,11 +94,8 @@ public static class ClientHost
                 case "status": return await StatusCommand.RunAsync(args, o.Binary);
                 case "connect": return await ConnectCommand.RunAsync(args, o.Binary);
                 case "disconnect": return await DisconnectCommand.RunAsync(args, o.Binary);
-                case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
                 // The one routing table (plan one-routing-table #283): edits the shared routing file — a running instance hot-reloads it; verdicts flip on the next packet.
                 case "rules": return RulesCommand.Run(args, o.Binary, o.Platform.AppBlockUnsupported); // the platform's block gate travels to `add` (plan refuse-app-block-on-linux #285)
-                // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
-                case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
                 // spec #215: install this binary as the OS service / update the installed one in place, and remove it.
                 // Dispatched before the host starts: the installer must work on a machine where nothing is running, with
@@ -410,7 +407,7 @@ public static class ClientHost
                 AppLog.Error($"teardown did not complete within {TeardownGrace.TotalSeconds:0}s — exiting with the route/DNS/leak-guard teardown still running (its unfinished kernel changes outlive this process; a service start routing drain or manual cleanup-routing will retry them)");
             }
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
-            app.Dispose();          // stop the access-rules file watcher (plan mesh-inter-device-access)
+            app.Dispose();          // stop the routing file watcher (plan exit-node-domain-rules)
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)
             AppLog.DetachStore(); // drain + close the store writer so every line up to here is persisted before exit.
             done.TrySetResult();

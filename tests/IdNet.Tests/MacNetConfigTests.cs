@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using Xunit;
 using IdNet.Core.Net;
 
@@ -46,6 +47,56 @@ public class MacNetConfigTests
     {
         var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), gw: null, IPAddress.Parse("100.64.3.4"));
         Assert.Equal(2, cmds.Count);
+    }
+
+    [Fact]
+    public void FullTunnel_Skips_Lan_Bypass_For_A_DirectlyConnected_Subnet()
+    {
+        // macOS 27 regression: a gateway route for the on-link LAN subnet replaced the connected route and made the
+        // gateway resolve through itself — the LAN, DNS and the server escape all failed with ENETUNREACH.
+        var overlayIp = IPAddress.Parse("100.64.3.4");
+        var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), overlayIp,
+            ["192.168.1.0/24", "10.0.0.0/8"], directlyConnected: ["192.168.1.0/24"]);
+        Assert.DoesNotContain(cmds, c => c.Args.Contains("192.168.1.0/24", StringComparison.Ordinal)); // connected route already beats /1
+        Assert.Contains(("route", "add -net 10.0.0.0/8 192.168.1.1"), cmds); // a non-direct local CIDR still gets its bypass
+        Assert.Equal(("route", "add -host 203.0.113.10 192.168.1.1"), cmds[1]); // bypass first, then the escape, then the /1s
+        Assert.Equal(("route", "add -net 0.0.0.0/1 100.64.3.4"), cmds[2]);
+        Assert.Equal(("route", "add -net 128.0.0.0/1 100.64.3.4"), cmds[3]);
+    }
+
+    [Fact]
+    public void LanBypassTargets_Skip_Only_Cidrs_Covered_By_A_DirectlyConnected_Subnet()
+    {
+        Assert.Equal(
+            ["192.168.0.0/16", "10.0.0.0/8"],
+            MacNetConfig.LanBypassTargets(
+                ["192.168.1.0/24", "192.168.1.0/25", "192.168.0.0/16", " 10.0.0.0/8 ", ""],
+                ["192.168.1.0/24"]));
+        Assert.Equal(["192.168.1.0/24"], MacNetConfig.LanBypassTargets(["192.168.1.0/24"], directlyConnected: null));
+        Assert.Empty(MacNetConfig.LanBypassTargets(null, ["192.168.1.0/24"]));
+    }
+
+    [Fact]
+    public void Teardown_Skips_DirectlyConnected_Lan_Cidrs_And_Removes_Indirect_Bypasses()
+    {
+        var cmds = MacNetConfig.TeardownCommands(IPAddress.Parse("203.0.113.10"), ["192.168.1.0/24", "10.0.0.0/8"], ["192.168.1.0/24"]);
+        Assert.DoesNotContain(cmds, c => c.Args.Contains("192.168.1.0/24", StringComparison.Ordinal)); // never delete the live connected route
+        Assert.Contains(("route", "delete -net 10.0.0.0/8"), cmds);
+        Assert.Contains(("route", "delete -host 203.0.113.10"), cmds);
+        Assert.Contains(("route", "delete -net 0.0.0.0/1"), cmds);
+        Assert.Contains(("route", "delete -net 128.0.0.0/1"), cmds);
+    }
+
+    [Fact]
+    public void Physical_Lan_Interface_Filter_Excludes_Utun_And_Tunnels()
+    {
+        Assert.True(MacProbe.IsPhysicalLanInterface("en0", NetworkInterfaceType.Ethernet, OperationalStatus.Up));
+        Assert.True(MacProbe.IsPhysicalLanInterface("bridge100", NetworkInterfaceType.Ethernet, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("utun0", NetworkInterfaceType.Unknown, OperationalStatus.Up)); // macOS reports utun as Unknown
+        Assert.False(MacProbe.IsPhysicalLanInterface("utun4", NetworkInterfaceType.Ethernet, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("idnet0", NetworkInterfaceType.Tunnel, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("lo0", NetworkInterfaceType.Loopback, OperationalStatus.Up));
+        Assert.False(MacProbe.IsPhysicalLanInterface("en1", NetworkInterfaceType.Ethernet, OperationalStatus.Down));
     }
 
     [Fact]

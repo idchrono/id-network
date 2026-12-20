@@ -87,11 +87,10 @@ describe("layout-grid sweep (plan #125 C6)", () => {
 // ---- plan #125 task 17: the markup half of AC5 + kit rule pins (jsdom has no layout — pin rule text) ----
 
 const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true }, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] };
-const ROUTING = { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } };
-const FIREWALL = { enabled: true, defaultAction: "deny", profileCount: 0, ruleCount: 0, profiles: [], apps: [] };
+const ROUTING = { rules: [] };
 
 async function boot(hash: string) {
-  stubServer({ "/api/state": STATE, "/api/routing": ROUTING, "/api/firewall": FIREWALL });
+  stubServer({ "/api/state": STATE, "/api/routing": ROUTING });
   history.replaceState(null, "", hash);
   const { view } = await renderAuthed();
   await settle();
@@ -126,16 +125,16 @@ function alignmentViolations(root: Element): string[] {
 }
 
 describe("markup sweep — no unaligned label/control rows survive (plan #125 AC5)", () => {
-  it("connection, routing (peers + capture sub-tab) and firewall render every labelled control inside a contract wrapper", async () => {
-    const routing = await boot("/#/routing"); // the capture panel is the default routing sub-tab
+  it("connection, routing (the rules table) and devices render every labelled control inside a contract wrapper", async () => {
+    const routing = await boot("/#/routing"); // #353: the page is the rules table — no sub-tabs to sweep
     const rv = alignmentViolations(routing);
     if (rv.length) throw new Error("routing: " + rv.join(" | "));
     cleanup();
     const conn = await boot("/#/connection");
     expect(alignmentViolations(conn)).toEqual([]);
     cleanup();
-    const fw = await boot("/#/firewall");
-    expect(alignmentViolations(fw)).toEqual([]);
+    const dev = await boot("/#/devices");
+    expect(alignmentViolations(dev)).toEqual([]);
   });
 
   it("the kit rule texts the migration rests on are pinned (ui.css, responsive.css, themes.css)", () => {

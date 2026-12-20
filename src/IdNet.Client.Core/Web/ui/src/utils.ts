@@ -1,6 +1,6 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
 import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
-import type { AccessRule, PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, StateFrame, WireRule } from "./types";
+import type { PeerInfo, PlatformInfo, RoutingCheckMatch, RoutingCheckReq, Rule, RuleAction, StateFrame, WireRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not a mesh node
@@ -124,11 +124,28 @@ export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: 
 // flow rows (they are applied by the OS before the tunnel), an ip row never sends to a node (its actions are
 // local and block — the gateway action is not in this cut).
 
-// Where the Direct group ends: the length of the leading run of `local` rows.
-export function localEnd(rules: readonly Rule[]): number {
-  let i = 0;
-  while (i < rules.length && rules[i].action === "local") i++;
-  return i;
+// The table's display grouping (issue #368): partition the flat draft order into contiguous sections — one band per
+// contiguous run of rows sharing the same (action, nodeId). Display-only: the flat order stays the single source of
+// truth (table order IS match priority) and the bands never reorder it — a node used in two separate runs renders two
+// bands, exactly like text mode's sections. The leading local run is the "local" section (the normalizeRules law
+// keeps local rows leading, so that run is the Direct band).
+export interface RuleSection {
+  key: string; // stable: "local" | `node:${nodeId ?? "auto"}` | "block"
+  action: RuleAction; // "local" | "gateway" | "block"
+  nodeId: string | null; // gateway rows only
+  rows: Rule[]; // the contiguous run, in table order
+}
+
+export function sectionize(rules: readonly Rule[]): RuleSection[] {
+  const out: RuleSection[] = [];
+  for (const r of rules) {
+    const nodeId = r.action === "gateway" ? r.nodeId : null;
+    const key = r.action === "gateway" ? `node:${nodeId ?? "auto"}` : r.action; // a new section when (action, nodeId) differs from the previous row's
+    const last = out[out.length - 1];
+    if (last && last.key === key) last.rows.push(r);
+    else out.push({ key, action: r.action, nodeId, rows: [r] });
+  }
+  return out;
 }
 
 // The store's order law as a pure function (the server 400s the same shape): local rows first, each group keeping
@@ -139,8 +156,23 @@ export function normalizeRules(rules: readonly Rule[]): Rule[] {
   return [...direct, ...rules.filter((r) => r.action !== "local")];
 }
 
-export const RULE_KIND_LABEL: Record<Rule["kind"], string> = { app: "app", domain: "domain", ip: "ip" };
 export const RULE_ACTION_LABEL: Record<Rule["action"], string> = { gateway: "exit node", local: "this device", block: "block" };
+
+// spec #370: how far the DRAFT crosses this host's per-app exit-node slot count — the advisory band's verdict. A pure
+// derivation (works offline, no round trip): the distinct node ids the ENABLED app→gateway rows name, mirroring the
+// kernel's own law (AppGatewaySlots.NodesOf — pinned on both sides). null when the host has no slot mechanism
+// (appExitNodeSlots null/absent: Android/Windows/macOS, cgroup v1) or the draft stays within the ceiling. The band it
+// feeds is advisory and never gates Save — the check endpoint's philosophy ("advisory — never a gate on save").
+export function capacityVerdict(rules: readonly Rule[], slots: number | null | undefined): { exceeded: number; max: number } | null {
+  if (slots == null) return null;
+  const nodes = new Set<string>();
+  for (const r of rules) {
+    if (!r.enabled || r.kind !== "app" || r.action !== "gateway") continue;
+    const node = (r.nodeId ?? "").trim();
+    if (node && node !== LOCAL_EXIT) nodes.add(node); // the "local" sentinel never takes a slot (NodesOf's Gateway.Local law)
+  }
+  return nodes.size > slots ? { exceeded: nodes.size - slots, max: slots } : null;
+}
 
 // The rows as the server sees them, in table order (== match priority): match trimmed, nodeId only for gateway rows;
 // `enabled` is sent only when false (the server's shape). The client uid is never sent.
@@ -209,19 +241,6 @@ export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   return v;
 }
 
-// The honest unsaved guard (plan #74): the table working set OR the one card-local text draft the DNS card tracks
-// in store.draftDirty differs from the stored truth. A reload silently loses both — the nav dots and the one
-// beforeunload registration (UnsavedDot) key off this.
-export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
-  return isTrafficDirty(s) || s.draftDirty.dns;
-}
-
-// The SAVED rows the engine observes DNS names for (plan one-routing-table #283: observation is DERIVED — a live
-// session only runs the capture while an enabled domain row exists). Feeds the DNS-observation panel's count.
-export function observedRowCount(saved: { rules: readonly Rule[] }): number {
-  return saved.rules.filter((r) => r.enabled && r.kind === "domain").length;
-}
-
 // The ONE toast after a table save (plan one-routing-table #283). Rows apply to the live session at once — except
 // on a host without per-destination routing (localExit false: Android, Windows without WFP), where the table rides
 // the NEXT connect (Android bakes the apps-only tunnel at Establish).
@@ -229,111 +248,30 @@ export function trafficSavedMessage(platform?: PlatformInfo | null): string {
   return platform?.localExit === false ? "routing table saved — applies at the next connect" : "routing table saved — rows apply live";
 }
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", transport: "transport" };
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", "exit-node": "exit node", subnets: "local subnets", transport: "transport" };
 
-// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / transport saved mid-session).
-// Empty unless connected: an idle client applies everything at its next connect anyway.
+// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / exit node / local subnets / transport saved
+// mid-session). Empty unless connected: an idle client applies everything at its next connect anyway.
 export function reconnectReasons(s: Pick<Store, "st" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
-  return (["dns", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
+  return (["dns", "exit-node", "subnets", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
 }
 
-// ---- access rules ---------------------------------------------------------------------------
-export const ALL_NODES = "*"; // sentinel nodeId meaning "every mesh peer" (plan access-rules-all-nodes) — public-key hex ids are [0-9a-f], so "*" can never collide
-
-// Display text for an all-nodes rule target (table badge, modal).
-export function allNodesLabel(): string {
-  return "ALL NODES";
-}
-
-export function fmtPorts(ports: PortRangeLike[] | null | undefined): string {
-  if (!ports || !ports.length) return "all";
-  return ports.map((r) => (r.start === r.end ? String(r.start) : r.start + "-" + r.end)).join(", ");
-}
-
-type PortRangeLike = { start: number; end: number };
-
-// The peer's default (all-ports) access state, mirroring PeerAccessPolicy.Evaluate for portless traffic (dstPort = null):
-// an exact-node rule always outranks an all-nodes "*" one regardless of action; within equal scope Block wins ties. A range
-// rule never applies to portless traffic — those are managed in the table below. No applicable rule = allowed.
-export function peerDefaultAction(accessRules: AccessRule[], nodeId: string): "allow" | "block" {
-  let bestScope = -1; // matcher scope priority: 0 = all-nodes "*", 1 = exact node id
-  let blocked = false;
-  for (const r of accessRules) {
-    const rid = String(r.nodeId || "");
-    let scope: number;
-    if (rid.toLowerCase() === String(nodeId).toLowerCase()) scope = 1;
-    else if (rid.trim() === ALL_NODES) scope = 0; // trim-tolerant, as the matcher is for hand-edited files
-    else continue;
-    if (r.ports && r.ports.length) continue; // portless traffic never matches a range rule
-    if (scope > bestScope || (scope === bestScope && r.action === "block")) {
-      blocked = r.action === "block"; // lexicographic scope, Block wins ties at equal specificity
-      bestScope = scope;
-    }
-  }
-  return blocked ? "block" : "allow";
-}
-
-// Parses the access-rule ports field ("22, 80-90"): comma-separated ports and ranges → {start,end}[]; throws with a message on bad input.
-export function parsePortSpecs(raw: string): PortRangeLike[] | null {
-  if (!raw) return null; // empty = all ports (wildcard rule)
-  return raw.split(",").map((s) => s.trim()).filter(Boolean).map((part) => {
-    const m = part.match(/^(\d+)(?:-(\d+))?$/);
-    if (!m) throw new Error("bad port spec: " + part);
-    const a = parseInt(m[1], 10), b =m[2] ? parseInt(m[2], 10) : a;
-    if (a > 65535 || b > 65535) throw new Error("port out of range: " + part);
-    return { start: Math.min(a, b), end: Math.max(a, b) };
-  });
-}
-
-// ---- port forwards (plan port-forwarding) -----------------------------------------------------
-// Client-side validation mirroring the API's messages exactly (PortForwardsEndpoints / PortForwardStore), so the modal
-// shows the SAME words the server would have returned — and never POSTs a body it can reject.
-
-export interface PortForwardDraft {
-  listenPort: string;
-  targetIp: string;
-  targetPort: string;
-}
-
-// One port field: required, integer, 1..65535 — the same words the API's "listen port must be in 1-65535" /
-// "target port must be in 1-65535" errors use.
-export function validateForwardPort(raw: string, label: "listen port" | "target port"): string {
-  const t = raw.trim();
-  if (!t) return `${label} is required`;
-  const n = Number(t);
-  if (!Number.isInteger(n) || n < 1 || n > 65535) return `${label} must be in 1-65535`;
-  return "";
-}
-
-// The target IP: required, IPv4 shape (four dotted 0..255 octets) — mirrors the API's "target IP must be IPv4".
-export function validateForwardIp(raw: string): string {
-  const t = raw.trim();
-  if (!t) return "target ip is required";
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(t);
-  if (!m || [m[1], m[2], m[3], m[4]].some((o) => +o > 255)) return "target IP must be IPv4";
-  return "";
-}
-
-// All three fields at once → "" when the draft is valid, else the first error (field order: listen, ip, target port).
-export function validatePortForward(d: PortForwardDraft): string {
-  return validateForwardPort(d.listenPort, "listen port") || validateForwardIp(d.targetIp) || validateForwardPort(d.targetPort, "target port");
-}
-
-// The table's "→ target" cell: host:port, the same text a row's delete confirm quotes.
-export const fmtForwardTarget = (f: { targetIp: string; targetPort: number }): string => `${f.targetIp}:${f.targetPort}`;
-
-// ---- firewall peer list (search / chips / sort, persisted client-side only) -------------------
-export type PeerChip = "all" | "online" | "blocked";
+// ---- devices peer list (search / chips / sort, persisted client-side only) ----------------------
+// #361: the access-rule helpers (ALL_NODES / allNodesLabel / fmtPorts / parsePortSpecs / peerDefaultAction) and the
+// port-forward helpers (PortForwardDraft / validateForwardPort / validateForwardIp / validatePortForward /
+// fmtForwardTarget) left with the rules and the forwards — every port to every peer is open; the chip set is
+// all/online and the "blocked" chip went with them.
+export type PeerChip = "all" | "online";
 export interface PeerView {
   query: string; // case-insensitive substring over name, overlay IP and dns name
-  chip: PeerChip; // blocked = the peer's default (all-ports) action is block — the same verdict the row's toggle shows
+  chip: PeerChip;
   onlineFirst: boolean; // off = the server's order
 }
 export const PEER_VIEW_KEY = "idnet.client.peerView";
-export const DEFAULT_PEER_VIEW: PeerView = { query: "", chip: "all", onlineFirst: false };
 
-// A stored view, tolerant of a missing/garbled value (falls back field by field to the defaults).
+// A stored view, tolerant of a missing/garbled value (falls back field by field to the defaults). A stored "blocked"
+// chip (retired with #361's rules) degrades to "all".
 export function parsePeerView(raw: string | null): PeerView {
   let v: Partial<PeerView> = {};
   try {
@@ -343,16 +281,15 @@ export function parsePeerView(raw: string | null): PeerView {
   }
   return {
     query: typeof v.query === "string" ? v.query : "",
-    chip: v.chip === "online" || v.chip === "blocked" ? v.chip : "all",
+    chip: v.chip === "online" ? v.chip : "all",
     onlineFirst: v.onlineFirst === true,
   };
 }
 
-export function filterPeers(peers: PeerInfo[], accessRules: AccessRule[], view: Pick<PeerView, "query" | "chip">): PeerInfo[] {
+export function filterPeers(peers: PeerInfo[], view: Pick<PeerView, "query" | "chip">): PeerInfo[] {
   const q = view.query.trim().toLowerCase();
   return peers.filter((p) => {
     if (view.chip === "online" && !p.online) return false;
-    if (view.chip === "blocked" && peerDefaultAction(accessRules, p.nodeId) !== "block") return false;
     return !q || [p.name, p.overlayIp, p.dnsName].some((f) => String(f || "").toLowerCase().includes(q));
   });
 }
@@ -365,165 +302,13 @@ export function sortPeers(peers: PeerInfo[], onlineFirst: boolean): PeerInfo[] {
   return [...peers].sort((a, b) => Number(!!b.online) - Number(!!a.online) || peerSortName(a).localeCompare(peerSortName(b)));
 }
 
-// ---- inline CIDR / DoH draft validation (plan 72-state-to-action task 07) --------------
-// Client mirrors of the server's acceptance and its EXACT refusal wordings — the shared IPv4 CIDR grammar
-// (Ipv4Cidr.TryParse, quoted verbatim by the internet-filter's 400s) and SetDns (DohProviders) — so a bad draft is
-// flagged under the field with the same text its 400 carried, and a save the server would refuse is never sent.
-// Empty segments are skipped, like the server skips them: clearing a field stays legal.
-
-// One comma-separated segment through the parse gate: strict 'a.b.c.d/prefix' IPv4 with prefix ≤ 32 — the same
-// refusal wording the server's CIDR entries carry. No policy floors: local subnets and filter CIDRs accept any
-// well-formed IPv4 CIDR.
-function checkCidrSegment(raw: string): string | null {
-  const bad = () => `'${raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'`;
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(raw);
-  if (!m) return bad(); // a bare IP or a missing/garbled prefix is no CIDR, same refusal as the server's parse step
-  const o = [+m[1], +m[2], +m[3], +m[4]];
-  if (o.some((x) => x > 255)) return bad();
-  const p = +m[5];
-  if (p > 32) return bad(); // a prefix over 32 is a parse failure server-side
-  return null;
-}
-
-// A comma-separated CIDR draft (the Local subnets card): null when every typed segment parses.
-export function validateCidrList(draft: string): string | null {
-  for (const seg of draft.split(",")) {
-    const raw = seg.trim();
-    if (!raw) continue;
-    const err = checkCidrSegment(raw);
-    if (err) return err;
-  }
-  return null;
-}
-
-// The custom DoH URL draft (DnsCard): blank defers to the server (it resets to the default preset); anything else must
-// be an https URL — or an http one whose host is a private destination (plan #221) — and the refusal below is SetDns's
-// 400 verbatim.
-// The forwarder entry gate (plan dns-forwarding #135): mirror of the server's DnsForwarderGrammar.TryParseEntry —
-// preset name, the `system` alias (plan system-dns #167), https URL, http URL to a private host (plan #221), or
-// IPv4[:port] (strict dotted quad, not loopback/any, port 1..65535, default 53). The
-// rejection string is the server's 400 wording VERBATIM, copied from IdNet.Core/Dns/DnsForwarderGrammar.cs (task 06) —
-// if that string ever changes, this one changes with it and utils.test.ts pins both.
-const DNS_ENTRY_PRESETS = ["cloudflare", "google", "adguard", "system"];
-const PLAIN_IP_PORT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d+))?$/;
-
-function plainEntryValid(text: string): boolean {
-  // plain = a dotted IPv4 with an optional :port — same shape rules as the server grammar (no abbreviations,
-  // no loopback, no 0.0.0.0, port 1..65535, no trailing bare colon)
-  const m = PLAIN_IP_PORT.exec(text);
-  if (!m) return false;
-  for (let g = 1; g <= 4; g++) if (Number(m[g]) > 255) return false;
-  if (m[1] === "127" || text.startsWith("0.0.0.0")) return false;
-  if (m[5] !== undefined) {
-    const port = Number(m[5]);
-    if (m[5].length > 5 || port < 1 || port > 65535) return false;
-  }
-  return true;
-}
-
-// The private-destination table a plain-http URL may target — the UI mirror of Core's IpPrivacy.IsPrivateHost (plan
-// #221): loopback, RFC1918, link-local, CGNAT (the mesh overlay rides inside it), ::1 and the literal localhost.
-// Hostnames are never resolved, so no hostname is trusted over cleartext — except that one by convention.
-function privateHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[(.*)\]$/, "$1"); // a URL's IPv6 host arrives bracketed
-  if (h === "localhost") return true;
-  if (h === "::1") return true;
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!m) return false; // any other spelling — public literal, hostname, IPv6 — is not a private destination
-  const b = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  if (b.some((x) => x > 255)) return false;
-  return b[0] === 127 || b[0] === 10 || (b[0] === 172 && b[1] >= 16 && b[1] <= 31) || (b[0] === 192 && b[1] === 168) || (b[0] === 169 && b[1] === 254) || (b[0] === 100 && b[1] >= 64 && b[1] <= 127);
-}
-
-function urlEntryValid(text: string): boolean {
-  try {
-    const u = new URL(text);
-    if (u.protocol === "https:") return u.hostname !== ""; // encrypted: any destination
-    return u.protocol === "http:" && u.hostname !== "" && privateHost(u.hostname); // cleartext: LAN/private only (plan #221)
-  } catch {
-    return false;
-  }
-}
-
-export function dnsEntryTransport(entry: string): "DoH" | "DNS" {
-  const t = String(entry || "").trim();
-  if (t.toLowerCase() === "system") return "DNS"; // plan system-dns #167: the alias expands to plain servers — the row chip says DNS
-  return PLAIN_IP_PORT.test(t) ? "DNS" : "DoH"; // shape-only: what the row chip shows; validity is validateDnsEntry's call
-}
-
-export function validateDnsEntry(entry: string): string | null {
-  const t = String(entry || "").trim();
-  if (!t) return null; // empty means "nothing entered" — the row itself never adds it
-  if (DNS_ENTRY_PRESETS.includes(t.toLowerCase())) return null;
-  if (plainEntryValid(t)) return null; // like the server grammar, a plain read wins before the URL read
-  if (urlEntryValid(t)) return null;
-  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`;
-}
-
-// ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------
-export const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
-
-// ---- DNS-observation views (plan exit-node-domain-rules / client-dns-modes) -------------------
-export interface DnsObsView {
-  color: string; // css var() — the dot's background, as in app.js
-  head: string;
-  counters: string;
-}
-
-// The "is it actually observing?" panel on the Routing page. Ported from renderDnsObs (the DOM parts became return values).
-export function dnsObsView(
-  d: { mode?: string | null; port?: number | null; redirectInstalled?: boolean; forwardedQueries?: number | null; failedForwards?: number | null; mappedNames?: number | null; capturedDomainCount?: number | null; upstreams?: string[] | null; observationInertReason?: string | null } | null | undefined,
-  observeDns: boolean,
-  ruleCount: number,
-): DnsObsView | null {
-  if (!d) return null; // no session / resolver not running
-
-  let color: string, head: string;
-  if (d.mode === "doh") {
-    // The DoH resolver IS the observation path when rules/capture are on — one resolver, no second forwarder.
-    const observing = observeDns || ruleCount > 0;
-    color = d.redirectInstalled ? (observing ? "var(--accent)" : "var(--dim)") : "var(--warn)";
-    head = !d.redirectInstalled ? "DoH resolver up, but system DNS is NOT redirected through it — check the log"
-      : observing ? `observing — system DNS resolved over DoH via local resolver :${d.port}` + ((d.forwardedQueries || 0) > 0 ? "" : " · no answers seen yet")
-      : `not observing — no active rules (DoH resolver :${d.port})`;
-  } else if (d.mode === "forwarding" && d.redirectInstalled) {
-    color = "var(--accent)";
-    const modeNote = observeDns && ruleCount === 0 ? " · observe-only capture — no rules yet" : ""; // same plumbing, nothing routed by it
-    head = `observing — system DNS captured via local resolver :${d.port}` + ((d.forwardedQueries || 0) > 0 ? "" : " · no answers seen yet") + modeNote;
-  } else if (d.mode === "forwarding") {
-    color = "var(--warn)"; // the plumbing half that can silently fail: forwarding up, but nothing is being sent to it
-    head = "resolver forwards, but system DNS is NOT redirected through it — check the log for the IDNETDNS install step";
-  } else if (d.observationInertReason) {
-    color = "var(--warn)"; // domain rows are active but nothing is being observed (plan windows-exit-rules-dns-observation) — the engine's own words, so this panel and the log agree
-    head = `routing rules inert — ${d.observationInertReason}`;
-  } else if (observeDns) {
-    color = "var(--warn)"; // capture was asked for but the resolver never went forwarding — usually no readable upstreams on this machine
-    head = `observe-only capture is ON, but the local resolver is not forwarding yet (zone-only :${d.port}) — check the log`;
-  } else {
-    color = "var(--dim)"; // zone-only resolver: no active rules and no observe flag, so there is deliberately nothing to observe
-    head = `not observing — no active rules (zone-only resolver :${d.port})`;
-  }
-
-  const ups = (d.upstreams || []).join(", ");
-  const counters =
-    `forwarded ${d.forwardedQueries ?? 0} · failed ${d.failedForwards ?? 0} · mapped names ${d.mappedNames ?? 0}` +
-    ((d.capturedDomainCount || 0) > 0 ? ` · captured domains ${d.capturedDomainCount}` : "") // the badge without a list fetch
-    + (ups ? ` · via ${ups}` : "");
-
-  return { color, head, counters };
-}
-
-export type DnsModeLineView = { text: string; warn: boolean } | null;
-
-// The Connection card's DNS line (plan #102 dedupe): the DoH WARNING only — while the resolver reports no DoH errors there is no line,
-// the DNS tab owns the mode/provider words. When errors exist: count + last message, warn always set (the retired 60 s recency gate
-// hid a still-failing resolver; errorCount only resets with the session). Ported from renderDnsModeLine, halved here.
-export function dnsModeLineView(d: { doH?: { errorCount?: number | null; lastErrorMessage?: string | null } | null } | null | undefined): DnsModeLineView {
-  const doh = d?.doH;
-  const count = (doh?.errorCount || 0) as number;
-  if (!doh || count <= 0) return null;
-  return { text: `dns: ${count} DoH error(s), last: ${doh.lastErrorMessage || "?"}`, warn: true };
-}
+// #352: the forwarder-entry draft validation (DNS_ENTRY_PRESETS / plainEntryValid / privateHost / urlEntryValid /
+// dnsEntryTransport / validateDnsEntry) left with the DNS page — DNS egress is FIXED (a system-only chain the engine
+// expands at connect), there is no entry a user edits, and the server's DnsForwarderGrammar gate no longer answers
+// any UI write.
+// #353: the DNS-observation view (dnsObsView / DnsObsView), the captured-domains render cap and observedRowCount left
+// with the panel — the capture surface is retired; the stats frame's dns slice (capturedDomainCount included) still
+// rides the wire for the doctor/RouteTrace evidence, the UI just no longer words it.
 
 // ---- rate history (the sparkline) -----------------------------------------------------------
 export const RATE_HISTORY_CAP = 60; // one sample per 1 Hz stats frame — the last minute

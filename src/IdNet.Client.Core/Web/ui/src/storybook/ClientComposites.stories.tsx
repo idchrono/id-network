@@ -1,25 +1,25 @@
 // Client composite stories (plan #144 AC): the real page compositions rendered with a fixture store and a no-op
 // client context, so the Storybook review covers the shapes the pages actually render — not a second mock markup.
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { AppHeader, ConfirmProvider } from "@idnet/ui";
 import { createStore, initStore, reducer, StoreContext, type ClientStore, type DiagSub } from "../store";
 import { ClientContext, type ClientCtx } from "../client";
 import type { Profile, RouteTrace, StateFrame, TempReport, UpdateResponse } from "../types";
 import ConnectionPage from "../pages/ConnectionPage";
-import DnsPage from "../pages/DnsPage";
-import FirewallPage from "../pages/FirewallPage";
-import ProfilesPage from "../pages/ProfilesPage";
+import DevicesPage from "../pages/DevicesPage";
 import RoutingPage from "../pages/RoutingPage";
 import DiagnosticsPage from "../pages/DiagnosticsPage";
 import TracePanel from "../pages/diagnostics/TracePanel";
 import UpdatePanel from "../pages/updates/UpdatePanel";
 import StaleBuildFlag from "../components/StaleBuildFlag";
+import { RULES_MODE_KEY } from "../pages/routing/TrafficRulesPanel";
 import "../style.css";
 
 const PROFILES: Profile[] = [
+  // #351: the device's ONE profile — the composite renders the single-profile Connection
   { id: "p1", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 443, serverPubHex: "ab".repeat(32), network: "corp" },
-  { id: "p2", name: "lab", host: "10.0.0.5", tcpPort: 8443, udpPort: 8443 },
 ];
 
 const STATE = {
@@ -34,7 +34,7 @@ const STATE = {
   profile: "home-network-via-frankfurt-office-gateway-primary",
   gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.77.0.2" }],
   activeGateway: "gw1",
-  platform: { name: "Linux", apps: true, localExit: true, routeTrace: true }, // spec #300: a desktop host — Diagnostics carries Route trace
+  platform: { name: "Linux", apps: true, localExit: true, routeTrace: true, networkReset: true }, // spec #300/#337: a desktop host — Diagnostics carries Route trace and the Network settings card
 } satisfies StateFrame & Record<string, unknown>;
 
 // The routing wire fixture (plan one-routing-table #283): the DIRECT pair leading, a gateway domain row, a block row
@@ -48,11 +48,22 @@ const TABLE_ROWS = [
 ] as const;
 const ROUTING = {
   rules: TABLE_ROWS.map((r) => ({ ...r })),
-  observeDns: true,
   transport: "udp",
-  dnsMode: "dns-forwarding",
-  dnsProviders: ["cloudflare", "google"],
-} as const;
+} as const; // #352: the dnsMode/dnsProviders keys are gone from the contract — DNS egress is fixed, there is nothing to mirror; #353: observeDns left with the capture flag
+// Spec #370: the slot-ceiling fixture — 16 enabled app→gateway rows crossing the cgroup-v2 host's 15 slots (gw1 plus
+// 15 offline peers, the table's usual awkwardness). The draft-time advisory band reads it; the overflow story adds the
+// live session's slotless node (the runtime banner + the per-row marker), the band story renders it idle (band alone).
+const SLOTS_ROWS = Array.from({ length: 16 }, (_, i) => ({
+  id: "s" + (i + 1),
+  kind: "app" as const,
+  match: `com.example.slotapp${String(i + 1).padStart(2, "0")}`,
+  action: "gateway" as const,
+  nodeId: i === 0 ? "gw1" : `node-${String(i + 1).padStart(2, "0")}`,
+  enabled: true,
+}));
+// Spec #370: the slot-capable platform patch — the composite's Linux host answers the 15-slot ceiling (Rt.AppSlots 16
+// − the reserved slot 0) with per-app exit nodes on; hosts without the mechanism keep STATE.platform as it is.
+const SLOTS_PLATFORM = { ...STATE.platform, appExitNodes: true, appExitNodeSlots: 15 };
 const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
 const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
@@ -154,30 +165,24 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" = "full"): ClientStore {
-  const rows = table === "empty" ? [] : TABLE_ROWS.map((r, i) => ({ uid: `u${i}`, ...r }));
+function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" | "slots" = "full"): ClientStore {
+  const rows = table === "empty" ? [] : (table === "slots" ? SLOTS_ROWS : TABLE_ROWS).map((r, i) => ({ uid: `u${i}`, ...r }));
   return createStore(reducer, {
     ...initStore(),
     page,
     ...(diagSub !== undefined && { diagSub }),
     profiles: PROFILES,
-    activeId: "p1",
     st: { ...STATE, ...rolePatch(role), ...stPatch } as never,
-    dnsMode: "dns-forwarding",
-    dnsProviders: ["cloudflare", "google"],
-    systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the Dns page story shows the detected row
-    accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
-    portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],
     // plan one-routing-table #283: the composite renders the table with the fixture rows — saved, no draft; the strip's
     // Refused tile reads the same stats refusal counter (stats drops.refusedFilter) the block rows drive.
     rules: rows,
     exitSaved: { rules: rows, default: "" },
     exitDefault: "",
-    stats: { rxBps: 120_000, txBps: 15_000, session: { uptimeSec: 3600, rxBytes: 9e8, txBytes: 8e7, rxPackets: 1e6, txPackets: 9e5 }, cumulative: { drops: { accessBlocked: 3, refusedFilter: 486 } } },
+    stats: { rxBps: 120_000, txBps: 15_000, session: { uptimeSec: 3600, rxBytes: 9e8, txBytes: 8e7, rxPackets: 1e6, txPackets: 9e5 }, cumulative: { drops: { refusedFilter: 486 } } },
   });
 }
 
-function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, table = "full", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; table?: "full" | "empty"; children: ReactNode }) {
+function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, table = "full", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; table?: "full" | "empty" | "slots"; children: ReactNode }) {
   const store = makeStore(page, role, stPatch, diagSub, table);
   const api = async (path: string) => {
     const key = path.split("?")[0];
@@ -185,10 +190,10 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     if (key === "/api/routing") return ROUTING;
     if (key === "/api/profiles") return { profiles: PROFILES, activeId: "p1" };
     if (key === "/api/diag/last") return REPORT;
+    // spec #337: a reset in the composite answers the host's verified verdict, so the confirm → success line is reviewable here too
+    if (key === "/api/diag/reset-network") return { ok: true, leftovers: false, detail: "network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed." };
     if (key === "/api/temp") return TEMP; // the Storage panel's inventory (spec #237 S3)
     if (key === "/api/temp/clean") return { freedBytes: TEMP.totalBytes, removed: TEMP.totalCount, failed: [] };
-    if (key === "/api/access-rules") return { rules: store.getState().accessRules };
-    if (key === "/api/port-forwards") return { forwards: store.getState().portForwards };
     if (key === "/api/apps") return { apps: [] };
     return {};
   };
@@ -198,16 +203,11 @@ function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagS
     getState: store.getState,
     api: api as ClientCtx["api"],
     toast: () => {},
-    refreshProfiles: async () => ({ profiles: PROFILES, activeId: "p1" }),
+    refreshProfiles: async () => PROFILES,
     refreshRoutingSettings: noop,
-    refreshAccessRules: noop,
-    refreshPortForwards: noop,
-    pushSelection: () => {},
     doConnect: noop,
     reconnect: async () => false,
-    selectGateway: noop,
     saveTrafficRules: async () => true,
-    togglePeerAccess: noop,
     copyText: async () => {},
   };
   return (
@@ -252,21 +252,42 @@ export const UpdatePanelAutoUpdateOff: Story = { name: "UpdatePanel — auto-upd
 export const UpdatePanelAutoUpdateOn: Story = { name: "UpdatePanel — auto-update on", render: () => <Providers page="connection" update={AUTO_UPDATE_ON}><UpdatePanel /></Providers> };
 export const UpdatePanelAutoUpdatePinned: Story = { name: "UpdatePanel — auto-update pinned (deploy override)", render: () => <Providers page="connection" update={AUTO_UPDATE_PINNED}><UpdatePanel /></Providers> };
 export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
-// plan one-routing-table #283: the one ordered table — a populated table (direct rows pinned on top) and the empty posture.
+// plan one-routing-table #283: the one ordered table — a populated table (direct rows pinned on top) and the empty
+// posture. Spec #358 retired the Local network card that used to ride below both — the page is the rules table only,
+// and RulesEmpty is the empty-table posture.
 export const RulesTable: Story = { name: "Traffic — one ordered table", render: () => <Providers page="routing" table="full"><RoutingPage hidden={false} /></Providers> };
 export const RulesEmpty: Story = { name: "Traffic — empty table", render: () => <Providers page="routing" table="empty"><RoutingPage hidden={false} /></Providers> };
-export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
+// Issue #366 text mode: the whole table as grouped plain text — the same fixture rows the RulesTable story shows,
+// rendered through the grammar. The table|text pick persists per browser, so the wrapper seeds the pick BEFORE the
+// panel mounts (the panel reads it in its own mount) and removes it on unmount — the other composites keep the
+// table default.
+function TextMode({ children }: { children: ReactNode }) {
+  localStorage.setItem(RULES_MODE_KEY, "text");
+  useEffect(() => () => localStorage.removeItem(RULES_MODE_KEY), []);
+  return <>{children}</>;
+}
+export const RulesTextMode: Story = { name: "Traffic — text mode", render: () => <Providers page="routing" table="full"><TextMode><RoutingPage hidden={false} /></TextMode></Providers> };
+// Spec #370 — the two slot moments: the draft-time advisory band (an IDLE host whose 16-row draft crosses the 15-slot
+// ceiling — band alone, Save stays enabled) and the runtime overflow (connected, the 16th node slotless — band + the
+// kernel-worded banner + the marker on the row that names it).
+const SLOTS_IDLE: Partial<StateFrame> = { state: "idle", status: "disconnected", overlayIp: null, profile: null, appSlotOverflow: null, platform: SLOTS_PLATFORM };
+const SLOTS_OVERFLOW: Partial<StateFrame> = { platform: SLOTS_PLATFORM, appSlotOverflow: ["node-16"] };
+export const RulesSlotBand: Story = { name: "Traffic — slot advisory (idle, draft over the ceiling)", render: () => <Providers page="routing" table="slots" st={SLOTS_IDLE}><RoutingPage hidden={false} /></Providers> };
+export const RulesSlotOverflow: Story = { name: "Traffic — live slot overflow (banner + row marker)", render: () => <Providers page="routing" table="slots" st={SLOTS_OVERFLOW}><RoutingPage hidden={false} /></Providers> };
+export const PeerTable: Story = { render: () => <Providers page="devices"><DevicesPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
+// Spec #337: the Network settings card under the Checklist — the default frame is CONNECTED (the button disabled with the
+// "disconnect first" line; DiagnosticLayer shows exactly that) and the idle frame is the one that enables the danger action.
+const IDLE: Partial<StateFrame> = { state: "idle", status: "disconnected", overlayIp: null, profile: null };
+export const DiagnosticsResetIdle: Story = { name: "Diagnostics — Network settings (idle, enabled)", render: () => <Providers page="diagnostics" st={IDLE}><DiagnosticsPage hidden={false} /></Providers> };
+export const DiagnosticsResetBlocked: Story = { name: "Diagnostics — Network settings (connected, blocked)", render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 export const DiagnosticsTrace: Story = { name: "Diagnostics — Route trace (no trace yet)", render: () => <Providers page="diagnostics" diagSub="trace"><DiagnosticsPage hidden={false} /></Providers> };
 export const DiagnosticsTraceOk: Story = { name: "Diagnostics — Route trace ok", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_OK} /></Providers> };
 export const DiagnosticsTraceProblem: Story = { name: "Diagnostics — Route trace problem", render: () => <Providers page="diagnostics" diagSub="trace"><TracePanel initial={TRACE_PROBLEM} /></Providers> };
 export const DiagnosticsStorage: Story = { name: "Diagnostics — Storage (temp files)", render: () => <Providers page="diagnostics" diagSub="storage"><DiagnosticsPage hidden={false} /></Providers> };
-export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
-export const ProfilesManagement: Story = { render: () => <Providers page="profiles"><ProfilesPage hidden={false} /></Providers> };
-export const DnsSettings: Story = { render: () => <Providers page="dns"><DnsPage hidden={false} /></Providers> };
 
-// Plan #181: the same three surfaces under the exit ROLE — Traffic/DNS whole-page-disabled with banners, Connection with
-// no exit-target picker, forced-system DnsSummary and the accent EXIT NODE hero chip (Traffic in the degraded-NAT shape).
+// Plan #181: the same surfaces under the exit ROLE — Traffic whole-page-disabled with banners (NAT degraded shape) and
+// Connection with no exit-target picker and the accent EXIT NODE hero chip. (#352: the DNS page and its exit-role
+// story left with the page — the exit role's DNS forcing is an engine fact the hero banner already names.)
 export const ExitRoleConnection: Story = { name: "Exit role — Connection", render: () => <Providers page="connection" role="exit"><ConnectionPage hidden={false} /></Providers> };
 export const ExitRoleTraffic: Story = { name: "Exit role — Traffic (NAT degraded)", render: () => <Providers page="routing" role="exit-degraded"><RoutingPage hidden={false} /></Providers> };
-export const ExitRoleDns: Story = { name: "Exit role — DNS", render: () => <Providers page="dns" role="exit"><DnsPage hidden={false} /></Providers> };

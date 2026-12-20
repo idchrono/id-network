@@ -164,8 +164,7 @@ public sealed class ExitNatSessionTeardownTests
             $$"""{"Profiles":[{"Id":"p1","Name":"{{name}}","Host":"127.0.0.1","TcpPort":{{fx.Server.TcpPort}},"UdpPort":{{fx.Server.UdpPort}},"ServerPubHex":"{{cfg.ServerPubHex}}","NodeKeyHex":"{{cfg.NodeKeyHex}}","ClientId":"{{cfg.ClientId}}","Network":"{{cfg.Network}}","DeviceName":""}],"Active":"p1"}""");
         platform = new ExitNatPlatform();
         var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"),
-            Path.Combine(dir, "rules.json"), Path.Combine(dir, "port-forwards.json"), Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
-        app.Engine.CapturedDomainsPath = Path.Combine(dir, "captured-domains.json");
+            Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
         app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
         app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
         app.Engine.ProviderHostResolver = _ => [];

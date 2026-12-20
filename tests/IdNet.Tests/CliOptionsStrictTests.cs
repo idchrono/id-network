@@ -184,9 +184,7 @@ public class CliOptionsStrictTests
         // the zero-request proof: a attempted request (or DNS lookup) can only fail as a connect/resolver error.
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-220-{Guid.NewGuid():N}");
         var prevOverride = ConfigPaths.OverrideDirectory; // ConfigPathsTests save/restore pattern: the real config dir stays untouched
-        var prevInstances = InstanceChannels.Enabled;
         ConfigPaths.OverrideDirectory = dir; // empty profile store — the --config bootstrap branch reaches the fetch
-        InstanceChannels.Enabled = false;    // documented host opt-in: this run IS the instance, binds no control channel
         try
         {
             var (output, error, code) = await RunHostAsync(new GuardStubPlatform(), "--config", "http://203.0.113.10:8787/join/tok/config");
@@ -201,7 +199,6 @@ public class CliOptionsStrictTests
         finally
         {
             ConfigPaths.OverrideDirectory = prevOverride;
-            InstanceChannels.Enabled = prevInstances;
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { } // the settings/profile stores this run may have seeded in the temp dir
         }
     }

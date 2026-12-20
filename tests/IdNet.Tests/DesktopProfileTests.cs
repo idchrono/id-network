@@ -6,9 +6,11 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The desktop client's profile store (the Linux port of the Android ProfileStore): the JSON roundtrip,
-/// the one-time-config import (the config IS the credential — its identity fields must be preserved verbatim),
-/// and unique naming. The store path is explicit so tests never touch the real user profile.</summary>
+/// <summary>The desktop client's profile store (the Linux port of the Android ProfileStore): the JSON roundtrip
+/// and the one-time-config import (the config IS the credential — its identity fields must be preserved verbatim).
+/// #351: ONE profile per device — imports replace it and there is no selection/rename/delete surface; the multi-profile
+/// file migration is pinned in <see cref="ProfileStoreTests"/>. The store path is explicit so tests never touch the
+/// real user profile.</summary>
 public class DesktopProfileTests
 {
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N") + ".json");
@@ -80,37 +82,24 @@ public class DesktopProfileTests
     }
 
     [Fact]
-    public void Deleting_The_Last_Profile_Leaves_An_Empty_List_And_No_Selection()
+    public void Import_Of_A_Different_Device_Replaces_The_One_Profile()
     {
+        // #351 AC2: one device, one profile — a different identity REPLACES the stored profile (it used to join it),
+        // and after any sequence of imports the store holds exactly one.
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
-            var imported = app.ImportConfig(Cfg().ToJson());
-            Assert.Equal(imported.Id, app.ActiveProfile?.Id);
-
-            Assert.True(app.DeleteProfile(imported.Id));
-            Assert.Null(app.ActiveProfile); // no blank profile is re-seeded…
-            var (profiles, active) = ProfileStore.Load(path);
-            Assert.Empty(profiles);         // …neither in memory nor on disk
-            Assert.Null(active);
-            Assert.Null(app.SetSelection(null)); // keeping "no selection" with an empty store is fine, not an error
-        }
-        finally { File.Delete(path); }
-    }
-
-    [Fact]
-    public void Deleting_The_Active_Profile_Selects_The_Next_Remaining_One()
-    {
-        var path = TempPath();
-        try
-        {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
             var first = app.ImportConfig(Cfg("a", "c-1", nodeKey: new string('1', 64)).ToJson());
-            var second = app.ImportConfig(Cfg("b", "c-2", nodeKey: new string('2', 64)).ToJson()); // the import makes it active
+            var second = app.ImportConfig(Cfg("b", "c-2", nodeKey: new string('2', 64)).ToJson()); // a different device — replaces, does not join
 
-            Assert.True(app.DeleteProfile(second.Id));
-            Assert.Equal(first.Id, app.ActiveProfile?.Id);
+            Assert.NotEqual(first.Id, second.Id);
+            Assert.Equal(second.Id, app.ActiveProfile?.Id); // the imported profile becomes the active one
+
+            var (profiles, active) = ProfileStore.Load(path);
+            var kept = Assert.Single(profiles); // …and on disk: exactly the second device
+            Assert.Equal("b", kept.Name);
+            Assert.Equal(second.Id, active);
         }
         finally { File.Delete(path); }
     }
@@ -118,10 +107,10 @@ public class DesktopProfileTests
     [Fact]
     public void Connect_With_No_Profiles_Asks_For_An_Import()
     {
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
         Assert.Equal("no profile — import a config first", app.RequestConnect());
         Assert.Equal("no profile — import a config first", app.RequestConnect(""));
-        Assert.Equal("unknown profile 'x'", app.RequestConnect("x")); // an explicit id still names what is missing
+        Assert.Equal("no profile — import a config first", app.RequestConnect("x")); // #351: an unknown id resolves to the ONE profile — an empty store refuses either way
         Assert.False(app.ConnectionState.ConnectOnStart);             // a refused connect marks no desire
     }
 
@@ -133,7 +122,7 @@ public class DesktopProfileTests
     {
         // Plan per-client-keys: the server's static public key replaced the PSK as the profile's connect prerequisite — the
         // session handshake cannot start without it, so connect refuses up front and points at the fix (a fresh import).
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
         var p = app.AddProfile(new Profile
         {
             Name = "office",
@@ -147,19 +136,18 @@ public class DesktopProfileTests
     }
 
     [Fact]
-    public void Save_Then_Load_Roundtrips_Profiles_And_Active()
+    public void Save_Then_Load_Roundtrips_The_One_Profile_And_Active()
     {
         var path = TempPath();
         try
         {
-            var p1 = new Profile { Name = "a", Host = "192.0.2.1", ServerPubHex = new string('e', 64) };
-            var p2 = new Profile { Name = "b", Host = "192.0.2.2" };
-            ProfileStore.Save([p1, p2], p2.Id, path);
+            var p = new Profile { Name = "b", Host = "192.0.2.2", ServerPubHex = new string('e', 64) };
+            ProfileStore.Save([p], p.Id, path); // #351: the store holds ONE profile — every writer passes exactly one
 
             var (loaded, active) = ProfileStore.Load(path);
-            Assert.Equal(2, loaded.Count);
-            Assert.Equal(p2.Id, active);
-            Assert.Equal("b", loaded[1].Name);
+            Assert.Equal(p.Id, Assert.Single(loaded).Id); // the roundtrip keeps it verbatim…
+            Assert.Equal(p.Id, active);
+            Assert.Equal("b", loaded[0].Name);
         }
         finally { File.Delete(path); }
     }
@@ -190,7 +178,7 @@ public class DesktopProfileTests
             Assert.DoesNotContain("\"DohUrl\"", raw);   // …and the old doh* keys are gone —
             Assert.DoesNotContain("\"DohRoute\"", raw);
             Assert.DoesNotContain("\"DohEnabled\"", raw);
-            Assert.DoesNotContain("\"DnsMode\"", raw);    // DNS egress moved to routing.json (RoutingSettings) too —
+            Assert.DoesNotContain("\"DnsMode\"", raw);    // DNS egress is FIXED since #352 — no profile (and no routing.json) carries a DNS choice
             Assert.DoesNotContain("\"DohProvider\"", raw); // profiles carry no DNS keys at all any more
             Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — every connection is full tunnel now
             Assert.DoesNotContain("LocalSubnets", raw); // LAN bypass moved to routing.json (RoutingSettings) — not a profile field anymore
@@ -258,7 +246,7 @@ public class DesktopProfileTests
     {
         // Plan server-controlled-dns: an OLD one-time config that still carries "dns" imports fine (unknown
         // field ignored) — the profile simply has no resolver settings; the server delivers DNS now.
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), updateSettingsPath: TempPath()); // temp profile + update-settings files — keep the test off ~/.config/idnet
         var json = JsonSerializer.Serialize(new
         {
             server = "192.0.2.50",
@@ -279,11 +267,22 @@ public class DesktopProfileTests
     }
 
     [Fact]
-    public void UniqueName_Suffixes_Collisions()
+    public void RequestConnect_Resolves_A_Stale_Id_To_The_One_Profile()
     {
-        var list = new List<Profile> { new() { Name = "x" }, new() { Name = "x-2" } };
-        Assert.Equal("x-3", ProfileStore.UniqueName(list, "x"));
-        Assert.Equal("y", ProfileStore.UniqueName(list, "y"));
+        // #351 AC4: profileId is a compatibility seam — a stale id resolves to the ONE stored profile (the refusal
+        // below quotes THAT profile's name, proving the resolution); only an empty store refuses outright.
+        var app = new DesktopApp(TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        app.AddProfile(new Profile
+        {
+            Name = "office",
+            Host = "192.0.2.10",
+            ServerPubHex = "", // fails validation INSIDE RequestConnect — the message names the resolved profile
+            NodeKeyHex = new string('b', 64),
+            Network = "work",
+        });
+        Assert.Equal("profile 'office': missing or malformed server key — import a fresh config from the server's web ui", app.RequestConnect("stale-id"));
+        Assert.Equal("profile 'office': missing or malformed server key — import a fresh config from the server's web ui", app.RequestConnect((string?)null));
+        Assert.False(app.ConnectionState.ConnectOnStart); // refused before anything starts — no desire
     }
 
     [Fact]
@@ -292,7 +291,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, updateSettingsPath: TempPath()); // temp profile + update-settings files — keep the test off ~/.config/idnet
             var first = app.ImportConfig(Cfg("office-pc", "c-1").ToJson());
             var second = app.ImportConfig(Cfg("renamed", "c-1").ToJson()); // same clientId, new display name
             Assert.Equal(first.Id, second.Id);
@@ -313,7 +312,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
             var keyA = new string('1', 64);
             var keyB = new string('2', 64);
             var imported = app.ImportConfig(Cfg("office-pc", "c-1", serverPub: keyA).ToJson());
@@ -331,7 +330,7 @@ public class DesktopProfileTests
     // ---- plan #53: downloadsUrl is gone from configs AND from profiles — imports ignore it, announcements feed the source ---------
 
     private static DesktopApp UpgradedApp(string profiles, string updates) =>
-        new(profiles, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: updates,
+        new(profiles, connectionStatePath: TempPath(), updateSettingsPath: updates,
             manifestFetcher: _ => Task.FromResult<string?>(null)); // the start-of-life check must not leave the machine
 
     [Fact]
@@ -358,72 +357,4 @@ public class DesktopProfileTests
         finally { File.Delete(profiles); File.Delete(updates); }
     }
 
-    [Fact]
-    public void Hand_Edit_Preserves_Imported_Identity()
-    {
-        // Plan #20 (import-only profiles): the only hand edit is a rename — the server and the identity stay as imported.
-        var path = TempPath();
-        try
-        {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
-            var imported = app.ImportConfig(Cfg("office-pc", "c-1", nodeKey: new string('c', 64)).ToJson());
-            var edited = app.RenameProfile(imported.Id, "  laptop  ");
-            Assert.NotNull(edited);
-            Assert.Equal(imported with { Name = "laptop" }, edited); // trimmed name; every other field (id, host, ports, server key, identity) unchanged
-
-            var (profiles, _) = ProfileStore.Load(path);
-            Assert.Equal(edited, Assert.Single(profiles)); // persisted
-        }
-        finally { File.Delete(path); }
-    }
-
-    [Fact]
-    public void Rename_Keeps_Names_Unique_And_Own_Name_Is_A_No_Op()
-    {
-        var path = TempPath();
-        try
-        {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
-            var office = app.ImportConfig(Cfg("office", "c-1").ToJson());
-            var home = app.ImportConfig(Cfg("home", "c-2", nodeKey: new string('d', 64)).ToJson()); // a distinct device (imports match on identity)
-
-            Assert.Equal("office-2", app.RenameProfile(home.Id, "office")!.Name); // collision with ANOTHER profile → suffix
-            Assert.Equal("office", app.RenameProfile(office.Id, "office")!.Name); // its own name → kept, not "office-2"
-            Assert.Equal("office-2", app.RenameProfile(home.Id, "office-2")!.Name); // likewise after the suffix
-
-            var (profiles, _) = ProfileStore.Load(path);
-            Assert.Equal(["office", "office-2"], profiles.Select(p => p.Name));
-        }
-        finally { File.Delete(path); }
-    }
-
-    [Fact]
-    public void Rename_Of_An_Unknown_Profile_Returns_Null()
-    {
-        var path = TempPath();
-        try
-        {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
-            app.ImportConfig(Cfg("office", "c-1").ToJson());
-            Assert.Null(app.RenameProfile("no-such-id", "x"));
-            Assert.Equal("office", Assert.Single(ProfileStore.Load(path).Profiles).Name); // nothing changed
-        }
-        finally { File.Delete(path); }
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void Rename_To_An_Empty_Name_Is_Rejected(string name)
-    {
-        var path = TempPath();
-        try
-        {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
-            var office = app.ImportConfig(Cfg("office", "c-1").ToJson());
-            Assert.Throws<ArgumentException>(() => app.RenameProfile(office.Id, name));
-            Assert.Equal("office", Assert.Single(ProfileStore.Load(path).Profiles).Name); // the stored name is untouched
-        }
-        finally { File.Delete(path); }
-    }
 }

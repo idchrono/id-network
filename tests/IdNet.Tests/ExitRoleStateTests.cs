@@ -56,7 +56,7 @@ public sealed class ExitRoleStateTests
 
             // The mesh was told: the server directory row for THIS node carries the gateway advertisement (AC 6's wire, settled
             // fully in the integration test — here it is the "keeps advertising" half of the AC-2 contract).
-            var row = Assert.Single(fx.Server.GetDevices().Where(d => d.Online && d.NodeIdHex == app.Engine.NodeIdHex));
+            var row = Assert.Single(fx.Server.GetDevices(), d => d.Online && d.NodeIdHex == app.Engine.NodeIdHex);
             Assert.True(row.Gateway, "the exit-role registration must advertise the gateway role");
 
             await app.Engine.DisconnectAsync();
@@ -85,7 +85,7 @@ public sealed class ExitRoleStateTests
             Assert.True(st.GetProperty("exitNode").GetBoolean());
             Assert.Equal(1, platform.NatSetups);
 
-            var row = Assert.Single(fx.Server.GetDevices().Where(d => d.Online && d.NodeIdHex == app.Engine.NodeIdHex));
+            var row = Assert.Single(fx.Server.GetDevices(), d => d.Online && d.NodeIdHex == app.Engine.NodeIdHex);
             Assert.True(row.Gateway, "a NAT-degraded exit keeps advertising the gateway (accepted by decision; banner/doctor name the truth)");
         }
         finally { DisposeApp(app, dir); }
@@ -156,8 +156,7 @@ public sealed class ExitRoleStateTests
 
         platform = new ExitRolePlatform { NatThrows = natThrows };
         var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"),
-            Path.Combine(dir, "rules.json"), Path.Combine(dir, "port-forwards.json"), Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
-        app.Engine.CapturedDomainsPath = Path.Combine(dir, "captured-domains.json");
+            Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
         app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
         app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
         app.Engine.ProviderHostResolver = _ => [];

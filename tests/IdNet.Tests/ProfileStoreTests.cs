@@ -64,4 +64,75 @@ public class ProfileStoreTests
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
+
+    // ---- #351: the one-profile migration of a multi-profile file ---------------------------------------------------
+
+    private static string MultiProfileFile(string active) => """
+    {"Profiles":[{"Id":"a","Name":"office","Host":"192.0.2.1","NodeKeyHex":"aaaa","ClientId":"c-a"},{"Id":"b","Name":"home","Host":"192.0.2.2","NodeKeyHex":"bbbb","ClientId":"c-b"},{"Id":"c","Name":"laptop","Host":"192.0.2.3","NodeKeyHex":"cccc","ClientId":"c-c"}],"Active":"%s"}
+    """.Replace("%s", active);
+
+    [Fact]
+    public void Load_Migrates_A_Multi_Profile_Store_Keeping_The_Active_Profile()
+    {
+        // #351 AC1: a profiles.json holding several profiles loads → exactly the previously ACTIVE profile remains,
+        // the rest are dropped (one-time log aside — the drop names them there). The file's list shape survives the
+        // roundtrip: the next save writes the ONE kept profile.
+        var dir = TempDir();
+        var path = Path.Combine(dir, "profiles.json");
+        try
+        {
+            File.WriteAllText(path, MultiProfileFile(active: "b"));
+            var (profiles, active) = ProfileStore.Load(path);
+
+            var kept = Assert.Single(profiles);
+            Assert.Equal("b", kept.Id);
+            Assert.Equal("home", kept.Name);
+            Assert.Equal("b", active);
+
+            ProfileStore.Save(profiles, active, path); // the migration persists on the next write
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("\"laptop\"", raw);
+            Assert.DoesNotContain("\"office\"", raw);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Load_Migrates_Without_An_Active_Profile_Keeping_The_First_Remaining()
+    {
+        // No stored selection (or one naming nothing left) → the FIRST remaining profile takes over, same rule the
+        // blank-seed drop already used.
+        var dir = TempDir();
+        var path = Path.Combine(dir, "profiles.json");
+        try
+        {
+            File.WriteAllText(path, MultiProfileFile(active: "gone")); // stale selection naming no stored profile
+            var (profiles, active) = ProfileStore.Load(path);
+            Assert.Equal("a", Assert.Single(profiles).Id);
+            Assert.Equal("a", active);
+
+            File.WriteAllText(path, MultiProfileFile(active: "").Replace("\"Active\":\"\"", "\"Active\":null")); // no selection at all
+            (profiles, active) = ProfileStore.Load(path);
+            Assert.Equal("a", Assert.Single(profiles).Id);
+            Assert.Equal("a", active);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Load_Of_A_Single_Profile_Store_Is_An_No_Op_Migration()
+    {
+        // The normal case after #351: a one-profile file loads untouched — nothing is dropped, the selection stands.
+        var dir = TempDir();
+        var path = Path.Combine(dir, "profiles.json");
+        try
+        {
+            var one = One();
+            ProfileStore.Save(one, activeId: one[0].Id, path);
+            var (profiles, active) = ProfileStore.Load(path);
+            Assert.Equal("home", Assert.Single(profiles).Name);
+            Assert.Equal(one[0].Id, active);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }

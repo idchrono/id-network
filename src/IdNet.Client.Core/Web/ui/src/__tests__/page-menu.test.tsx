@@ -188,19 +188,16 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector(".tab-bar .page-menu-toggle, .tab-bar [data-menu-page]")).toBeNull();
 
     act(() => t.click());
-    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the firewall one
+    // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the "devices" one (#361 renamed
+    // it from "firewall"); #351 retired Profiles, #352 retired DNS (the menu carries the four live pages)
     expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
       "connection",
-      "profiles",
-      "dns",
       "routing",
-      "firewall",
+      "devices",
       "diagnostics",
     ]);
     expect([...root.querySelectorAll("#page-menu li > button")].map((b) => b.textContent?.replace(/•|new/g, "").trim())).toEqual([
       "Connection",
-      "Profiles",
-      "DNS",
       "Traffic",
       "Devices",
       "Diagnostics",
@@ -224,31 +221,29 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector("#app")).toBeNull(); // change token → back to the gate, like #logout
   });
 
-  it("the desktop strip renders the same six items with their labels (plan #124)", async () => {
+  it("the desktop strip renders the same four items with their labels (plan #124, #351, #352)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const strip = view.container.querySelector(".tab-bar") as HTMLElement;
     expect([...strip.querySelectorAll("button")].map((b) => [b.getAttribute("data-page"), b.textContent?.replace(/•|new/g, "").trim()])).toEqual([
       ["connection", "Connection"],
-      ["profiles", "Profiles"],
-      ["dns", "DNS"],
       ["routing", "Traffic"],
-      ["firewall", "Devices"],
+      ["devices", "Devices"],
       ["diagnostics", "Diagnostics"],
     ]);
   });
 
-  it("badges ride the page their card lives on: DNS draft dot on DNS, no new chip on Connection", async () => {
-    stubServer();
+  it("badges ride the page their card lives on: the traffic-rules draft dot on Traffic, no new chip on Connection", async () => {
+    stubServer({ "/api/routing": { rules: [{ id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true }] } });
     const { view } = await renderAuthed();
     const root = view.container;
     expect(root.querySelector('[data-page="connection"] .badge')).toBeNull(); // plan #144: no "new" chip
-    expect(root.querySelector('[data-page="dns"] .dirty-dot')).toBeNull(); // clean until a DNS draft stands
-    act(() => (root.querySelector('[data-page="dns"]') as HTMLButtonElement).click());
-    fireEvent.change(root.querySelector("#dns-mode") as HTMLSelectElement, { target: { value: "dns-forwarding" } });
-    expect(root.querySelector('[data-page="dns"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved DNS settings");
+    expect(root.querySelector('[data-page="routing"] .dirty-dot')).toBeNull(); // clean until a table draft stands
+    act(() => (root.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    fireEvent.change(root.querySelector<HTMLInputElement>("#routing-table .rr-match")!, { target: { value: "x\\.com" } }); // the one table's draft edit — plan one-routing-table #283
+    expect(root.querySelector('[data-page="routing"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved traffic rules"); // #358: the rules table is the ONLY draft the dot names
     act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
-    expect(root.querySelector('[data-menu-page="dns"] .dirty-dot')).not.toBeNull();
+    expect(root.querySelector('[data-menu-page="routing"] .dirty-dot')).not.toBeNull();
   });
 
   it("unsaved Traffic edits: the Traffic item carries the dot; the toggle shows it only while another page is open", async () => {

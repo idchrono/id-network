@@ -10,13 +10,13 @@ namespace IdNet.Client.Linux;
 /// (<see cref="MarksFor"/>), the kernel SNATs the app's tunnelled TCP / UDP into that slot's source-port range
 /// (<see cref="Rt.AppPortRange"/>), and the engine's flow hook reads the node back from the source port (<see cref="GatewayForPort"/>).
 /// <para/>
-/// Slots 1–8 go to the distinct nodes of the current routes in group order and are sticky for the session: a node keeps its slot
+/// Slots 1–15 go to the distinct nodes of the current routes in group order and are sticky for the session: a node keeps its slot
 /// while any app group still uses it. A freed slot keeps pointing at its old node — the connections it already carries stay on that
 /// node — until it is reused: a returning node takes its own freed slot back, a new node takes a never-used slot first, then the
-/// oldest-freed one (whose surviving connections then follow the new node). A node past the 8th (only a hand-edited
+/// oldest-freed one (whose surviving connections then follow the new node). A node past the 15th (only a hand-edited
 /// <c>routing.json</c> gets there) has no slot of its own: its apps ride slot 0 — no app opinion, the domain rules and the Connection
-/// page target decide — and the session says so ONCE. Updates are serialized under a lock; the packet path reads an immutable
-/// snapshot without locking.</summary>
+/// page target decide — and the session says so ONCE; the slotless ids ride the snapshot as <see cref="OverflowNodes"/> (spec #370).
+/// Updates are serialized under a lock; the packet path reads an immutable snapshot without locking.</summary>
 public sealed class AppGatewaySlots
 {
     private readonly object _gate = new();
@@ -26,13 +26,15 @@ public sealed class AppGatewaySlots
     private readonly long[] _freedAt = new long[Rt.AppSlots];      // free order: the smallest is the oldest-freed slot
     private long _frees;
     private bool _overflowWarned;
-    private volatile Snapshot _snapshot = new(new string?[Rt.AppSlots], FrozenDictionary<string, int>.Empty);
+    private IReadOnlyList<string> _overflow = []; // the slotless ids of the last Publish (spec #370): republished when they change, even with no slot change
+    private volatile Snapshot _snapshot = new(new string?[Rt.AppSlots], FrozenDictionary<string, int>.Empty, []);
 
     /// <summary>What readers see without the lock: slot → node for <see cref="GatewayForPort"/> (freed slots included — their open
-    /// connections still belong to that node) and node → slot for the nodes the routes use right now.</summary>
-    private sealed record Snapshot(string?[] PortNodes, IReadOnlyDictionary<string, int> NodeSlots);
+    /// connections still belong to that node), node → slot for the nodes the routes use right now, and the node ids that got no
+    /// slot this session (spec #370's <see cref="OverflowNodes"/> projection).</summary>
+    private sealed record Snapshot(string?[] PortNodes, IReadOnlyDictionary<string, int> NodeSlots, IReadOnlyList<string> Overflow);
 
-    /// <param name="warn">Where the one "more than 8 exit nodes" warning goes (default <see cref="AppLog.Warn"/>; test seam).</param>
+    /// <param name="warn">Where the one "more than 15 exit nodes" warning goes (default <see cref="AppLog.Warn"/>; test seam).</param>
     public AppGatewaySlots(Action<string>? warn = null) => _warn = warn ?? (m => AppLog.Warn(m));
 
     /// <summary>Re-read the routes: free the slots of nodes no app group uses any more, give every newly used node a slot (see the
@@ -80,7 +82,7 @@ public sealed class AppGatewaySlots
 
                 if (slot < 0)
                 {
-                    (overflow ??= []).Add(node); // all 8 slots in use: slot 0
+                    (overflow ??= []).Add(node); // all 15 slots in use: slot 0
                     continue;
                 }
 
@@ -102,14 +104,21 @@ public sealed class AppGatewaySlots
                 _warn($"app groups use more than {Rt.AppSlots - 1} exit nodes (routing.json edited by hand?) — {string.Join(", ", overflow)} get no port slot this session: their apps follow the domain rules and the Connection page target");
             }
 
-            if (changed)
+            IReadOnlyList<string> overflowNodes = overflow ?? [];
+            if (changed || !_snapshot.Overflow.SequenceEqual(overflowNodes, StringComparer.Ordinal))
             {
+                _overflow = overflowNodes; // the slotless list rides the snapshot: it must republish when overflow resolves even with no slot change
                 Publish();
             }
         }
     }
 
-    /// <summary>The slot <paramref name="nodeId"/> holds right now (1–8), or 0 when it has none (unused, or past the 8th node).</summary>
+    /// <summary>The node ids that got no port slot in this session, in group order (only a hand-edited <c>routing.json</c> gets
+    /// there) — empty while every node holds a slot. Spec #370's runtime projection: <c>LinuxPlatform.AppFlowSlotOverflow</c> →
+    /// <c>GET /api/state.appSlotOverflow</c> → the Traffic page's overflow banner and row markers.</summary>
+    public IReadOnlyList<string> OverflowNodes => _snapshot.Overflow;
+
+    /// <summary>The slot <paramref name="nodeId"/> holds right now (1–15), or 0 when it has none (unused, or past the 15th node).</summary>
     public int SlotOf(string nodeId) => _snapshot.NodeSlots.TryGetValue(nodeId, out var slot) ? slot : 0;
 
     /// <summary>The node a tunnelled source port stands for: a port inside slot k ≥ 1's range (<see cref="Rt.AppPortRange"/>) whose slot
@@ -244,6 +253,6 @@ public sealed class AppGatewaySlots
             }
         }
 
-        _snapshot = new Snapshot(ports, held); // one volatile swap: readers see the old table or the new one, whole
+        _snapshot = new Snapshot(ports, held, _overflow); // one volatile swap: readers see the old table or the new one, whole
     }
 }

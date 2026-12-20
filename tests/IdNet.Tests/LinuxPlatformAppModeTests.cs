@@ -404,6 +404,34 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(1).First))); // the session ended: no opinion
     }
 
+    [Fact]
+    public void AppExitNodeSlots_Answers_The_Hosts_Slot_Capability_Even_While_Idle() // spec #370
+    {
+        Assert.Equal(Rt.AppSlots - 1, _platform.AppExitNodeSlots); // cgroup v2 host: 15 node slots — the draft-time advisory needs it before any session
+        Assert.Null(_platform.AppFlowSlotOverflow);                // …but the runtime list is a session state: null while idle
+
+        var v1 = new LinuxPlatform { CgroupControllersFile = Path.Combine(_root, "no-cgroup.controllers") };
+        Assert.Null(v1.AppExitNodeSlots); // cgroup v1/hybrid: no slot mechanism at all
+
+        Assert.Null(((IClientPlatform)NoClientPlatform.Instance).AppExitNodeSlots); // every other platform answers null by default
+    }
+
+    [Fact]
+    public void AppFlowSlotOverflow_Lists_The_Slotless_Nodes_Of_A_Live_Overflown_Session() // spec #370 AC4 at the platform surface
+    {
+        for (var i = 1; i <= 25; i++) // a hand-edited routing.json naming 25 nodes: 15 hold slots, 10 ride slot 0
+        {
+            _viaNode[$"org.example.app{i}"] = $"gw-{i}";
+        }
+
+        _platform.SetupFullTunnel(_routing); // the watcher's first tick hands out the slots synchronously
+
+        Assert.Equal(Enumerable.Range(16, 10).Select(i => $"gw-{i}"), _platform.AppFlowSlotOverflow); // the 10 slotless ids, in group order
+
+        _platform.TeardownFullTunnel(_routing);
+        Assert.Null(_platform.AppFlowSlotOverflow); // the session ended: null again
+    }
+
     // ---- teardown ----------------------------------------------------------------------------------
 
     [Fact]

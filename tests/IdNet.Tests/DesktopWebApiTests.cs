@@ -22,8 +22,6 @@ public class DesktopWebApiTests : IAsyncLifetime
     private const string Token = "test-client-token";
 
     private readonly string _profilesPath;
-    private readonly string _accessRulesPath;
-    private readonly string _portForwardsPath;
     private readonly string _routingPath;
     private readonly string _statsPath;
     private readonly DesktopApp _app;
@@ -36,11 +34,9 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N"));
         _profilesPath = tmp + "-profiles.json";
-        _accessRulesPath = tmp + "-rules.json"; // temp rule file — keep the test off ~/.config/idnet
-        _portForwardsPath = tmp + "-forwards.json"; // same for port forwards: API writes must never touch the real user's file
         _routingPath = tmp + "-routing.json";   // same for routing: /api/routing writes must never touch the real user's file
         _statsPath = tmp + "-stats.json";       // same for stats: the idle-shape test must not read (nor flush into) an installed client's counters
-        _app = new DesktopApp(_profilesPath, statsPath: _statsPath, accessRulesPath: _accessRulesPath, routingPath: _routingPath, portForwardsPath: _portForwardsPath, updateSettingsPath: tmp + "-update-settings.json");
+        _app = new DesktopApp(_profilesPath, statsPath: _statsPath, routingPath: _routingPath, updateSettingsPath: tmp + "-update-settings.json");
     }
 
     public Task InitializeAsync()
@@ -55,10 +51,8 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         _http.Dispose();
         await _web.DisposeAsync();
-        _app.Dispose(); // stops the settings-file watchers (access rules, port forwards, routing)
+        _app.Dispose(); // stops the settings-file watchers (routing)
         try { File.Delete(_profilesPath); } catch { /* temp cleanup */ }
-        try { File.Delete(_accessRulesPath); } catch { /* temp cleanup */ }
-        try { File.Delete(_portForwardsPath); } catch { /* temp cleanup */ }
         try { File.Delete(_routingPath); } catch { /* temp cleanup */ }
         try { File.Delete(_statsPath); } catch { /* temp cleanup */ }
     }
@@ -99,14 +93,23 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Captured_Domains_Endpoint_Is_Live_Without_A_Session()
+    public async Task Domains_Endpoint_Is_Gone_After_The_Capture_Retirement()
     {
-        // No session → an empty list (item shape incl. domainGroup/groupSuggestedPattern is pinned by CapturedDomainsProjectionTests).
+        // #353: the captured-domains surface is retired — the path is no longer registered, so it answers 404
+        // (the token check never even runs: there is no route left to authorize against).
         var res = await SendAsync(HttpMethod.Get, "/api/domains");
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        Assert.Equal(0, doc.RootElement.GetProperty("domains").GetArrayLength());
-        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/domains")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await UnauthAsync(HttpMethod.Get, "/api/domains")).StatusCode);
+
+        // The spec's AC #2 literally says the retired area "answers 404" — that wording matches the GET surface above and the
+        // Android dispatcher. On desktop a non-GET on an unregistered path hits the GET-only SPA catch-all and answers the host's
+        // standing unknown-route answer instead: 405 MethodNotAllowed + empty body (#53/#351 precedents: the retired update-source
+        // routes in UpdateWebApiTests, the retired profile routes below). Auth never runs (no endpoint to authorize against), so
+        // the unauth variant mirrors the GET pair. The area is gone either way.
+        var cleared = await SendAsync(HttpMethod.Post, "/api/domains/clear");
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, cleared.StatusCode);
+        Assert.Empty(await cleared.Content.ReadAsStringAsync()); // nothing ran, nothing persisted, no body in the answer
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await UnauthAsync(HttpMethod.Post, "/api/domains/clear")).StatusCode);
     }
 
     [Fact]
@@ -325,19 +328,31 @@ public class DesktopWebApiTests : IAsyncLifetime
         _app.AddProfile(new Profile { Name = name, Host = "192.0.2.10", ServerPubHex = serverPubHex ?? new string('e', 64), NodeKeyHex = NodeKeyHex }).Id;
 
     [Fact]
-    public async Task Profile_Old_Dns_And_Doh_Fields_Are_Refused_And_Never_Echoed()
+    public async Task Old_Dns_And_Doh_Fields_In_An_Import_Never_Echoed()
     {
-        // Old UIs still send dns + doh.* (and, from the 24f9267 era, dnsMode/dohProvider) — the server is the DNS authority and
-        // the egress choice lives in /api/routing. Since plan #20 a profile edit is a rename only, so such a body is a 400, and
-        // the profile shape never reports a per-profile DNS choice.
-        var id = AddProfile("office");
-        var refused = await SendAsync(HttpMethod.Put, "/api/profiles/" + id,
-            new { name = "office", dns = new[] { "9.9.9.9" }, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel", dnsMode = "gateway", dohProvider = "google" });
-        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        // Old UIs and old configs still carry dns + doh.* (and, from the 24f9267 era, dnsMode/dohProvider) — the server is
+        // the DNS authority and the egress choice lives in /api/routing. The import ignores those fields, and since #351
+        // the profile shape is the only wire shape left: it never reports a per-profile DNS choice.
+        var res = await SendAsync(HttpMethod.Post, "/api/import", rawBody: JsonSerializer.Serialize(new
+        {
+            server = "192.0.2.50",
+            tcpPort = 7443,
+            udpPort = 7443,
+            serverPubHex = new string('e', 64),
+            name = "office",
+            network = "work",
+            clientId = "client-1",
+            nodeKeyHex = NodeKeyHex,
+            dns = new[] { "9.9.9.9" },
+            dohEnabled = true,
+            dohUrl = "https://dns.adguard-dns.com/dns-query",
+            dohRoute = "tunnel",
+            dnsMode = "gateway",
+            dohProvider = "google",
+        }));
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
 
-        var renamed = await SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "office" });
-        Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
-        using var doc = JsonDocument.Parse(await renamed.Content.ReadAsStringAsync());
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         var p = doc.RootElement.GetProperty("profile");
         Assert.Equal("office", p.GetProperty("name").GetString());
         Assert.False(p.TryGetProperty("dns", out _));
@@ -348,7 +363,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(p.TryGetProperty("dohProvider", out _)); // …so a profile never echoes a per-profile choice
     }
 
-    // ---- profiles CRUD --------------------------------------------------------------------
+    // ---- profiles (#351: list + import only) ----------------------------------------------------------------
 
     [Fact]
     public async Task Fresh_Store_Has_No_Profiles_And_No_Selection()
@@ -365,112 +380,46 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Connect_With_No_Profiles_Is_400_Asking_For_An_Import()
     {
-        var res = await SendAsync(HttpMethod.Post, "/api/connect", new { }); // no profile id → the (empty) selection
+        var res = await SendAsync(HttpMethod.Post, "/api/connect", new { }); // no profile id → the (empty) store
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         Assert.Equal("no profile — import a config first", doc.RootElement.GetProperty("error").GetString());
     }
 
-    // ---- selection (the last-chosen target, persisted for the next window open) -----------------
-
-    [Fact]
-    public async Task Selection_Persists_The_Target()
-    {
-        AddProfile("home"); // the first stored profile becomes the selection — the target below is a different one
-        var id = AddProfile("office");
-
-        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id });
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-
-        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
-        using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
-        Assert.Equal(id, ldoc.RootElement.GetProperty("activeId").GetString());
-    }
-
-    [Fact]
-    public async Task Selection_Without_A_Target_Keeps_The_Current_One()
-    {
-        var id = AddProfile("office");
-
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id })).StatusCode);
-
-        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { mode = "full" }); // an unknown field — ignored
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-
-        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
-        using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
-        Assert.Equal(id, ldoc.RootElement.GetProperty("activeId").GetString());
-    }
-
-    [Fact]
-    public async Task Selection_With_Unknown_Target_Is_400()
-    {
-        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "does-not-exist" })).StatusCode);
-    }
-
-    [Fact]
-    public async Task Rename_Delete_Profile_Roundtrip()
-    {
-        var id = AddProfile("office");
-        var otherId = AddProfile("home");
-
-        // a rename onto another profile's display name gets a unique suffix; the server fields stay as stored
-        var renamed = await SendAsync(HttpMethod.Put, "/api/profiles/" + otherId, new { name = "office" });
-        Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
-        using (var doc = JsonDocument.Parse(await renamed.Content.ReadAsStringAsync()))
-        {
-            var p = doc.RootElement.GetProperty("profile");
-            Assert.Equal("office-2", p.GetProperty("name").GetString());
-            Assert.Equal("192.0.2.10", p.GetProperty("host").GetString());
-            Assert.Equal(new string('e', 64), p.GetProperty("serverPubHex").GetString());
-            Assert.False(p.TryGetProperty("nodeKeyHex", out _)); // the rename echo carries no secret either (plan per-client-keys)
-            Assert.False(p.TryGetProperty("pskHex", out _));
-            // sealing is unconditional and the connect shape is machine-wide (/api/routing) — neither is a profile field
-            Assert.False(p.TryGetProperty("stealth", out _));
-            Assert.False(p.TryGetProperty("fullTunnel", out _));
-        }
-
-        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
-        using (var doc = JsonDocument.Parse(await list.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(2, doc.RootElement.GetProperty("profiles").GetArrayLength()); // office + office-2 (no seeded default)
-        }
-
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, "/api/profiles/" + id)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/profiles/" + id)).StatusCode);
-    }
+    // ---- #351: the retired routes — selection, profile edit, profile delete — answer the host's unknown-route answer ----
 
     [Theory]
-    [InlineData("")]               // empty body
-    [InlineData("not json")]       // malformed
-    [InlineData("null")]           // JSON, but not an object
-    [InlineData("[\"office\"]")]
-    [InlineData("\"office\"")]
-    public async Task Rename_Without_A_Json_Object_Body_Is_400(string rawBody)
+    [InlineData("POST", "/api/selection")]
+    [InlineData("PUT", "/api/profiles/some-id")]
+    [InlineData("DELETE", "/api/profiles/some-id")]
+    public async Task Retired_Profile_Routes_Get_The_Host_Unknown_Route_Answer(string method, string path)
     {
-        var id = AddProfile("office");
-        var res = await SendAsync(HttpMethod.Put, "/api/profiles/" + id, rawBody: rawBody);
-        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        Assert.Equal("a JSON object body is required", doc.RootElement.GetProperty("error").GetString());
+        AddProfile("office"); // a stored profile must not change the answer — the routes are gone, not empty
+        var res = await SendAsync(new HttpMethod(method), path, new { profileId = "x", name = "y" });
+        // Desktop: the GET-only SPA catch-all answers a non-GET on an unregistered path with 405 and an empty body —
+        // the same established answer POST /api/profiles has always gotten (profile-create-gone golden; Android: 404).
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, res.StatusCode);
     }
 
     [Fact]
-    public async Task Rename_Validates_The_Body_Before_Resolving_The_Id()
+    public async Task Import_Of_A_Different_Device_Replaces_The_Stored_Profile()
     {
-        // A malformed rename is a 400 even for an unknown id; only a valid rename of an unknown id is a 404.
-        var forbidden = await SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x", host = "192.0.2.99" });
-        Assert.Equal(HttpStatusCode.BadRequest, forbidden.StatusCode);
-        var nameless = await SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = 5 });
-        Assert.Equal(HttpStatusCode.BadRequest, nameless.StatusCode);
-        using var doc = JsonDocument.Parse(await nameless.Content.ReadAsStringAsync());
-        Assert.Equal("'name' is required", doc.RootElement.GetProperty("error").GetString());
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x" })).StatusCode);
+        // #351 AC2: one device, one profile — a different identity's import REPLACES the stored profile (the routes
+        // for editing or deleting a profile are gone with the multi-profile surface).
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(HttpMethod.Post, "/api/import", rawBody: ConfigJson("office-pc", "client-1"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(HttpMethod.Post, "/api/import", rawBody: ConfigJson("home-pc", "client-2", new string('d', 64)))).StatusCode); // different identity → replaces
+
+        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
+        using var doc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        var p = Assert.Single(doc.RootElement.GetProperty("profiles").EnumerateArray().ToList()); // exactly the imported device — no seeded default, no former profile beside it
+        Assert.Equal("home-pc", p.GetProperty("name").GetString());
+        Assert.Equal("client-2", p.GetProperty("clientId").GetString());
+        Assert.Equal(p.GetProperty("id").GetString(), doc.RootElement.GetProperty("activeId").GetString()); // the import is the active one
     }
 
     // ---- one-time config import (the web UI's Add-device JSON is the credential) ---------
 
-    private static string ConfigJson(string name, string clientId) =>
+    private static string ConfigJson(string name, string clientId, string? nodeKeyHex = null) =>
         JsonSerializer.Serialize(new
         {
             server = "192.0.2.50",
@@ -482,7 +431,7 @@ public class DesktopWebApiTests : IAsyncLifetime
             dns = new[] { "9.9.9.9" },
             network = "work",
             clientId,
-            nodeKeyHex = NodeKeyHex,
+            nodeKeyHex = nodeKeyHex ?? NodeKeyHex,
         });
 
     [Fact]
@@ -678,10 +627,16 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Connect_With_Unknown_Profile_Is_409()
+    public async Task Connect_With_A_Stale_Profile_Id_Resolves_To_The_One_Profile()
     {
+        // #351: profileId is a compatibility seam — an unknown id resolves to the ONE stored profile; the refusal
+        // below names THAT profile (proving the resolution), not "unknown profile". An empty store refuses with
+        // 400 instead (pinned by the connect-no-profile golden and DesktopProfileTests).
+        AddProfile("nokey", "not-hex"); // malformed server key → refused inside RequestConnect before any kernel surface
+
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" });
-        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode); // validation refusals keep the established 409
+        Assert.Contains("profile 'nokey'", await res.Content.ReadAsStringAsync()); // the resolved profile's name
     }
 
     [Fact]
@@ -694,7 +649,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("missing or malformed server key", await res.Content.ReadAsStringAsync());
     }
 
-    // ---- mesh peers + access rules (plan mesh-inter-device-access) ----------------------------
+    // ---- mesh peers + the retired rule routes (#361) ------------------------------------------------
 
     [Fact]
     public async Task Peers_Endpoint_Is_Empty_While_Idle()
@@ -707,205 +662,49 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/peers")).StatusCode);
     }
 
-    [Fact]
-    public async Task Access_Rules_Crud_Roundtrip()
+    // #361: the per-peer access rules and the port forwards left end to end — every port to every peer is open.
+    // The routes are GONE, not empty: each of the eight retired verb routes answers the host's unknown-route
+    // answer (the GET-only SPA catch-all: 404 on a GET, 405 empty-body on a non-GET — the same established
+    // answer the retired profile routes got in #351), and an old access-rules.json / port-forwards.json on
+    // disk is inert: never read, never applied, never relayed (LegacyRuleFilesTests pins that half).
+    [Theory]
+    [InlineData("GET", "/api/access-rules")]
+    [InlineData("POST", "/api/access-rules")]
+    [InlineData("PUT", "/api/access-rules")]
+    [InlineData("DELETE", "/api/access-rules")]
+    [InlineData("GET", "/api/access-rules/some-id")]
+    [InlineData("POST", "/api/access-rules/some-id")]
+    [InlineData("PUT", "/api/access-rules/some-id")]
+    [InlineData("DELETE", "/api/access-rules/some-id")]
+    [InlineData("GET", "/api/port-forwards")]
+    [InlineData("POST", "/api/port-forwards")]
+    [InlineData("PUT", "/api/port-forwards")]
+    [InlineData("DELETE", "/api/port-forwards")]
+    [InlineData("GET", "/api/port-forwards/some-id")]
+    [InlineData("POST", "/api/port-forwards/some-id")]
+    [InlineData("PUT", "/api/port-forwards/some-id")]
+    [InlineData("DELETE", "/api/port-forwards/some-id")]
+    public async Task Retired_Rule_Routes_Get_The_Host_Unknown_Route_Answer(string method, string path)
     {
-        const string Node = "aabbccddeeff00112233445566778899";
-
-        // create (all-ports block) — 201 with the stored rule, camelCase + ports omitted for a wildcard
-        var created = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "block" });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
+        var res = await SendAsync(new HttpMethod(method), path, new { nodeId = "aa", action = "block" });
+        // Desktop: the GET-only SPA catch-all answers an unregistered path with 404 on a GET and 405 + an empty
+        // body on a non-GET (the Retired_Profile_Routes answer of #351); Android: 404 "no route <method> <path>".
+        Assert.Equal(method == "GET" ? HttpStatusCode.NotFound : HttpStatusCode.MethodNotAllowed, res.StatusCode);
+        if (method != "GET")
         {
-            var r = doc.RootElement.GetProperty("rule");
-            id = r.GetProperty("id").GetString()!;
-            Assert.Equal(Node, r.GetProperty("nodeId").GetString());
-            Assert.Equal("block", r.GetProperty("action").GetString());
-            Assert.False(r.TryGetProperty("ports", out _)); // null ports are omitted
+            Assert.Equal("", await res.Content.ReadAsStringAsync()); // the non-GET answer carries no body
         }
-
-        // an identical rule is a 409 no-op error; a different action for the same node is fine
-        var dup = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node.ToUpperInvariant(), action = "BLOCK" });
-        Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
-
-        // list shows it
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync()))
-        {
-            Assert.Single(doc.RootElement.GetProperty("rules").EnumerateArray().ToList());
-        }
-
-        // flip the action in place — 200 with the updated rule; unknown id is a 404
-        var flipped = await SendAsync(HttpMethod.Put, $"/api/access-rules/{id}", new { action = "allow" });
-        Assert.Equal(HttpStatusCode.OK, flipped.StatusCode);
-        using (var doc = JsonDocument.Parse(await flipped.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("allow", doc.RootElement.GetProperty("rule").GetProperty("action").GetString());
-        }
-
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/access-rules/nope", new { action = "block" })).StatusCode);
-
-        // delete by rule id — 204 then 404; deleting again by NODE id is also a 404 now
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/access-rules/{id}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/access-rules/nope")).StatusCode);
-
-        // auth: no token anywhere on this surface
-        var req = new HttpRequestMessage(HttpMethod.Post, "/api/access-rules") { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
-        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(req)).StatusCode);
     }
 
     [Fact]
-    public async Task Access_Rule_Creates_A_Port_Specific_Rule_And_The_Policy_Follows()
+    public async Task Retired_Rule_Routes_Answer_The_Unknown_Route_Without_A_Token_Either()
     {
-        const string Node = "1234567890abcdef";
-
-        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "block", ports = new[] { new { start = 80, end = 90 } } });
-        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
-
-        // the shared policy (what every MeshNode consults on its TUN path) reflects the edit immediately:
-        // port 85 is blocked for that peer, everything else still allowed.
-        var p = _app.AccessRules.Policy;
-        Assert.False(p.IsAllowed(Node, 85));
-        Assert.True(p.IsAllowed(Node, 22));
-        Assert.True(p.IsAllowed("some-other-node", 85));
-
-        // and the rule round-trips with its ports intact
-        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync());
-        var r = doc.RootElement.GetProperty("rules").EnumerateArray().Single();
-        Assert.Equal(80, r.GetProperty("ports")[0].GetProperty("start").GetInt32());
-        Assert.Equal(90, r.GetProperty("ports")[0].GetProperty("end").GetInt32());
-
-        // a bad action is a 400 with the documented message
-        var bad = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "maybe" });
-        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
-    }
-
-    [Fact]
-    public async Task Access_Rule_Requires_A_Node_Id()
-    {
-        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "", action = "block" });
-        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
-    }
-
-    [Fact]
-    public async Task Access_Rule_All_Nodes_Wildcard_Roundtrip_And_The_Policy_Follows()
-    {
-        // the all-nodes sentinel: one rule covering every mesh peer (plan access-rules-all-nodes)
-        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "*", action = "block" });
-        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
-        {
-            var r = doc.RootElement.GetProperty("rule");
-            id = r.GetProperty("id").GetString()!;
-            Assert.Equal("*", r.GetProperty("nodeId").GetString());
-        }
-
-        // list shows it back verbatim
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync()))
-        {
-            var listed = doc.RootElement.GetProperty("rules").EnumerateArray().Single();
-            Assert.Equal("*", listed.GetProperty("nodeId").GetString());
-        }
-
-        // while it exists the shared policy denies arbitrary peers on any port
-        var p = _app.AccessRules.Policy;
-        Assert.False(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
-        Assert.False(p.IsAllowed("deadbeefcafe", 22));
-
-        // an exact-node allow outranks the wildcard: that one node is re-permitted, everyone else stays blocked
-        var allow = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "1234567890abcdef", action = "allow" });
-        Assert.Equal(HttpStatusCode.Created, allow.StatusCode);
-        Assert.True(p.IsAllowed("1234567890abcdef", 80));
-        Assert.False(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
-
-        // DELETE by rule id removes only the wildcard — arbitrary peers are allowed again (the exact allow is now moot)
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/access-rules/{id}")).StatusCode);
-        Assert.True(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
-    }
-
-    // ---- /api/port-forwards: relay rule CRUD (plan port-forwarding) ----------------------------
-
-    [Fact]
-    public async Task Port_Forwards_Crud_Roundtrip_Over_Http()
-    {
-        // create — 201 with the stored rule, camelCase keys (the store's full validation applies)
-        var res = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18080, targetIp = "192.168.1.42", targetPort = 8080 });
-        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
-        {
-            var r = doc.RootElement.GetProperty("rule");
-            id = r.GetProperty("id").GetString()!;
-            Assert.Equal(18080, r.GetProperty("listenPort").GetInt32());
-            Assert.Equal("192.168.1.42", r.GetProperty("targetIp").GetString());
-            Assert.Equal(8080, r.GetProperty("targetPort").GetInt32());
-        }
-
-        // a second rule for the 409 stories below
-        var second = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18081, targetIp = "192.168.1.43", targetPort = 81 });
-        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
-        string secondId;
-        using (var doc = JsonDocument.Parse(await second.Content.ReadAsStringAsync()))
-        {
-            secondId = doc.RootElement.GetProperty("rule").GetProperty("id").GetString()!;
-        }
-
-        // duplicate listen port is a 409 and changes nothing — even with a different target
-        var dup = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18080, targetIp = "10.0.0.9", targetPort = 99 });
-        Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
-        using (var doc = JsonDocument.Parse(await dup.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("a forward on listen port 18080 already exists", doc.RootElement.GetProperty("error").GetString());
-        }
-
-        // list shows both
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/port-forwards")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(2, doc.RootElement.GetProperty("forwards").EnumerateArray().ToList().Count);
-        }
-
-        // partial PUT replaces only the given fields — 200 with the merged rule
-        var put = await SendAsync(HttpMethod.Put, $"/api/port-forwards/{id}", new { targetPort = 9090 });
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-        using (var doc = JsonDocument.Parse(await put.Content.ReadAsStringAsync()))
-        {
-            var r = doc.RootElement.GetProperty("rule");
-            Assert.Equal(18080, r.GetProperty("listenPort").GetInt32()); // untouched…
-            Assert.Equal(9090, r.GetProperty("targetPort").GetInt32());  // …targetPort replaced
-        }
-
-        // moving another rule onto 18080 collides → 409; an unknown id → 404
-        Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(HttpMethod.Put, $"/api/port-forwards/{secondId}", new { listenPort = 18080 })).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/port-forwards/nope", new { listenPort = 8081 })).StatusCode);
-
-        // the store's bare validation messages ride 400: a bad port range and a non-IPv4 target
-        var badPort = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 70000, targetIp = "192.168.1.42", targetPort = 80 });
-        Assert.Equal(HttpStatusCode.BadRequest, badPort.StatusCode);
-        Assert.Contains("listen port must be in 1-65535", await badPort.Content.ReadAsStringAsync());
-        var badIp = await SendAsync(HttpMethod.Post, "/api/port-forwards", new { listenPort = 18082, targetIp = "::1", targetPort = 80 });
-        Assert.Equal(HttpStatusCode.BadRequest, badIp.StatusCode);
-        Assert.Contains("target IP must be IPv4", await badIp.Content.ReadAsStringAsync());
-
-        // missing required fields are the API's own 400s (POST and an all-keep PUT)
-        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/port-forwards", new { targetIp = "192.168.1.42", targetPort = 80 })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Put, $"/api/port-forwards/{id}", new { })).StatusCode);
-
-        // delete — 204 then 404 for an id that never existed
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/port-forwards/{id}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/port-forwards/nope")).StatusCode);
-    }
-
-    [Fact]
-    public async Task Port_Forwards_Authenticated_Only()
-    {
-        // no token anywhere on this surface
-        var req = new HttpRequestMessage(HttpMethod.Post, "/api/port-forwards")
-        {
-            Content = new StringContent("{}", Encoding.UTF8, "application/json"),
-        };
-        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(req)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/port-forwards")).StatusCode);
+        // The routes are gone for everyone: no auth check runs on a path that has no endpoint — the unauthenticated
+        // answer is the same unknown-route answer, not a 401 (the old surfaces checked the token inside the delegate).
+        Assert.Equal(HttpStatusCode.NotFound, (await UnauthAsync(HttpMethod.Get, "/api/access-rules")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await UnauthAsync(HttpMethod.Get, "/api/port-forwards")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await UnauthAsync(HttpMethod.Post, "/api/access-rules")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await UnauthAsync(HttpMethod.Post, "/api/port-forwards")).StatusCode);
     }
 
     // ---- /api/routing: the one ordered table (plan one-routing-table #283) -------------------------------
@@ -1131,6 +930,24 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("node-a", row.GetProperty("nodeId").GetString());
     }
 
+    [Fact]
+    public async Task State_Carries_The_Slot_Capability_And_The_Live_Overflow() // spec #370: the additive state fields
+    {
+        // A slot host answers its ceiling (15) and, with a live overflown session, the slotless ids — the SPA's advisory band
+        // and overflow banner read exactly these two.
+        await using var capped = new PlatformWeb(new AppNodesPlatform(null, appExitNodeSlots: 15, appFlowSlotOverflow: ["gw-x", "gw-y"]));
+        var state = await capped.GetJsonAsync("/api/state");
+        Assert.Equal(15, state.GetProperty("platform").GetProperty("appExitNodeSlots").GetInt32());
+        Assert.Equal(["gw-x", "gw-y"], state.GetProperty("appSlotOverflow").EnumerateArray().Select(e => e.GetString()));
+
+        // A host without the slot mechanism answers null → both fields stay OMITTED (the wire contract's null rule; the
+        // state-idle golden pins the same shape for the platformless fixture).
+        await using var idle = new PlatformWeb(new AppNodesPlatform(null));
+        var plain = await idle.GetJsonAsync("/api/state");
+        Assert.False(plain.GetProperty("platform").TryGetProperty("appExitNodeSlots", out _));
+        Assert.False(plain.TryGetProperty("appSlotOverflow", out _));
+    }
+
     // ---- /api/routing: the app→block gate (plan refuse-app-block-on-linux #285) --------------------------------------
 
     private const string KernelSplitBlockReason = IdNet.Client.Linux.LinuxPlatform.KernelSplitBlockReason; // the AC5 wording pin: the test asserts THE platform's sentence, not a copy
@@ -1219,52 +1036,71 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     private const string MacLocalReason = "kernel routing cannot select apps";
 
-    // ---- system DNS in GET /api/routing (plan system-dns #167) --------------------------------------------------------
+    // ---- the retired DNS egress keys (#352: gone from the contract) ---------------------------------------------------
 
     [Fact]
-    public async Task Routing_Get_Reports_Detected_System_Dns()
+    public async Task Routing_Carries_No_Dns_Keys_And_A_Put_Bearing_Them_Is_Ignored_Without_Error()
     {
-        // The DNS page shows the machine's current servers and offers the `system` alias — what the platform
-        // detects now is what connect-time expansion will dial, through this one field.
-        await using var web = new PlatformWeb(new AppNodesPlatform(null,
-            systemDns: [new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")]));
+        // #352: DNS egress is FIXED (every non-exit session forwards through this device's detected resolver) — the
+        // mode/chain left the persisted shape, the detected-servers display left with the DNS page, and the API
+        // answers none of the three keys on GET.
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _));      // no stored choice to mirror…
+            Assert.False(doc.RootElement.TryGetProperty("dnsProviders", out _)); // …no chain…
+            Assert.False(doc.RootElement.TryGetProperty("systemDns", out _));    // …and no detected-servers display (the DNS page is gone)
+        }
 
-        var sys = (await web.GetJsonAsync("/api/routing")).GetProperty("systemDns");
+        // A body still carrying ANY of them is answered 200 and lands NOWHERE — ignored like any unknown field: a valid
+        // mode + chain, a removed name, a garbage entry and a wrong shape alike (the spec #352: "ignored, no error").
+        // #353's retired observeDns flag (plan exit-node-domain-capture) rides the same contract — observation rides
+        // domain-row presence, so a PUT bearing the key changes nothing: the value the old routing-put-full golden
+        // body carried, and a wrong shape alike.
+        foreach (var body in new[]
+        {
+            """{"dnsMode":"dns-forwarding","dnsProviders":["cloudflare","google"]}""",
+            """{"dnsMode":"system"}""",
+            """{"dnsMode":"split"}""",
+            """{"dnsMode":"gateway"}""",
+            """{"dnsProviders":["ftp://nope/"]}""",
+            """{"dnsProviders":"google"}""",
+            """{"dnsProviders":["google",7]}""",
+            """{"dnsProviders":[]}""",
+            """{"systemDns":[{"address":"9.9.9.9","source":"injected"}]}""",
+            """{"observeDns":true}""",
+            """{"observeDns":"garbage"}""",
+        })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body)).StatusCode);
+        }
 
-        Assert.Equal(2, sys.GetArrayLength());
-        Assert.Equal("192.168.1.1", sys[0].GetProperty("address").GetString());
-        Assert.Equal("Wi-Fi", sys[0].GetProperty("source").GetString());
-        Assert.Equal("8.8.8.8", sys[1].GetProperty("address").GetString());
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _));      // the ignored PUTs changed nothing…
+            Assert.False(doc.RootElement.TryGetProperty("dnsProviders", out _));
+            Assert.False(doc.RootElement.TryGetProperty("systemDns", out _));
+            Assert.False(doc.RootElement.TryGetProperty("observeDns", out _));   // …nor the retired capture flag (#353)
+        }
+
+        // A real slot save creates the file — and even THAT save never resurrects the ignored keys.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"udp"}""")).StatusCode);
+        var stored = File.ReadAllText(_routingPath);
+        Assert.DoesNotContain("DnsMode", stored);        // …the store never learned the keys
+        Assert.DoesNotContain("DnsProviders", stored);
+        Assert.DoesNotContain("ObserveDns", stored);    // …nor the retired capture flag (#353)
     }
 
     [Fact]
-    public async Task Routing_Get_System_Dns_Is_Honest_Empty_Without_Detection()
+    public async Task Routing_Still_Answers_By_Name_For_The_Retired_Doh_Scalar_Keys()
     {
-        // "Could not detect" is an empty array, never a missing key and never a stale value — the SPA renders the notice without an add button.
-        await using var web = new PlatformWeb(new AppNodesPlatform(null));
-
-        var sys = (await web.GetJsonAsync("/api/routing")).GetProperty("systemDns");
-
-        Assert.Equal(JsonValueKind.Array, sys.ValueKind);
-        Assert.Equal(0, sys.GetArrayLength());
-    }
-
-    [Fact]
-    public async Task Routing_Put_Ignores_A_Stored_System_Dns_Key()
-    {
-        // The key is display-only: PUT never reads it (the ordinary unknown-key contract) — settings stay exactly as they were
-        // and the next GET still reports what the PLATFORM sees, not what someone tried to store.
-        await using var web = new PlatformWeb(new AppNodesPlatform(null, systemDns: [new SystemDnsServer("192.168.1.1", "Wi-Fi")]));
-
-        var ok = await web.PutRoutingAsync("""{"systemDns":[{"address":"9.9.9.9","source":"injected"}]}""");
-
-        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
-        var routing = await web.GetJsonAsync("/api/routing");
-        Assert.Equal("system", routing.GetProperty("dnsMode").GetString()); // untouched default
-        Assert.Equal(["cloudflare", "google", "adguard"], routing.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        var sys = routing.GetProperty("systemDns");
-        Assert.Equal("192.168.1.1", sys[0].GetProperty("address").GetString()); // the platform's answer — the injected one never landed
-        Assert.Equal(1, sys.GetArrayLength());
+        // The dohProvider/dohProviders retirement is a SEPARATE, deliberate contract (plan dns-doh-failover-cache):
+        // those keys still answer BY NAME with a 400 — scripts pinned to the old chain API must learn, not no-op.
+        var retired = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"google"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, retired.StatusCode);
+        Assert.Contains("dohProvider is retired", await retired.Content.ReadAsStringAsync());
+        var retiredList = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":["google"]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, retiredList.StatusCode);
+        Assert.Contains("dohProviders is retired", await retiredList.Content.ReadAsStringAsync());
     }
 
     /// <summary>One launchable app — enough for <c>platform.apps</c> to turn true.</summary>
@@ -1288,8 +1124,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         public PlatformWeb(IClientPlatform platform)
         {
-            App = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"), Path.Combine(_dir, "rules.json"),
-                Path.Combine(_dir, "port-forwards.json"), Path.Combine(_dir, "routing.json"), platform,
+            App = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"), Path.Combine(_dir, "routing.json"), platform,
                 Path.Combine(_dir, "update-settings.json"), Path.Combine(_dir, "connection-state.json"))
             {
                 Apps = new FakeInventory(),
@@ -1346,10 +1181,12 @@ public class DesktopWebApiTests : IAsyncLifetime
     /// the interface default "cannot know"); nothing here connects, so every kernel-touching member refuses.</summary>
     private sealed class AppNodesPlatform(string? appExitNodesUnsupported, string? appLocalUnsupported = null, bool appPaths = false,
         Func<string, (string? Id, string? Error)>? normalizeAppId = null, IReadOnlyList<SystemDnsServer>? systemDns = null,
-        Func<string?>? appBlockUnsupported = null) : IClientPlatform
+        Func<string?>? appBlockUnsupported = null, int? appExitNodeSlots = null, IReadOnlyList<string>? appFlowSlotOverflow = null) : IClientPlatform
     {
         public string Name => "app-nodes";
         public string? AppExitNodesUnsupported => appExitNodesUnsupported;
+        public int? AppExitNodeSlots => appExitNodeSlots;                       // spec #370: the host's slot ceiling (null = no slot mechanism)
+        public IReadOnlyList<string>? AppFlowSlotOverflow => appFlowSlotOverflow; // spec #370: the live session's slotless ids (null when idle)
         public string? AppBlockUnsupported => appBlockUnsupported is not null ? appBlockUnsupported()
             : AppExitNodesUnsupported is { } noFlow ? $"{noFlow} — and a “block” row for an app needs exactly that flow identity" : null; // mirrors the interface default verbatim (plan refuse-app-block-on-linux #285) — the callback answers the gate on its own
         public string? AppLocalUnsupported => appLocalUnsupported;
@@ -1542,166 +1379,6 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("error").GetString()));
     }
 
-    // ---- /api/routing: machine-wide DNS egress (plan client-dns-modes) ---------------------------
-
-    [Fact]
-    public async Task Routing_Dns_Slots_Roundtrip_Validate_And_Keep_On_Absent_Keys()
-    {
-        // a fresh machine reads the defaults (a pre-move file has no DNS keys at all) — the default is system
-        // (plan dns-two-mode-unification)
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the ordered chain, always an array (plan dns-doh-failover-cache)
-        }
-
-        // present sets both slots (the Routing page's DNS save shape)… "tunnel-doh" is a removed name now (plan
-        // dns-two-mode-unification), so a valid one carries the round trip instead. The list REPLACES in order.
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"dns-forwarding","dnsProviders":["google","https://dns.example/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["google", "https://dns.example/dns-query"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        // …an absent slot keeps the stored choice — another section's save cannot wipe it…
-        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"rules":[{"id":"l1","kind":"ip","match":"10.0.0.0/8","action":"local"}]}""");
-        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(2, doc.RootElement.GetProperty("dnsProviders").GetArrayLength());
-        }
-
-        // …an EMPTY chain is a legal configured choice…
-        var cleared = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":[]}""");
-        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(0, doc.RootElement.GetProperty("dnsProviders").GetArrayLength());
-        }
-
-        // …and an unknown mode or unresolvable provider is a 400 that leaves nothing half-saved
-        var badMode = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"split"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badMode.StatusCode);
-        Assert.Contains("unknown DNS mode", await badMode.Content.ReadAsStringAsync());
-        var badProvider = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["google","ftp://nope/"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badProvider.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'ftp://nope/'", await badProvider.Content.ReadAsStringAsync());
-        var badShape = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":"google"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badShape.StatusCode);
-        Assert.Contains("dnsProviders must be an array", await badShape.Content.ReadAsStringAsync());
-        var badItem = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["google",7]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, badItem.StatusCode);
-        Assert.Contains("must be a string", await badItem.Content.ReadAsStringAsync());
-        // the RETIRED scalar key is refused BY NAME (deliberate deviation from ignore-unknown-keys, plan dns-doh-failover-cache)
-        var retired = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"google"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, retired.StatusCode);
-        Assert.Contains("dohProvider is retired", await retired.Content.ReadAsStringAsync());
-        var retiredList = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":["google"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, retiredList.StatusCode);
-        Assert.Contains("dohProviders is retired — send dnsProviders", await retiredList.Content.ReadAsStringAsync());
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
-            Assert.Equal(0, doc.RootElement.GetProperty("dnsProviders").GetArrayLength()); // …the empty chain from the last good PUT stands
-        }
-
-        // dns-forwarding #135: a plain IPv4 entry is a legal member of the chain…
-        var plainOk = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["192.168.1.1","cloudflare"]}""");
-        Assert.Equal(HttpStatusCode.OK, plainOk.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["192.168.1.1", "cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        // …a hostname is not, and the 400 quotes the entry (nothing half-saved — the good chain stands)
-        var hostEntry = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["dns.example.com"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, hostEntry.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'dns.example.com'", await hostEntry.Content.ReadAsStringAsync());
-
-        // …and the `system` alias (#167) is a legal storable entry over the API, while a near-miss name is refused
-        // with the shared grammar wording (the alias listed among the accepted forms)
-        var aliasOk = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["system","cloudflare"]}""");
-        Assert.Equal(HttpStatusCode.OK, aliasOk.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["system", "cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        var aliasTypo = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["systemx"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, aliasTypo.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'systemx' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", await aliasTypo.Content.ReadAsStringAsync());
-    }
-
-    [Fact]
-    public async Task Routing_Dns_PlainHttp_Entries_Only_For_Private_Destinations() // plan #221
-    {
-        // a baseline chain to protect — so the 400s below prove nothing was saved
-        var baseline = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["cloudflare"]}""");
-        Assert.Equal(HttpStatusCode.OK, baseline.StatusCode);
-
-        // cleartext DoH to a public destination is refused with the shared wording, public IP literal and hostname alike
-        var publicIp = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["http://203.0.113.53/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, publicIp.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'http://203.0.113.53/dns-query' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)", await publicIp.Content.ReadAsStringAsync());
-        var publicName = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["cloudflare","http://doh.example/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.BadRequest, publicName.StatusCode);
-        Assert.Contains("unknown DNS forwarder 'http://doh.example/dns-query'", await publicName.Content.ReadAsStringAsync());
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the rejected PUTs left the store untouched
-        }
-
-        // the LAN/overlay/loopback cleartext cases are accepted end-to-end (grammar → settings → API) and stored verbatim,
-        // in order — the engine dials them through the unchanged #135 DoH path
-        var lan = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["http://192.168.1.10:8053/dns-query","http://100.64.0.1/dns-query","http://localhost:8053/dns-query"]}""");
-        Assert.Equal(HttpStatusCode.OK, lan.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal(["http://192.168.1.10:8053/dns-query", "http://100.64.0.1/dns-query", "http://localhost:8053/dns-query"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
-        }
-
-        // every already-accepted form passes untouched: an https URL to that very public address, presets, the alias, plain IPv4[:port]
-        var unchanged = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["https://203.0.113.53/dns-query","adguard","system","192.168.1.1:5300"]}""");
-        Assert.Equal(HttpStatusCode.OK, unchanged.StatusCode);
-    }
-
-    [Fact]
-    public async Task Routing_Dns_System_Mode_Roundtrips() // plan client-dns-system-mode
-    {
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"system"}""");
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the provider slot is untouched
-        }
-    }
-
-    [Fact]
-    public async Task Routing_Dns_Removed_Mode_Names_Get_A_400_With_The_Two_Name_Hint() // plan dns-two-mode-unification
-    {
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // a fresh store: the default applies
-        }
-
-        var gateway = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"gateway"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, gateway.StatusCode);
-        Assert.Contains("unknown DNS mode 'gateway' — use dns-forwarding or system", await gateway.Content.ReadAsStringAsync());
-
-        var tunnelDoh = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"tunnel-doh"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, tunnelDoh.StatusCode);
-        Assert.Contains("use dns-forwarding or system", await tunnelDoh.Content.ReadAsStringAsync());
-
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing
-        }
-    }
-
     // ---- /api/routing: the retired route-mode keys (plan route-mode-selector, since removed) ----
 
     [Fact]
@@ -1718,9 +1395,13 @@ public class DesktopWebApiTests : IAsyncLifetime
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
             Assert.False(doc.RootElement.TryGetProperty("routeMode", out _));
-            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // the body's other slots DID land
+            Assert.False(doc.RootElement.TryGetProperty("dnsMode", out _)); // #352: the DNS key is ignored too — no key at all
         }
-        Assert.False(File.ReadAllText(_routingPath).Contains("RouteMode", StringComparison.Ordinal)); // and the store never learns the key
+        // The ignored keys alone never create routing.json — a real slot save does, and even THAT save carries neither key.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"udp"}""")).StatusCode);
+        var stored = File.ReadAllText(_routingPath);
+        Assert.False(stored.Contains("RouteMode", StringComparison.Ordinal)); // and the store never learns the key
+        Assert.False(stored.Contains("DnsMode", StringComparison.Ordinal));   // …nor the retired DNS one (#352)
     }
 
     [Fact]

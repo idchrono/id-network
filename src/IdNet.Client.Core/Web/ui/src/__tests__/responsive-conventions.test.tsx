@@ -1,5 +1,5 @@
 // The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
-// every page (+ Routing's and Diagnostics' sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
+// every page (+ Diagnostics' sub-tabs; #353 retired Routing's) with data that gives each table at least one row: (a) every <table> is a card table
 // (`rt`) with explicit ARIA roles — display:block in compact drops native table semantics; (b) every td carries a data-label equal to
 // its column's header text (the card's label; "" for header-less action/checkbox columns; .rt-section group/family rows exempt);
 // (c) a button with no visible text names itself through a .btn-label (shown in compact card action rows) or an aria-label.
@@ -15,9 +15,9 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // plan #144: six pages
+const PAGES = ["connection", "routing", "devices", "diagnostics"]; // plan #144's pages minus Profiles (#351) and DNS (#352); #361 renamed the firewall id onto devices
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
-const TABLES = ["peers", "access-rules", "port-forwards", "drops"]; // Traffic rules are RuleGroup cards now
+const TABLES = ["peers", "drops"]; // #361: the access-rules and port-forwards tables left with the features; Traffic rules are RuleGroup cards
 
 const SEED = {
   "/api/state": {
@@ -29,26 +29,11 @@ const SEED = {
   },
   "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
   "/api/routing": {
-    // plan one-routing-table #283: one ordered table — a direct row, a domain flow row and an app flow row
+    // plan one-routing-table #283: one ordered table — a direct row, a domain row and an app row, both gateways on gw1 (issue #368: one node band)
     rules: [
       { id: "d1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
       { id: "r1", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "gw1", enabled: true },
       { id: "a1", kind: "app", match: "firefox.desktop", action: "gateway", nodeId: "gw1", enabled: true },
-    ],
-  },
-  "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }] },
-  "/api/port-forwards": { forwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }] },
-  "/api/domains": {
-    domains: [
-      {
-        domain: "www.example.com",
-        count: 3,
-        firstSeenUtc: "2026-01-01T00:00:00Z",
-        lastSeenUtc: "2026-01-01T00:05:00Z",
-        suggestedPattern: "(?:^|\\.)www\\.example\\.com$",
-        domainGroup: "example.com",
-        groupSuggestedPattern: "(?:^|\\.)example\\.com$",
-      },
     ],
   },
   "/api/stats": {
@@ -78,8 +63,7 @@ function checkRoles(root: HTMLElement, where: string) {
     expect(table.getAttribute("role"), `${name} role`).toBe("table");
     for (const g of table.querySelectorAll("thead, tbody")) expect(g.getAttribute("role"), `${name} ${g.tagName} role`).toBe("rowgroup");
     for (const tr of table.querySelectorAll("tr")) {
-      // the profile row is itself a button (click / Enter picks the profile) — that existing role wins over "row"
-      if (!tr.classList.contains("prof-row")) expect(tr.getAttribute("role"), `${name} tr role`).toBe("row");
+      expect(tr.getAttribute("role"), `${name} tr role`).toBe("row"); // #351: the old profile row (a button row) is gone — every row is a row
     }
     for (const th of table.querySelectorAll("th")) expect(th.getAttribute("role"), `${name} th role`).toBe("columnheader");
     for (const td of table.querySelectorAll("td")) expect(td.getAttribute("role"), `${name} td role`).toBe("cell");
@@ -109,7 +93,7 @@ function checkButtons(root: HTMLElement, where: string) {
   }
 }
 
-/** Signs in on SEED and visits every page (+ Routing's sub-tabs), running `check` at each stop; returns the root. */
+/** Signs in on SEED and visits every page (+ Diagnostics' sub-tabs; #353 retired Routing's), running `check` at each stop; returns the root. */
 async function sweep(check: (root: HTMLElement, where: string) => void): Promise<HTMLElement> {
   stubServer(SEED);
   const { view } = await renderAuthed();
@@ -118,9 +102,9 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
     click(root, `[data-page="${page}"]`);
     await settle();
     // plan one-routing-table #283: nothing to unfold — every row of the one table renders with its action trio
-    const subs = page === "routing" ? ["rules", "dns"] : page === "diagnostics" ? ["checks", "stats", "logs"] : [];
+    const subs = page === "diagnostics" ? ["checks", "stats", "logs"] : []; // #353: Routing carries no sub-tabs any more
     for (const sub of subs) {
-      click(root, `[data-${page === "diagnostics" ? "diag" : "routing"}-sub="${sub}"]`);
+      click(root, `[data-diag-sub="${sub}"]`);
       await settle();
       check(root, `${page}/${sub}`);
     }
@@ -147,7 +131,7 @@ describe("responsive conventions", () => {
     const root = await sweep(() => {});
     // the sweep is only meaningful if every in-scope table actually had rows to check (and member rows, not just headers)
     for (const id of TABLES) expect(root.querySelectorAll(`#${id} tbody tr`).length, `#${id} body rows`).toBeGreaterThan(0);
-    // plan one-routing-table #283: the one table — the pinned Direct group card plus every row as a member
+    // plan one-routing-table #283: the one table — the pinned Direct band plus every row as a member of its band (issue #368)
     expect(root.querySelector("#rules-direct.ui-rule-group")).not.toBeNull();
     expect(root.querySelectorAll("#routing-table .er-member").length, "rule rows").toBeGreaterThan(0);
   });
@@ -205,7 +189,7 @@ describe("responsive conventions", () => {
     const root = await sweep(() => {});
     const peers = root.querySelector("#peers");
     expect(peers?.classList.contains("rt"), "#peers is an rt card table").toBe(true);
-    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its name+ip columns and block action clipped at 768 px").toBe(true);
+    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its name+ip columns clip at 768 px").toBe(true);
 
     let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the kit
     let css = "";

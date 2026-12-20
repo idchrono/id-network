@@ -71,6 +71,19 @@ it("the tunnel is down: the lifetime stack opens the page — no dash tiles, no 
   ]);
 });
 
+it("#361: 'lost (local)' sums the REMAINING drop counters — the stale accessBlocked key is ignored", async () => {
+  // The counter left the wire shape with the per-peer access rules: a frame still carrying an old accessBlocked key
+  // (or any frame without one) must sum only the counters that remain — 2+3+4+5+6+7+8 = 35, not 35+99.
+  const frame = {
+    ...IDLE_FRAME,
+    cumulative: { ...IDLE_FRAME.cumulative, sessions: 1, drops: { noPeer: 2, noExit: 3, unroutable: 4, queueOverflow: 5, rxAuthFailed: 6, staleSessions: 7, spoofedSource: 8, accessBlocked: 99 } },
+  };
+  const { c } = await openStats({ "/api/stats": frame });
+  const cum = c.querySelector("#cum-line")!;
+  const rows = [...cum.querySelectorAll(":scope > div")].map((d) => d.textContent);
+  expect(rows).toContain("lost (local) 35");
+});
+
 it("a session is live: its totals open the page above the journal; uptime rides the rate's old row", async () => {
   const { c, es } = await openStats({ "/api/stats": IDLE_FRAME });
   expect(c.querySelector("#stats-empty")).not.toBeNull(); // sanity: placeholder while idle

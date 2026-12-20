@@ -203,7 +203,9 @@ idnet-client-linux peers        # every member's name, IP and status
 - **DNS**: `system` (default) touches nothing — reach peers by IP; `dns-forwarding` makes `*.idnet` names resolve
   system-wide and sends other lookups over DoH (and plain DNS, per your ordered forwarder list) from this machine. See
   [client DNS modes](knowledge-base/features/system-dns/client-dns-modes.md).
-- **Per-peer access rules**: an optional, sender-side allow/block layer per peer and port. See
+- **Unconditional peer access**: every member reaches every other member on every port — no per-peer rule layer and no
+  port forwarding to configure (the sender-side allow/block layer and the mesh → LAN relay left end-to-end with
+  [#361](https://github.com/idchrono/id-network/issues/361)). See
   [accessing peers](knowledge-base/guides/mesh-access.md).
 
 ## Security notes
@@ -212,8 +214,7 @@ idnet-client-linux peers        # every member's name, IP and status
   revoked config exposes only that one device. The server's own key (`server-key.json`) is in every backup — treat
   backups as secret, and serve join links over TLS. Details and residual risks:
   [security and limitations](knowledge-base/core/security-and-limitations.md).
-- There are no server-enforced ACLs between members yet — every member can reach every other (per-peer rules are the
-  sender's own policy).
+- There are no server-enforced ACLs between members yet — every member can reach every other member on every port (reachability is unconditional; the sender-side rule layer left with [#361](https://github.com/idchrono/id-network/issues/361)).
 - An exit node — the server's built-in exit included — sees the plaintext of the internet traffic it NATs; use exits you control, and revoke the server's gateway approval for a coordination-only deployment.
 - IPv4 only; hole punching is best-effort, symmetric NATs rely on the relay.
 - The handshake is custom and unit-tested but has not had an external security audit.

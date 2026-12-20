@@ -38,11 +38,11 @@ describe("Connection page hierarchy (plan #146)", () => {
     expect(page.querySelector("#hero-connect-error")).toBeNull();
   });
 
-  it("settings sit left of the Profile dropdown, which follows the hero in DOM order", async () => {
+  it("settings sit left of the Profile card, which follows the hero in DOM order", async () => {
     const page = await renderPage();
     const settings = page.querySelector("#settings-card")!;
-    const pick = page.querySelector("#profile-select-card")!;
-    expect(settings.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const card = page.querySelector("#profile-card")!; // #351: the static ProfileCard replaced the profile dropdown
+    expect(settings.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(page.querySelector("#transport-select")!.classList.contains("segmented")).toBe(true);
   });
 

@@ -78,56 +78,16 @@ internal static class RoutingApi
                     }
                 }
 
-                // DNS egress (plan client-dns-modes / dns-doh-failover-cache / dns-forwarding #135): validated like
-                // transport — every DNS write checks BOTH values and writes nothing on a bad one.
-                string? dnsMode = null;
-                IReadOnlyList<string>? dnsProviders = null;
-                if (body.TryGetPropertyValue("dnsMode", out var dm) && dm is not null)
-                {
-                    if (dm.GetValueKind() != JsonValueKind.String) { return ApiResponse.Err("dnsMode must be \"dns-forwarding\" or \"system\" (or null)", ApiStatus.BadRequest); }
-
-                    dnsMode = dm.GetValue<string>();
-                    if (ClientDnsModes.TryParse(dnsMode) is null)
-                    {
-                        return ApiResponse.Err($"unknown DNS mode '{dnsMode?.Trim()}' — use dns-forwarding or system", ApiStatus.BadRequest);
-                    }
-                }
+                // #352: the DNS egress keys (dnsMode/dnsProviders) are RETIRED — ignored without error (an old UI or
+                // script sending them changes nothing; the fixed forwarding-through-this-device's-resolver behaviour
+                // needs no input). The retired singular/plural doh keys below keep answering BY NAME as before.
 
                 // The retired singular key answers BY NAME too — scripts pinned to the old chain API must learn the new name, not silently no-op.
                 if (body.ContainsKey("dohProvider")) { return ApiResponse.Err("dohProvider is retired — send dnsProviders instead (a one-element chain resets it to one provider)", ApiStatus.BadRequest); }
                 if (body.ContainsKey("dohProviders")) { return ApiResponse.Err("dohProviders is retired — send dnsProviders (the chain kept its meaning, only the name moved)", ApiStatus.BadRequest); }
 
-                if (body.TryGetPropertyValue("dnsProviders", out var dpl) && dpl is not null)
-                {
-                    var list = new List<string>();
-                    if (dpl is not JsonArray arr) { return ApiResponse.Err("dnsProviders must be an array of preset names or http(s) URLs", ApiStatus.BadRequest); }
-
-                    foreach (var item in arr)
-                    {
-                        if (item is null || item.GetValueKind() != JsonValueKind.String) { return ApiResponse.Err($"dnsProviders entry “{item?.ToJsonString() ?? "null"}” must be a string", ApiStatus.BadRequest); }
-
-                        var raw = item.GetValue<string>();
-                        var entry = raw.Trim();
-                        if (!IdNet.Core.Dns.DnsForwarderGrammar.TryParseEntry(entry, out _, out _))
-                        {
-                            return ApiResponse.Err($"dnsProviders entry “{raw}”: {IdNet.Core.Dns.DnsForwarderGrammar.Error(entry)}", ApiStatus.BadRequest);
-                        }
-
-                        list.Add(entry);
-                    }
-
-                    dnsProviders = list;
-                }
-
-                // The observe-only capture flag (plan exit-node-domain-capture): a plain bool, written before the
-                // table so a table-shaped 400 never leaves the flag half-set.
-                bool? observe = null;
-                if (body.TryGetPropertyValue("observeDns", out var ob) && ob is not null)
-                {
-                    if (ob.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False)) { return ApiResponse.Err("observeDns must be true or false", ApiStatus.BadRequest); }
-
-                    observe = ob.GetValue<bool>();
-                }
+                // #353: the observeDns flag (plan exit-node-domain-capture) is RETIRED — ignored without error
+                // (observation rides domain-row presence; an old UI or script sending the key changes nothing).
 
                 // The one table (plan one-routing-table #283): `rules` present → wholesale replace, absent → keep;
                 // `default` follows the same tri-state (present sets — null/"" clears to auto; absent keeps). Row
@@ -206,18 +166,14 @@ internal static class RoutingApi
 
                 // ---- every slot validated; now persist them ----
                 // Each store setter re-validates its own slot and the slots land in this order — transport, direct, DNS,
-                // observation first, the ONE table (rows + default) LAST as one all-or-nothing merge. A later slot can
+                // then the ONE table (rows + default) LAST as one all-or-nothing merge. A later slot can
                 // still be refused after earlier ones wrote: every slot written by then is already valid stored state.
                 if (transport is not null) { app.Routing.SetTransport(transport); }
 
                 if (direct is not null) { app.Routing.SetDirect(direct); }
 
-                if (dnsMode is not null || dnsProviders is not null)
-                {
-                    if (app.Routing.SetDns(dnsMode, dnsProviders) is { } dnsErr) { return ApiResponse.Err(dnsErr, ApiStatus.BadRequest); }
-                }
-
-                if (observe is { } on) { app.Routing.SetObserveDns(on); }
+                // #352: dnsMode/dnsProviders are ignored — nothing to persist (the parse block above no longer reads them).
+                // #353: observeDns is ignored too — nothing to persist.
 
                 if (rules is not null || setDefault)
                 {
@@ -393,11 +349,10 @@ internal static class RoutingApi
         };
         if (app.Routing.Default is { } def) { state["default"] = def; } // "auto" is the ABSENCE of the key — a null member would emit a literal null
         state["appBlockReason"] = app.Engine.Platform.AppBlockUnsupported; // plan refuse-app-block-on-linux #285: why an app→block row is refused HERE (null = accepted) — the SPA disables the action with this hint, the appExitNodesReason pattern on the table's own surface
-        state["observeDns"] = app.Routing.ObserveDns; // capture flag; a pre-feature file reads as false (observation follows domain-row presence)
         state["transport"] = RoutingSettings.TransportName(app.Routing.Transport); // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
-        state["dnsMode"] = app.Routing.DnsMode.ToWire(); // plan dns-two-mode-unification: machine-wide DNS egress (dns-forwarding | system) — a pre-move file reads as system (default)
-        state["dnsProviders"] = new JsonArray([.. app.Routing.DnsProviders.Select(static p => (JsonNode)JsonValue.Create(p)!)]); // ordered forwarder chain (plan dns-doh-failover-cache, renamed by dns-forwarding #135) — never-configured reads as cloudflare, google, adguard
-        state["systemDns"] = new JsonArray([.. app.Engine.Platform.DetectSystemDns().Select(s => (JsonNode)new JsonObject { ["address"] = s.Address, ["source"] = s.Source })]); // plan system-dns #167: this machine's CURRENT DNS servers as the platform detects them (the `system` alias expands to exactly these at connect); [] when detection cannot answer
+        // #352: the dnsMode/dnsProviders/systemDns keys are gone — DNS egress is fixed (forwarding through this device's
+        // detected resolver), there is no stored choice to mirror and no UI display left for the detected servers.
+        // #353: the observeDns key is gone — observation rides domain-row presence; there is no stored flag to mirror.
         return Task.FromResult(ApiResponse.Ok(state));
     }
 

@@ -100,7 +100,6 @@ public sealed class AndroidDnsObservationTests
 
     private static Engine NewEngine(OneShotPlatform platform) => new(platform)
     {
-        CapturedDomainsPath = TempFile(),
         DnsBindPort = TakeFreeUdpPort(),
         DohProviderRoutesStatePath = TempFile(),
         LocalExitStatePath = TempFile(),

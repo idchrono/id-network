@@ -1,19 +1,16 @@
 // Deterministic demo data for the client SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 40+ char
-// names, 28 peers (online/offline/blocked), a routing table whose rows span the gateways (one row under an offline gateway), a disabled app row,
-// captured-domain families, a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
+// names, 28 peers (online/offline), a routing table whose rows span the gateways (one row under an offline gateway), a disabled app row,
+// a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
 // Plan one-routing-table #283: `IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist` seeds the one ordered table into the
 // routing fixture (default: blacklist — the empty posture, a table of steer/block rows, and the block-by-Default
 // whitelist shape with its allow rows). The row ORDER follows the store's law: direct rows lead.
 import type {
-  AccessRule,
   AppEntry,
-  CapturedDomain,
   DropEntry,
   PeerInfo,
   PlatformInfo,
-  PortForward,
   Profile,
   RouteTrace,
   RoutingResponse,
@@ -35,13 +32,9 @@ export interface DemoLogEntry {
 
 export interface DemoState {
   st: StateFrame;
-  profiles: Profile[];
-  activeId: string | null;
+  profiles: Profile[]; // #351: the device's ONE profile — the list carries at most one entry
   routing: RoutingResponse;
   apps: AppEntry[]; // GET /api/apps — answered only while st.platform.apps (404 elsewhere, like a host without an app inventory)
-  accessRules: AccessRule[];
-  portForwards: PortForward[];
-  domains: CapturedDomain[];
   update: UpdateResponse;
   logs: DemoLogEntry[];
   temp: TempReport; // GET /api/temp — the Diagnostics → Storage inventory; POST clean zeroes it (spec #237 S3)
@@ -58,9 +51,14 @@ export interface DemoState {
 // Spec #300: every desktop host answers platform.routeTrace true (Diagnostics → Route trace shows); the Android hosts answer
 // false with the host's reason, so the sub-tab is absent there and POST /api/diag/trace refuses.
 const TRACE_OFF = { routeTrace: false, routeTraceReason: "route trace is desktop-only" } as const;
+// Spec #337: the same capability pair for the manual network-settings reset — every desktop host answers true, the Android
+// hosts answer false with VpnService's reason, so the card is absent there and POST /api/diag/reset-network refuses.
+const RESET_OFF = { networkReset: false, networkResetReason: "network settings reset is desktop-only — VpnService owns the tunnel routes" } as const;
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
-  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, routeTrace: true },
-  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true },
+  // spec #370: the cgroup-v2 host answers the slot ceiling — 15 SNAT port slots (Rt.AppSlots 16 − the reserved slot 0);
+  // the Traffic page's capacity band reads it, the band stays away on every host without the mechanism below.
+  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, appExitNodeSlots: 15, routeTrace: true, networkReset: true },
+  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true, networkReset: true },
   android: {
     name: "Android",
     localExit: false,
@@ -68,6 +66,7 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     apps: true,
     appExitNodes: true,
     ...TRACE_OFF,
+    ...RESET_OFF,
   },
   android9: {
     name: "Android",
@@ -77,6 +76,7 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appExitNodes: false,
     appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
     ...TRACE_OFF,
+    ...RESET_OFF,
   },
   macos: {
     name: "macOS",
@@ -87,8 +87,9 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appLocalReason: "this device for app groups on macOS is awaiting verification on macOS 26",
     appPaths: true,
     routeTrace: true,
+    networkReset: true,
   },
-  windows: { name: "Windows", localExit: true, appExitNodes: false, routeTrace: true },
+  windows: { name: "Windows", localExit: true, appExitNodes: false, routeTrace: true, networkReset: true },
 };
 
 // The routing-table seeds per IDNET_UI_DEMO_TABLE state (plan one-routing-table #283): the three postures the demo
@@ -100,6 +101,16 @@ export type DemoTableState = "empty" | "blacklist" | "whitelist";
 const demoTable = (): DemoTableState => {
   const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_TABLE : undefined;
   return k === "empty" || k === "whitelist" ? k : "blacklist";
+};
+
+// The slot-ceiling switch (`IDNET_UI_DEMO_SLOTS=band|overflow npm run dev:demo`, spec #370): the two moments the host's
+// slot ceiling surfaces — "band" seeds 16 enabled app→gateway rows (the draft crosses the cgroup-v2 host's 15 slots:
+// the advisory band shows; the connected session's 16th node rides appSlotOverflow as the one slotless node), "overflow"
+// seeds 18 rows with the last three slotless (the runtime banner + the per-row markers). Idle (PROFILES=none) answers
+// the field null, like the real host. Default off keeps the committed captures byte-for-byte comparable.
+const demoSlots = (): "off" | "band" | "overflow" => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_SLOTS : undefined;
+  return k === "band" || k === "overflow" ? k : "off";
 };
 
 // The exit-role switch (`IDNET_UI_DEMO_EXITNODE=1 npm run dev:demo`, plan exit-node-role honesty #181): the state frame
@@ -272,35 +283,6 @@ function makePeers(): PeerInfo[] {
   }));
 }
 
-function makeCaptured(): CapturedDomain[] {
-  const fam: [string, string[]][] = [
-    ["googlevideo.com", ["rr1---sn-4g5e6nzz.googlevideo.com", "rr4---sn-ab5l6nrz.googlevideo.com", "rr2---sn-q4fl6n6s.googlevideo.com"]],
-    [
-      "example-content-delivery-network-provider.net",
-      ["assets-eu-west-1-production.static.example-content-delivery-network-provider.net", "img-cache-07.example-content-delivery-network-provider.net"],
-    ],
-    ["github.com", ["github.com", "api.github.com", "codeload.github.com", "objects-origin.githubusercontent-mirror.github.com"]],
-    ["some-vendor-telemetry.io", ["telemetry.some-vendor-telemetry.io"]],
-    ["bbc.co.uk", ["www.bbc.co.uk", "session.bbc.co.uk"]],
-  ];
-  const out: CapturedDomain[] = [];
-  let n = 0;
-  for (const [group, members] of fam)
-    for (const domain of members) {
-      n++;
-      out.push({
-        domain,
-        count: 3 + ((n * 37) % 410),
-        firstSeenUtc: ago(3600 + n * 611),
-        lastSeenUtc: ago(n * 13),
-        suggestedPattern: pat(domain),
-        domainGroup: group,
-        groupSuggestedPattern: pat(group),
-      });
-    }
-  return out.sort((a, b) => (a.lastSeenUtc < b.lastSeenUtc ? 1 : -1)); // newest first, like the server
-}
-
 function makeLogs(peers: PeerInfo[]): DemoLogEntry[] {
   const out: DemoLogEntry[] = [];
   for (let i = 0; i < 300; i++) {
@@ -373,6 +355,19 @@ export function createDemoState(platformKey = "linux"): DemoState {
           { id: "a2", kind: "app", match: app(2), action: "gateway", nodeId: id(8), enabled: false },
         ]
     : [];
+  // Spec #370: the slot-ceiling states replace the app rows with a table that crosses the host's slot count — "band"
+  // 16 enabled app→gateway rows, "overflow" 18. The nodes name id(0)…id(17): the mesh's gateways (id(0), id(8)) and
+  // offline peers besides — the table's usual awkwardness, on purpose for layout. Hosts without the slot mechanism
+  // answer the switch off, like the real ones.
+  const slotKey = platform.appExitNodeSlots != null ? demoSlots() : "off";
+  const slotRows: WireRule[] = Array.from({ length: slotKey === "band" ? 16 : slotKey === "overflow" ? 18 : 0 }, (_, i) => ({
+    id: "s" + (i + 1),
+    kind: "app",
+    match: `com.example.slotapp${String(i + 1).padStart(2, "0")}`,
+    action: "gateway",
+    nodeId: id(i),
+    enabled: true,
+  }));
   const rules: WireRule[] =
     tableKey === "empty"
       ? []
@@ -384,7 +379,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
             { id: "w3", kind: "domain", match: pat("zoom.us"), action: "gateway", nodeId: id(8), enabled: true },
             ...appRows.slice(0, 1),
           ]
-        : [...directRows, ...streamRows, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...appRows];
+        : [...directRows, ...streamRows, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...(slotRows.length > 0 ? slotRows : appRows)];
 
   return {
     st: {
@@ -400,22 +395,24 @@ export function createDemoState(platformKey = "linux"): DemoState {
       platform,
       gateways: peers.filter((p) => p.gateway && p.online).map((p) => ({ nodeId: p.nodeId, name: p.name, overlayIp: p.overlayIp })),
       activeGateway: id(0),
+      // spec #370: the live session's slotless nodes — connected and within the ceiling: the empty list (the field is
+      // present, empty, like the real host's); the slot states list their overflow (band: the 16th node; overflow: the
+      // last three). Idle/connecting hosts answer null — the plugin's overrides below.
+      appSlotOverflow: slotRows.slice(15).map((r) => r.nodeId!),
       overlayIp: "10.77.0.1",
       subnet: "10.77.0.0/16",
+      profile: "home-network-via-frankfurt-office-gateway-primary", // the live session's label (DesktopApp.GetState) — the demo boots connected, so the hero and the ProfileCard's "In use" badge render it
     },
     profiles: [
+      // #351: the device's ONE profile — import (or re-import) replaces it; there is nothing to pick beside it
       { id: "p-home", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, network: "corp", serverPubHex: hex(32), clientId: "c-4f2a9e1b", deviceName: "work-laptop" },
-      { id: "p-lab", name: "lab", host: "10.0.0.5", tcpPort: 8443, udpPort: 41641, serverPubHex: "" }, // an outdated config: no server key → "re-import"
-      { id: "p-travel", name: "travel-backup-amsterdam", host: "203.0.113.77", tcpPort: 443, udpPort: 443, network: "travel", serverPubHex: hex(32) },
     ],
-    activeId: "p-home",
     routing: {
       rules,
       default: tableKey === "whitelist" ? "block" : "", // the whitelist posture refuses everything unmatched; auto (= absent on the wire) otherwise
-      observeDns: true,
-      dnsMode: "dns-forwarding",
-      dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
-      systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the DNS page's detected row renders in demo
+      // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed (every non-exit
+      // session forwards through this device's detected resolver); nothing to mirror, nothing to display.
+      // #353: observeDns is gone too — the capture flag retired; observation rides domain-row presence only.
       transport: "udp",
       // plan refuse-app-block-on-linux #285: every demo host answers GET /api/routing's `appBlockReason` with exactly what its real
       // platform gate answers — Linux cgroup-v2 names the kernel split, cgroup v1/hybrid keeps its no-app-list gate reason, Android 8–9
@@ -433,21 +430,6 @@ export function createDemoState(platformKey = "linux"): DemoState {
               : null,
     },
     apps: inventory,
-    accessRules: [
-      { id: "a1", nodeId: id(3), action: "block" },
-      { id: "a2", nodeId: id(7), action: "block" },
-      { id: "a3", nodeId: id(10), action: "block", ports: [{ start: 22, end: 22 }, { start: 3389, end: 3389 }, { start: 8000, end: 8100 }] },
-      { id: "a4", nodeId: id(20), action: "allow", ports: [{ start: 443, end: 443 }] },
-      { id: "a5", nodeId: id(25), action: "block" },
-      { id: "a6", nodeId: "*", action: "block", ports: [{ start: 445, end: 445 }] },
-    ],
-    portForwards: [
-      { id: "f1", listenPort: 8080, targetIp: "192.168.1.20", targetPort: 80 },
-      { id: "f2", listenPort: 2222, targetIp: "192.168.1.31", targetPort: 22 },
-      { id: "f3", listenPort: 5432, targetIp: "10.20.4.17", targetPort: 5432 },
-      { id: "f4", listenPort: 32400, targetIp: "192.168.1.50", targetPort: 32400 },
-    ],
-    domains: makeCaptured(),
     update: demoUpdate(),
     logs: makeLogs(peers),
     temp: demoTemp(),
@@ -484,7 +466,7 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       txPackets: 120_000_000 + up * 410,
       sessions: 47,
       controlDrops: 3,
-      drops: { noPeer: 12, noExit: 3, unroutable: 41, queueOverflow: 0, rxAuthFailed: 2, staleSessions: 5, accessBlocked: 318 + Math.floor(t / 10), spoofedSource: 1, refusedFilter },
+      drops: { noPeer: 12, noExit: 3, unroutable: 41, queueOverflow: 0, rxAuthFailed: 2, staleSessions: 5, spoofedSource: 1, refusedFilter },
     },
     drops: DROPS,
     dns: {
@@ -494,9 +476,9 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       forwardedQueries: 18_211 + t,
       failedForwards: 14,
       mappedNames: 1_204,
-      capturedDomainCount: s.domains.length,
+      // #353: capturedDomainCount / recent left with the capture surface — the wire frame still carries them (the engine's
+      // observation status keeps the count for the doctor/RouteTrace evidence), but no UI reads them any more.
       upstreams: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
-      recent: s.domains.slice(0, 8).map((d, i) => ({ domain: d.domain, firstIp: `142.250.${74 + i}.${(i * 37) % 255}`, atUtc: d.lastSeenUtc })),
       dnsMode: "dns-forwarding",
       dnsProviders: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       dnsPinned: [["1.1.1.1", "1.0.0.1"], ["8.8.8.8", "8.8.4.4"]],
@@ -511,6 +493,22 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
     exitPing: live && s.st.exitNode !== true ? { lastMs: 12 + ((t * 7) % 9), avgMs: 15, jitterMs: 1.8, atUtc: new Date().toISOString(), nodeId: s.st.activeGateway ?? null } : null,
   };
 }
+
+// ---- Network settings reset (spec #337) ---------------------------------------------------------------------------------
+// `IDNET_UI_DEMO_RESET=ok|leftovers npm run dev:demo` (default ok) picks what POST /api/diag/reset-network answers on an
+// idle, reset-capable host: ok — the drain ran and the leftover probe found nothing; leftovers — the probe still found
+// idnet's markers (the teardown was not permitted). The two detail sentences are NetworkReset.SuccessDetail /
+// LeftoversDetail verbatim, and the leftovers one names the administrator-rights remedy — the SPA shows them as they are.
+// The demo boots connected, so the card is blocked; review the enabled path with IDNET_UI_DEMO_PROFILES=none (idle).
+export type DemoResetState = "ok" | "leftovers";
+
+export const demoResetState = (): DemoResetState => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_RESET : undefined;
+  return k === "leftovers" ? k : "ok";
+};
+
+export const RESET_SUCCESS_DETAIL = "network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed.";
+export const RESET_LEFTOVERS_DETAIL = "idnet network state is still present — the reset was not permitted (run the client with administrator rights).";
 
 // ---- Route trace (spec #300) ------------------------------------------------------------------------------------------
 // `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo` (default ok) picks what POST /api/diag/trace answers for

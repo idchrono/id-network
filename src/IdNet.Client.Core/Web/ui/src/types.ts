@@ -1,9 +1,12 @@
 // Wire shapes of the local REST/SSE surface (/api/*) as consumed by this UI. Ported 1:1 from what app.js read;
 // the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
 
-// The six pages of the shell (plan #144): ids and the "#/routing" / "#/firewall" hashes survived — the labels are
-// Traffic and Devices; Profiles/DNS are their own pages, Statistics/Logs are Diagnostics sub-tabs.
-export type PageName = "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics";
+// The four pages of the shell (plan #144, minus Profiles with #351 and minus DNS with #352 — DNS egress is fixed, the
+// page is retired): the ids and the "#/routing" / "#/devices" hashes — #361 renamed the Devices page's id from
+// "firewall" to "devices" (the page is a pure peer list now; an old "#/firewall" bookmark lands on it through
+// store.ts's LEGACY_PAGES); the labels are Traffic and Devices; Statistics/Logs are Diagnostics sub-tabs. "#/dns" is
+// a retired bookmark that lands on Connection (store.ts LEGACY_PAGES), "#/profiles" likewise (#351).
+export type PageName = "connection" | "routing" | "devices" | "diagnostics";
 
 export interface Profile {
   id: string;
@@ -18,8 +21,8 @@ export interface Profile {
 }
 
 export interface ProfileListResponse {
-  profiles: Profile[];
-  activeId?: string | null; // the selection persisted by POST /api/selection (survives a reopened window)
+  profiles: Profile[]; // #351: the store holds ONE profile — the array carries at most one entry (the shape stayed a list)
+  activeId?: string | null; // the stored profile's id (#351: the selection route is gone — the server always answers the one profile's id; the UI no longer picks)
 }
 
 export interface PeerInfo {
@@ -52,11 +55,14 @@ export interface PlatformInfo {
   appsReason?: string | null; // why the app list is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
   appExitNodes?: boolean; // plan traffic-rules-app-groups: an app group can name its OWN exit node here (Linux cgroup v2, Android 10+) — gates the node options
   appExitNodesReason?: string | null; // why not while the app list itself works (Android 8–9); null otherwise
+  appExitNodeSlots?: number | null; // spec #370: how many SNAT port slots this host's data path gives one app session (Linux cgroup v2: 15) — the capacity advisory's ceiling; absent/null = no slot mechanism (Android/Windows/macOS, cgroup v1), the band stays away
   appLocal?: boolean; // plan macos-app-groups: can an app group take "this device" (false on macOS until the reflection ships)
   appLocalReason?: string | null; // why not while the app list itself works (macOS phase 1); null otherwise
   appPaths?: boolean; // plan macos-app-groups: an app id may be an absolute executable path (macOS CLI tools) — gates the "add by path" row
   routeTrace?: boolean; // spec #300: POST /api/diag/trace answers on this host (the desktops) — gates Diagnostics → Route trace; absent/false hides it
   routeTraceReason?: string | null; // why not ("route trace is desktop-only" on Android); null where it works
+  networkReset?: boolean; // spec #337: POST /api/diag/reset-network answers on this host (the desktops) — gates Diagnostics → Network settings; absent/false hides it
+  networkResetReason?: string | null; // why not ("network settings reset is desktop-only" on Android, or missing elevation); null where it works
 }
 
 // The /api/state frame (also the SSE "state"/"presence" payload shape).
@@ -75,6 +81,7 @@ export interface StateFrame {
   platform?: PlatformInfo | null;
   gateways?: GatewayInfo[] | null;
   activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel
+  appSlotOverflow?: string[] | null; // spec #370: node ids that got no port slot in the LIVE app session (a hand-edited routing.json naming more nodes than platform.appExitNodeSlots) — null/absent when idle; the Traffic page's overflow banner + per-row markers
   overlayIp?: string | null;
   subnet?: string | null;
   stateSeq?: number | null; // plan android-notification-tap-shows-disconnected task 03: capture-time stamp from DesktopApp.GetState — frames carrying a LOWER seq than the applied one are stale and dropped
@@ -161,7 +168,7 @@ export interface StatsFrame {
     txPackets?: number | null;
     sessions?: number | null;
     controlDrops?: number | null;
-    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / accessBlocked / spoofedSource / refusedFilter (plan internet-filter #161 — the active refusals, the Internet filter card's counter)
+    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / spoofedSource / refusedFilter (plan internet-filter #161 — the active refusals, the Internet filter card's counter; #361: accessBlocked left with the per-peer access rules)
   } | null;
   drops?: DropEntry[] | null;
   dns?: DnsObsFrame | null;
@@ -173,36 +180,10 @@ export interface StatsFrame {
   exitPing?: { lastMs?: number | null; avgMs?: number | null; jitterMs?: number | null; atUtc?: string | null; nodeId?: string | null } | null;
 }
 
-// Live session's capture registry (plan exit-node-domain-capture), newest first.
-export interface CapturedDomain {
-  domain: string;
-  count: number;
-  firstSeenUtc: string;
-  lastSeenUtc: string;
-  suggestedPattern: string; // narrow rule for just this name + its subdomains
-  domainGroup: string; // registrable-domain family key (Public Suffix List, server-computed)
-  groupSuggestedPattern: string; // ONE parent-domain rule covering the whole family
-}
-
-export interface PortRange {
-  start: number;
-  end: number;
-}
-
-// GET/POST/PUT /api/port-forwards (plan port-forwarding) — one listen→target relay rule, exactly PortForwardRule on the wire.
-export interface PortForward {
-  id: string;
-  listenPort: number;
-  targetIp: string;
-  targetPort: number;
-}
-
-export interface AccessRule {
-  id: string;
-  nodeId: string;
-  action: "allow" | "block";
-  ports?: PortRange[] | null; // empty/absent = all ports (wildcard)
-}
+// #353: the CapturedDomain wire type (GET /api/domains' rows) left with the capture surface — the registry/API is
+// gone; the stats frame's dns slice keeps capturedDomainCount / recent for the doctor and RouteTrace evidence.
+// #361: the PortRange / PortForward / AccessRule wire types left with the per-peer access rules and the port
+// forwards — every port to every peer is open, there is nothing left to describe on the wire.
 
 // One row of the routing table (plan one-routing-table #283): kind says WHAT the row matches by,
 // match the value (app id / domain regex / CIDR), action WHERE the packet goes; a gateway action names its
@@ -249,27 +230,19 @@ export interface RoutingCheckRes {
   match?: RoutingCheckMatch | null;
 }
 
-// One detected system DNS server (plan system-dns #167): the address the machine's OS uses today + a human source label.
-export interface SystemDnsServer {
-  address: string;
-  source: string;
-}
-
 // GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — the
 // `data.x || …` / `!== false` / `=== true` chain of App's refreshRoutingSettings.
 export interface RoutingResponse {
   rules?: WireRule[] | null; // plan one-routing-table #283: the ONE ordered table — a retired-shape file reads as []
   default?: string | null; // the fall-through: missing / null reads as auto; else "local" / "block" / a node id
-  observeDns?: boolean | null; // missing key reads as off
-  dnsMode?: "dns-forwarding" | "system" | string | null; // missing key reads as "system"
-  dnsProviders?: string[] | null; // plan dns-doh-failover-cache: the ordered provider chain — missing / non-array reads as the defaults
-  // plan system-dns #167: this machine's CURRENT DNS servers as the platform detects them — display-only (GET carries
-  // it, PUT never reads it; the `system` alias itself travels inside dnsProviders). Missing key reads as [].
-  systemDns?: SystemDnsServer[] | null;
+  // #352: the dnsMode/dnsProviders/systemDns keys are GONE from the contract — DNS egress is FIXED (every non-exit
+  // session forwards through this device's detected resolver); a body still bearing them is ignored, GET never carries them.
+  // #353: observeDns is GONE the same way — the capture flag retired (observation rides domain-row presence); a body
+  // still bearing it is ignored, GET never carries it.
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   // plan refuse-app-block-on-linux #285: why this host REFUSES an `app → block` row at save (the platform's block gate — on Linux
-  // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display like systemDns: GET carries it, PUT
-  // never sends it; the rules editor disables the block action for app rows with it as the hint.
+  // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display: GET carries it, PUT never
+  // sends it; the rules editor disables the block action for app rows with it as the hint.
   appBlockReason?: string | null;
 }
 

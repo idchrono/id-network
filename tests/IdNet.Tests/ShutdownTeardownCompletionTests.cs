@@ -101,7 +101,6 @@ public sealed class ShutdownTeardownCompletionTests
         var platform = new RecordingPlatform();
         var engine = new Engine(platform)
         {
-            CapturedDomainsPath = TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
             DohProviderRoutesStatePath = TempFile(),
             LocalExitStatePath = TempFile(), // never the real client state dir
@@ -138,9 +137,10 @@ public sealed class ShutdownTeardownCompletionTests
         engine.Shutdown(); // idempotent: the second claim must not start a second teardown task
         await WaitUntilAsync(() => platform.Count("teardown-full-tunnel") == 1, 10_000); // the teardown thread reached the parked platform call…
         Assert.Equal(1, platform.Count("teardown-dns-redirect")); // …so the earlier step of this same teardown already ran…
-        Assert.False(engine.ShutdownCompleted.Wait(100)); // …and while it sits there (the gate is the only way out) the signal must not look done
+        var parked = await Task.WhenAny(engine.ShutdownCompleted, Task.Delay(100)); // …and while it sits there (the gate is the only way out) the signal must not look done
+        Assert.True(parked != engine.ShutdownCompleted);
         platform.BlockTeardownFullTunnel.Set(); // the kernel lets go
-        Assert.True(engine.ShutdownCompleted.Wait(TimeSpan.FromSeconds(10))); // the signal resolves with the teardown finished
+        await engine.ShutdownCompleted.WaitAsync(TimeSpan.FromSeconds(10)); // the signal resolves with the teardown finished — a timeout throws, failing the test
         Assert.True(engine.WaitForShutdownCompletion(TimeSpan.Zero)); // a caller arriving after completion proceeds instantly
         Assert.Equal(1, platform.Count("teardown-full-tunnel")); // no double teardown after the wait resolved
         Assert.Equal(TunnelState.Idle, engine.State); // the session is gone when the waiter proceeds
@@ -179,10 +179,11 @@ public sealed class ShutdownTeardownCompletionTests
         var disconnect = Task.Run(engine.DisconnectAsync); // this caller OWNS the teardown…
         await WaitUntilAsync(() => platform.Count("teardown-dns-redirect") == 1, 10_000); // …parked mid-list, the session already cleared
         engine.Shutdown(); // finds no session — and must NOT declare the job done over the running teardown
-        Assert.False(engine.ShutdownCompleted.Wait(100)); // the signal rides the owner, not the empty session
+        var parked = await Task.WhenAny(engine.ShutdownCompleted, Task.Delay(100)); // the signal rides the owner, not the empty session
+        Assert.True(parked != engine.ShutdownCompleted);
         platform.BlockTeardownDnsRedirect.Set(); // the wedged kernel call lets go…
         await disconnect; // …the owner runs the teardown to its end…
-        Assert.True(engine.ShutdownCompleted.Wait(TimeSpan.FromSeconds(10))); // …and only then does the shutdown signal resolve
+        await engine.ShutdownCompleted.WaitAsync(TimeSpan.FromSeconds(10)); // …and only then does the shutdown signal resolve — a timeout throws, failing the test
         Assert.Equal(1, platform.Count("teardown-full-tunnel")); // exactly one teardown, completed after the stop waited on it
     }
 

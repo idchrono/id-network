@@ -134,6 +134,10 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
     public string? LocalExitUnsupported => "VpnService bakes routes at Establish time — Android has no per-destination route management without root";
 
+    /// <summary>Spec #337: the network settings reset is a desktop remedy — the VpnService owns the tunnel's routes, so
+    /// there is no host routing/firewall state for a web action to drain here.</summary>
+    public string? NetworkResetUnavailableReason => NetworkResetWhy.DesktopOnly;
+
     // Plan internet-filter #161 shipped a v1 CIDR-only override here; #160's DNS observation removed it — dns-forwarding
     // sessions observe through the on-fd responder (see Establish's onForwardedAnswer) and the interface's default (null)
     // lets domain entries through the write gate like on every other platform.
@@ -683,8 +687,9 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
     /// <summary>The one intent that restores plain internet: disarm FIRST (so the gone-hook cannot re-bake the stub after
     /// the user said stop), then drop the stub. A live session interface is not touched — the engine's teardown closes it
-    /// right after this returns. Best-effort, never throws.</summary>
-    public void Remove()
+    /// right after this returns. Best-effort, never throws. Spec #349: returns <c>true</c> — the stub close is the whole
+    /// mechanic; there is no kernel ruleset to read back, and the gone-hook makes the disarm verifiable by construction.</summary>
+    public bool Remove()
     {
         lock (_gate)
         {
@@ -697,6 +702,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
                 try { stub.Close(); } catch { /* already gone */ }
             }
         }
+
+        return true;
     }
 
     /// <summary>Cheap installed-ness the lifecycle mirrors: a blocking interface owns the default route — the live

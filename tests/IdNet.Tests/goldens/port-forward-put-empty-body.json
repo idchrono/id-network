@@ -1,9 +1,0 @@
-{
-  "method": "PUT",
-  "path": "/api/port-forwards/{id}",
-  "status": 400,
-  "contentType": "application/json; charset=utf-8",
-  "body": {
-    "error": "give at least one of 'listenPort', 'targetIp' or 'targetPort'"
-  }
-}

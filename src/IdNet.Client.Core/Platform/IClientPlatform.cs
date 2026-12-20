@@ -174,6 +174,23 @@ public interface IClientPlatform
     void RemoveDirectRoute(IPAddress destination);
     void RemoveTunnelRoute(IPAddress destination);
 
+    /// <summary>Allow this IP through the platform's leak guard (spec #373): the per-destination guard allow-list half of a
+    /// DIRECT carve-out — without it the guard's catch-all DROP kills the very traffic the per-destination route above sends
+    /// out this device. Idempotent (the platform's rule add is check-then-add); throws on failure (the caller retries on its
+    /// next change). Default no-op: a platform without a desktop leak guard keeps the seam inert — Android's VpnService
+    /// guard has no per-destination router at all (<see cref="LocalExitUnsupported"/> refuses the whole owner there).</summary>
+    void AddCarveAllow(IPAddress destination) { }
+
+    /// <summary>Remove the carve-out allow again (best effort, never throws) — session teardown and crash recovery go through these too.</summary>
+    void RemoveCarveAllow(IPAddress destination) { }
+
+    /// <summary>Make the platform's dynamic carve-out allow surface EXACTLY <paramref name="destinations"/> (spec
+    /// #373): the leak guard's arm/refresh re-syncs it from the router's applied direct set, so the allows equal the
+    /// routes at every stable point. macOS needs it — pf's runtime-table membership across the guard anchor's reload
+    /// is not guaranteed; a platform whose carve surface outlives its own guard refresh (Linux' IDNETCARVE chains)
+    /// keeps the default no-op. Throws on a failed add — the caller logs it and the next refresh retries.</summary>
+    void ResyncCarveAllows(IReadOnlyList<IPAddress> destinations) { }
+
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
     /// process may have left behind (incl. per-destination local-exit routes).
     /// <b>On the desktop platforms it never lifts the leak guard</b> (spec #319 — Android sits outside that spec's
@@ -204,6 +221,13 @@ public interface IClientPlatform
     /// every platform keeps one verdict until it learns the flag.</summary>
     bool RoutingLeftoversPresent(bool includeLeakGuard = true) => RoutingLeftoversPresent();
 
+    /// <summary>Why the network settings reset cannot run here (non-desktop host or missing elevation), or null when it
+    /// can (spec #337). The reset itself is the one shared sequence in <c>IdNet.Client.App.NetworkReset</c> — the CLI's
+    /// <c>cleanup-routing</c> and the web action both run it — so this answer is what keeps a phone or an unprivileged
+    /// process from being offered a remedy that would silently remove nothing. Default null: a platform with no host
+    /// routing state of its own has nothing to refuse.</summary>
+    string? NetworkResetUnavailableReason => null;
+
     /// <summary>True when this process IS the installed OS service — systemd/launchd start (Linux/macOS: parent PID 1)
     /// or the Windows SCM dispatcher (spec #319). The start-time routing drain keys on this so a service start drains
     /// its state even after #277 scrubbed the <c>--config</c> argument; an interactive start never does (it must not
@@ -217,6 +241,18 @@ public interface IClientPlatform
     /// "not chosen" (follow the Connection page target), and a saved group need not name a gateway. Default: not available — Windows,
     /// macOS and test fakes select no apps at all. Mirrored to <c>/api/state.platform.appExitNodes</c> / <c>appExitNodesReason</c>.</summary>
     string? AppExitNodesUnsupported => "choosing an exit node per app is not available on this platform";
+
+    /// <summary>How many SNAT port slots this host's data path gives one app session (spec #370): Linux on cgroup v2 answers
+    /// <see cref="IdNet.Core.Net.Rt.AppSlots"/> − 1 (15 — slot 0 is the no-node range); every other platform answers null — its
+    /// per-flow gateway does not consume port slots (Android's owner-uid lookup, the desktops' socket-owner resolvers). A host
+    /// capability, not a session state: it answers while idle too, so the SPA's draft-time capacity advisory works before any
+    /// connect. Mirrored to <c>/api/state.platform.appExitNodeSlots</c> while the app list works.</summary>
+    int? AppExitNodeSlots => null;
+
+    /// <summary>The node ids that got no port slot in the LIVE app session (spec #370) — only a hand-edited <c>routing.json</c>
+    /// naming more nodes than <see cref="AppExitNodeSlots"/> gets there; null when there is no app session (idle or a non-app-mode
+    /// host). Mirrored to <c>/api/state.appSlotOverflow</c>; the SPA shows the overflow banner and per-row markers from it.</summary>
+    IReadOnlyList<string>? AppFlowSlotOverflow => null;
 
     /// <summary>Why this host cannot ENFORCE an <c>app → block</c> row, or null when it can (plan refuse-app-block-on-linux #285). A
     /// refusal needs the per-flow app identity to aim at: a host that names every flow (Android's owner-uid lookup, the desktop
@@ -314,5 +350,6 @@ public sealed class NoClientPlatform : IClientPlatform
     public void RemoveDirectRoute(IPAddress destination) { }
     public void RemoveTunnelRoute(IPAddress destination) { }
     public void CleanupRouting() { }
+    public string? NetworkResetUnavailableReason => Reason;
     public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException(Reason); // refuses by name like its other kernel-touching members — a host without a platform cannot replace itself
 }

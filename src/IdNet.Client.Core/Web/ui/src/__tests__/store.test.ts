@@ -1,8 +1,8 @@
 // Characterization tests for the store reducer — they pin CURRENT behavior so later refactors have a safety net.
 import { beforeEach, describe, expect, it } from "vitest";
-import { initStore, reducer, routingSubFromHash, type Store } from "../store";
+import { initStore, reducer, type Store } from "../store";
 import type { PeerInfo, Rule, StateFrame } from "../types";
-import { isAnyRoutingDraftDirty, isTrafficDirty, wireRules } from "../utils";
+import { isTrafficDirty, wireRules } from "../utils";
 
 // plan one-routing-table #283: one ordered rule table — the uid defaults off the id + match so expectations can name a row
 const rule = (kind: Rule["kind"], match: string, action: Rule["action"], nodeId: string | null = null, id = "", enabled = true): Rule => ({
@@ -95,6 +95,84 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     expect(s.exitSaved.rules[0]!.uid).toBe("u-r1");
   });
 
+  it("rules-replace (text mode, issue #366): a valid parse lands WHOLESALE — fresh uids, the Default moves with it, the snapshot is untouched", () => {
+    const b = store({
+      st: gws(["g"]),
+      rules: [rule("domain", "old.com", "gateway", "g", "r1")],
+      exitDefault: "block",
+      exitSaved: { rules: [rule("domain", "old.com", "gateway", "g", "r1")], default: "block" },
+    });
+    const s = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
+        { id: "", kind: "app", match: "org.x", action: "gateway", nodeId: "g", enabled: false },
+      ],
+    });
+    expect(s.rules.map((r) => [r.id, r.kind, r.match, r.action, r.nodeId, r.enabled])).toEqual([
+      ["", "ip", "10.0.0.0/8", "local", null, true],
+      ["", "app", "org.x", "gateway", "g", false],
+    ]);
+    expect(s.rules.map((r) => r.uid)).toHaveLength(2);
+    expect(s.rules[0]!.uid).not.toBe("u-r1"); // fresh uids — like a discard, no DOM identity of the dropped draft survives
+    expect(s.rules[0]!.uid).not.toBe(s.rules[1]!.uid);
+    expect(s.exitDefault).toBe(""); // the Default moves WITH the rows
+    expect(s.exitSaved).toBe(b.exitSaved); // the snapshot is untouched — the bar still reads dirty against it
+    expect(isTrafficDirty(s)).toBe(true);
+    // normalizeRules rides as INSURANCE only: rows the grammar would never produce (a local row after a flow row)
+    // still land local-first
+    const unsorted = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "app", match: "org.x", action: "gateway", nodeId: "g", enabled: true },
+        { id: "", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
+      ],
+    });
+    expect(unsorted.rules.map((r) => r.action)).toEqual(["local", "gateway"]);
+  });
+
+  it("rules-replace (F1, issue #366): a parsed row whose content equals a snapshot row regains the snapshot's id — the edit→revert sequence goes dirty then quiet again", () => {
+    const saved = [rule("ip", "192.168.1.0/24", "local", null, "d1"), rule("domain", "a.com", "gateway", "g", "r1")];
+    const b = store({ rules: saved.map((r) => ({ ...r })), exitDefault: "", exitSaved: { rules: saved.map((r) => ({ ...r })), default: "" } });
+    expect(isTrafficDirty(b)).toBe(false); // the draft IS the snapshot — the bar starts quiet
+    // the text-mode EDIT: a parse that changes one row's content lands id-less — the unchanged row keeps its id, the
+    // changed one is new, and the bar reads dirty (this is the lit half of the sequence)
+    const edited = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+        { id: "", kind: "domain", match: "b.com", action: "gateway", nodeId: "g", enabled: true },
+      ],
+    });
+    expect(edited.rules.map((r) => r.id)).toEqual(["d1", ""]); // the content-equal row carried d1 back; the new row has none
+    expect(isTrafficDirty(edited)).toBe(true);
+    // the text-mode REVERT: the saved content typed back, id-less again — both snapshot ids ride back and the bar goes
+    // quiet, the parity table mode always had (table edits keep ids across edit-and-revert)
+    const reverted = reducer(edited, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+        { id: "", kind: "domain", match: "a.com", action: "gateway", nodeId: "g", enabled: true },
+      ],
+    });
+    expect(reverted.rules.map((r) => r.id)).toEqual(["d1", "r1"]); // both snapshot ids are back
+    expect(isTrafficDirty(reverted)).toBe(false); // …and the bar reads clean against the snapshot
+    // a snapshot row is taken at most once: two content-equal incoming rows share one id, the second stays new
+    const dup = reducer(b, {
+      type: "rules-replace",
+      exitDefault: "",
+      rules: [
+        { id: "", kind: "domain", match: "a.com", action: "gateway", nodeId: "g", enabled: true },
+        { id: "", kind: "domain", match: "a.com", action: "gateway", nodeId: "g", enabled: true },
+      ],
+    });
+    expect(dup.rules.map((r) => r.id)).toEqual(["r1", ""]);
+  });
+
   it("isTrafficDirty compares rows + order, never client uids; the enabled flag and a move count", () => {
     const saved = { rules: [rule("domain", "x.com", "gateway", "g", "r1")], default: "" };
     const s = store({ rules: saved.rules.map((r) => ({ ...r, uid: "zz" })), exitSaved: saved });
@@ -117,13 +195,6 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     expect(isTrafficDirty(landed)).toBe(false); // server truth: never a drift for the table draft
   });
 
-  it("isAnyRoutingDraftDirty = the table OR the DNS card draft — each flips it alone", () => {
-    const clean = store({ rules: [], exitSaved: { rules: [], default: "" } });
-    expect(isAnyRoutingDraftDirty(clean)).toBe(false);
-    expect(isAnyRoutingDraftDirty({ ...clean, draftDirty: { ...clean.draftDirty, dns: true } })).toBe(true);
-    expect(isAnyRoutingDraftDirty({ ...clean, rules: [rule("domain", "x", "block", null, "r1")] })).toBe(true);
-  });
-
   it("wireRules: trims the match, nodeId rides ONLY gateway rows, enabled is always sent", () => {
     const w = wireRules([rule("domain", "  a.com  ", "gateway", "gwA", "r1", false), rule("domain", "x.io", "block", null, "r2")]);
     expect(w).toEqual([
@@ -132,27 +203,18 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     ]);
   });
 
-  it("routing-settings fills working set AND snapshot with one array and bumps routingRev", () => {
-    const b = store({ routingRev: 4 });
+  it("routing-settings fills working set AND snapshot with one array", () => {
+    const b = store();
     const rows = [rule("domain", "x.com", "gateway", "g", "r1")];
-    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", observeDns: true, dnsMode: "system", dnsProviders: [], transport: "udp" } });
+    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", transport: "udp" } });
     expect(s.rules).toBe(rows);
     expect(s.exitSaved.rules).toBe(rows); // the array is SHARED until the first edit replaces it
     expect(s.exitDefault).toBe("block");
     expect(s.exitSaved.default).toBe("block"); // the Default snapshot rides the same server truth (the Save fold, plan one-routing-table #283)
-    expect(s.observeDns).toBe(true);
-    expect(s.routingRev).toBe(5);
   });
 });
 
-describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds the Diagnostics sub-tab)", () => {
-  it("the retired #/routing/apps lands on Traffic rules; a page switch keeps the picked sub", () => {
-    expect(routingSubFromHash("#/routing/apps")).toBe("rules");
-    expect(routingSubFromHash("#/routing/capture")).toBe("rules"); // plan #144: the retired Capture sub-tab falls back
-    const s = reducer(store({ page: "connection", routingSub: "dns" }), { type: "page", page: "routing" });
-    expect(s).toMatchObject({ page: "routing", routingSub: "dns" });
-  });
-
+describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds the Diagnostics sub-tab; #353 retired Routing's)", () => {
   it("the page action carries diagSub; an omitted sub keeps the last pick — nav away and back reopens the same panel", () => {
     let s = reducer(store(), { type: "page", page: "diagnostics", diagSub: "logs" }); // hashchange passes the parsed sub explicitly…
     expect(s).toMatchObject({ page: "diagnostics", diagSub: "logs" });
@@ -162,11 +224,11 @@ describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds 
     expect(s.diagSub).toBe("logs"); // …so returning lands back on Logs, not on the bare checks default
   });
 
-  it("the hashchange echo of our own write stays silent — equal page + subs return the same state", () => {
+  it("the hashchange echo of our own write stays silent — equal page + sub return the same state", () => {
     const s0 = store({ page: "diagnostics", diagSub: "stats" });
-    expect(reducer(s0, { type: "page", page: "diagnostics", diagSub: "stats", routingSub: s0.routingSub })).toBe(s0); // no rewrite loop
-    const s1 = store({ page: "routing", routingSub: "dns" });
-    expect(reducer(s1, { type: "page", page: "routing", routingSub: "dns", diagSub: "checks" })).toBe(s1); // same rule for the routing sub
+    expect(reducer(s0, { type: "page", page: "diagnostics", diagSub: "stats" })).toBe(s0); // no rewrite loop
+    const s1 = store({ page: "routing" });
+    expect(reducer(s1, { type: "page", page: "routing", diagSub: "checks" })).toBe(s1); // same rule for the bare routing page (#353: no routing sub any more)
   });
 
   it("initStore seeds page + diagSub from the hash — sub forms and the retired bookmarks (plan #124)", () => {
@@ -177,8 +239,8 @@ describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds 
       expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "stats" });
       history.replaceState(null, "", "/#/logs?q=err"); // …with the console's committed search (the "?…" tail stays in the hash)
       expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "logs" });
-      history.replaceState(null, "", "/#/dns"); // plan #144: DNS is its own page now
-      expect(initStore()).toMatchObject({ page: "dns", diagSub: "checks" });
+      history.replaceState(null, "", "/#/dns"); // #352: the DNS page is retired — the bookmark lands on Connection
+      expect(initStore()).toMatchObject({ page: "connection", diagSub: "checks" });
     } finally {
       history.replaceState(null, "", "/"); // other cases in this file read the hash through initStore too
     }
@@ -240,37 +302,12 @@ describe("update-changed (plan update-push-on-publish)", () => {
   it("bumps the monotonic updateRev counter — UpdatePanel refetches /api/update on it", () => {
     const base = store({ updateRev: 7 });
     expect(reducer(base, { type: "update-changed" }).updateRev).toBe(8); // an SSE "update" frame → the card's fetch effect re-runs…
-    expect(reducer(reducer(base, { type: "update-changed" }), { type: "update-changed" }).updateRev).toBe(9); // …every frame counts (routingRev precedent)
+    expect(reducer(reducer(base, { type: "update-changed" }), { type: "update-changed" }).updateRev).toBe(9); // …every frame counts
   });
 
   it("starts at zero and touches nothing else", () => {
     const s = reducer(store(), { type: "update-changed" });
     expect(s.updateRev).toBe(1);
     expect({ ...s, updateRev: 0 }).toEqual({ ...store(), updateRev: 0 }); // the bump is the ONLY field that moves — no unrelated slice resets
-  });
-});
-
-describe("draft-dirty registry (plan #74 — the honest unsaved guard)", () => {
-  it("flags the one remaining card draft — the DNS card's text — per key (plan one-routing-table #283: the CIDR card is gone)", () => {
-    const on = reducer(store(), { type: "draft-dirty", key: "dns", dirty: true });
-    expect(on.draftDirty).toEqual({ dns: true });
-    expect(reducer(on, { type: "draft-dirty", key: "dns", dirty: false }).draftDirty).toEqual({ dns: false });
-  });
-
-  it("the identical answer is silent — the reducer returns the SAME state, no listeners wake on every keystroke", () => {
-    const base = store();
-    expect(reducer(base, { type: "draft-dirty", key: "dns", dirty: false })).toBe(base);
-    const on = reducer(base, { type: "draft-dirty", key: "dns", dirty: true });
-    expect(reducer(on, { type: "draft-dirty", key: "dns", dirty: true })).toBe(on);
-  });
-
-  it("isAnyRoutingDraftDirty = the rules table OR the DNS card draft — each source flips it alone, all clean clears it", () => {
-    expect(isAnyRoutingDraftDirty(store())).toBe(false);
-    const dirtyTraffic = store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }); // no snapshot → differs from the empty saved one
-    expect(isTrafficDirty(dirtyTraffic)).toBe(true);
-    expect(isAnyRoutingDraftDirty(dirtyTraffic)).toBe(true);
-    expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(true); // table clean, only the DNS card's draft dirty
-    expect(isTrafficDirty(reducer(store(), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(false); // …and the table predicate alone stays blind to it
-    expect(isAnyRoutingDraftDirty(reducer(store({ rules: [rule("domain", "a.com", "gateway", "gw1")] }), { type: "draft-dirty", key: "dns", dirty: true }))).toBe(true);
   });
 });

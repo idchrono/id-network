@@ -16,7 +16,12 @@ namespace IdNet.Core.Net;
 /// of the stock <c>anchor "com.apple/*"</c> wildcard, named to sort before Apple's own children, so our passes and
 /// catch-all block are evaluated first (pf is first-match). The old marker block in <c>/etc/pf.conf</c> is legacy cleanup
 /// only — <see cref="Remove"/> strips it once, byte-for-byte safely, and reloads the file only when it actually changed.
-/// The block builders are pure data (testable off-macOS); execution needs root.</summary>
+/// The block builders are pure data (testable off-macOS); execution needs root.
+/// <para/>Spec #373: the block also declares the carve-out runtime table (<see cref="CarveTable"/>) and passes its
+/// contents right before the catch-all — the per-destination allows for "this device" carve-outs live THERE (the
+/// router keeps them in sync with its applied direct set), never inside the const tables a refresh rewrites. The
+/// table's membership across anchor reloads is not guaranteed, so the guard's arm/refresh path re-syncs it from the
+/// router's applied set (<c>IClientPlatform.ResyncCarveAllows</c>).</summary>
 public static class PfLeakGuard
 {
     internal const string MarkerBegin = "# idnet leak guard begin — managed by the idnet client; do not edit between markers";
@@ -30,6 +35,27 @@ public static class PfLeakGuard
 
     /// <summary>The pinned DoH-provider exemption table.</summary>
     internal const string DohTable = "idnetguard_doh";
+
+    /// <summary>The carve-out runtime table (spec #373): the per-destination guard allows <c>LocalExitRouter</c>
+    /// keeps for every DIRECT carve-out. NOT <c>const</c> — <c>pfctl -t … -T add/delete</c> owns its membership, so a
+    /// guard refresh (which rewrites the const tables wholesale) never touches it; the router and the re-sync do.
+    /// The block's passes reference it right before the catch-all, and its contents drain with the session (disarm
+    /// and <c>cleanup-routing</c> empty it), never with the guard's #319 lifecycle.</summary>
+    internal const string CarveTable = "idnetguard_carve";
+
+    /// <summary>The pfctl arguments adding one destination to the carve-out table (exposed for tests; no execution) —
+    /// the platform layer spawns them through its pfctl seam. A re-add of an existing address succeeds (pf tables are
+    /// sets), so the router's retry-on-failure converges like every other delete-then-add.</summary>
+    public static string CarveTableAddArgs(IPAddress ip) => $"-t {CarveTable} -T add {ip}";
+
+    /// <summary>Its delete (exposed for tests; no execution) — by the exact address; a stale entry is inert without
+    /// its route (the table only steers traffic THROUGH the guard, the route decides the path).</summary>
+    public static string CarveTableRemoveArgs(IPAddress ip) => $"-t {CarveTable} -T delete {ip}";
+
+    /// <summary>The pfctl arguments emptying the carve-out table (exposed for tests; no execution) — disarm
+    /// (<see cref="RemoveWith"/>) and the platform's cleanup drain run it; quiet by contract (a table pf already
+    /// garbage-collected with its last referencing rule fails silently, which is the same drained state).</summary>
+    public static string CarveTableFlushArgs => $"-t {CarveTable} -T flush";
 
     /// <summary>Install the guard (macOS, needs root): enable pf, then load the block into <see cref="PfAnchor.GuardName"/>
     /// and verify the kernel ruleset contains it. Genuine failures throw — the lifecycle logs them and the connect proceeds
@@ -56,11 +82,13 @@ public static class PfLeakGuard
     }
 
     /// <summary>The fragments the kernel's anchor dump must contain for the guard to count as armed: the catch-all deny,
-    /// the broadcast allow (comments and tables do not survive into the ruleset), and the tunnel pass when a session has one.</summary>
+    /// the input pass and loopback pass (comments, tables and CIDR allow rules do not survive intact into the ruleset —
+    /// the pf ruleset optimizer folds destination CIDR passes into an automatic table), and the tunnel pass when a
+    /// session has one.</summary>
     internal static IReadOnlyList<string> GuardSignatures(GuardPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        var signatures = new List<string> { DenySignature, "to 255.255.255.255/32" };
+        var signatures = new List<string> { DenySignature, "pass in quick all", "pass out quick on lo0" };
         if (policy.TunnelInterface is { Length: > 0 } tun)
         {
             signatures.Add($"on {tun}");
@@ -70,28 +98,39 @@ public static class PfLeakGuard
     }
 
     /// <summary>Best-effort removal — explicit Disconnect and the crash drain (<c>cleanup-routing</c>). Never throws; flushes
-    /// the anchor, then strips only this client's legacy guard block out of the pf config, leaving every other rule and the
-    /// sibling marker pairs byte-for-byte, and reloads the file only when the strip actually changed it.</summary>
-    public static void Remove()
+    /// the anchor AND empties the carve-out table (spec #373 — the router's per-destination allows drain with the session),
+    /// then strips only this client's legacy guard block out of the pf config, leaving every other rule and the
+    /// sibling marker pairs byte-for-byte, and reloads the file only when the strip actually changed it. Spec #349: the
+    /// result is VERIFIED — the anchor is read back after the flush and "removed" is claimed only when the catch-all deny
+    /// is ABSENT from the kernel ruleset; <c>false</c> (including a swallowed throw) means the OS may still hold the block.</summary>
+    public static bool Remove()
     {
         if (!OperatingSystem.IsMacOS())
         {
-            return;
+            return true; // nothing to verify on this OS — the guard is a pf construct and never routes here
         }
 
         try
         {
-            RemoveWith(PfDnsRedirect.PfConfPath, MacNetConfig.RunIpcQuiet, MacNetConfig.RunIpcQuiet);
+            return RemoveWith(PfDnsRedirect.PfConfPath, MacNetConfig.RunIpcQuiet, MacNetConfig.RunIpcQuiet, MacNetConfig.CaptureIpc);
         }
-        catch { /* best effort by contract */ }
+        catch { return false; } // best effort by contract — an unverifiable removal reads as "the block may still stand"
     }
 
     /// <summary>The seam behind <see cref="Remove"/>: flush the guard anchor so a crashed session's block does not outlive
     /// the cleanup, then remove the pre-#254 marker block from <paramref name="path"/> and reload that file only when the
-    /// strip changed it. The reload is the legacy path only; the anchor load is proven by <see cref="Install"/>.</summary>
-    internal static void RemoveWith(string path, Action<string, string> flush, Action<string, string> reload)
+    /// strip changed it. The reload is the legacy path only; the anchor load is proven by <see cref="Install"/>. Spec #349:
+    /// after the flush the anchor is READ BACK through <paramref name="capture"/> and the return says whether the catch-all
+    /// deny is ABSENT — "removed" is only ever claimed on that kernel proof, never on the attempt. Spec #373: the carve-out
+    /// table is emptied too (its contents are session-scoped router state, never the guard's) — the flush runs through the
+    /// same quiet seam, so a table pf already garbage-collected with its last referencing rule reads as the same drained
+    /// state. The table goes AFTER the anchor flush: the anchor's passes reference it, and emptying it under a standing
+    /// block would briefly pass nothing extra anyway (first-match: an empty table matches no destination).</summary>
+    internal static bool RemoveWith(string path, Action<string, string> flush, Action<string, string> reload,
+        Func<string, string, string> capture)
     {
         flush("pfctl", PfAnchor.FlushArgs(PfAnchor.GuardName));
+        flush("pfctl", CarveTableFlushArgs); // #373: disarm empties the router's carve-out surface with the block
         var existing = File.Exists(path) ? File.ReadAllText(path) : "";
         var stripped = StripBlock(existing);
         if (stripped != existing)
@@ -99,22 +138,9 @@ public static class PfLeakGuard
             File.WriteAllText(path, stripped.Length == 0 ? "" : stripped); // only touch the file when we actually own something in it
             reload("pfctl", $"-f {path}"); // the RUNNING ruleset keeps blocking until reloaded — without this the guard would outlive the Disconnect
         }
-    }
 
-    /// <summary>The raw legacy <c>/etc/pf.conf</c> text (null when unreadable). Kept as a plain read of the host file: the
-    /// guard lives in <see cref="PfAnchor.GuardName"/> and the doctor judges the anchor's kernel rules through
-    /// <c>MacProbe.ParseGuard</c>, so nothing on the guard path installs or judges a marker block any more — reading never
-    /// mutates (plan leak-guard-desktop; anchor path issue #254).</summary>
-    public static string? ReadConf()
-    {
-        try
-        {
-            return File.Exists(PfDnsRedirect.PfConfPath) ? File.ReadAllText(PfDnsRedirect.PfConfPath) : "";
-        }
-        catch
-        {
-            return null;
-        }
+        var observed = capture("pfctl", PfAnchor.ShowRulesArgs(PfAnchor.GuardName)); // the kernel's truth after the flush
+        return !PfAnchor.Verify(observed, [DenySignature]);
     }
 
     /// <summary>True when the guard's anchor holds the catch-all deny in the RUNNING kernel ruleset (the cheap
@@ -155,6 +181,8 @@ public static class PfLeakGuard
             lines.Add($"table <{DohTable}> const {{ {string.Join(", ", doh)} }}");
         }
 
+        lines.Add($"table <{CarveTable}>"); // #373: the carve-out runtime table — EMPTY by construction (no `const`: pfctl -T add/delete owns its membership, and a refresh never rewrites it); declared before the passes that reference it
+
         lines.Add("pass in quick all keep state"); // INPUT untouched — and the states reply traffic rides
         lines.Add("pass out quick on lo0 keep state");
         if (policy.TunnelInterface is { Length: > 0 } tun)
@@ -194,6 +222,12 @@ public static class PfLeakGuard
         foreach (var (addr, port) in (policy.PlainDnsAddresses ?? []).Where(x => IsV4(x.Address) || (policy.IncludeIpv6 && IsV6(x.Address))).Distinct())
         {
             lines.Add($"pass out quick proto {{ udp, tcp }} from any to {addr} port {port} keep state"); // plain DNS forwarder (plan dns-forwarding #135): udp carries the query, tcp the truncated reply
+        }
+
+        lines.Add($"pass out quick inet from any to <{CarveTable}> keep state"); // #373: the router's per-destination DIRECT allows — a first-match pass ahead of the catch-all, so a carved destination is never dropped while everything else is
+        if (policy.IncludeIpv6)
+        {
+            lines.Add($"pass out quick inet6 from any to <{CarveTable}> keep state"); // the v6 twin — gated like every other v6 surface of the block
         }
 
         lines.Add("block drop out quick all"); // the implicit deny is the real enforcement; this line makes it explicit and grep-able

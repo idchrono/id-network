@@ -40,7 +40,7 @@ Primary flow — join a mesh whose server you manage (its web UI mints your devi
    - Copy-paste or file instead? The Connection page's import modal takes a link URL or raw config JSON (textarea or `.json` file picker).
    - There is no other join flow — a profile without an imported config can't connect.
 
-Everything else lives where desktops keep it: full-tunnel / mesh-only and the UDP|TCP transport selector on Connection, DNS modes on the DNS page, local subnets on Routing, devices/access rules/port forwards on Firewall, live stats and log search on their pages. Android extras: the **Apps card** (per-app allowlist — whose traffic enters the tunnel; applies at the next connect) on Connection, and working **Updates** (pre-downloads the announced APK over the protected socket, verifies its SHA-256, then opens the system installer — Play Protect may block installs of sideloaded builds; the offer survives either way).
+Everything else lives where desktops keep it: full-tunnel / mesh-only and the UDP|TCP transport selector on Connection, DNS modes on the DNS page, local subnets on Routing, devices on the Devices page (peer list), live stats and log search on their pages. Android extras: the **Apps card** (per-app allowlist — whose traffic enters the tunnel; applies at the next connect) on Connection, and working **Updates** (pre-downloads the announced APK over the protected socket, verifies its SHA-256, then opens the system installer — Play Protect may block installs of sideloaded builds; the offer survives either way).
 
 ## Notes / current limits
 

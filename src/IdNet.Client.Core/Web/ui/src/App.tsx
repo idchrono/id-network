@@ -1,6 +1,6 @@
 // The app shell + the wiring that used to be app.js's bottom half: the token gate flow (enter/logout), the SSE
 // connection (connectSse ported onto an effect — EventSource's native reconnect, plus a probed backoff once the browser
-// gives up, is the "reconnecting…" logic), the access-rules poll (every 10 s), and the shared thunks
+// gives up, is the "reconnecting…" logic), and the shared thunks
 // every page calls through the ClientContext. All pages stay mounted and switch via the .hidden class, exactly like the
 // old DOM — so page-local drafts and the log buffer survive navigation. The store lives OUTSIDE React state (createStore):
 // the context carries only stable members, and each page subscribes to its own slices via useStore — so a 1 Hz stats
@@ -10,36 +10,28 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
-import ProfilesPage from "./pages/ProfilesPage";
-import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
-import FirewallPage from "./pages/FirewallPage";
+import DevicesPage from "./pages/DevicesPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
-import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
+import UnsavedDot from "./components/UnsavedDot";
 import StaleBuildFlag from "./components/StaleBuildFlag";
 import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream, type EventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, TRACE_STATUSES, TRACE_STEPS, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
+import { StoreContext, TOKEN_KEY, TRACE_STATUSES, TRACE_STEPS, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
-  AccessRule,
   PageName,
   PeerInfo,
-  PortForward,
   ProfileListResponse,
   Rule,
   RoutingResponse,
   StateFrame,
   StatsFrame,
-  SystemDnsServer,
 } from "./types";
 import {
-  ALL_NODES,
-  LOCAL_EXIT,
-  isAnyRoutingDraftDirty,
+  isTrafficDirty,
   nextUid,
   normalizeRules,
-  peerDefaultAction,
   trafficSavedMessage,
   wireRules,
   RECONNECT_REASON_LABEL,
@@ -47,16 +39,16 @@ import {
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. Plan #144 rebuilt the shell into six first-level views — Connection, Profiles, DNS,
-// Traffic, Devices, Diagnostics — keeping the routing/firewall ids for deep links. The unsaved-changes dots ride their
-// cards' page: DNS carries the DNS draft dot, Traffic the routing drafts' dot — in both forms. Each badge is its own store
-// subscriber (UnsavedDot / DnsUnsavedDot), so the shell and its selectors never touch those slices.
+// label + badge and never the attrs. Plan #144 rebuilt the shell into first-level views — Connection, Traffic, Devices,
+// Diagnostics (Profiles retired with #351, DNS with #352 — DNS egress is fixed, nothing to choose) — keeping the
+// routing/devices ids for deep links (#361 renamed the Devices page's id from "firewall" to "devices"; old
+// "#/firewall" bookmarks land on it through store.ts's LEGACY_PAGES). The unsaved-changes dot rides the Traffic item — the rules table's draft is the
+// only one left (#358 retired the Local network card that rode here too). Each badge is its own store subscriber
+// (UnsavedDot), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
-  { id: "connection", label: "Connection" }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page
-  { id: "profiles", label: "Profiles" }, // plan #144: management only; the active profile is picked on Connection
-  { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
-  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets drafts (plan #74/#144)
-  { id: "firewall", label: "Devices" },
+  { id: "connection", label: "Connection" }, // plan #124: the Updates card moved back onto Connection — its badge warns from every page; #351: the device's one profile lives here too
+  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules draft (plan #74/#144; #358 retired the Local network card's)
+  { id: "devices", label: "Devices" },
   { id: "diagnostics", label: "Diagnostics" }, // checks · route trace · stats · logs · storage as its sub-tabs (plan #124, spec #300, spec #237 S3)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
 
@@ -82,16 +74,27 @@ function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
     .filter((r) => r && (RULE_KINDS as readonly string[]).includes(r.kind) && (RULE_ACTIONS as readonly string[]).includes(r.action))
     .map((r) => ({ uid: nextUid(), id: r.id || "", kind: r.kind, match: r.match || "", action: r.action, nodeId: r.nodeId ?? null, enabled: r.enabled !== false })); // uid is client-only — stripped again on save
   return {
-    observeDns: data.observeDns === true,
-    dnsMode: data.dnsMode || "system",
-    dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
-    systemDns: Array.isArray(data.systemDns) ? data.systemDns.filter((x): x is SystemDnsServer => !!x && typeof x.address === "string" && typeof x.source === "string") : [], // plan system-dns #167: read-only display — a missing/garbage key reads as "not detected"
+    // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed, there is nothing to mirror.
+    // #353: observeDns is gone too — the capture flag retired; observation rides domain-row presence only.
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
     appBlockReason: typeof data.appBlockReason === "string" && data.appBlockReason ? data.appBlockReason : null, // plan refuse-app-block-on-linux #285: the block gate's reason, read-only — absent / empty reads as "accepted", like the server's null
     exitDefault: data.default || "", // plan one-routing-table #283: the table's Default — absent / null reads as auto
     rules: normalizeRules(rules), // a foreign-shaped file still renders with local rows leading, the law the editor keeps
   };
 }
+
+// Spec #358 (the Local network card's inherited next-connect signal): the carve-out a connect installs is the ENABLED
+// `ip → local` rows' CIDRs (RoutePolicy.Plan().DirectCidrs — a disabled row cuts nothing, the kernel cannot see it), so
+// a table save raises reconnect-pending "subnets" only when that EFFECTIVE set moves. Compared as a SET of matches —
+// the enabled flag decides membership, position does not — so a reorder among the local rows (which moves no carve-out)
+// stays silent, exactly like the #347 Default-move check it mirrors.
+const effectiveLocalCidrs = (rules: readonly Rule[]): string[] =>
+  [...new Set(rules.filter((r) => r.kind === "ip" && r.action === "local" && r.enabled).map((r) => r.match.trim()))].sort();
+
+const localSetMoved = (draft: readonly Rule[], saved: readonly Rule[]): boolean => {
+  const a = effectiveLocalCidrs(draft), b = effectiveLocalCidrs(saved);
+  return a.length !== b.length || a.some((m, i) => m !== b[i]);
+};
 
 export default function App() {
   const [store] = useState(() => createStore(reducer, initStore())); // created once — its identity never changes
@@ -100,7 +103,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isTrafficDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -124,14 +127,9 @@ export default function App() {
   const refreshProfiles = useCallback(async () => {
     const data = await api<ProfileListResponse>("/api/profiles");
     const profiles = data.profiles || [];
-    const cur = getState().activeId;
-    const valid = cur && profiles.some((p) => p.id === cur);
-    // app.js: keep the current pick when it still exists, else the server's persisted selection, else the first profile
-    let activeId = valid ? cur : ((data.activeId as string | null | undefined) ?? null);
-    if (!activeId && profiles.length) activeId = profiles[0].id;
-    d({ type: "profiles", profiles, activeId });
-    return { profiles, activeId };
-  }, [api, getState, d]);
+    d({ type: "profiles", profiles });
+    return profiles;
+  }, [api, d]);
 
   const refreshRoutingSettings = useCallback(async () => {
     try {
@@ -142,41 +140,12 @@ export default function App() {
     }
   }, [api, d, getState]);
 
-  const refreshAccessRules = useCallback(async () => {
-    try {
-      const data = await api<{ rules?: AccessRule[] }>("/api/access-rules");
-      d({ type: "access-rules", rules: data.rules || [] });
-    } catch {
-      /* silent — the poll must never toast */
-    }
-  }, [api, d]);
-
-  const refreshPortForwards = useCallback(async () => {
-    try {
-      const data = await api<{ forwards?: PortForward[] }>("/api/port-forwards");
-      d({ type: "port-forwards", forwards: data.forwards || [] });
-    } catch {
-      /* silent — like refreshAccessRules, the poll must never toast */
-    }
-  }, [api, d]);
-
-  // Persist the selection so a reopened window restores it. Fire-and-forget: a failure just means the client couldn't
-  // persist it (it toasts), the local state stays what the user picked.
-  const pushSelection = useCallback(
-    (profileId: string | null) => {
-      api("/api/selection", { method: "POST", body: JSON.stringify({ profileId }) }).catch((e) =>
-        toast((e as Error).message, true),
-      );
-    },
-    [api, toast],
-  );
-
   const doConnect = useCallback(async () => {
-    const active = getState().activeId;
-    if (!active) return;
+    const p = getState().profiles[0]; // #351: the store holds the device's ONE profile — there is nothing to pick
+    if (!p) return;
     d({ type: "connect-error", message: null }); // a fresh attempt supersedes the last refusal the hero may be showing
     try {
-      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active }) });
+      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id }) });
     } catch (e) {
       d({ type: "connect-error", message: (e as Error).message }); // the hero decodes the known refusals into actions (plan 72-state-to-action task 01)
       toast((e as Error).message, true); // …and the toast stays exactly as before
@@ -186,44 +155,29 @@ export default function App() {
   // The reconnect banner's button: disconnect → wait for the drop → connect, ~20 s overall (see reconnect.ts).
   const reconnect = useCallback(() => runReconnect({ store, api, doConnect, toast }), [store, api, doConnect, toast]);
 
-  const selectGateway = useCallback(
-    async (nodeIdHex: string | null) => {
-      try {
-        // the server accepts the "local" sentinel without a gateway check (plan local-exit-node)
-        const r = await api<{ appliesAtNextConnect?: boolean; message?: string } | null>("/api/gateway/select", { method: "POST", body: JSON.stringify({ nodeIdHex }) });
-        if (r?.appliesAtNextConnect) {
-          // plan full-tunnel-app-domain-rules: a host that bakes the tunnel's shape at connect (Android) cannot switch this pick live — not an error
-          toast(r.message || "this exit target applies at the next connect — reconnect to switch");
-          return;
-        }
-        toast(
-          nodeIdHex === LOCAL_EXIT
-            ? "local exit node selected — this device's own internet"
-            : nodeIdHex
-              ? "exit-node selected"
-              : "exit-node preference cleared",
-        );
-      } catch (err) {
-        toast((err as Error).message, true);
-      }
-    },
-    [api, toast],
-  );
-
   // The Traffic table's WHOLE-DRAFT save (plan one-routing-table #283): the rows in table order in ONE PUT /api/routing,
   // validated atomically server-side (a 400 caused by any row writes nothing). The Default rides this same PUT — present
-  // only when the toolbar's select moved (AC4); the Connection page's picker still writes its pick immediately, and that
-  // write merges into the draft via `routing-default-persisted` so it never reads as unsaved drift here. Re-fetch so new
-  // rows carry their minted ids and the snapshot becomes the server truth.
+  // only when the toolbar's select moved (AC4); a moved Default is ALSO a next-connect change (spec #347: the session's
+  // target freezes at connect), so the save feeds the shell's reconnect banner while a session runs. Spec #358: the rows
+  // are not ALL hot either — the `ip → local` LAN-bypass rows are the kernel's connect-time carve-out (the Local network
+  // card that raised this signal is retired; the table's save inherited it), so a save whose effective local-row set
+  // moved feeds the banner the same way — the toast stays trafficSavedMessage, the banner is the next-connect channel.
+  // The Connection page's picker writes its pick immediately, and that write merges into the draft via
+  // `routing-default-persisted` so it never reads as unsaved drift here. Re-fetch so new rows carry their minted ids and
+  // the snapshot becomes the server truth.
   const saveTrafficRules = useCallback(
     async (): Promise<boolean> => {
       const st = getState();
       // AC4 (plan one-routing-table #283): Save is ONE PUT /api/routing — `default` is present only when the select moved,
       // so an untouched Default keeps the wire shape of the old rows-only save.
+      const defaultMoved = (st.exitDefault ?? "") !== (st.exitSaved.default ?? "");
+      const localMoved = localSetMoved(st.rules, st.exitSaved.rules); // #358: the inherited next-connect signal
       const body: { rules: unknown; default?: string | null } = { rules: wireRules(st.rules) };
-      if ((st.exitDefault ?? "") !== (st.exitSaved.default ?? "")) body.default = st.exitDefault === "" ? null : st.exitDefault;
+      if (defaultMoved) body.default = st.exitDefault === "" ? null : st.exitDefault;
       try {
         await api("/api/routing", { method: "PUT", body: JSON.stringify(body) });
+        if (defaultMoved) d({ type: "reconnect-pending", reason: "exit-node" }); // #347: the banner only counts while connected (the reducer's gate)
+        if (localMoved) d({ type: "reconnect-pending", reason: "subnets" }); // #358: same pattern — the banner lists "local subnets"
         toast(trafficSavedMessage(st.st.platform));
         await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids (and the snapshot becomes the server truth)
         return true;
@@ -232,35 +186,7 @@ export default function App() {
         return false;
       }
     },
-    [api, toast, refreshRoutingSettings, getState],
-  );
-
-  // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
-  // messy state (none / several wildcard rules) down to a single fresh rule. When the block comes only from an
-  // all-nodes "*" rule the peer owns no wildcard — unblocking must materialize a per-peer allow exception instead.
-  const togglePeerAccess = useCallback(
-    async (nodeId: string) => {
-      const st0 = getState();
-      const eff = peerDefaultAction(st0.accessRules, nodeId);
-      const want = eff === "block" ? "allow" : "block";
-      try {
-        const wildcards = st0.accessRules.filter((r) => r.nodeId.toLowerCase() === nodeId.toLowerCase() && !(r.ports && r.ports.length));
-        if (wildcards.length === 1) {
-          await api("/api/access-rules/" + encodeURIComponent(wildcards[0].id), { method: "PUT", body: JSON.stringify({ action: want }) });
-        } else {
-          for (const r of wildcards) await api("/api/access-rules/" + encodeURIComponent(r.id), { method: "DELETE" }).catch(() => {});
-          // allow is the default — materialize a rule when blocking, or when unblocking under an all-nodes "*" wildcard that still decides this peer
-          const starStillBlocks = want === "allow" && st0.accessRules.some((r) => String(r.nodeId || "").trim() === ALL_NODES && !(r.ports && r.ports.length) && r.action === "block"); // Block wins ties among "*" wildcards, so any block decides
-          if (want === "block" || starStillBlocks)
-            await api("/api/access-rules", { method: "POST", body: JSON.stringify({ nodeId, action: want }) }); // the allow POST is the per-peer exception under a "*" block
-        }
-        await refreshAccessRules();
-        toast(want === "block" ? "peer blocked (direct traffic)" : "peer unblocked");
-      } catch (e) {
-        toast((e as Error).message, true);
-      }
-    },
-    [api, toast, refreshAccessRules, getState],
+    [api, toast, refreshRoutingSettings, getState, d],
   );
 
   // the clipboard mechanics live in @idnet/ui's copyText (plan #66 P1: clipboard API + off-screen textarea/execCommand
@@ -286,10 +212,8 @@ export default function App() {
       .then((dd) => d({ type: "stats", stats: dd }))
       .catch(() => {});
     void refreshRoutingSettings();
-    void refreshAccessRules();
-    void refreshPortForwards();
-    // the access-rules poll + SSE start in their effects keyed on authed
-  }, [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules, refreshPortForwards]);
+    // the SSE link starts in its effect keyed on authed
+  }, [api, d, refreshProfiles, refreshRoutingSettings]);
 
   // The candidate token signs the session's requests at once, but reaches localStorage only once the host accepted it (spec
   // #321 item 20): a mistyped token or a stale ?token= link must not overwrite the token stored by an earlier sign-in. A
@@ -356,31 +280,32 @@ export default function App() {
     return () => window.removeEventListener("idnet-shell-message", onShellMessage);
   }, [toast, refreshProfiles]);
 
-  // ---- tab (+ Routing/Diagnostics sub-tab) <-> location.hash ---------------------------------------------------
-  // A tab switch writes "#/<page>" (or "#/routing/<sub>", "#/diagnostics/<sub>") as a new history entry, so Back returns to
+  // ---- tab (+ Diagnostics sub-tab) <-> location.hash ---------------------------------------------------
+  // A tab switch writes "#/<page>" (or "#/diagnostics/<sub>") as a new history entry, so Back returns to
   // the previous view; the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The
-  // default subs keep the bare forms — rules never rewrites "#/routing" and checks never rewrites "#/diagnostics".
+  // default sub keeps the bare form — checks never rewrites "#/diagnostics". Routing has no sub any more (#353): its
+  // canonical form is bare "#/routing", and a retired "#/routing/<sub>" bookmark is rewritten in place to it.
   useEffect(() => {
-    const h = pageHash(s.page, s.routingSub, s.diagSub);
+    const h = pageHash(s.page, s.diagSub);
     // A "?…" tail is the console's committed query on this exact view — leave such a hash alone (never strip a live
     // search); every other mismatch writes the canonical form.
     if (location.hash === h || location.hash.split("?")[0] === h) return;
-    // Another spelling of THIS view (a retired "#/routing/apps" or "#/logs/search" bookmark — plans traffic-rules-app-groups,
-    // #42 —, an explicit "#/routing/rules", or since plan #124 the collapsed tabs' old "#/dns", "#/updates", "#/statistics"
-    // and "#/logs" bookmarks) is rewritten in place: a push would leave a dead Back step landing on the same view. Its "?…"
-    // tail (a legacy "#/logs?q=…" link's query) is kept, so the console's committed search survives the rewrite.
+    // Another spelling of THIS view (a retired "#/routing/capture" or "#/logs/search" bookmark — #353, #42 —, or since
+    // plan #124 the collapsed tabs' old "#/dns", "#/updates", "#/statistics" and "#/logs" bookmarks) is rewritten in
+    // place: a push would leave a dead Back step landing on the same view. Its "?…" tail (a legacy "#/logs?q=…" link's
+    // query) is kept, so the console's committed search survives the rewrite.
     const parsed = pageFromHash(location.hash);
-    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash), diagSubFromHash(location.hash)) === h;
+    const sameView = parsed !== null && pageHash(parsed, diagSubFromHash(location.hash)) === h;
     const cut = location.hash.indexOf("?");
     if (parsed && !sameView) location.hash = h;
     else history.replaceState(null, "", location.pathname + location.search + h + (sameView && cut >= 0 ? location.hash.slice(cut) : ""));
-  }, [s.page, s.routingSub, s.diagSub]);
+  }, [s.page, s.diagSub]);
 
-  // Back/Forward (or a hand-edited hash) switches the tab and the Routing/Diagnostics sub-tabs; an unknown hash — including
+  // Back/Forward (or a hand-edited hash) switches the tab and the Diagnostics sub-tab; an unknown hash — including
   // an unknown sub — falls back to connection like any other unknown page.
   useEffect(() => {
     const onHash = () =>
-      d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash), diagSub: diagSubFromHash(location.hash) });
+      d({ type: "page", page: pageFromHash(location.hash) ?? "connection", diagSub: diagSubFromHash(location.hash) });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [d]);
@@ -480,13 +405,6 @@ export default function App() {
     };
   }, [s.authed, api, d]);
 
-  // Access rules can change out-of-band (the CLI edits the same file) — keep the view fresh (app.js's 10 s poll).
-  useEffect(() => {
-    if (!s.authed) return;
-    const t = setInterval(() => void refreshAccessRules(), 10000);
-    return () => clearInterval(t);
-  }, [s.authed, refreshAccessRules]);
-
   // Built only from stable members (the store's methods, the api/toast singletons, thunks whose deps are all stable) — the
   // value never changes after mount, so no context consumer re-renders through it.
   const ctx = useMemo<ClientCtx>(
@@ -497,14 +415,9 @@ export default function App() {
       toast,
       refreshProfiles,
       refreshRoutingSettings,
-      refreshAccessRules,
-      refreshPortForwards,
-      pushSelection,
       doConnect,
       reconnect,
-      selectGateway,
       saveTrafficRules,
-      togglePeerAccess,
       copyText,
     }),
     [
@@ -514,14 +427,9 @@ export default function App() {
       toast,
       refreshProfiles,
       refreshRoutingSettings,
-      refreshAccessRules,
-      refreshPortForwards,
-      pushSelection,
       doConnect,
       reconnect,
-      selectGateway,
       saveTrafficRules,
-      togglePeerAccess,
       copyText,
     ],
   );
@@ -556,7 +464,7 @@ export default function App() {
                 onSelect={(id) => d({ type: "page", page: id as PageName })}
                 ariaLabel="pages"
                 menu={{
-                  dirty: s.anyDraftDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere (plan #74: any draft, not just the traffic rules)
+                  dirty: s.anyDraftDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere (plan #74: the honest unsaved guard)
                   footer: (
                     <>
                       <span>{version}<StaleBuildFlag /></span>
@@ -574,10 +482,8 @@ export default function App() {
               <ReconnectBanner />
 
               <ConnectionPage hidden={s.page !== "connection"} />
-              <ProfilesPage hidden={s.page !== "profiles"} />
-              <DnsPage hidden={s.page !== "dns"} />
               <RoutingPage hidden={s.page !== "routing"} />
-              <FirewallPage hidden={s.page !== "firewall"} />
+              <DevicesPage hidden={s.page !== "devices"} />
               <DiagnosticsPage hidden={s.page !== "diagnostics"} />
 
               <Toasts toasts={toasts} onDismiss={dismissToast} />
@@ -591,7 +497,7 @@ export default function App() {
 }
 
 // The shell's "reconnect to apply" banner, under the nav on every page: shown while connected and a next-connect setting
-// (DNS, local subnets, transport — stored as pendingReconnect) changed during the session. Subscribes to just its reason
+// (DNS, exit node, local subnets, transport — stored as pendingReconnect) changed during the session. Subscribes to just its reason
 // list, so stats frames and log lines never re-render it. The strip's shape is the kit Banner (plan #66 P5) — only the
 // reasons and the Reconnect action live here.
 function ReconnectBanner() {

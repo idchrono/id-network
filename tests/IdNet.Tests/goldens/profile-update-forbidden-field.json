@@ -1,9 +1,0 @@
-{
-  "method": "PUT",
-  "path": "/api/profiles/{id}",
-  "status": 400,
-  "contentType": "application/json; charset=utf-8",
-  "body": {
-    "error": "only 'name' can be changed — import a new config to change the server"
-  }
-}

@@ -10,6 +10,8 @@
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
 //   IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo (what Diagnostics → Route trace answers for any URL — fixtures.ts demoTrace, spec #300; default ok; the sub-tab is absent on the android hosts)
+//   IDNET_UI_DEMO_RESET=ok|leftovers npm run dev:demo (what POST /api/diag/reset-network answers on an idle host — fixtures.ts demoResetState, spec #337; default ok; the demo boots connected, so the card is blocked until IDNET_UI_DEMO_PROFILES=none)
+//   IDNET_UI_DEMO_SLOTS=band|overflow npm run dev:demo (the Traffic rules slot-ceiling states — fixtures.ts demoSlots, spec #370; default off. "band": 16 app rows cross the host's 15 slots, the advisory band shows; "overflow": 18 rows with the last three slotless, the runtime banner + row markers show. Pair "band" with IDNET_UI_DEMO_PROFILES=none for the idle, band-only capture)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -17,8 +19,8 @@
 // heartbeat entry lands in the log store, where the Logs page's follow poll (GET /api/logs) picks it up — no SSE `log` frame (plan #42).
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
 // copy that resets on restart. GET /api/apps answers only on a platform with an app list.
-// Plan one-routing-table #283: PUT /api/routing speaks the table — {rules?, default?, observeDns?, transport?, dnsMode?,
-// dnsProviders?} with the per-key tri-state (absent keeps); the rows are validated with RoutingApi's and RoutingSettings'
+// Plan one-routing-table #283: PUT /api/routing speaks the table — {rules?, default?, transport?} with the
+// per-key tri-state (absent keeps); the rows are validated with RoutingApi's and RoutingSettings'
 // own wording (kind/action/match shape, the ip-row law, the direct-before-flow order, one row per app, the
 // Default-local×block law, the platform's app rows) and a bad table is a 400 that writes nothing; new rows get ids.
 // The retired slots — exitNodes, internetFilter, localSubnets, the two section switches, groups, appGroups — answer 400
@@ -27,8 +29,8 @@
 // (domain regex / ip CIDR / app id, in table order), or the Default answer when none does.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PlatformInfo, PortForward, Profile, RouteTrace, WireRule } from "../src/types";
+import { createDemoState, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
+import type { PlatformInfo, Profile, RouteTrace, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -229,30 +231,20 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "POST /api/stats/:id": // /api/stats/clear
       return [200, {}];
     case "GET /api/profiles":
-      return [200, { profiles: s.profiles, ...(s.activeId && { activeId: s.activeId }) }]; // a null activeId is omitted, like the host's serializer
-    // plan import-only-profiles (#20): no POST /api/profiles (profiles come only from an import — it falls to the 404 below); a PUT is a
-    // rename like ProfilesApi: the body's only key is a non-blank name, checked before the id lookup
-    case "PUT /api/profiles/:id": {
-      if (Object.keys(b).some((k) => k !== "name")) return [400, { error: "only 'name' can be changed — import a new config to change the server" }];
-      const name = typeof b.name === "string" ? b.name.trim() : "";
-      if (!name) return [400, { error: "'name' is required" }];
-      const i = s.profiles.findIndex((p) => p.id === id);
-      if (i < 0) return [404, { error: `unknown profile '${id}'` }];
-      s.profiles[i] = { ...s.profiles[i], name };
-      return [200, { profile: s.profiles[i] }];
-    }
-    case "DELETE /api/profiles/:id":
-      s.profiles = s.profiles.filter((p) => p.id !== id);
-      return [200, {}];
+      // #351: the store holds the device's ONE profile — the list carries at most one entry and activeId is its id
+      // (omitted while empty, like the host's serializer); the selection/rename/delete routes are retired below.
+      return [200, { profiles: s.profiles, ...(s.profiles[0] && { activeId: s.profiles[0].id }) }];
+    // #351: no PUT /api/profiles/:id (rename) and no DELETE /api/profiles/:id — the multi-profile management is retired,
+    // and POST /api/selection and POST /api/profiles went with it. The DESKTOP host answers those retired routes with
+    // 405 and an empty body (the vitest fakeServer, src/__tests__/fakeServer.ts, is what pins the host's 405); Android's
+    // dispatcher answers 404 `no route <method> <path>`. This demo simplifies to its 404 default below: #351 left no UI
+    // caller. An import REPLACES the stored profile:
     case "POST /api/import":
     case "POST /api/import-link": {
       const profile: Profile = { id: mint("p-"), name: "imported-device-from-one-time-join-link-" + seq, host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, serverPubHex: "5e".repeat(32) };
-      s.profiles.push(profile);
+      s.profiles = [profile];
       return [200, { profile }];
     }
-    case "POST /api/selection":
-      s.activeId = (b.profileId as string | null) ?? null;
-      return [200, {}];
     case "POST /api/connect":
     case "POST /api/disconnect": {
       if (res === "connect" && s.profiles.length === 0) return [400, { error: "no profile — import a config first" }]; // TunnelApi's answer
@@ -272,10 +264,8 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       broadcastState();
       return [200, {}];
     }
-    case "POST /api/gateway/:id": // /api/gateway/select
-      s.st = { ...s.st, activeGateway: (b.nodeIdHex as string | null) ?? null };
-      broadcastState();
-      return [200, {}];
+    // #347: no POST /api/gateway/:id — the live-switch route is gone with the client's live-select path; the exit target
+    // saves through PUT /api/routing (below) and applies at the next connect.
     case "GET /api/routing":
       return [200, routingView(s.routing)];
     case "PUT /api/routing": {
@@ -306,39 +296,29 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     }
     case "POST /api/routing/:id": // /api/routing/check
       return routingCheck(s, b);
+    // Spec #337: the manual network-settings reset. Refusals mirror DesktopApp.ResetNetworkSettings — the tunnel must be down
+    // (409 "disconnect first") and only the desktops reset at all (409 with the platform's own reason, e.g. Android). A run
+    // answers the verified verdict; on ok the leak guard goes with it, exactly like the host's RemoveLeakGuard, and the state
+    // frame is broadcast so the hero stops claiming it stands.
+    case "POST /api/diag/:id": {
+      if (id !== "reset-network") return [404, { error: `demo: no fixture for ${method} ${path}` }];
+      if (s.st.state !== "idle") return [409, { error: "disconnect first — network settings are reset only while the tunnel is down" }];
+      if (s.st.platform?.networkReset !== true) return [409, { error: s.st.platform?.networkResetReason ?? "network settings reset is not available on this host" }];
+      const leftovers = demoResetState() === "leftovers";
+      if (!leftovers) {
+        s.st = { ...s.st, leakGuard: false };
+        broadcastState();
+      }
+      return [200, { ok: !leftovers, leftovers, detail: leftovers ? RESET_LEFTOVERS_DETAIL : RESET_SUCCESS_DETAIL }];
+    }
     case "GET /api/apps": // the app inventory — only where the platform has one (the real route is not registered elsewhere)
       return s.st.platform?.apps === true ? [200, { apps: s.apps }] : [404, { error: "demo: this platform has no app list" }];
-    case "GET /api/access-rules":
-      return [200, { rules: s.accessRules }];
-    case "POST /api/access-rules": {
-      const rule = { ...(b as unknown as AccessRule), id: mint("a") };
-      s.accessRules.push(rule);
-      return [200, { rule }];
-    }
-    case "PUT /api/access-rules/:id":
-      s.accessRules = s.accessRules.map((r) => (r.id === id ? { ...r, ...(b as Partial<AccessRule>), id } : r));
-      return [200, {}];
-    case "DELETE /api/access-rules/:id":
-      s.accessRules = s.accessRules.filter((r) => r.id !== id);
-      return [200, {}];
-    case "GET /api/port-forwards":
-      return [200, { forwards: s.portForwards }];
-    case "POST /api/port-forwards": {
-      const forward = { ...(b as unknown as PortForward), id: mint("f") };
-      s.portForwards.push(forward);
-      return [200, { forward }];
-    }
-    case "PUT /api/port-forwards/:id":
-      s.portForwards = s.portForwards.map((f) => (f.id === id ? { ...f, ...(b as Partial<PortForward>), id } : f));
-      return [200, {}];
-    case "DELETE /api/port-forwards/:id":
-      s.portForwards = s.portForwards.filter((f) => f.id !== id);
-      return [200, {}];
-    case "GET /api/domains":
-      return [200, { domains: s.domains }];
-    case "POST /api/domains/:id": // /api/domains/clear
-      s.domains = [];
-      return [200, {}];
+    // #353: GET /api/domains and POST /api/domains/clear are gone with the capture surface — they fall through to the
+    // 404 default below, the fixture's unreachable-area answer. The real host without DomainsApi is not one answer: GET 404
+    // from the SPA catch-all, POST 405 empty-body — its documented unknown-route answer for non-GETs (#351 ProfilesApi precedent).
+    // #361: GET/POST/PUT/DELETE /api/access-rules and /api/port-forwards are gone with the per-peer access rules
+    // and the port forwards — every port to every peer is open, there is no rule file left to edit. They fall
+    // through to the 404 default below, exactly like the real host's unregistered routes.
     case "GET /api/logs":
       return url.search ? pagedLogs(url.searchParams, s.logs) : [200, { lines: s.logs.map(logText).join("\n") }];
     case "GET /api/update":
@@ -371,14 +351,14 @@ export default function demoPlugin(): Plugin {
   if (process.env.IDNET_UI_DEMO_PROFILES === "none") {
     // the zero-profiles empty state: nothing imported yet, so nothing to be connected with either
     s.profiles = [];
-    s.activeId = null;
-    s.st = { ...s.st, state: "idle", status: "idle", overlayIp: null, activeGateway: null };
+    // spec #370: an idle host has no app session — the slot field answers null, like the real one
+    s.st = { ...s.st, state: "idle", status: "idle", overlayIp: null, activeGateway: null, appSlotOverflow: null };
   }
   if (process.env.IDNET_UI_DEMO_CONNECTING === "1") {
     // plan #196: boot mid-attempt — the desktop truth while the dial is in flight: the press already armed the leak guard,
     // no overlay IP yet, and the hero toggle is the live abort ("Disconnect"), never a dead "Connecting…".
     const host = s.profiles[0]?.host ?? "mesh-control.example";
-    s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true };
+    s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true, appSlotOverflow: null }; // spec #370: no session yet — the slot field answers null
   }
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);

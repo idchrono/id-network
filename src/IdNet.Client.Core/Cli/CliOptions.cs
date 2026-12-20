@@ -6,7 +6,7 @@ using IdNet.Core.Net;
 namespace IdNet.Client.Cli;
 
 /// <summary>Start-up options for a client binary — everything after the one-shot command dispatch
-/// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, <c>port-forwards</c>, help/version).</summary>
+/// (<c>cleanup-routing</c>, <c>peers</c>, help/version).</summary>
 public sealed record StartOptions(
     string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
     bool ExitNode,

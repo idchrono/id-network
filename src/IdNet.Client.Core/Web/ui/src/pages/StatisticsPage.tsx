@@ -24,7 +24,8 @@ export default function StatisticsPage() {
   const noSessionsYet = !!st && !sess && !c.sessions;
 
   const lossOf = (c.drops || {}) as Record<string, number | undefined>;
-  const loss = [lossOf.noPeer, lossOf.noExit, lossOf.unroutable, lossOf.queueOverflow, lossOf.rxAuthFailed, lossOf.staleSessions, lossOf.accessBlocked, lossOf.spoofedSource].reduce<number>(
+  // #361: accessBlocked left the drops shape with the per-peer access rules — the sum carries the remaining counters.
+  const loss = [lossOf.noPeer, lossOf.noExit, lossOf.unroutable, lossOf.queueOverflow, lossOf.rxAuthFailed, lossOf.staleSessions, lossOf.spoofedSource].reduce<number>(
     (a, b) => a + (b || 0),
     0,
   );

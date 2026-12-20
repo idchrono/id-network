@@ -1,40 +1,26 @@
 // Characterization tests for the pure helpers — they pin CURRENT behavior so later refactors have a safety net.
 import { describe, expect, it } from "vitest";
-import type { AccessRule, Rule } from "../types";
+import type { Rule } from "../types";
 import {
-  ALL_NODES,
+  capacityVerdict,
   checkResultLine,
-  dnsEntryTransport,
-  dnsModeLineView,
   fmtDur,
   gatewayStatusLine,
-  localEnd,
   normalizeRules,
-  observedRowCount,
-  parsePortSpecs,
-  peerDefaultAction,
   routingCheckBody,
+  sectionize,
   stampOlder,
   trafficSavedMessage,
   unmatchedTargetLabel,
-  validateDnsEntry,
 } from "../utils";
 import { fmtBytes } from "@idnet/ui";
 
 // a row of the one table (plan one-routing-table #283) — uid defaults off the match so cases can name rows
 const trow = (kind: Rule["kind"], match: string, action: Rule["action"], nodeId: string | null = null): Rule => ({ uid: "u-" + match, id: "", kind, match, action, nodeId, enabled: true });
-const acc = (nodeId: string, action: "allow" | "block", ports?: { start: number; end: number }[]): AccessRule => ({ id: nodeId + action, nodeId, action, ports });
 
 // ---- the one ordered rule table (plan one-routing-table #283) ---------------------------------------------------
 
-describe("localEnd / normalizeRules — the Direct boundary as a pure law", () => {
-  it("localEnd is the length of the leading run of local rows", () => {
-    expect(localEnd([trow("ip", "a/24", "local"), trow("ip", "b/16", "local"), trow("domain", "x.com", "gateway", "g"), trow("domain", "y", "block")])).toBe(2);
-    expect(localEnd([])).toBe(0);
-    expect(localEnd([trow("domain", "x.com", "gateway", "g")])).toBe(0);
-    expect(localEnd([trow("ip", "a/24", "local")])).toBe(1);
-  });
-
+describe("normalizeRules — the Direct boundary as a pure law", () => {
   it("normalizeRules puts every local row first, both groups keeping their relative order; a normal table only copies", () => {
     const r = normalizeRules([trow("domain", "x.com", "gateway", "g"), trow("ip", "a/24", "local"), trow("domain", "blk", "block"), trow("ip", "b/16", "local")]);
     expect(r.map((x) => x.match)).toEqual(["a/24", "b/16", "x.com", "blk"]);
@@ -43,6 +29,92 @@ describe("localEnd / normalizeRules — the Direct boundary as a pure law", () =
     expect(same.map((x) => x.match)).toEqual(["a/24", "x.com"]);
     expect(same).not.toBe(clean); // a fresh array — callers may hand it to the store
     expect(normalizeRules([]).length).toBe(0);
+  });
+});
+
+// ---- the table's display grouping (issue #368) -------------------------------------------------------------------
+
+describe("sectionize — contiguous (action, nodeId) runs, order preserved", () => {
+  it("an empty table has no sections", () => {
+    expect(sectionize([])).toEqual([]);
+  });
+
+  it("the leading local run is one section; a repeated target opens a new one — rows are never merged or reordered", () => {
+    const rules = [
+      trow("ip", "a/24", "local"),
+      trow("ip", "b/16", "local"),
+      trow("domain", "x.com", "gateway", "g1"),
+      trow("domain", "y.com", "gateway", "g2"),
+      trow("domain", "z.com", "gateway", "g1"), // a second run of g1 — its own section
+      trow("domain", "blk", "block"),
+    ];
+    const secs = sectionize(rules);
+    expect(secs.map((s) => s.key)).toEqual(["local", "node:g1", "node:g2", "node:g1", "block"]);
+    expect(secs.map((s) => s.action)).toEqual(["local", "gateway", "gateway", "gateway", "block"]);
+    expect(secs[0]!.rows.map((r) => r.match)).toEqual(["a/24", "b/16"]);
+    expect(secs[2]!.nodeId).toBe("g2");
+    expect(secs[3]!.nodeId).toBe("g1");
+    expect(secs[3]!.rows.map((r) => r.match)).toEqual(["z.com"]);
+    expect(secs.flatMap((s) => s.rows)).toEqual(rules); // the flat order stands — the bands never reorder it
+  });
+
+  it("a gateway row with no node picked is its own `auto` section", () => {
+    const secs = sectionize([trow("domain", "x.com", "gateway", null)]);
+    expect(secs.map((s) => s.key)).toEqual(["node:auto"]);
+    expect(secs[0]!.nodeId).toBeNull();
+    expect(secs[0]!.action).toBe("gateway");
+  });
+
+  it("non-adjacent rows of one node stay in separate sections; adjacent same-node rows share one", () => {
+    const rules = [trow("domain", "a", "gateway", "g1"), trow("domain", "b", "block"), trow("domain", "c", "gateway", "g1")];
+    expect(sectionize(rules).map((s) => s.key)).toEqual(["node:g1", "block", "node:g1"]);
+  });
+
+  it("non-gateway rows carry no nodeId; adjacent block rows share one section", () => {
+    const secs = sectionize([trow("ip", "a/24", "local"), trow("domain", "x", "block"), trow("domain", "y", "block")]);
+    expect(secs.map((s) => s.key)).toEqual(["local", "block"]);
+    expect(secs[0]!.nodeId).toBeNull();
+    expect(secs[1]!.nodeId).toBeNull();
+    expect(secs[1]!.rows).toHaveLength(2);
+  });
+});
+
+describe("capacityVerdict — the draft's distance to the host's slot count (spec #370)", () => {
+  // the law it mirrors: AppGatewaySlots.NodesOf over AppRoutes.FromRules — distinct, non-empty, non-local node ids
+  // across ENABLED app→gateway rows; the band it feeds is advisory and never gates Save.
+  const arow = (nodeId: string | null, over: Partial<Rule> = {}): Rule => ({ uid: "u-" + (nodeId ?? "none"), id: "", kind: "app", match: "org.example." + (nodeId ?? "none"), action: "gateway", nodeId, enabled: true, ...over });
+  const distinct = (n: number) => Array.from({ length: n }, (_, i) => arow("node-" + String(i).padStart(2, "0")));
+
+  it("16 distinct node ids across enabled app→gateway rows with slots=15 cross by one", () => {
+    expect(capacityVerdict(distinct(16), 15)).toEqual({ exceeded: 1, max: 15 });
+    expect(capacityVerdict(distinct(18), 15)).toEqual({ exceeded: 3, max: 15 });
+  });
+
+  it("the same node named twice counts once — 15 distinct stay within the ceiling, a 16th distinct crosses", () => {
+    expect(capacityVerdict([...distinct(15), arow("node-00")], 15)).toBeNull();
+    expect(capacityVerdict([...distinct(15), arow("node-15")], 15)).toEqual({ exceeded: 1, max: 15 });
+  });
+
+  it("disabled rows, local/block actions, empty node ids and domain/ip rows are not counted", () => {
+    const rules: Rule[] = [
+      ...distinct(15),
+      arow("node-15", { enabled: false }), // disabled — kept and edited, never matches
+      arow(null), // no node picked — nothing to slot
+      arow("node-16", { action: "local", nodeId: null }), // a direct app row takes no slot
+      arow("node-17", { action: "block", nodeId: null }), // a refused app row takes no slot
+      { uid: "u-d", id: "", kind: "domain", match: "a\\.com", action: "gateway", nodeId: "node-18", enabled: true }, // domain rows ride the domain rules, not slots
+      { uid: "u-i", id: "", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
+    ];
+    expect(capacityVerdict(rules, 15)).toBeNull();
+  });
+
+  it("the \"local\" sentinel never takes a slot (NodesOf's Gateway.Local law)", () => {
+    expect(capacityVerdict([...distinct(15), arow("local")], 15)).toBeNull();
+  });
+
+  it("slots=null — the host has no slot mechanism — answers null however big the draft is", () => {
+    expect(capacityVerdict(distinct(40), null)).toBeNull();
+    expect(capacityVerdict(distinct(40), undefined)).toBeNull();
   });
 });
 
@@ -66,21 +138,6 @@ describe("routing check body + the result line (POST /api/routing/check)", () =>
   });
 });
 
-describe("observedRowCount (the DNS capture's derived reason)", () => {
-  it("counts only ENABLED DOMAIN rows of the SAVED table", () => {
-    const saved = {
-      rules: [
-        { ...trow("domain", "a", "gateway", "g"), id: "1" },
-        { ...trow("domain", "b", "gateway", "g"), id: "2", enabled: false },
-        { ...trow("ip", "c", "local"), id: "3" },
-        { ...trow("app", "d", "gateway", "g"), id: "4" },
-      ],
-    };
-    expect(observedRowCount(saved)).toBe(1);
-    expect(observedRowCount({ rules: [] })).toBe(0);
-  });
-});
-
 describe("trafficSavedMessage (the one toast after a table save)", () => {
   it("live here — and the next connect where the engine cannot apply per destination", () => {
     expect(trafficSavedMessage({ name: "Linux", apps: true, localExit: true, appExitNodes: true })).toBe("routing table saved — rows apply live");
@@ -90,69 +147,8 @@ describe("trafficSavedMessage (the one toast after a table save)", () => {
   });
 });
 
-describe("peerDefaultAction", () => {
-  it("allows when no rule applies", () => {
-    expect(peerDefaultAction([], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("n2", "block")], "n1")).toBe("allow");
-  });
-
-  it("blocks on an exact-node block rule, matched case-insensitively", () => {
-    expect(peerDefaultAction([acc("ABC", "block")], "abc")).toBe("block");
-  });
-
-  it("applies the all-nodes rule to every peer, trim-tolerant", () => {
-    expect(peerDefaultAction([acc(ALL_NODES, "block")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc(" * ", "block")], "n1")).toBe("block");
-  });
-
-  it("lets an exact-node rule outrank the all-nodes rule regardless of action", () => {
-    expect(peerDefaultAction([acc("*", "block"), acc("n1", "allow")], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("n1", "allow"), acc("*", "block")], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("*", "allow"), acc("n1", "block")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc("*", "block"), acc("n1", "allow")], "n2")).toBe("block");
-  });
-
-  it("lets block win ties at equal scope", () => {
-    expect(peerDefaultAction([acc("n1", "allow"), acc("n1", "block")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc("n1", "block"), acc("n1", "allow")], "n1")).toBe("block");
-    expect(peerDefaultAction([acc("*", "allow"), acc("*", "block")], "n1")).toBe("block");
-  });
-
-  it("ignores port-range rules", () => {
-    expect(peerDefaultAction([acc("n1", "block", [{ start: 22, end: 22 }])], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("*", "block", [{ start: 22, end: 22 }])], "n1")).toBe("allow");
-    expect(peerDefaultAction([acc("n1", "block", [])], "n1")).toBe("block"); // empty list = all ports
-  });
-});
-
-describe("parsePortSpecs", () => {
-  it("returns null for empty input (all ports)", () => {
-    expect(parsePortSpecs("")).toBeNull();
-  });
-
-  it("parses ports and ranges, normalizing reversed ranges and skipping empty parts", () => {
-    expect(parsePortSpecs("22, 80-90")).toEqual([{ start: 22, end: 22 }, { start: 80, end: 90 }]);
-    expect(parsePortSpecs("90-80")).toEqual([{ start: 80, end: 90 }]);
-    expect(parsePortSpecs("22,,443 ,")).toEqual([{ start: 22, end: 22 }, { start: 443, end: 443 }]);
-    expect(parsePortSpecs("65535")).toEqual([{ start: 65535, end: 65535 }]);
-  });
-
-  it("returns an empty list for separator-only input", () => {
-    expect(parsePortSpecs(" , ")).toEqual([]);
-  });
-
-  it("throws on malformed specs", () => {
-    expect(() => parsePortSpecs("ssh")).toThrow("bad port spec: ssh");
-    expect(() => parsePortSpecs("22-")).toThrow("bad port spec: 22-");
-    expect(() => parsePortSpecs("-5")).toThrow("bad port spec: -5");
-    expect(() => parsePortSpecs("1 - 2")).toThrow("bad port spec: 1 - 2");
-  });
-
-  it("throws on out-of-range ports", () => {
-    expect(() => parsePortSpecs("65536")).toThrow("port out of range: 65536");
-    expect(() => parsePortSpecs("1-70000")).toThrow("port out of range: 1-70000");
-  });
-});
+// #361: the peerDefaultAction and parsePortSpecs suites left with the per-peer access rules — every port to
+// every peer is open, there is no rule state left to predict.
 
 describe("fmtBytes / fmtDur", () => {
   it("formats byte counts", () => {
@@ -177,28 +173,6 @@ describe("fmtBytes / fmtDur", () => {
   });
 });
 
-describe("dnsModeLineView", () => {
-  // plan #102 dedupe: the line is the DoH warning only — the DNS tab owns the mode/provider words (its plan #92 tests left with them)
-  it("hidden while no DoH errors are reported — mode, provider, pins and port print nowhere here (the parameter type no longer even carries them)", () => {
-    expect(dnsModeLineView(null)).toBeNull();
-    expect(dnsModeLineView({})).toBeNull();
-    expect(dnsModeLineView({ doH: { errorCount: 0 } })).toBeNull();
-    expect(dnsModeLineView({ doH: null })).toBeNull();
-  });
-
-  it("a DoH error is the only content: count + last message, warn set regardless of the error's age", () => {
-    expect(dnsModeLineView({ doH: { errorCount: 2, lastErrorMessage: "timeout" } })).toEqual({
-      text: "dns: 2 DoH error(s), last: timeout",
-      warn: true,
-    });
-    // the retired 60 s recency gate: the view no longer even reads lastErrorAtUtc — any error count warns (it resets with the session)
-    expect(dnsModeLineView({ doH: { errorCount: 1 } })).toEqual({
-      text: "dns: 1 DoH error(s), last: ?",
-      warn: true,
-    });
-  });
-});
-
 describe("gatewayStatusLine", () => {
   it("an active id not in the live list renders gatewayLabel's 12-char short form, never the raw 64-char hex (plan #92 dedupe)", () => {
     const gone64 = "3f7c1e8a9b2d4c6e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"; // a real public-key-hex node id
@@ -207,57 +181,6 @@ describe("gatewayStatusLine", () => {
     expect(line).toBe("routing via 3f7c1e8a9b2d… (?)");
     expect(line).not.toContain(gone64); // the hero/status lines never emit the 64-char token
     expect(gatewayStatusLine({ activeGateway: "gone", gateways })).toBe("routing via gone… (?)"); // short unknown ids get the same form
-  });
-});
-
-// ---- validateDnsEntry (plan dns-forwarding #135) ------------------------------------------------
-// The mirror of IdNet.Core/Dns/DnsForwarderGrammar — the rejection string must stay the server's 400
-// wording VERBATIM (the same string C# DnsForwarderGrammar.Error produces; kept in sync by this pin).
-const GRAMMAR_400 = (entry: string) =>
-  `unknown DNS forwarder '${entry}' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)`;
-
-describe("validateDnsEntry (plan dns-forwarding #135)", () => {
-  it("accepts presets (any case), https URLs and IPv4[:port] entries", () => {
-    for (const ok of ["cloudflare", "Google", "ADGUARD", "system", "System", "SYSTEM", "https://dns.example/dns-query", "192.168.1.1", "192.168.1.1:5300", "8.8.8.8:53"]) {
-      expect(validateDnsEntry(ok)).toBeNull();
-    }
-    expect(validateDnsEntry("   ")).toBeNull(); // empty means nothing entered, not invalid
-  });
-
-  it("accepts plain-http entries only to private destinations (plan #221)", () => {
-    for (const ok of ["http://192.168.1.10:8053/dns-query", "http://10.0.0.5/dns-query", "http://100.64.0.1/dns-query", "http://127.0.0.1:8053/dns-query", "http://169.254.1.1/dns-query", "http://localhost:8053/dns-query", "http://LOCALHOST/dns-query", "http://[::1]:8053/dns-query"]) {
-      expect(validateDnsEntry(ok)).toBeNull();
-    }
-    for (const bad of ["http://203.0.113.53/dns-query", "http://8.8.8.8/dns-query", "http://2001:4860:4860::8888/dns-query", "http://100.128.0.1/dns-query", "http://172.32.0.1/dns-query", "http://LOCAL.example/dns-query"]) {
-      expect(validateDnsEntry(bad)).toBe(GRAMMAR_400(bad));
-    }
-  });
-
-  it("rejects hostnames and loopback with the server's 400 wording verbatim", () => {
-    expect(validateDnsEntry("dns.example.com")).toBe(GRAMMAR_400("dns.example.com"));
-    expect(validateDnsEntry("127.0.0.1")).toBe(GRAMMAR_400("127.0.0.1"));
-    expect(validateDnsEntry("127.0.0.1:5353")).toBe(GRAMMAR_400("127.0.0.1:5353"));
-    expect(validateDnsEntry("0.0.0.0")).toBe(GRAMMAR_400("0.0.0.0"));
-    expect(validateDnsEntry("10.1")).toBe(GRAMMAR_400("10.1")); // no abbreviated addresses
-    expect(validateDnsEntry("1.2.3.4:0")).toBe(GRAMMAR_400("1.2.3.4:0"));
-    expect(validateDnsEntry("1.2.3.4:65536")).toBe(GRAMMAR_400("1.2.3.4:65536"));
-    expect(validateDnsEntry("1.2.3.4:")).toBe(GRAMMAR_400("1.2.3.4:"));
-    expect(validateDnsEntry("http://clear.example")).toBe(GRAMMAR_400("http://clear.example"));
-  });
-
-  it("reproduces the exact C# grammar text (pinned here, lives in DnsForwarderGrammar.cs)", () => {
-    expect(validateDnsEntry("dns.example.com")).toBe(
-      "unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL (http only for a LAN/private address) or an IPv4 address (optionally with :port)",
-    );
-  });
-
-  it("dnsEntryTransport classifies the row chip by shape", () => {
-    expect(dnsEntryTransport("cloudflare")).toBe("DoH");
-    expect(dnsEntryTransport("https://dns.google/dns-query")).toBe("DoH");
-    expect(dnsEntryTransport("192.168.1.1")).toBe("DNS");
-    expect(dnsEntryTransport("192.168.1.1:5300")).toBe("DNS");
-    expect(dnsEntryTransport("system")).toBe("DNS"); // plan system-dns #167: the alias expands to plain servers
-    expect(dnsEntryTransport("System")).toBe("DNS");
   });
 });
 
