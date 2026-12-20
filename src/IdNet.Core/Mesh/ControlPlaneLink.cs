@@ -67,6 +67,10 @@ internal sealed class ControlPlaneLink(
     private Action<string>? Diag => _ctx.Opt.Diag;
 
     private int _reconnects;                           // supervisor reconnect count for log lines
+    // #379: the dial itself is bounded — a black-holed endpoint (SYN silently dropped) used to hang every redial on
+    // kernel retries (~2 min per attempt, tcp_syn_retries=6) and log the failure at debug only, so a dead server read
+    // as a frozen client while recovery crawled.
+    private readonly TimeSpan _controlDialTimeout = ctx.Opt.ControlDialTimeout ?? TimeSpan.FromSeconds(10); // test knob — production keeps 10 s
     private DateTime _linkUpAtUtc = ctx.Clock.GetUtcNow().UtcDateTime;   // last (re)registration — the clock for link-uptime on drop
     private DateTime? _linkLostAtUtc;                  // pending downtime for the next LinkRestored
 
@@ -80,6 +84,13 @@ internal sealed class ControlPlaneLink(
     /// already had ("<c>tcp: reconnect attempt #N</c>") but no host could see. Strictly additive: it rides the existing
     /// <c>_reconnects</c> increment, the dial/register/rekey sequence is untouched.</summary>
     internal event Action<int>? ReconnectAttempt;
+
+    /// <summary>#379: raised for EVERY redial ATTEMPT that failed — the fact the loop's debug line already had
+    /// ("<c>tcp: reconnect attempt #N failed — …</c>") but the journal could not see: at the info level the journal read
+    /// "control link lost" … silence … "control link restored", with the failures invisible — the #379 incident's shape.
+    /// Strictly additive: it rides the existing per-attempt catch, the ladder is untouched. <paramref name="nextBackoff"/>
+    /// is the wait already armed for the next attempt.</summary>
+    internal event Action<int, string, TimeSpan>? ReconnectFailed;
 
     /// <summary>True while a control session object is installed. The supervisor nulls it the moment a reconnect cycle
     /// begins (<c>Interlocked.Exchange</c> before the dial), so "not up" means: the link dropped or never came up.</summary>
@@ -237,6 +248,13 @@ internal sealed class ControlPlaneLink(
         return LanEndpoints.Sanitize(claims);
     }
 
+    /// <summary>Test hook (#379) — replaces the attempt's TCP connect: the sandbox cannot black-hole SYNs on loopback
+    /// (a listener whose accept queue is full still completes the CLIENT-side handshake — verified on Linux), so the
+    /// dial-deadline test injects the hang through here instead. The connect call is the only thing replaced; the
+    /// linked deadline CTS, the timeout conversion, the plane undo and the loop are the real production path. Set via
+    /// <see cref="MeshNode.ControlDialOverride"/> before StartAsync; null = the real connect, as in production.</summary>
+    internal Func<TcpClient, IPEndPoint, CancellationToken, Task>? ConnectOverride { get; set; }
+
     /// <summary>Opens the control channel and registers; returns once the server's assignment + snapshot arrived.
     /// Throws on failure — callers decide whether that is fatal (first connect) or retryable (reconnect).</summary>
     internal async Task ConnectAndRegisterAsync(CancellationToken ct)
@@ -253,7 +271,30 @@ internal sealed class ControlPlaneLink(
             }
 
             _ctx.Opt.ProtectSocket?.Invoke(control.Client);            // Android: protect BEFORE connecting — a connected socket already inside the tunnel can't be moved out
-            await control.ConnectAsync(_ctx.Opt.ServerControlTcp, ct).ConfigureAwait(false);
+            // #379: bound the connect itself — a black-holed endpoint drops the SYN and the kernel retries for ~2 min,
+            // so a dead server read as a hung attempt logged at debug only. The deadline is linked to the caller's
+            // token: a shutdown / forced-reconnect cancel stays a cancel (the per-attempt catch narrates it); only OUR
+            // deadline becomes the descriptive timeout below (#376: name the failure, never surface a bare cancel).
+            using (var dialCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                dialCts.CancelAfter(_controlDialTimeout);
+                try
+                {
+                    if (ConnectOverride is { } hook)
+                    {
+                        await hook(control, _ctx.Opt.ServerControlTcp, dialCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await control.ConnectAsync(_ctx.Opt.ServerControlTcp, dialCts.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"control dial to {_ctx.Opt.ServerControlTcp} timed out after {_controlDialTimeout.TotalSeconds:0.##} s — the endpoint never accepted the connection");
+                }
+            }
+
             Diag?.Invoke($"tcp: connected to {_ctx.Opt.ServerControlTcp} in {sw.ElapsedMilliseconds} ms");
             control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
 
@@ -558,6 +599,7 @@ internal sealed class ControlPlaneLink(
             {
                 var why = attemptCts.IsCancellationRequested ? "aborted by a forced reconnect" : e.Message;
                 SafeDiag($"tcp: reconnect attempt #{_reconnects} failed — {why}; retrying with backoff"); /* unreachable server / dropped handshake / aborted dial */
+                SafeInvoke(() => ReconnectFailed?.Invoke(_reconnects, why, backoff), "ReconnectFailed"); // #379: the failure the journal could not see — #244's throwing-handler contract, same site as ReconnectAttempt
             }
             finally
             {

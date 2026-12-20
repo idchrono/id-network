@@ -1,0 +1,138 @@
+using System.Net;
+using IdNet.Client;
+using IdNet.Client.Platform;
+using IdNet.Client.Tunnel;
+using IdNet.Core.Logging;
+using IdNet.Core.Tun;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Spec #379 defect 3: the journal alone could not tell the redial story — the loss is Warn
+/// ("control link lost (…)"), the restore is Info ("control link restored after Xs down"), but the attempt FAILURES
+/// lived only in the debug-level diag ("tcp: reconnect attempt #N failed — …"): at the info level the journal read
+/// lost … silence … restored, with the failures invisible — the #379 incident's shape (its host ran at warn and the
+/// store held two rows all day). The new <c>ControlPlaneLink.ReconnectFailed</c> event rides the loop's existing
+/// per-attempt catch; Engine turns it into an Info line, completing the sandwich. Driven end to end through a real
+/// Engine on a recording platform and an in-process server that is killed and comes back on the same ports — the
+/// ControlLinkLossOverlayTests discipline.</summary>
+[Collection("engine-session")] // real Engines on the process-wide AppLog, same serialization discipline as the supervisor suite
+public sealed class ReconnectFailureJournalTests
+{
+    /// <summary>AC3: a simulated outage failing attempt #1 and restoring on a later one produces, in order — Warn
+    /// "control link lost (…)", Info "control reconnect attempt #1 failed — &lt;reason&gt;; retrying in &lt;backoff&gt;s",
+    /// Info "control link restored after Xs down" — and the failure line is Info, never Debug: the sandwich survives a
+    /// journal that keeps nothing below info ("without debug").</summary>
+    [Fact]
+    public async Task A_Failed_Redial_Attempt_Lands_In_The_Journal_Between_Lost_And_Restored()
+    {
+        var fx = MeshServerFixture.Create();
+        var (cfg, _) = fx.Mint("journal");
+        int tcp = fx.Server.TcpPort, udp = fx.Server.UdpPort;
+        var engine = new Engine(new RecordingPlatform());
+        try
+        {
+            Assert.Null(engine.Connect(new ConnectParams("journal", "127.0.0.1", tcp, udp,
+                Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null)));
+            await ControlClient.WaitUntilAsync(() => engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+
+            var since = DateTime.UtcNow.AddMilliseconds(-50); // this test's journal window — the ring is process-wide and shared with the collection's other Engine tests
+            await fx.DisposeAsync(); // THE incident: the server dies inside the live session — attempt #1 redials the dead port
+
+            // The failure line lands ~1-2 s after the loss (1 s backoff, then the refused dial). Wait for it, then heal.
+            await ControlClient.WaitUntilAsync(() => JournalIndex(since, LogLevel.Info, "control reconnect attempt #1 failed —") >= 0, CancellationToken.None, 20_000);
+
+            await using var revived = MeshServerFixture.Create(fx.Networks, fx.Clients, fx.ServerKey, tcp, udp); // the environment heals on the SAME ports; the standing ladder walks into it
+            await ControlClient.WaitUntilAsync(() => JournalIndex(since, LogLevel.Info, "control link restored after") >= 0, CancellationToken.None, 30_000);
+
+            // AC3: the journal alone tells the story, in order — and the failure line is Info (a journal keeping nothing
+            // below info still carries it; the old debug-only line would not).
+            int lost = JournalIndex(since, LogLevel.Warn, "control link lost (");
+            int failed = JournalIndex(since, LogLevel.Info, "control reconnect attempt #1 failed —");
+            int restored = JournalIndex(since, LogLevel.Info, "control link restored after");
+            Assert.True(lost >= 0, "no Warn 'control link lost (' in the journal since the outage");
+            Assert.True(failed >= 0, "no Info 'control reconnect attempt #1 failed —' in the journal — the failures are still debug-only");
+            Assert.True(restored >= 0, "no Info 'control link restored after' in the journal");
+            Assert.True(lost < failed && failed < restored, $"journal order: lost({lost}) → failed({failed}) → restored({restored})");
+
+            // The reason and the armed backoff ride the line — the journal names why the attempt failed and when the next comes.
+            Assert.Contains("; retrying in ", AppLog.Entries()[failed].Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            engine.Shutdown();
+        }
+    }
+
+    /// <summary>AC2: the event is additive and safe — a THROWING handler costs one narrated line and never the loop
+    /// (#244's contract, the same <c>SafeInvoke</c> site as <c>ReconnectAttempt</c>). Driven without any dial hook: the
+    /// server stays dead, every redial is refused and fires the throwing handler — the loop must still climb to
+    /// attempts #2 and #3. The server path (EmbeddedServerNode) never subscribes: the event is strictly additive.</summary>
+    [Fact]
+    public async Task A_Throwing_ReconnectFailed_Handler_Cannot_End_The_Redial_Loop()
+    {
+        var fx = MeshServerFixture.Create();
+        var (tun, _) = LoopbackTun.CreatePair();
+        var diags = new List<string>();
+        await using var node = fx.Node(tun, with: o => o with { Diag = d => { lock (diags) { diags.Add(d); } } });
+        node.ControlLinkReconnectFailed += (_, _, _) => throw new InvalidOperationException("a throwing handler must cost one narrated line, never the loop");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        try
+        {
+            await node.StartAsync(cts.Token); // registered — the redial loop is armed
+            await fx.DisposeAsync(); // the server dies — every redial is refused and fires the throwing handler
+
+            // #244's contract at the new event's site: the handler threw, SafeInvoke narrated it…
+            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("ReconnectFailed handler threw")); } }, cts.Token, 30_000);
+            // …and the loop lives on, climbing the ladder.
+            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("reconnect attempt #2 to")); } }, cts.Token, 30_000);
+            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("reconnect attempt #3 to")); } }, cts.Token, 30_000);
+        }
+        finally
+        {
+            await fx.DisposeAsync(); // idempotent — CoordinationServer.DisposeAsync tolerates the second call
+        }
+    }
+
+    /// <summary>The ring index of the OLDEST entry at or after <paramref name="since"/> whose message starts with
+    /// <paramref name="prefix"/> at exactly <paramref name="level"/> — -1 when the journal has none. The ring is
+    /// process-wide; the time window keeps this test's lines apart from the collection's other Engine tests.</summary>
+    private static int JournalIndex(DateTime since, LogLevel level, string prefix)
+    {
+        var entries = AppLog.Entries();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].TimestampUtc >= since && entries[i].Level == level && entries[i].Message.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Records kernel-facing calls minimally (the EngineConnectFailureTests pattern): a loopback TUN pair so
+    /// sessions start, everything else no-op.</summary>
+    private sealed class RecordingPlatform : IClientPlatform
+    {
+        public string Name => "recording";
+        public ITun CreateTun() => LoopbackTun.CreatePair().A;
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void SetupFullTunnel(TunnelRouting r) { }
+        public void TeardownFullTunnel(TunnelRouting r) { }
+        public string? ExitNodeUnsupported => null;
+        public void SetupExitNodeNat() { }
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => null;
+        public void SetupLocalExitBase(TunnelRouting r) { }
+        public void InstallGlobalTunnelDefault() { }
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress d) { }
+        public void AddTunnelRoute(IPAddress d) { }
+        public void RemoveDirectRoute(IPAddress d) { }
+        public void RemoveTunnelRoute(IPAddress d) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
+    }
+}

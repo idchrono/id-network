@@ -26,7 +26,7 @@ public class ServiceInstallCoreTests : IDisposable
         Group = "root",
         EnvironmentFile = "/etc/idnet/web.env",
         KillSignal = "SIGINT",
-        TimeoutStopSec = 10,
+        TimeoutStopSec = 30, // #379: mirrors the installer's client unit — over ClientHost.TeardownGrace (20 s)
         ExecStopPost = "/usr/local/bin/idnet-client-linux cleanup-routing",
     };
 
@@ -68,7 +68,7 @@ public class ServiceInstallCoreTests : IDisposable
             User=root
             Group=root
             KillSignal=SIGINT
-            TimeoutStopSec=10
+            TimeoutStopSec=30
             EnvironmentFile=-/etc/idnet/web.env
             ExecStopPost=/usr/local/bin/idnet-client-linux cleanup-routing
 

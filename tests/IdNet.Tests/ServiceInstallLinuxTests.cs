@@ -291,6 +291,21 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains($"ExecStopPost=\"{Target(spaced)}\" cleanup-routing --keep-leak-guard\n", File.ReadAllText(Path.Combine(_dir, "units", "spaced.service")), StringComparison.Ordinal);
     }
 
+    /// <summary>#379: the client unit's stop timeout must sit OVER the client's own TeardownGrace (20 s, ClientHost) —
+    /// at the old 10 s a slow teardown was SIGKILLed by systemd before the bounded-exit path could run, losing the last
+    /// log lines (DetachStore never ran). Pins the value the platform actually renders into the installed unit: no test
+    /// pinned it before (ServiceInstallCoreTests' golden pins the fixture descriptor, and the LegacyUnit above is the
+    /// pre-#319 migration fixture, which correctly stays at 10).</summary>
+    [Fact]
+    public async Task The_installed_client_unit_gives_the_stop_path_room()
+    {
+        var runner = new RecordingRunner();
+        var prefix = Prefix();
+        var result = await Platform(runner).InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+        Assert.True(result.Ok, result.Error);
+        Assert.Contains("TimeoutStopSec=30\n", File.ReadAllText(UnitFile(prefix)), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Service_start_migrates_a_legacy_stop_hook_and_idempotently_afterwards()
     {
