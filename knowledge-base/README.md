@@ -3,7 +3,8 @@
 Technical documentation for **idnet**, a self-hosted **Home Lab Network** written in C# / .NET 10. It joins the
 devices of a home lab — servers, NAS boxes, workstations, laptops, phones — into one private IPv4 overlay (the
 `default` network, `100.64.0.0/16`) with end-to-end encryption, every frame relayed through a small coordination + relay
-server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows and Android. The
+server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows, Android and OpenWrt
+routers (the router client is a full-tunnel gateway for its home LAN — [openwrt-client](clients/openwrt-client.md), #380). The
 server hosts exactly one network, runs an embedded web admin UI (where devices are added and revoked) and an
 always-on **embedded mesh node** (device `server`) — the admin UI's overlay host and, since
 [#334](https://github.com/idchrono/id-network/issues/334), the mesh's **built-in internet exit**: it advertises the
@@ -73,6 +74,8 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app assignment (cgroup v2)
+src/IdNet.Client.OpenWrt/        Program.cs OpenWrtPlatform.cs   # -> idnet-client-openwrt-arm64 / -x64 (linux-musl, OpenWrt 24.10+): the router client — full-tunnel gateway for the home LAN on the shared Client.Core (#380)
+                                 OpenWrtGateway.cs OpenWrtDns.cs OpenWrtSystemDns.cs OpenWrtService.cs   # LAN MASQUERADE + FORWARD leak guard (fw4 flow-offload snapshot/restore), dnsmasq upstream chain, WAN resolver detection, procd/UCI lifecycle renderers
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
                                  MacSocketOwner.cs MacAppInventory.cs BinaryPlist.cs MacLocalRelay.cs   # per-app routing: PCB-list owner lookup (pid → bundle id / path), .app inventory, bplist reader, "this device" userspace termination relay
                                  LocalTcpFlow.cs BpfDevice.cs BpfFraming.cs   # termination TCP core (two sequence spaces) + /dev/bpf WAN egress (routing-table bypass) + Ethernet frame builders/parsers + next-hop resolution
@@ -80,8 +83,9 @@ src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception + the Android-free DownloadBridge.cs /__idnet/dl-* blob-save store, AndroidPlatform, APK update flow) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
+packaging/openwrt/               # manual ipk recipes (#380, no opkg feed hosting): idnet-client-openwrt/Makefile (musl binary + opkg deps) and luci-app-idnet/ (the hybrid LuCI app — native overview/service views, SPA iframe deep page, root-only rpcd token ACL)
 scripts/
-  build.sh ui-build.sh url-scheme.sh open-firewall.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI; open-firewall.sh: default-deny host firewall for the server VPS
+  build.sh ui-build.sh url-scheme.sh open-firewall.sh   # build.sh: also cross-compiles the OpenWrt musl RIDs (--no-openwrt skips); ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI; open-firewall.sh: default-deny host firewall for the server VPS
   tests/open-firewall.test.sh tests/install-bootstrap.test.sh
   build.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), idnet:// scheme (install/deploy live in the binaries since #215)
 tools/IdNet.ReleaseManifest/        # spec #378 — the build-side official-feed manifest generator/signer (canonical client artifact table, sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed); referenced by the test project only, never shipped and not referenced by the server

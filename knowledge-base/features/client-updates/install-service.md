@@ -1,11 +1,20 @@
 ---
 type: Component
 title: Client and server install (install-service / uninstall-service, page bootstraps)
-description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh` bootstraps the public page renders (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
-tags: [client, server, install, deploy, systemd, launchd, windows-service]
+description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh|install-openwrt.sh` bootstraps (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
+tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
 sources:
+  - id: spec-380
+    resource: https://github.com/idchrono/id-network/issues/380
+    title: 'OpenWrt client (idnet-client-openwrt): install-service writes the procd init (/etc/init.d/idnet) + the UCI lifecycle section (/etc/config/idnet), the https-only install-openwrt.sh bootstrap checks the 24.10+ floor/arch/dependencies before the SHA-256-verified install-service handover'
+  - id: openwrt-service
+    resource: src/IdNet.Client.OpenWrt/OpenWrtService.cs
+    title: the pure procd-init + UCI-lifecycle renderers (DOTNET_BUNDLE_EXTRACT_BASE_DIR on flash, the --keep-leak-guard stop hook, the first-boot join option) + the canonical OpenWrt paths
+  - id: openwrt-bootstrap
+    resource: src/IdNet.Server/Web/installers/install-openwrt.sh
+    title: the committed OpenWrt bootstrap template — offer table, release floor, architecture + dependency refusals, sha256 verify, install-service "$@" handover
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: 'Server: restore the always-on embedded exit node — the server installer writes and owns /etc/sysctl.d/90-idnet-server.conf (net.ipv4.ip_forward=1) and uninstall removes the drop-in, reverts ip_forward when it existed, then drains the exit NAT'
@@ -112,9 +121,20 @@ installing works on a machine where nothing is running and no config exists.
   | Linux | `/usr/local/bin/idnet-client-linux` | `/etc/systemd/system/idnet-client-linux.service` (+ `/etc/modules-load.d/idnet.conf` → `tun`) | `root` |
   | macOS | `/usr/local/bin/idnet-client-mac` | `/Library/LaunchDaemons/network.idnet.mac.plist` | root LaunchDaemon |
   | Windows | `C:\Program Files\idnet\idnet-client-win.exe` | SCM service `idnet-client-win` + `service-args.json` | LocalSystem |
+  | OpenWrt | `/usr/bin/idnet-client-openwrt` | `/etc/init.d/idnet` (procd) + `/etc/config/idnet` (UCI lifecycle: `enabled`, `web_host`, first-boot `join`) | root |
 
   The unit/plist/service text is rendered by the shared `IdNet.Core.Install` renderers (`SystemdUnit`,
-  `LaunchDaemon`; the Windows argv comes from `WinPlatform`) so the two binaries cannot drift in what they configure.
+  `LaunchDaemon`; the Windows argv comes from `WinPlatform`, the OpenWrt procd init + UCI section from
+  `OpenWrtService.RenderProcdInit` / `RenderUciConfig`) so the binaries cannot drift in what they configure.
+- **OpenWrt (procd + UCI, #380)** — UCI owns ONLY the service lifecycle; the profile, transport and rules table
+  keep their existing single stores (`routing.json` unchanged). The init reads `enabled`/`web_host`/`join` at
+  every start, exports `DOTNET_BUNDLE_EXTRACT_BASE_DIR=/opt/idnet/.bundle` (flash, not tmpfs — the ~100 MB
+  single-file self-extract must not eat RAM) and passes a set `join` as `--config` once (the binary scrubs the
+  UCI option after the import consumes the token, #277). The stop hook runs `cleanup-routing --keep-leak-guard`
+  (#319 — a restart must not fail-open); `uninstall-service` drains routing/DNS AND lifts the standing FORWARD
+  guard, then removes init + UCI + binary (`--purge-data` also the state dir). Update in place never rewrites the
+  init or the UCI section (a hand-pinned `web_host`/`join` survives); the equal-version/older/newer branches and
+  the bounded `running` probe mirror the desktop semantics. See [OpenWrt client](../../clients/openwrt-client.md#service-lifecycle-procd--uci).
 - **The Windows install dir carries a protected DACL before anything is written into it** (#319):
   `WindowsSecretAcl.ApplyInstallDirectory` grants SYSTEM and BUILTIN\Administrators FullAccess and BUILTIN\Users
   ReadAndExecute, all inheritable, inherited ACEs stripped (`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RX;;;BU)`).
@@ -328,9 +348,10 @@ pinned by a test.
 
 # Page bootstraps and the https rule
 
-`GET /downloads/install.sh?base=<https-root>`, `/downloads/install.ps1?base=…` and — since spec
-[#234](https://github.com/idchrono/id-network/issues/234) — `/downloads/install-server.sh?base=…` (see
-[downloads endpoint](downloads-endpoint.md#install-bootstraps-specs-215-234)) render committed templates with the current
+`GET /downloads/install.sh?base=<https-root>`, `/downloads/install.ps1?base=…` — since spec
+[#234](https://github.com/idchrono/id-network/issues/234) — `/downloads/install-server.sh?base=…` and — since spec
+[#380](https://github.com/idchrono/id-network/issues/380) — `/downloads/install-openwrt.sh?base=…` (see
+[downloads endpoint](downloads-endpoint.md#install-bootstraps-specs-215-234-380)) render committed templates with the current
 per-platform offer (version, absolute URL, sha256) baked in. The bootstrap downloads, verifies the hash and hands the
 verified file to `install-service`, so the install logic stays in the binary; a mismatch, unsupported OS, missing offer or non-root run
 aborts before anything executes.
@@ -363,17 +384,32 @@ at first start** (0600 in the data dir). The scope is **Linux only** — systemd
 downloads page and a manual `idnet-server install-service` run. The row needs no extra trust story: whoever reaches the
 public page may install a server, and it sits behind the same https gate as the client commands.
 
+**The OpenWrt bootstrap (`install-openwrt.sh`, spec #380)** is the same idiom pointed at `idnet-client-openwrt`, with
+the router's refusals moved BEFORE any host state changes: it bakes the `openwrt-arm64` / `openwrt-x64` offers
+(`InstallerScripts.OpenWrtPlatforms` / `RenderOpenWrt`), refuses a non-OpenWrt host or a release older than **24.10**
+(mature firewall4/nftables) with an actionable upgrade message, refuses any architecture but aarch64/x86_64 (the
+declared hardware floor: ≥256 MB RAM, flash/extroot for the ~100 MB install), and verifies root + `ip-full` (iproute2,
+not busybox `ip`) + `iptables-nft` (the nft backend) + `/dev/net/tun` (kmod-tun) + `ca-bundle` + `libstdcpp6`/`libgcc1`
+(the .NET musl apphost's C++ runtime) — each missing dependency names its `opkg install` remedy. Only then does it
+download, SHA-256-verify and run the binary's own `install-service "$@"` (flags after `sh -s --`, e.g.
+`--join '<link>' --web-host 192.168.1.1`); re-running it is the supported update path. The public page does not render
+an OpenWrt row yet — the command is copied from the [OpenWrt client](../../clients/openwrt-client.md#build-release-distribution)
+doc or [packaging/openwrt/README.md](../../../packaging/openwrt/README.md), which also documents the manual ipk path
+(`opkg install ./file.ipk`, no feed hosting).
+
 # Compatibility
 
 - The service names and paths are pinned by the running clients' self-update: `idnet-client-linux.service`
-  (derived from the installed basename), `network.idnet.mac`, `idnet-client-win`, `idnet-server.service`; install
+  (derived from the installed basename), `network.idnet.mac`, `idnet-client-win`, `idnet-server.service`, and the
+  OpenWrt procd unit `/etc/init.d/idnet` (the self-update restart seam, #380); install
   paths as in the table above; state dirs unchanged. Installs created by the retired shell installers are updated in
   place by the new verbs.
 - `idnet-server publish-release` (see [downloads endpoint](downloads-endpoint.md)) and `idnet-server restore`
   (`sudo idnet-server restore <archive>.tar.gz`, host-side) replace the deploy script's publishing and restore steps;
   `scripts/build.sh --release` emits the canonical artifact names + `.release-stamp` the command consumes — since spec
   #234 that includes the `idnet-server-linux-x64` / `-linux-arm64` copies (COPIED, so `install-service` still finds the
-  original `idnet-server` in the release dir).
+  original `idnet-server` in the release dir), and since spec #380 the `idnet-client-openwrt-arm64` / `-x64` musl
+  artifacts (cross-compiled on every pass unless `--no-openwrt`).
 - **Retired (spec #215):** `scripts/install-service-linux.sh`, `install-service-macos.sh`,
   `install-service-windows.ps1`, `deploy-client-node.sh`, `deploy-server.sh` and their build-reuse test. Developers
   install from a local build with `scripts/build.sh` and run the binary directly (no service registration); bulk

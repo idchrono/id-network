@@ -1,0 +1,23 @@
+{
+	"admin/services/idnet": {
+		"title": "idnet Mesh",
+		"order": 60,
+		"action": { "type": "firstchild" },
+		"depends": { "acl": [ "luci-app-idnet" ] }
+	},
+	"admin/services/idnet/overview": {
+		"title": "Overview",
+		"order": 1,
+		"action": { "type": "view", "path": "idnet/overview" }
+	},
+	"admin/services/idnet/service": {
+		"title": "Service",
+		"order": 2,
+		"action": { "type": "view", "path": "idnet/service" }
+	},
+	"admin/services/idnet/advanced": {
+		"title": "Advanced UI",
+		"order": 3,
+		"action": { "type": "view", "path": "idnet/deep" }
+	}
+}

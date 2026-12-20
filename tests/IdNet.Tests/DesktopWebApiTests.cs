@@ -1001,6 +1001,26 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Routing_App_Block_On_OpenWrt_Is_400_Naming_The_OpenWrt_Reason()
+    {
+        // Spec #380: the router cannot see LAN devices' apps — an app→block row is refused at save with the named
+        // OpenWrt reason (the refuse-by-name convention the exit role mirrors), and the reason rides the table's own
+        // surface so the SPA shows it. The platform's AppExitNodesUnsupported also mirrors to state.appExitNodesReason.
+        var platform = new IdNet.Client.OpenWrt.OpenWrtPlatform();
+        var reason = ((IClientPlatform)platform).AppBlockUnsupported;
+        Assert.NotNull(reason);
+        Assert.Contains("OpenWrt", reason!, StringComparison.Ordinal);
+
+        await using var openwrt = new PlatformWeb(platform);
+        var put = await openwrt.PutRoutingAsync("""{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"}]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
+        Assert.Equal($"rule #1: {reason}", await ErrorAsync(put));
+
+        var routing = await openwrt.GetJsonAsync("/api/routing");
+        Assert.Equal(reason, routing.GetProperty("appBlockReason").GetString());
+    }
+
+    [Fact]
     public async Task Routing_App_Path_Ids_Are_Normalized_Like_Links_And_Targets()
     {
         // The mac-shaped platform (paths on, an id normalizer): the normalizer runs BEFORE validation, so a link and its

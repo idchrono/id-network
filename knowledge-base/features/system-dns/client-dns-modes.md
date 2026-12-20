@@ -2,10 +2,19 @@
 type: Domain
 title: 'Client DNS egress (fixed: forwarding through this device''s resolver)'
 description: 'DNS egress is FIXED (#352): every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the #167 alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect.'
-tags: [client, dns, doh, linux, macos, windows, android]
+tags: [client, dns, doh, linux, macos, windows, android, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T12:47:45Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
 sources:
+  - id: spec-380
+    resource: https://github.com/idchrono/id-network/issues/380
+    title: 'OpenWrt client (idnet-client-openwrt): the dnsmasq upstream chain (UCI snapshot/restore) + WAN resolver detection (resolv.conf.auto / ubus, never dnsmasq''s loopback), proof through dnsmasq, LAN queries observed'
+  - id: sysdns-openwrt
+    resource: src/IdNet.Client.OpenWrt/OpenWrtSystemDns.cs
+    title: OpenWrt detection — /tmp/resolv.conf.auto nameserver lines (%zone stripped, grammar-filtered), ubus network.interface.wan dns-server fallback, 5 s cache, never throws
+  - id: openwrt-dns
+    resource: src/IdNet.Client.OpenWrt/OpenWrtDns.cs
+    title: OpenWrtDns — the dnsmasq upstream install/restore command builders + the openwrt-dns.json snapshot (noresolv + server list)
   - id: issue-358-local-network-card-retirement
     resource: https://github.com/idchrono/id-network/issues/358
     title: 'Remove the Local network card from the Traffic page — the rules table inherits its next-connect signal'
@@ -136,12 +145,12 @@ sources:
 
 # Purpose
 
-Every full-tunnel session (Linux, macOS, Windows, Android) runs a resolver that answers `*.idnet` from the mesh
+Every full-tunnel session (Linux, macOS, Windows, Android, OpenWrt) runs a resolver that answers `*.idnet` from the mesh
 directory. What happens to every OTHER name is **FIXED** (#352): the session forwards foreign names out **this
 machine's own connection through this device's detected DNS servers** — the `system` chain alias alone, expanded at
 connect (#167's mechanism) — and the platform's system-DNS redirection (Linux
 [IDNETDNS nat chain](dns-redirect.md), macOS [active-service DNS override](pf-dns-redirect.md), Windows
-[adapter-DNS override](win-dns-override.md)) is **always armed** for a forwarding session, so the machine's own
+[adapter-DNS override](win-dns-override.md), OpenWrt the [dnsmasq upstream chain](../../clients/openwrt-client.md#dns-chain-openwrtdns--openwrtsystemdns)) is **always armed** for a forwarding session, so the machine's own
 lookups reach that resolver. There is nothing to configure and nothing to pick: the mode and the chain left the
 persisted shape entirely, so no stale config can resurrect the old behaviour.
 
@@ -271,13 +280,19 @@ detected servers left with the DNS page (#352) — detection now lives at the en
      override points the adapters at exactly that address. On macOS the address comes from `MacResolverBind`'s ladder
      (`127.0.0.1`, else `127.0.0.2..127.0.0.9`; `127.0.0.53` is mDNSResponder's own stub and never a candidate), and
      `SetupDnsRedirectWithPlainEscape` means the same thing as `SetupDnsRedirect`: the plain-forwarder source-port
-     escape existed only for pf's `rdr`, and macOS installs no `rdr` any more (#322). NEVER for an exit-node session
+     escape existed only for pf's `rdr`, and macOS installs no `rdr` any more (#322). On OpenWrt (#380) dnsmasq
+     holds `:53` for the LAN, so the resolver binds the engine's alternate loopback pick and dnsmasq's UCI upstream
+     (`dhcp.@dnsmasq[0]` `noresolv=1` + `server=<addr>#<port>`) points EVERY query at it — the original upstreams
+     snapshotted to `openwrt-dns.json` and restored on teardown/failure/`cleanup-routing`, re-applied when the WAN
+     resolvers move ([OpenWrt client](../../clients/openwrt-client.md#dns-chain-openwrtdns--openwrtsystemdns)).
+     NEVER for an exit-node session
      or a `system`-state session — their resolver is forced zone-only and the host keeps its own DNS untouched.
    - **The install is proved, not assumed** (#312, macOS revised by #322). On Linux/Windows the platform can read its
      redirect back (the nat chain, the adapter lists) and Android answers on the tunnel fd — those mark it proven at
-     install. On macOS — a system-resolver override — the proof goes through the path that matters:
+     install. On macOS and OpenWrt — system-resolver redirects (`DnsRedirectUsesSystemResolver = true`) — the proof
+     goes through the path that matters:
      `Engine.ProveSystemDnsRedirect` resolves one fresh `idnet-probe-<16 hex>.invalid` through
-     `Dns.GetHostAddressesAsync` (mDNSResponder, not this process's socket) and requires the session resolver's
+     `Dns.GetHostAddressesAsync` (mDNSResponder / dnsmasq, not this process's socket) and requires the session resolver's
      `DnsServer.Counters.Queries` to rise within 2 s; NXDOMAIN, REFUSED and a forwarded answer all count. A miss means
      the override was installed and the OS still answered elsewhere, so the previous servers are restored **at once** —
      no retry — and the session degrades with the layer word `system DNS does not reach the session resolver (…)`.
@@ -434,7 +449,7 @@ Android has no desktop-style redirect — its forwarding is answered inside the 
 | `DnsForwarder.Provider` | `(Entry, Pins?, Endpoint?)`, `IsPlain` | mixed list (#135): a `Provider` is a DoH url (+pins) or a plain `IPEndPoint`; the `transportFactory` seam gets the same `Provider` and shapes `DohClient`/`PlainDnsClient` per kind — the DEFAULT builds both itself. Since #352 the fixed chain's providers are exactly the detected servers' plain endpoints |
 | `IClientPlatform` | `AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null, Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)` | plan #137: `p.DnsMode` is the EFFECTIVE (post-degrade) mode and the payload is the engine's survivor list with its connect-time pins (null in system mode) — the ONE source of the DNS shape a one-shot platform bakes; platforms never pre-resolve. Plan #160: the third parameter is the session's DNS-observation sink (question name, A-record IPs, TTL) — a platform answering outside the engine's resolver (Android on the tunnel fd) forwards its forwarded answers there; the engine gates recording on the live combined wish. Desktops keep the default no-op (Linux overrides only for its app-groups note, ignores both payloads) |
 | `DnsForwarderGrammar` (Core) | `TryParseEntry(text, out kind, out plainEndpoint?)`, `Error(entry)`, `IsEntry(text)`, `KindOf(text)` | the one entry grammar (preset \| `system` alias \| https URL \| `IPv4[:port]`; `DnsEntryKind { DoH, Plain, System }`) — kept in Core (#352 removed no UI door to it); `Error` is THE rejection wording shared by the API's historical 400s |
-| `IClientPlatform` | `DetectSystemDns()` → `IReadOnlyList<SystemDnsServer>`; `SystemDnsServer(string Address, string Source)` | plan #167: this machine's currently-used DNS servers — DIM default `[]` (an unknown platform refuses by absence), NEVER throws, and every survivor is grammar-valid plain IPv4 text (loopback/any/IPv6 can never pass). Linux: `resolvectl dns` then resolv.conf (5 s cache); macOS: the `dns-override.json` snapshot while it yields recorded servers (the live answer would be the override itself), else `scutil --dns` (5 s cache) with the override's `127.0.0.1..9` markers filtered; Windows: UP non-loopback adapters' DnsAddresses; Android: LinkProperties DNS (public since API 21 — every supported Android 8+, #321). Since #352 its ONLY production consumer is the Engine's connect-time alias expansion (the fixed chain's input) and the doctor's `doh-reachability` — the display-only `systemDns` GET key left with the DNS page |
+| `IClientPlatform` | `DetectSystemDns()` → `IReadOnlyList<SystemDnsServer>`; `SystemDnsServer(string Address, string Source)` | plan #167: this machine's currently-used DNS servers — DIM default `[]` (an unknown platform refuses by absence), NEVER throws, and every survivor is grammar-valid plain IPv4 text (loopback/any/IPv6 can never pass). Linux: `resolvectl dns` then resolv.conf (5 s cache); macOS: the `dns-override.json` snapshot while it yields recorded servers (the live answer would be the override itself), else `scutil --dns` (5 s cache) with the override's `127.0.0.1..9` markers filtered; Windows: UP non-loopback adapters' DnsAddresses; Android: LinkProperties DNS (public since API 21 — every supported Android 8+, #321); OpenWrt: `/tmp/resolv.conf.auto` (netifd's WAN-side resolvers) then the `dns-server` arrays of `ubus call network.interface.wan status` (5 s cache; NEVER dnsmasq's loopback — that would loop the chain, #380). Since #352 its ONLY production consumer is the Engine's connect-time alias expansion (the fixed chain's input) and the doctor's `doh-reachability` — the display-only `systemDns` GET key left with the DNS page |
 | `PlainDnsClient` (Core) | ctor `(endpoint, timeout?, retries?, useSocketMark?, diag?, protectSocket?, sourcePortRange?)`, `ResolveAsync`, `Stats` | plain UDP/TCP transport (#135): 512-byte exchange, TC bit → immediate TCP retry, one socket per attempt; the `sourcePortRange` bind seam (`SourceRangeWidth = 16`) is TEST-ONLY since #341 — the old macOS default bound every dial inside 53500..53515 (the pf `rdr` loop escape, #135), but #322 retired that redirect and the dead 16-port window only made concurrent dials collide (`EADDRINUSE` → breaker churn); the default (`DefaultSourcePortRange`, pinned by tests) is null, so plain sockets use ephemeral source ports like every other platform. Since #352 this is the transport the FIXED chain's detected servers ride |
 | `DnsServer` (Core) | `Counters` (7-tuple ending `CacheHits`, `StaleHits`, `ReceiveErrors`) | cache hits never counted as forwards; 0 outside a DoH session; `ReceiveErrors` = receive-loop exceptions swallowed since process start (#171) |
 | `DnsServer` (Core) | receive-loop resilience + `SIO_UDP_CONNRESET` off at bind (#171) | every exception except cancellation no longer kills the `ReceiveLoopAsync` task — it counts, logs a throttled `dns: resolver receive error: … (loop continues, #N in a row)` warn, pauses 50 ms once faults repeat, and the next datagram resets; success at cancellation still breaks the loop cleanly. Before this a Windows ICMP port-unreachable answering the resolver's connected UDP socket surfaced as an unobserved `SocketException(10054)` and the resolver went silent for the whole session (the #171 field symptom). Additionally on Windows the socket is tuned at bind with `IOControl(unchecked((IOControlCode)0x98000018), [0])` — `SIO_UDP_CONNRESET` off, the behaviour .NET never disabled itself and exposes no enum member for — so connected UDP sockets stop raising 10054 in the first place; the tuner runs before bind, failures are swallowed like everything else on this path |

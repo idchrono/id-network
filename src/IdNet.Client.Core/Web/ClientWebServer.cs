@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using IdNet.Client.App;
@@ -11,8 +12,11 @@ namespace IdNet.Client.Web;
 
 /// <summary>Options for the desktop client's embedded web control plane. Plain HTTP bound to the given host —
 /// 127.0.0.1 by default (reach it from elsewhere via an SSH tunnel, exactly like the server's admin UI);
-/// <c>--web-host 0.0.0.0</c> is an explicit operator choice and the per-run token then matters.</summary>
-public sealed record WebOptions(string Host, int Port, string Token, DesktopApp App);
+/// <c>--web-host 0.0.0.0</c> is an explicit operator choice and the per-run token then matters.
+/// <paramref name="CorsOrigins"/> (spec #380) is the explicit cross-origin allowlist for a native admin shell that
+/// speaks the same <c>/api/*</c> from another origin (the OpenWrt LuCI view); null/empty = no cross-origin allow.
+/// The per-request Bearer check is unchanged — this only widens the browser CORS boundary.</summary>
+public sealed record WebOptions(string Host, int Port, string Token, DesktopApp App, IReadOnlyList<string>? CorsOrigins = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the desktop binary — the same pattern (and the same
 /// look) as the server's admin UI, but driving the LOCAL tunnel: profile CRUD + one-time config import,
@@ -65,6 +69,32 @@ public sealed class ClientWebServer : IAsyncDisposable
 
             await next();
         });
+        // Spec #380: one small CORS origin allowlist for a native admin shell on another origin (the OpenWrt LuCI
+        // view). An allowlisted Origin gets the matching Access-Control-Allow-Origin (+ Vary: Origin) and a preflight
+        // OPTIONS answers 204 here — BEFORE the per-request Bearer check, which never sees OPTIONS. A non-allowlisted
+        // Origin gets no CORS headers (the browser blocks the read); the Bearer check itself is unchanged.
+        if (o.CorsOrigins is { Count: > 0 } origins)
+        {
+            _app.Use(async (ctx, next) =>
+            {
+                var origin = ctx.Request.Headers.Origin.ToString();
+                if (origin.Length > 0 && origins.Contains(origin, StringComparer.Ordinal))
+                {
+                    ctx.Response.Headers.AccessControlAllowOrigin = origin;
+                    ctx.Response.Headers.Append("Vary", "Origin");
+                    ctx.Response.Headers.AccessControlAllowHeaders = "Authorization, Content-Type";
+                    ctx.Response.Headers.AccessControlAllowMethods = "GET, POST, PUT, DELETE, OPTIONS";
+                    if (HttpMethods.IsOptions(ctx.Request.Method))
+                    {
+                        ctx.Response.StatusCode = StatusCodes.Status204NoContent;
+                        return;
+                    }
+                }
+
+                await next();
+            });
+        }
+
         // Task 03 (plan android-web-ui-parity): every REST area now lives in the OS-neutral registry; the desktop adapter maps the whole
         // table verbatim, keeping the historical registration order. Only SSE stays hand-mapped here (task 04 decides its Android transport).
         _app.MapApiRoutes(o, ClientApiRegistry.All);

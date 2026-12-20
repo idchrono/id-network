@@ -657,11 +657,13 @@ public class ReleasePublisherTests
         Assert.Equal("osx-arm64", ReleasePublisher.PlatformOf("idnet-client-mac"));
         Assert.Equal("win-x64", ReleasePublisher.PlatformOf("idnet-client-win.exe"));
         Assert.Equal("android", ReleasePublisher.PlatformOf("idnet-android.apk"));
+        Assert.Equal("openwrt-arm64", ReleasePublisher.PlatformOf("idnet-client-openwrt-arm64")); // spec #380: the OpenWrt client rides the same pipeline
+        Assert.Equal("openwrt-x64", ReleasePublisher.PlatformOf("idnet-client-openwrt-x64"));
         Assert.Equal("server-linux-x64", ReleasePublisher.PlatformOf("idnet-server-linux-x64"));
         Assert.Equal("server-linux-arm64", ReleasePublisher.PlatformOf("idnet-server-linux-arm64"));
         Assert.Null(ReleasePublisher.PlatformOf("idnet-client-linux"));
         Assert.Null(ReleasePublisher.PlatformOf("idnet-server")); // the raw build output is not an artifact name — only the canonical server names are
-        Assert.Equal(["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk", "idnet-server-linux-x64", "idnet-server-linux-arm64"], ReleasePublisher.ArtifactNames); // server names after the five client names = manifest artifact order
+        Assert.Equal(["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk", "idnet-client-openwrt-arm64", "idnet-client-openwrt-x64", "idnet-server-linux-x64", "idnet-server-linux-arm64"], ReleasePublisher.ArtifactNames); // server names after the seven client names = manifest artifact order
         Assert.True(ReleasePublisher.IsReleaseStamp("2025.12.31.235959"));
         Assert.False(ReleasePublisher.IsReleaseStamp("202.12.31.235959"));
     }

@@ -1,0 +1,18 @@
+{
+	"luci-app-idnet": {
+		"description": "Grant access to the idnet LuCI app (root-only: the web token is never exposed to a non-root session)",
+		"read": {
+			"ubus": {
+				"idnet": [ "token", "restart" ],
+				"uci": [ "get", "state" ]
+			},
+			"uci": [ "idnet" ]
+		},
+		"write": {
+			"ubus": {
+				"uci": [ "set", "commit", "apply" ]
+			},
+			"uci": [ "idnet" ]
+		}
+	}
+}
