@@ -13,11 +13,13 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    env:
-      # Same reason as release.yml: the profile-store tests chmod their temp directory 0700, and /tmp is
-      # root-owned on the runner — TMPDIR must point at a directory this job owns.
-      TMPDIR: ${{ runner.temp }}
     steps:
+      # Same reason as release.yml: the profile-store tests chmod their temp directory 0700 and the runner's
+      # /tmp is root-owned, so TMPDIR must point at a directory this job owns. The runner exports RUNNER_TEMP —
+      # but job-level env can't reference the runner context, so pin TMPDIR through GITHUB_ENV for every step.
+      - name: Pin TMPDIR to the runner-owned temp dir
+        run: echo "TMPDIR=${RUNNER_TEMP}" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-dotnet@v4

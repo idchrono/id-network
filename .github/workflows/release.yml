@@ -20,13 +20,15 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest # standard runner: every platform cross-compiles from Linux (scripts/build.sh)
-    env:
+    steps:
       # The profile-store tests place their store under the temp root and ProfileStore.Save chmods that directory
       # 0700 (ServiceFiles.EnsureDirectory); on the runner /tmp is root-owned (mode 1777), so chmod on it fails
       # with UnauthorizedAccessException and 51 tests red. Point TMPDIR at the runner-owned temp dir — the CI
-      # analogue of the local TMPDIR=/tmp/opencode — so the chmod lands on a directory this job owns.
-      TMPDIR: ${{ runner.temp }}
-    steps:
+      # analogue of the local TMPDIR=/tmp/opencode — so the chmod lands on a directory this job owns. The runner
+      # exports RUNNER_TEMP, but job-level env can't reference the runner context — so pin it via GITHUB_ENV.
+      - name: Pin TMPDIR to the runner-owned temp dir
+        run: echo "TMPDIR=${RUNNER_TEMP}" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # full history for all branches + tags: the channel guard needs origin/master and origin/develop
