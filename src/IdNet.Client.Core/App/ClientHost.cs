@@ -334,7 +334,7 @@ public static class ClientHost
             webToken ??= Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             try
             {
-                web = new ClientWebServer(new WebOptions(opts.WebHost, opts.WebPort, webToken!, app));
+                web = new ClientWebServer(new WebOptions(opts.WebHost, opts.WebPort, webToken!, app, o.Platform.WebCorsOrigins));
                 web.Start();
                 url = web.BaseUrl;
                 // stdout honesty: this run's own secret (generated now or reused from the file, about to be

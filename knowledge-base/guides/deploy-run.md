@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
 sources:
+  - id: spec-380
+    resource: https://github.com/idchrono/id-network/issues/380
+    title: 'OpenWrt client (idnet-client-openwrt) — build.sh --release also emits the musl idnet-client-openwrt-arm64/-x64 artifacts, and the /downloads/install-openwrt.sh bootstrap installs/updates the router client over https'
   - id: spec-337
     resource: https://github.com/idchrono/id-network/issues/337
     title: 'Network settings reset — cleanup-routing runs the one shared NetworkReset.Run sequence (drain, guard lift, exit-node NAT in both modes, leftover probe) that the web UI Diagnostics → Network settings action runs too'
@@ -189,7 +192,9 @@ never reads.
   local/CI directory.
 - **One `--release` pass covers the server and one Linux RID's clients**; a second pass
   (`--release -r linux-arm64 --out release`) adds that client and merges `.release-stamp`. macOS/Windows cross-builds
-  ride the first pass as before. Reuse markers (server binary + release stamp) now live in `build.sh`, keyed by the
+  ride the first pass as before — and since spec #380 the OpenWrt musl cross-builds (`idnet-client-openwrt-arm64` /
+  `-x64`, `linux-musl-arm64` / `linux-musl-x64`) ride every pass too (`--no-openwrt` skips them), their `openwrt-*`
+  keys joining `.release-stamp`. Reuse markers (server binary + release stamp) now live in `build.sh`, keyed by the
   clean HEAD commit. The pass also **copies** `idnet-server` to the canonical artifact name for its RID
   (`idnet-server-linux-x64` / `idnet-server-linux-arm64`, spec #234) — a copy, not a rename, so `install-service` still
   finds the plain `idnet-server` in the release dir; the merged `.release-stamp` RID set then carries the `server-*`
@@ -777,6 +782,14 @@ verifies the current release, then installs the service unenrolled or with a one
 ```bash
 ssh <host> 'curl -fsSL "https://<server>/downloads/install.sh?base=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=\"\"))" "https://<server>/downloads/")" | sudo sh -s -- --join "<link>"'
 # or scp a locally built client and run it: sudo ./idnet-client-linux install-service --join <link>
+```
+
+An OpenWrt router (24.10+, aarch64/x86_64) provisions the same way with its own bootstrap — it checks the release
+floor, architecture and dependencies, verifies the artifact and installs the procd service
+([OpenWrt client](../clients/openwrt-client.md), #380):
+
+```bash
+ssh root@router 'curl -fsSL "https://<server>/downloads/install-openwrt.sh?base=<url-encoded https downloads root>" | sh -s -- --join "<link>" --web-host 192.168.1.1'
 ```
 
 The role is part of the service arguments (`--exit-node`); changing it means re-installing with or without the flag (or

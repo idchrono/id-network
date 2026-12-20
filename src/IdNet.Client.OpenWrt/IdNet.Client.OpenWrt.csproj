@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- OpenWrt client (idnet-client-openwrt): the OpenWrt platform layer of IdNet.Client.Core — a LinuxTun TUN
+         device (kmod-tun), the reused NetConfig policy routing plus the LAN-gateway halves (OpenWrtGateway MASQUERADE
+         + FORWARD leak guard, OpenWrtDns dnsmasq upstream chain, OpenWrtSystemDns WAN resolver detection) and the
+         procd/UCI service lifecycle. Everything else (profiles, engine, web UI, CLI) is shared with the Linux/macOS
+         clients. Published self-contained for linux-musl-arm64 / linux-musl-x64 (OpenWrt 24.10+, powerful
+         aarch64/x86_64 hardware). The same binary doubles as a headless procd service. -->
+    <AssemblyName>idnet-client-openwrt</AssemblyName>
+    <RootNamespace>IdNet.Client.OpenWrt</RootNamespace>
+    <!-- Small-host RSS: pin Workstation GC explicitly so env/runtime drift can't switch to Server GC (the Linux
+         client's OOM-investigation posture; the router has even less RAM to spare). -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+    <!-- The desktop log store (idnet.db) opened at this entry point — musl SQLite rides the existing
+         SQLitePCLRaw.bundle_e_sqlite3 (SourceGear.sqlite3 ships linux-musl-* runtimes), no provider fallback. -->
+    <ProjectReference Include="..\IdNet.Storage\IdNet.Storage.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="IdNet.Tests" />
+  </ItemGroup>
+</Project>

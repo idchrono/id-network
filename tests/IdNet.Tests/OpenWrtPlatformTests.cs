@@ -1,0 +1,289 @@
+using IdNet.Client;
+using IdNet.Client.OpenWrt;
+using IdNet.Client.Platform;
+using IdNet.Core.Install;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>The OpenWrt platform seam (spec #380): refuse-by-name (exit role, per-app rows), the system-resolver DNS
+/// proof flag, the LuCI CORS allowlist, the procd self-update restart plan, and the procd/UCI service install/uninstall
+/// — all against temp paths and a recording runner, so no procd, no root and no real router are ever touched. The
+/// real-host cases (reboot, fw4 reload, LuCI on device) stay on the manual-checks list.</summary>
+[Collection("config-paths")] // the offload-leftovers pin swaps the process-wide ConfigPaths.OverrideDirectory — serialized with every other collection
+public class OpenWrtPlatformTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("idnet-openwrt-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); } catch { /* best effort */ }
+    }
+
+    // ---- refuse-by-name + capability flags ------------------------------------------------------------------------
+
+    [Fact]
+    public void Refuses_The_Exit_Role_And_Per_App_Rows_By_Name()
+    {
+        var p = new OpenWrtPlatform();
+        Assert.Equal("OpenWrt", p.Name);
+
+        Assert.NotNull(p.ExitNodeUnsupported);
+        Assert.Contains("exit-node", p.ExitNodeUnsupported, StringComparison.Ordinal);
+        Assert.Throws<PlatformNotSupportedException>(() => p.SetupExitNodeNat());
+
+        Assert.NotNull(p.AppExitNodesUnsupported);
+        Assert.Contains("per-app", p.AppExitNodesUnsupported, StringComparison.Ordinal);
+        Assert.Contains("LAN devices' apps", p.AppExitNodesUnsupported, StringComparison.Ordinal);
+        Assert.NotNull(((IClientPlatform)p).AppBlockUnsupported); // the block refusal rides the same flow-identity reason (a default interface member)
+
+        // Per-destination local-exit routing IS available (domain rows steer LAN traffic through DNS observation).
+        Assert.Null(p.LocalExitUnsupported);
+    }
+
+    [Fact]
+    public void Dns_Proof_Rides_The_System_Resolver_Through_Dnsmasq()
+    {
+        var p = new OpenWrtPlatform();
+        Assert.True(p.DnsRedirectUsesSystemResolver); // a fresh name through dnsmasq counted by the session resolver
+    }
+
+    // ---- LuCI CORS allowlist --------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Web_Cors_Origins_Derive_From_The_Uci_Web_Host()
+    {
+        var p = new OpenWrtPlatform { WebHostProvider = () => "192.168.1.1" };
+        Assert.Equal(["http://192.168.1.1", "https://192.168.1.1"], p.WebCorsOrigins);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("localhost")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void Web_Cors_Origins_Empty_For_Loopback_Or_Unset(string? host)
+    {
+        var p = new OpenWrtPlatform { WebHostProvider = () => host };
+        Assert.Empty(p.WebCorsOrigins);
+    }
+
+    // ---- self-update restart plan ---------------------------------------------------------------------------------
+
+    [Fact]
+    public void Self_Restart_Goes_Via_Procd_When_The_Service_Manages_Us()
+    {
+        var plan = OpenWrtPlatform.PlanSelfRestart("/usr/bin/idnet-client-openwrt", ["--web", "8788"], serviceActive: true);
+        Assert.True(plan.ViaService);
+        Assert.Equal("/etc/init.d/idnet", plan.ServiceName);
+    }
+
+    [Fact]
+    public void Self_Restart_Reexecs_With_The_Original_Args_When_Not_A_Service()
+    {
+        var plan = OpenWrtPlatform.PlanSelfRestart("/usr/bin/idnet-client-openwrt", ["--web", "8788"], serviceActive: false);
+        Assert.False(plan.ViaService);
+        Assert.Equal(["--web", "8788"], plan.Args);
+    }
+
+    // ---- service install / uninstall ------------------------------------------------------------------------------
+
+    private sealed class RecordingRunner : IProcessRunner
+    {
+        public List<(string File, string[] Args)> Calls { get; } = [];
+        public Func<string, IReadOnlyList<string>, ProcessResult?>? Respond { get; set; }
+
+        public ProcessResult Run(string fileName, IReadOnlyList<string> args, string? standardInput = null)
+            => Record(fileName, args);
+
+        public ProcessResult Run(string fileName, IReadOnlyList<string> args, TimeSpan timeout, string? standardInput = null)
+            => Record(fileName, args);
+
+        private ProcessResult Record(string fileName, IReadOnlyList<string> args)
+        {
+            Calls.Add((fileName, [.. args]));
+            return Respond?.Invoke(fileName, args) ?? new ProcessResult(0, "", "");
+        }
+
+        public bool Ran(string file, params string[] args) =>
+            Calls.Any(c => c.File == file && c.Args.SequenceEqual(args));
+    }
+
+    private OpenWrtPlatform Platform(RecordingRunner runner, string version = "2026.11.15.160000") => new()
+    {
+        InitPathOverride = Path.Combine(_dir, "init.d", "idnet"),
+        UciPathOverride = Path.Combine(_dir, "config", "idnet"),
+        StateDirectoryProvider = () => Path.Combine(_dir, "state"),
+        IsRootProbe = () => true,
+        ServiceRunner = runner,
+        CurrentVersionProvider = () => version,
+        ExecutablePathProvider = () => SourceBinary(),
+        WaitPause = () => Task.CompletedTask,
+    };
+
+    private string SourceBinary()
+    {
+        var path = Path.Combine(_dir, "source", "idnet-client-openwrt");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!File.Exists(path))
+        {
+            File.WriteAllText(path, "new-binary");
+        }
+
+        return path;
+    }
+
+    private string Prefix()
+    {
+        var p = Path.Combine(_dir, "bin");
+        Directory.CreateDirectory(p);
+        return p;
+    }
+
+    private string Target(string prefix) => Path.Combine(prefix, OpenWrtService.InstalledBinaryName);
+
+    [Fact]
+    public async Task Dry_Run_Prints_The_Plan_And_Runs_Nothing()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, DryRun = true }, CancellationToken.None);
+
+        Assert.True(result.Ok);
+        Assert.Contains(result.Lines, l => l.Contains("procd init", StringComparison.Ordinal));
+        Assert.Empty(runner.Calls);
+        Assert.False(File.Exists(Target(prefix)));
+        Assert.False(File.Exists(platform.InitScriptPath));
+    }
+
+    [Fact]
+    public async Task Fresh_Install_Copies_The_Binary_Writes_Procd_Init_And_Uci_Then_Enables_And_Starts()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix, WebHost = "192.168.1.1", Join = "https://srv/join/tok" }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("new-binary", File.ReadAllText(Target(prefix)));
+
+        var init = File.ReadAllText(platform.InitScriptPath);
+        Assert.Contains("USE_PROCD=1", init, StringComparison.Ordinal);
+        Assert.Contains($"PROG='{Target(prefix)}'", init, StringComparison.Ordinal);
+        Assert.Contains("DOTNET_BUNDLE_EXTRACT_BASE_DIR", init, StringComparison.Ordinal);
+
+        var uci = File.ReadAllText(platform.UciConfigPath);
+        Assert.Contains("option enabled '1'", uci, StringComparison.Ordinal);
+        Assert.Contains("option web_host '192.168.1.1'", uci, StringComparison.Ordinal);
+        Assert.Contains("option join 'https://srv/join/tok'", uci, StringComparison.Ordinal);
+
+        Assert.True(runner.Ran(platform.InitScriptPath, "enable"));
+        Assert.True(runner.Ran(platform.InitScriptPath, "start"));
+    }
+
+    [Fact]
+    public async Task Non_Root_Install_Is_Refused_With_Sudo_Hint()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        platform.IsRootProbe = () => false;
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = Prefix() }, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("root", result.Error!, StringComparison.Ordinal);
+        Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public async Task Update_In_Place_Keeps_The_Uci_And_Restarts()
+    {
+        var runner = new RecordingRunner
+        {
+            // the installed binary reports an older version → the update path runs
+            Respond = (file, args) => args.SequenceEqual(new[] { "--version" }) ? new ProcessResult(0, "idnet-client-openwrt v2020.01.01.000000", "") : new ProcessResult(0, "", ""),
+        };
+        var platform = Platform(runner);
+        var prefix = Prefix();
+        Directory.CreateDirectory(Path.GetDirectoryName(platform.InitScriptPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(platform.UciConfigPath)!);
+        File.WriteAllText(platform.InitScriptPath, "# old init\n");
+        File.WriteAllText(platform.UciConfigPath, "config idnet 'main'\n    option enabled '1'\n    option web_host '10.0.0.1'\n");
+        File.WriteAllText(Target(prefix), "old-binary");
+
+        var result = await platform.InstallServiceAsync(new ServiceInstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("new-binary", File.ReadAllText(Target(prefix)));
+        Assert.Equal("# old init\n", File.ReadAllText(platform.InitScriptPath)); // the init is never rewritten on update
+        Assert.Contains("option web_host '10.0.0.1'", File.ReadAllText(platform.UciConfigPath), StringComparison.Ordinal); // the operator's UCI survives
+        Assert.True(runner.Ran(platform.InitScriptPath, "stop"));
+        Assert.True(runner.Ran(platform.InitScriptPath, "start"));
+    }
+
+    [Fact]
+    public async Task Uninstall_Stops_Disables_Drains_And_Removes_The_Unit_Uci_And_Binary()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+        Directory.CreateDirectory(Path.GetDirectoryName(platform.InitScriptPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(platform.UciConfigPath)!);
+        File.WriteAllText(platform.InitScriptPath, "# init\n");
+        File.WriteAllText(platform.UciConfigPath, "config idnet 'main'\n");
+        File.WriteAllText(Target(prefix), "binary");
+        var drained = false;
+        platform.RoutingDrain = () => drained = true;
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.True(drained);
+        Assert.True(runner.Ran(platform.InitScriptPath, "stop"));
+        Assert.True(runner.Ran(platform.InitScriptPath, "disable"));
+        Assert.False(File.Exists(platform.InitScriptPath));
+        Assert.False(File.Exists(platform.UciConfigPath));
+        Assert.False(File.Exists(Target(prefix)));
+    }
+
+    [Fact]
+    public void Routing_Leftovers_Count_The_Offload_Snapshot_But_Not_On_A_Keep_Guard_Run()
+    {
+        var previous = ConfigPaths.OverrideDirectory;
+        var state = Path.Combine(_dir, "state");
+        ConfigPaths.OverrideDirectory = state;
+        try
+        {
+            var p = new OpenWrtPlatform();
+            var keepBefore = p.RoutingLeftoversPresent(includeLeakGuard: false);
+
+            Directory.CreateDirectory(state);
+            File.WriteAllText(Path.Combine(state, "openwrt-offload.json"), "{}");
+
+            // A crashed run that left fw4 offloading disabled no longer reads as "clean"…
+            Assert.True(p.RoutingLeftoversPresent());
+            // …but the keep-leak-guard run leaves the disable standing on purpose (the guard's own state), so its
+            // answer is unchanged by the snapshot (host-state independent: compared before/after, not to a literal).
+            Assert.Equal(keepBefore, p.RoutingLeftoversPresent(includeLeakGuard: false));
+        }
+        finally
+        {
+            ConfigPaths.OverrideDirectory = previous;
+        }
+    }
+
+    [Fact]
+    public void Scrub_Bootstrap_Clears_The_One_Time_Join_Option()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+
+        platform.ScrubBootstrapArgs();
+
+        Assert.True(runner.Ran("uci", "delete", "idnet.main.join"));
+        Assert.True(runner.Ran("uci", "commit", "idnet"));
+    }
+}

@@ -14,6 +14,7 @@
     <Project Path="src/IdNet.Server/IdNet.Server.csproj" />
     <Project Path="src/IdNet.Client.Core/IdNet.Client.Core.csproj" />
     <Project Path="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj" />
+    <Project Path="src/IdNet.Client.OpenWrt/IdNet.Client.OpenWrt.csproj" />
     <Project Path="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj" />
     <Project Path="src/IdNet.Client.Windows/IdNet.Client.Windows.csproj" />
   </Folder>

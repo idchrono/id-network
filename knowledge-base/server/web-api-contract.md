@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
 sources:
+  - id: spec-380
+    resource: https://github.com/idchrono/id-network/issues/380
+    title: 'OpenWrt client (idnet-client-openwrt) — the artifact whitelist gains idnet-client-openwrt-arm64/-x64 under the additive openwrt-arm64/openwrt-x64 manifest keys; GET /downloads/install-openwrt.sh joins the public bootstraps'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: 'Server: restore the always-on embedded exit node — GET /api/server/mesh gains gateway (up && approved) and exitNat {ok, reason?} additively; gateway on GET /api/clients can now be the embedded `server` row once approved'
@@ -883,8 +886,10 @@ Raw request-body stream (NOT JSON — the bytes go straight to `<dl-dir>/.stagin
 computed on the fly; the only size cap is Kestrel's global 100 MB request-body limit). `version` must be a release
 stamp (`YYYY.MM.DD.HHMMSS`, passing the shape regex AND `DownloadsCatalog.IsSafeName`); `name` must be one of the
 whitelist `idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe |
-idnet-android.apk | idnet-server-linux-x64 | idnet-server-linux-arm64` (the two server names of spec #234 — the same
-release train publishes them, under the `server-linux-x64` / `server-linux-arm64` manifest keys no client ever resolves).
+idnet-android.apk | idnet-client-openwrt-arm64 | idnet-client-openwrt-x64 | idnet-server-linux-x64 | idnet-server-linux-arm64`
+(the two server names of spec #234 — the same release train publishes them, under the `server-linux-x64` /
+`server-linux-arm64` manifest keys no client ever resolves — and the two OpenWrt names of spec #380, under the
+additive `openwrt-arm64` / `openwrt-x64` keys only the musl OpenWrt client resolves; existing platforms keep their bytes).
 Anything else is rejected **before** any disk touch. A re-stage of the same `(version, name)`
 replaces the previous body. Success echoes the integrity data the client uses for its own cross-check:
 

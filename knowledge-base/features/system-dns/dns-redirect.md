@@ -4,8 +4,11 @@ title: System-DNS redirection (IDNETDNS nat chain)
 description: Named iptables nat chain redirecting the host's own DNS to the local resolver, with mark + overlay loop avoidance.
 tags: [core, linux, dns, iptables]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
 sources:
+  - id: spec-380
+    resource: https://github.com/idchrono/id-network/issues/380
+    title: 'OpenWrt client (idnet-client-openwrt) — the OpenWrt system-DNS redirection is the dnsmasq upstream chain, not the IDNETDNS nat chain (cross-link only)'
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
     title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: redirection is ALWAYS armed for a forwarding session, which since #352 is every non-exit session'
@@ -28,6 +31,6 @@ Named nat chain `IDNETDNS`, filled in this order (flush first so re-install over
 2. `-d <overlay space> -j RETURN` — loop avoidance: anything of ours bound for the mesh passes through.
 3. `udp/tcp --dport 53 -j REDIRECT --to-ports <localPort>` — everything else (the host's real DNS) into the local resolver.
 
-Plus two OUTPUT jump rules, added only when absent (idempotent). Removal deletes jumps, flushes and drops the chain; never throws. The command lists are pure data (`InstallCommands`/`OutputJumps`/`TeardownCommands`) — asserted in `tests/IdNet.Tests/DnsRedirectCommandsTests.cs`; execution needs CAP_NET_ADMIN and is Linux-only (other platforms refuse by name).
+Plus two OUTPUT jump rules, added only when absent (idempotent). Removal deletes jumps, flushes and drops the chain; never throws. The command lists are pure data (`InstallCommands`/`OutputJumps`/`TeardownCommands`) — asserted in `tests/IdNet.Tests/DnsRedirectCommandsTests.cs`; execution needs CAP_NET_ADMIN and is Linux-desktop-only (other platforms refuse by name). OpenWrt's form of system-DNS redirection is NOT this nat chain: dnsmasq holds `:53` for the LAN, so the redirect is a UCI upstream pointing dnsmasq at the session resolver ([OpenWrt client](../../clients/openwrt-client.md#dns-chain-openwrtdns--openwrtsystemdns), #380).
 
 A failed install does not converge the session's DNS state: the engine retries it with a short backoff, then on every later policy change without rebuilding an already-healthy resolver ([client-dns-modes](client-dns-modes.md)); dns-forwarding degrades to `system` only once those attempts are exhausted.
