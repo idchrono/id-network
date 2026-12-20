@@ -744,11 +744,36 @@ public sealed class UpdateService
     /// (TLS failures read "The SSL connection could not be established, see inner exception." — a dead end in the card and the log,
     /// reported by users on macOS 2026-11), and the innermost message names what actually died (the rejected certificate, the TLS
     /// alert, DNS, the refused port). Same convention as the Android UpdateFlow's download failures. A blank root message (exotic
-    /// exception types) renders as the type name, so a failure line never reads "download failed:  from …".</summary>
+    /// exception types) renders as the type name, so a failure line never reads "download failed:  from …".
+    /// A timed-out attempt is the one exception to "name the innermost message" (#376): <see cref="HttpClient"/>.Timeout cancels the
+    /// request and its chain bottoms out at an unactionable bare "A task was canceled." (connect phase) or a socket "Operation
+    /// canceled" (response phase), so the timeout is named as the timeout instead of surfacing that bare string.</summary>
     private static string WhyFailed(Exception e)
     {
+        if (IsTimeout(e))
+        {
+            return $"the update source did not answer within {ManifestTimeout.TotalSeconds:0} s — the connection timed out";
+        }
+
         var root = e.GetBaseException();
         return string.IsNullOrWhiteSpace(root.Message) ? root.GetType().Name : root.Message;
+    }
+
+    /// <summary>True when <paramref name="e"/> is an <see cref="HttpClient"/> request timeout (#376). HttpClient.Timeout answers a
+    /// request that got no answer in time by cancelling it, so the top of the chain is a <see cref="TaskCanceledException"/> (an
+    /// <see cref="OperationCanceledException"/>); the connect-phase shape also nests a <see cref="TimeoutException"/>. This is the
+    /// only cancellation that reaches the failure lines — every fetch / download / check catch filters a genuine caller cancellation
+    /// with <c>!ct.IsCancellationRequested</c>, and the unattended run holds no token — so a cancellation here IS the timeout, and
+    /// naming it beats the bare "A task was canceled." / "Operation canceled" the innermost message would otherwise show.</summary>
+    private static bool IsTimeout(Exception e)
+    {
+        if (e is OperationCanceledException) { return true; }
+        for (var x = e.InnerException; x is not null; x = x.InnerException)
+        {
+            if (x is TimeoutException) { return true; }
+        }
+
+        return false;
     }
 
     // ---- download pipeline --------------------------------------------------------------------------------------
