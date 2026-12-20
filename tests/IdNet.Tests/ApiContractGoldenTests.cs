@@ -536,7 +536,8 @@ public sealed class ApiContractGoldenTests
             Dir = Directory.CreateTempSubdirectory("idnet-golden-").FullName;
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
-                Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
+                Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
+                manifestFetcher: _ => Task.FromResult<string?>(null)); // spec #378: no source seeded → the start-of-life check falls back to the official feed; this fixture stays network-free (null answer → the check records unreachable)
             // Keep every engine-side state file out of the real user config dir (the DesiredConnectionStateTests discipline):
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");

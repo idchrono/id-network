@@ -303,10 +303,11 @@ public class AutoUpdatePathTests
         Assert.Single(fx.Restarts); // the update applied and triggered its restart — the exit path ran
 
         // The update path must not write ANY reconnect flag (plan client-desired-state-reconnect: restart restoration is
-        // connection-state.json's job): the persisted update-settings.json carries ONLY the toggle and the update source (plan #53).
+        // connection-state.json's job): the persisted update-settings.json carries ONLY the toggle, the update source (plan #53)
+        // and the spec #378 feed-epoch marker.
         using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fx.SettingsPath)))
         {
-            Assert.Equal(["autoUpdate", "source"], doc.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList());
+            Assert.Equal(["autoUpdate", "feedEpoch", "source"], doc.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList());
             Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
         }
 

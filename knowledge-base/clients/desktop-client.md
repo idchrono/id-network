@@ -167,7 +167,7 @@ sources:
     title: 'Profile has no DownloadsUrl — plan #53 removed the legacy field and its migration; the key may stand in an old profile file, ignored on load and dropped on the next save'
   - id: update-settings
     resource: src/IdNet.Client.Core/Storage/UpdateSettings.cs
-    title: update-settings.json — autoUpdate + the ONE announcement-fed update source (source, omitted until the first connect)
+    title: update-settings.json — autoUpdate + the ONE announcement-fed update source (source, omitted until the first connect) + the #378 feedEpoch one-time migration marker (a pre-feed file's source drops once)
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"

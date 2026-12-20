@@ -2,6 +2,7 @@ using Android.Content;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Core.Dns;
+using IdNet.Core.Updates;
 
 namespace IdNet.Client.Droid;
 
@@ -104,6 +105,6 @@ public static class AppHost
         // this loop; the recorded announcement is handed over for the hash cross-check of an offer from the connected server's own root.
         // Spec #210: the ACTIVE profile's pinned update-signing key travels too — the shared trust gate needs it for the signature layer
         // (a root no announcement vouches for lands only on a manifest signed by exactly this key).
-        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source, app.Updates.LastAnnouncement, app.ActiveProfile?.UpdateSignPublicHex is { Length: > 0 } pin ? pin : null);
+        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source ?? UpdateFeeds.OfficialRoot, app.Updates.LastAnnouncement, app.ActiveProfile?.UpdateSignPublicHex is { Length: > 0 } pin ? pin : null); // spec #378: no announced source falls back to the built-in official feed
     }
 }

@@ -245,6 +245,46 @@ public class UpdateManifestOfferTests
         Assert.Equal($"https://dl.example.com/downloads/{Newer}/idnet-client-linux-x64", offer.Url); // no "//" segment whatever the file name looks like
     }
 
+    // ---- spec #378: the artifact's own absolute Url wins over the join (the official GitHub-release feed) ------------
+
+    [Fact]
+    public void An_Artifact_Carrying_A_Url_Is_Offered_At_That_Url_Not_The_Join()
+    {
+        // The official feed's manifests carry absolute releases/download/<tag>/<file> URLs (GitHub serves no joinable
+        // tree): the artifact's own Url wins, whatever the root it was fetched from looks like.
+        const string absUrl = "https://github.com/idchrono/id-network/releases/download/2099.12.31.235959/idnet-client-linux-x64";
+        var manifest = Manifest(Newer, Entry(Newer, new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = HashFor("idnet-client-linux-x64"), Size = 7, Url = absUrl }));
+
+        var offer = UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current);
+        Assert.NotNull(offer);
+        Assert.Equal(absUrl, offer.Url); // the manifest's word — not {root}/{version}/{file}
+
+        var newest = UpdateOffers.NewestForPlatform(manifest, BaseUrl, "linux-x64"); // the diagnostic pick follows the SAME rule
+        Assert.Equal(absUrl, newest?.Url);
+    }
+
+    [Fact]
+    public void A_Blank_Url_Falls_Back_To_The_Join_For_Old_Server_Manifests()
+    {
+        // AC6: a new client reading an old server manifest (no Url fields at all, or blank ones) offers exactly as
+        // before — the join {root}/{version}/{file}.
+        var noUrl = Manifest(Newer, Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64")));                                   // the field absent entirely
+        var blank = Manifest(Newer, Entry(Newer, new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = HashFor("idnet-client-linux-x64"), Size = 7, Url = "   " }));
+
+        Assert.Equal($"{BaseUrl}/{Newer}/idnet-client-linux-x64", UpdateOffers.SelectOffer(noUrl, BaseUrl, "linux-x64", Current)?.Url);
+        Assert.Equal($"{BaseUrl}/{Newer}/idnet-client-linux-x64", UpdateOffers.SelectOffer(blank, BaseUrl, "linux-x64", Current)?.Url);
+        Assert.Equal($"{BaseUrl}/{Newer}/idnet-client-linux-x64", UpdateOffers.NewestForPlatform(noUrl, BaseUrl, "linux-x64")?.Url);
+    }
+
+    [Fact]
+    public void A_Carried_Url_Is_Trimmed_But_Never_Rewritten()
+    {
+        var padded = "  https://github.com/idchrono/id-network/releases/download/2099.12.31.235959/idnet-client-linux-x64  ";
+        var manifest = Manifest(Newer, Entry(Newer, new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = "aa", Size = 1, Url = padded }));
+
+        Assert.Equal(padded.Trim(), UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current)?.Url); // whitespace trimmed, URL otherwise verbatim
+    }
+
     // ---- malformed input: no offer, no throw --------------------------------------------------------------------
 
     [Theory]
