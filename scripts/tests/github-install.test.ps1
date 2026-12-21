@@ -1,6 +1,6 @@
 # Test for the static GitHub Release PowerShell bootstrap install/install.ps1 (spec #386).
 #
-# Manual PowerShell 7 harness — not wired into CI. Run it explicitly with:
+# PowerShell 7 harness, run by CI's script-tests-windows job (a Windows runner). Run it locally with:
 #
 #   pwsh -File scripts/tests/github-install.test.ps1
 #
@@ -8,7 +8,7 @@
 # artifact invocation. The assertions cover: selecting win-x64 from the official manifest, forwarding --join (from
 # IDNET_JOIN) and --dry-run, refusing non-elevated runs, missing entries, malformed/unfetchable manifests, non-https
 # URLs and SHA-256 mismatches before execution. Prints PASS/FAIL per check; exits non-zero on failure. Requires
-# PowerShell 7+ (pwsh); manual only, not wired into CI.
+# PowerShell 7+ (pwsh).
 
 $ErrorActionPreference = 'Stop'
 

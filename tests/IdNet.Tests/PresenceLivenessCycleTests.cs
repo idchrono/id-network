@@ -20,7 +20,10 @@ public class PresenceLivenessCycleTests
     public async Task Inbound_Broadcast_Storm_Never_Silences_The_Heartbeat_Or_The_Membership()
     {
         var ping = TimeSpan.FromMilliseconds(500); // Options.PingInterval test knob — production cadence is 15 s
-        var reaper = TimeSpan.FromSeconds(2);      // presenceTimeout test knob — production keeps 45 s
+        // presenceTimeout test knob — production keeps 45 s. Eight pings per reap window: at 2 s (four pings) a loaded CI
+        // runner's scheduling stall once let one honest ping gap read as silence (a lone "server-closed"), while a victim
+        // that stops pinging during the storm — the regression — is still reaped long before the storm ends.
+        var reaper = TimeSpan.FromSeconds(4);
         await using var fx = MeshServerFixture.Create(
             presenceTimeout: reaper,
             floodGuard: new FloodGuardOptions
@@ -47,7 +50,7 @@ public class PresenceLivenessCycleTests
         var serverPub = Convert.FromHexString(cfg.ServerPubHex);
         var broadcasts = 0;
         fx.Server.PresenceChanged += _ => Interlocked.Increment(ref broadcasts);
-        var window = reaper * 5; // outlive the reap several times over (lab: a 45 s reaper cycled every ~60 s)
+        var window = reaper * 3; // outlive the reap several times over (lab: a 45 s reaper cycled every ~60 s)
         var storm = Task.Run(async () =>
         {
             var until = DateTime.UtcNow + window;

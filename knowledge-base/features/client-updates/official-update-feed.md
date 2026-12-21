@@ -4,7 +4,7 @@ title: Official client update feed (GitHub Releases)
 description: 'Since spec #378 a release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL CLIENT UPDATE FEED. UpdateFeeds holds the three built-in facts — the feed root, the release-signing public key and the PinFor rule that feeds the #210 trust gate (the official feed verifies against the built-in release key, every other root against the profile pin, fail-closed unchanged). Clients with no announced source fall back to the feed (desktop + Android, behind the one-time feedEpoch migration); the manifest carries the additive DownloadArtifact.Url (absolute releases/download URLs, join fallback kept); tools/IdNet.ReleaseManifest signs the document in CI with the IDNET_RELEASE_SIGN_KEY secret. Since spec #386 the manifest also carries the OpenWrt arm64 client and the Linux x64 server (#394 retired the openwrt-x64 row — OpenWrt is arm64-only), and the static GitHub Release install scripts under install/ + INSTALL.md read releases/latest/download/manifest.json to install or update every platform. The server backend and routes are untouched — its /downloads/ surface stays legacy, while the public /downloads/ page UI changed to a release catalog only in #386 — and server updates stay operator-run.'
 tags: [client, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T19:50:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T01:45:00+05:00 }
 sources:
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
@@ -38,7 +38,7 @@ sources:
     title: Docs-contract + static script assertions (README/INSTALL.md commands, raw paths exist, manifest URL equals UpdateFeeds.OfficialRoot + manifest.json, no {{…}} placeholders, install-service logic) plus scripts/tests/github-install.test.sh and .ps1 runtime harnesses
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), the dotnet + vitest gates, ONE build.sh --release pass, the manifest signing, gh release create (a dev tag adds --prerelease)
+    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), the dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, the manifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease)
   - id: issue-210
     resource: https://github.com/idchrono/id-network/issues/210
     title: 'Client updates: signed downloads manifest — offer/hash must be vouched, not self-attested (strict announcement binding + pinned-key signature, desktop and Android)'
@@ -176,21 +176,26 @@ version stamp, NO `v` prefix (clients compare stamps ordinally via `AppVersion.C
 at `releases/download/<tag>/<file>`). **Channel guard:** the tagged commit must already be merged into `origin/master`
 → a **stable** release, or into `origin/develop` → a **dev** release (`git merge-base --is-ancestor`); a tag on any
 other branch stops the run without publishing. `ubuntu-latest` (every platform cross-compiles from Linux via
-`scripts/build.sh`; no macOS/Windows runners needed), `permissions: contents: write`. Steps: checkout (full history) +
-tag-shape guard → channel guard → setup-dotnet 10 + `dotnet workload install android` →
-`dotnet test tests/IdNet.Tests -c Release` (the release gate; `TMPDIR` is pinned to the runner-owned temp dir so the
-profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → setup-node 20 + `npm ci` + the two vitest
-suites → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (RID auto-detects linux-x64;
-macOS/Windows/Android ride the same pass; `--android` makes the APK mandatory) → the manifest tool signs with
-`IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" release/*` (dotglob — `.release-stamp` rides along; a **dev** tag
-adds `--prerelease`). Release assets: the 6 canonical artifacts — the 4 desktop/Android clients, the OpenWrt arm64
-client and `idnet-server-linux-x64` — (+ the original `idnet-server` and `.release-stamp`). **Server updates stay
+`scripts/build.sh`; no macOS/Windows runners needed), `permissions: contents: write`, a 60-minute job ceiling. Steps:
+checkout (full history) + tag-shape guard → channel guard → setup-dotnet from the root `global.json` (the 10.0 SDK the
+repository is developed on — before the pin the runner's preinstalled 11.x SDK built the release) +
+`dotnet workload install android` → `dotnet test tests/IdNet.Tests -c Release` (the release gate; `TMPDIR` is pinned to
+the runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → setup-node 24 +
+`npm ci` + the two vitest suites → `scripts/tests/run-all.sh` (the hermetic script harnesses, among them the install
+bootstraps this feed serves) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (RID
+auto-detects linux-x64; macOS/Windows/Android ride the same pass; `--android` makes the APK mandatory) → the manifest
+tool signs with `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" release/*` (a **dev** tag adds `--prerelease`).
+Release assets: the 6 canonical artifacts — the 4 desktop/Android clients, the OpenWrt arm64 client and
+`idnet-server-linux-x64` — (+ the original `idnet-server`) + `manifest.json`; `release/*` leaves dotfiles out, because
+GitHub renames an asset whose name starts with a dot (`.release-stamp` used to land as `default.release-stamp`). A red
+run publishes nothing (the publish is the last step): re-run the workflow on the same tag. **Server updates stay
 operator-run** — the workflow does not deploy to the VPS; the one-command update is `install/install-server.sh` in
 `INSTALL.md` ([deploy and run](../../guides/deploy-run.md#release-via-github-actions-the-official-client-update-feed-spec-378)).
 
-Pull requests are verified by a separate `.github/workflows/ci.yml` (`pull_request` trigger): the same dotnet + vitest
-gates and ONE `build.sh --release --android` pass over every platform, but **NO manifest signing and NO release
-publishing** — a release is cut only by this workflow's tag.
+Pull requests (and every push to `develop`) are verified by a separate `.github/workflows/ci.yml`: the same dotnet,
+vitest and script-harness gates (plus the `install.ps1` harness on a Windows runner) and ONE
+`build.sh --release --android` pass over every platform, but **NO manifest signing and NO release publishing** — a
+release is cut only by this workflow's tag.
 
 Prerequisite: the repository must be **public** — private-repo release assets are not downloadable without a token.
 That flip is an operator action outside this implementation.
@@ -225,7 +230,8 @@ in place; because the URL is `releases/latest`, the scripts only see stable (`ma
 clear no-artifact message on platforms the official release does not carry (linux-arm64, server-linux-arm64).
 The tests are `GithubInstallTests` (docs contract + static script assertions), `scripts/tests/github-install.test.sh`
 (fake-`PATH` runtime harness for the three POSIX scripts, with the `IDNET_INSTALL_TEST_ROOT` fixture seam) and
-`scripts/tests/github-install.test.ps1` (manual PowerShell 7 harness, not wired into CI). Full contract:
+`scripts/tests/github-install.test.ps1` (PowerShell 7 harness) — CI runs both (`script-tests` through
+`scripts/tests/run-all.sh`, `script-tests-windows` on a Windows runner), the release gate the POSIX one. Full contract:
 [install and update](install-service.md#github-release-install-scripts-and-installmd-spec-386).
 
 # What stays legacy

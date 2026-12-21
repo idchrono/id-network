@@ -335,8 +335,17 @@ public sealed class DesiredConnectionSupervisorTests
                 var gap = steps[i].At - steps[i - 1].At;
                 var armed = TimeSpan.FromMilliseconds(100 * steps[i - 1].Attempt); // the wait armed at the earlier step
                 Assert.True(gap >= armed * 0.9, $"attempt {steps[i].Attempt} was scheduled {gap.TotalMilliseconds:F0} ms after attempt {steps[i - 1].Attempt}, below its armed {armed.TotalMilliseconds:F0} ms wait");
-                Assert.True(i < 2 || gap > steps[i - 1].At - steps[i - 2].At, $"the gap before attempt {steps[i].Attempt} ({gap.TotalMilliseconds:F0} ms) did not grow over the previous one");
             }
+
+            // Growth is measured where it dwarfs the jitter. Every gap carries a whole connect attempt (TUN recreate + the
+            // refused dial) on top of its wait, and under a loaded CI runner that attempt varies by more than the 100 ms step
+            // between neighbouring waits — comparing each gap with the previous one failed a release gate once (the gap before
+            // attempt 4, 302 ms, trailed a predecessor whose attempt ran long). The last two gaps are armed 600 ms longer than
+            // the first two; a pacer that waits a fixed delay whatever the step (constant gaps) still fails this by far.
+            var firstTwo = steps[2].At - steps[0].At; // armed 100 + 200 ms
+            var lastTwo = steps[5].At - steps[3].At;  // armed 400 + 500 ms
+            Assert.True(lastTwo - firstTwo >= TimeSpan.FromMilliseconds(300),
+                $"the backoff did not grow across the sequence: the first two gaps took {firstTwo.TotalMilliseconds:F0} ms, the last two {lastTwo.TotalMilliseconds:F0} ms");
         }
 
         Assert.True(fx.Platform.TunCreations >= 6, $"expected the user's attempt plus five supervisor attempts to have run the connect path, saw {fx.Platform.TunCreations}");

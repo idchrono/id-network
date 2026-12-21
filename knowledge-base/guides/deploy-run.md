@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T00:12:54+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T02:46:00+05:00 }
 sources:
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
@@ -29,10 +29,16 @@ sources:
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest gates, ONE build.sh --release pass, ReleaseManifest signing, gh release create (a dev tag adds --prerelease)
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: The pull-request verification workflow — three parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently; release-build: android workload + ONE build.sh --release pass over every release platform) fanned into the verify aggregator, the single required status check in branch protection, with NO manifest signing and NO release publishing
+    title: The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing
+  - id: sdk-pin
+    resource: global.json
+    title: The .NET SDK pin both workflows and local builds resolve — 10.0.100 with rollForward latestFeature (the newest installed 10.0.x, never the runner's preinstalled 11.x)
+  - id: script-harness-runner
+    resource: scripts/tests/run-all.sh
+    title: Runs every hermetic scripts/tests/*.test.sh harness and fails when any fails — the script-tests CI gate and a release gate
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
     title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 since spec #386; #394 retired the openwrt-x64 row), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
@@ -168,15 +174,25 @@ clients which never heard of a server check ([official update feed](../features/
 A release is cut **only from a commit already merged into `master` or `develop`**: a tag on `master` publishes a
 **stable** release (the one `releases/latest` serves), a tag on `develop` publishes a **dev** release (marked
 prerelease, so it stays out of `releases/latest`); a tag on any other branch is refused without publishing. Pull
-requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`: since
-[#395](https://github.com/idchrono/id-network/issues/395) the gates run as three parallel jobs (`dotnet-tests` —
-the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache — #395 first shipped this gate without
-the workload, but the suite's restore graph walks `IdNet.Client.Core`'s android TFM (no RID in this job, so both
-TFMs sit in the graph) and restore fails NETSDK1147 without it, so the step is back; `web-ui-tests` — both vitest
-suites concurrently; `release-build` — the android workload + the verification build) fanned into the `verify`
-aggregator, the single required status check in branch protection (unchanged); a workflow-level `concurrency` group
-cancels superseded PR runs. Wall-clock drops to the slowest gate (~6 min, the dotnet suite); billed minutes stay ≈
-unchanged.
+requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`, which also
+re-verifies `develop` on every push (post-merge, and it seeds the default-branch caches every PR run can restore) and
+runs on manual dispatch: since [#395](https://github.com/idchrono/id-network/issues/395) the gates run as parallel
+jobs — `dotnet-tests` (the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache; #395 first shipped
+this gate without the workload, but the suite's restore graph walks `IdNet.Client.Core`'s android TFM — no RID in this
+job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, so the step is back), `web-ui-tests`
+(both vitest suites concurrently, Node 24), `release-build` (the android workload + the verification build),
+`script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
+--release` layout, the GitHub Release and server-rendered install bootstraps, `update-server.sh`, `open-firewall.sh`)
+and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
+fails on any gate result other than success; a new gate only joins its `needs`). The repository ruleset (`develop` +
+`master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
+workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
+PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every
+merge until the ruleset names the new check.
+The .NET SDK comes from the root `global.json` (10.0.100, `rollForward: latestFeature`), which `setup-dotnet` installs
+and the CLI honours — without it the runner's newest preinstalled SDK (11.x) silently built everything. Every job has
+a `timeout-minutes` ceiling; the `concurrency` group cancels superseded PR runs and never a `develop` run.
+Wall-clock ≈ the slowest gate (~6 min, the dotnet suite).
 The server's code is NOT touched: the workflow does not deploy to the VPS (server updates stay manual — from the
 release's `idnet-server-linux-x64` asset or the `update-server.sh` flow below), and the server's own `/downloads/`
 catalog keeps working as before for announced sources ([downloads endpoint](../features/client-updates/downloads-endpoint.md)).
@@ -199,14 +215,17 @@ git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 `.github/workflows/release.yml` then runs on the tag (`ubuntu-latest` — every platform cross-compiles from Linux via
 `scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git merge-base
 --is-ancestor`: the tagged commit must sit on `origin/master` → **stable**, else on `origin/develop` → **dev**, else
-the run stops without publishing) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites (the release
-gate; `TMPDIR` is pinned to the runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the
-root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 6 canonical
+the run stops without publishing) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
+`scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
+runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → ONE
+`./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 6 canonical
 release artifacts: 4 desktop/Android clients, the OpenWrt arm64 client, `idnet-server-linux-x64`) →
 `tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
 absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" release/*` (a **dev** tag adds
-`--prerelease`) — the release carries the 6 canonical artifacts (+ the original `idnet-server` and `.release-stamp`) +
-`manifest.json`.
+`--prerelease`) — the release carries the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
+`.release-stamp` stays out (GitHub renames an asset whose name starts with a dot, so it used to land as a meaningless
+`default.release-stamp`). A red run publishes nothing — `gh release create` is the last step — so a gate that failed
+on a flake is recovered by re-running the workflow on the same tag (Actions → the run → Re-run jobs); no new tag.
 
 Notes: **stable vs dev** — a `master` tag is an ordinary release and is what `releases/latest` (the official feed's
 root) serves; a `develop` tag is a **prerelease** and stays out of `releases/latest`, so the official feed only ever

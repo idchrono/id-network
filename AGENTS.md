@@ -12,7 +12,11 @@ Classify the change per `knowledge-base/guides/change-risk.md`. This repo's HIGH
 
 # Testing
 
-The suite is `tests/IdNet.Tests` (`dotnet test tests/IdNet.Tests -c Release`), plus the two web-UI vitest suites (`npm run test --workspace @idnet/client-ui` and `--workspace @idnet/server-ui`) and the fixtures in `tests/IdNet.Tests/goldens` and `tests/IdNet.Tests/Vectors`. The suite binds a fixed test port (7099), so build/test/restore runs of several agents on one tree must be serialized (the `implement` run's build lock).
+The suite is `tests/IdNet.Tests` (`dotnet test tests/IdNet.Tests -c Release`), plus the two web-UI vitest suites (`npm run test --workspace @idnet/client-ui` and `--workspace @idnet/server-ui`), the hermetic script harnesses (`bash scripts/tests/run-all.sh` — Linux bash or WSL; `pwsh -File scripts/tests/github-install.test.ps1` on Windows) and the fixtures in `tests/IdNet.Tests/goldens` and `tests/IdNet.Tests/Vectors`. CI (`.github/workflows/ci.yml`) runs all of them on every PR and every push to `develop`; its `verify` job is the one pass/fail verdict over all of them, and the repository ruleset requires it for every merge into `develop` and `master` (keep the job name: the ruleset matches the check by it). The .NET SDK is pinned by `global.json` (the newest installed 10.0.x). The suite binds a fixed test port (7099), so build/test/restore runs of several agents on one tree must be serialized (the `implement` run's build lock).
+
+# Releases
+
+A release is a tag `YYYY.MM.DD.HHMM` (UTC) with **no `v` prefix**: `.github/workflows/release.yml` starts only for a tag that begins with a digit (a `v…` tag starts nothing, silently) and refuses any other shape, because clients compare the stamp ordinally. A tag on a commit merged into `master` publishes the stable release — `releases/latest`, which the install bootstraps and the clients' official update feed read; a tag on `develop` publishes a DEV prerelease. A red run publishes nothing: re-run it on the same tag (no new tag). The release's pull requests wait for CI: the ruleset merges a PR into `develop` or `master` — the `develop` → `master` release PR and the `master` → `develop` sync PR included — only once `verify` passed on its head commit, so wait for the run (~6 min; repository auto-merge is off) instead of merging the moment the PR opens.
 
 # Web UI demo mode
 

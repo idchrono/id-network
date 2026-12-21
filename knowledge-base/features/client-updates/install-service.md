@@ -4,7 +4,7 @@ title: Client and server install (install-service / uninstall-service, GitHub + 
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; since spec #386 the primary script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service), while the legacy /downloads/install.sh|install.ps1|install-server.sh|install-openwrt.sh routes stay served unchanged (the public /downloads/ page no longer renders the install block); plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T19:50:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T01:45:00+05:00 }
 sources:
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
@@ -423,7 +423,9 @@ raw paths resolving to `install/` files on `master`, every script's manifest URL
 `UpdateFeeds.OfficialRoot + "manifest.json"`, no `{{…}}` placeholders, expected platform/SHA/install-service logic),
 `scripts/tests/github-install.test.sh` (fake `PATH` tools + manifest/artifact fixtures across `install.sh`,
 `install-server.sh`, `install-openwrt.sh`) and `scripts/tests/github-install.test.ps1` (PowerShell 7 harness stubbing
-`Invoke-RestMethod`/`Invoke-WebRequest`/`Get-FileHash`, admin check and artifact invocation).
+`Invoke-RestMethod`/`Invoke-WebRequest`/`Get-FileHash`, admin check and artifact invocation). Both run in CI: the POSIX
+harness in the `script-tests` job (`scripts/tests/run-all.sh`, also a release gate), the PowerShell one in
+`script-tests-windows` on a Windows runner.
 
 # Legacy page bootstraps and the https rule
 
