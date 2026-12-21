@@ -170,6 +170,7 @@ public sealed class RouteExplainTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwRow, gwSel);
 
         // The packet path's counters (the wire counters move on their own with the control-plane chatter).
         static object PacketCounters(TrafficStats t) =>
@@ -193,11 +194,13 @@ public sealed class RouteExplainTests
         Assert.Equal(("mesh", "overlay", gwSel.NodeIdHex), (member.Action, member.Source, member.NodeId));
 
         // The real packets take exactly the predicted paths.
-        obsC.Write(Packet("to-row", RowDst, client.OverlayIp!));
-        obsC.Write(Packet("to-dead", DeadDst, client.OverlayIp!));
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet("to-row", RowDst, client.OverlayIp!)], () => rowEgress.Has("to-row")),
+            "the row destination did not leave through the row's gateway");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet("to-dead", DeadDst, client.OverlayIp!)], () => selEgress.Has("to-dead")),
+            "the offline row's destination did not fall through to the preference");
         obsC.Write(Packet("to-block", BlockDst, client.OverlayIp!));
-        Assert.True(await rowEgress.WaitForAsync("to-row"), "the row destination did not leave through the row's gateway");
-        Assert.True(await selEgress.WaitForAsync("to-dead"), "the offline row's destination did not fall through to the preference");
         Assert.True(await WaitFor(() => Volatile.Read(ref refusals) == 1), "the block row's packet was not refused");
         Assert.False(rowEgress.Has("to-block") || selEgress.Has("to-block"));
     }

@@ -175,6 +175,30 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
         Assert.Empty(Directory.GetFileSystemEntries(_dlDir)); // every rejection happens before any disk touch
     }
 
+    // Spec #387: the OpenWrt x64 publish is gone — the dropped name is now a stray (400, nothing on disk) while the
+    // arm64 artifact still rides the same stage + publish path.
+    [Fact]
+    public async Task The_Dropped_OpenWrt_X64_Name_Is_Rejected_While_Arm64_Still_Stages_And_Publishes()
+    {
+        using var bad = await Put(NewVersion, "idnet-client-openwrt-x64", Content("must never reach disk"));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Empty(Directory.GetFileSystemEntries(_dlDir)); // rejected before any disk touch — no staging dir, no bytes
+
+        var arm = Content("openwrt arm64 bytes");
+        using var put = await Put(NewVersion, "idnet-client-openwrt-arm64", arm);
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        Assert.True(File.Exists(Path.Combine(_dlDir, $".staging-{NewVersion}", "idnet-client-openwrt-arm64"))); // staged
+
+        using var pub = await Publish(NewVersion);
+        Assert.Equal(HttpStatusCode.OK, pub.StatusCode);
+        var d = JsonDocument.Parse(await pub.Content.ReadAsStringAsync()).RootElement;
+        var arts = d.GetProperty("artifacts");
+        Assert.Equal(1, arts.GetArrayLength());
+        Assert.Equal("openwrt-arm64", arts[0].GetProperty("platform").GetString()); // the platform_of mapping, not the file stem
+        Assert.Equal("idnet-client-openwrt-arm64", arts[0].GetProperty("file").GetString());
+        Assert.True(File.Exists(Path.Combine(_dlDir, NewVersion, "idnet-client-openwrt-arm64"))); // published
+    }
+
     // ---- POST publish -----------------------------------------------------------------------
 
     [Fact]
@@ -328,7 +352,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     {
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("the newest release")));
 
-        Assert.Equal(HttpStatusCode.OK, (await Put(OldVersion, "idnet-android.apk", Content("an older stamp"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(OldVersion, "idnet-client-android.apk", Content("an older stamp"))).StatusCode);
         using var stale = await Publish(OldVersion);
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
         Assert.Contains("older than", JsonDocument.Parse(await stale.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
@@ -400,7 +424,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     {
         // Distinct platforms: under per-platform retention (plan #132) a v2 publishing the SAME artifact would replace
         // v1's copy entirely, leaving one release — the DELETE-under-test needs two coexisting ones.
-        await StageAndPublishAsync(OldVersion, ("idnet-android.apk", Content("old bytes")));
+        await StageAndPublishAsync(OldVersion, ("idnet-client-android.apk", Content("old bytes")));
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("new bytes")));
 
         using var del = await _http.SendAsync(Req(HttpMethod.Delete, $"/api/downloads/{NewVersion}"));
@@ -423,7 +447,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     public async Task Delete_When_Manifest_Rewrite_Fails_Answers_500_JSON_Naming_The_Reason()
     {
         // Distinct platforms so both releases coexist under per-platform retention (plan #132) — the delete must reach the manifest rewrite.
-        await StageAndPublishAsync(OldVersion, ("idnet-android.apk", Content("old bytes")));
+        await StageAndPublishAsync(OldVersion, ("idnet-client-android.apk", Content("old bytes")));
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("new bytes")));
 
         // Sabotage the manifest rewrite deterministically on every platform: a DIRECTORY named manifest.json makes the

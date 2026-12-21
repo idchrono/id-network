@@ -137,6 +137,42 @@ public class UpdateServiceOffMeshTests
     }
 
     [Fact]
+    public async Task A_Connect_Phase_Timeout_Records_The_Timeout_Not_The_Bare_Cancel()
+    {
+        // #376: when the TCP connect never completes, HttpClient.Timeout cancels the request and its chain bottoms out at a bare
+        // "A task was canceled." — the #203 innermost-message rule would surface exactly that dead end. The timeout is named instead.
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
+        svc.ManifestFetcher = _ => throw new TaskCanceledException(
+            "The request was canceled due to the configured HttpClient.Timeout of 15 seconds elapsing.",
+            new TimeoutException("A task was canceled."));
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpToDate, svc.State);                        // the silence contract survives: never Error…
+        Assert.Equal(UpdateService.OutcomeUnreachable, svc.LastCheck?.Outcome);        // …an observable unreachable outcome…
+        Assert.Contains("timed out", svc.LastCheck?.Detail, StringComparison.Ordinal); // …whose detail names the timeout…
+        Assert.DoesNotContain("A task was canceled.", svc.LastCheck?.Detail, StringComparison.Ordinal); // …not the bare cancel it used to show
+    }
+
+    [Fact]
+    public async Task A_Response_Phase_Timeout_Records_The_Timeout_Not_The_Socket_Cancel()
+    {
+        // #376's neighbour: a connection that establishes but never answers times out at the response phase. Its chain bottoms out
+        // at an unactionable "… Operation canceled." transport error (a SocketException in the wild) — the same timeout naming covers it.
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
+        svc.ManifestFetcher = _ => throw new TaskCanceledException(
+            "The request was canceled due to the configured HttpClient.Timeout of 15 seconds elapsing.",
+            new IOException("Unable to read data from the transport connection: Operation canceled."));
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
+        Assert.Equal(UpdateService.OutcomeUnreachable, svc.LastCheck?.Outcome);
+        Assert.Contains("timed out", svc.LastCheck?.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("Operation canceled", svc.LastCheck?.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_Machine_With_No_Published_Platform_Records_No_Artifact_Naming_The_Platform_Limit()
     {
         // An Intel Mac / ARM Windows machine: no RID at all, whatever the source publishes. The panel must be able to say
@@ -444,14 +480,14 @@ public class UpdateServiceOffMeshTests
             Versions =
             [
                 new DownloadVersionEntry { Version = Newer, Artifacts = [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = Sha(linux), Size = linux.LongLength }] },
-                new DownloadVersionEntry { Version = middle, Artifacts = [new DownloadArtifact { Platform = "android", File = "idnet-android.apk", Sha256 = Sha(apk), Size = apk.LongLength }] },
+                new DownloadVersionEntry { Version = middle, Artifacts = [new DownloadArtifact { Platform = "android", File = "idnet-client-android.apk", Sha256 = Sha(apk), Size = apk.LongLength }] },
             ],
         }));
         using var server = new DownloadServer(p => p switch
         {
             "/downloads/manifest.json" => (200, manifestBytes),
             _ when p == $"/downloads/{Newer}/idnet-client-linux-x64" => (200, linux),
-            _ when p == $"/downloads/{middle}/idnet-android.apk" => (200, apk),
+            _ when p == $"/downloads/{middle}/idnet-client-android.apk" => (200, apk),
             _ => (404, null),
         });
 
@@ -470,7 +506,7 @@ public class UpdateServiceOffMeshTests
             await android.CheckAsync();
             Assert.Equal(UpdateService.Status.UpdateAvailable, android.State);
             Assert.Equal(middle, android.Update!.Version); // the retained v1 entry is the android client's release
-            Assert.Equal($"{server.BaseUrl}{middle}/idnet-android.apk", android.Update.Url); // URL follows the OFFERED version's dir
+            Assert.Equal($"{server.BaseUrl}{middle}/idnet-client-android.apk", android.Update.Url); // URL follows the OFFERED version's dir
 
             var staged = await android.DownloadAsync();
             try

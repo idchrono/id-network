@@ -280,8 +280,8 @@ if ! $DRY_RUN; then
 done — v$VERSION is installed on $TARGET (previous binary kept at $REMOTE_DIR/idnet-server.prev).
   status : ssh $TARGET 'systemctl status idnet-server'
   logs   : ssh $TARGET 'journalctl -u idnet-server -f'
-  clients: connected clients hear the announcement and update themselves; the public /downloads/ page
-           shows the one-command installer for new devices.
+  clients: connected clients hear the announcement and update themselves; new devices install with the
+           static GitHub Release bootstraps in INSTALL.md (https://raw.githubusercontent.com/idchrono/id-network/master/install/).
   rollback: ssh $TARGET 'sudo cp $REMOTE_DIR/idnet-server.prev /usr/local/bin/idnet-server && sudo systemctl restart idnet-server'
 EOF
 else

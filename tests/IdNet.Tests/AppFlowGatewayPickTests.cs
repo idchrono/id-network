@@ -52,18 +52,22 @@ public sealed class AppFlowGatewayPickTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel, gwApp);
 
-        obsC.Write(Packet("p-app", 6, AppPort, Dst, client.OverlayIp!));
-        Assert.True(await collectors[appTrafficTo].WaitForAsync("p-app"), $"the app's packet did not leave through {appTrafficTo}");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet("p-app", 6, AppPort, Dst, client.OverlayIp!)], () => collectors[appTrafficTo].Has("p-app")),
+            $"the app's packet did not leave through {appTrafficTo}");
         collectors[appTrafficTo == Gw.App ? Gw.Preferred : Gw.App].AssertNo("p-app");
 
         // A row whose gateway never registered falls through — to the very tail an unmatched packet takes.
-        obsC.Write(Packet("p-ghost", 6, 44002, Dst, client.OverlayIp!));
-        Assert.True(await collectors[Gw.Preferred].WaitForAsync("p-ghost"), "the dead app row's packet did not fall through to the tail");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet("p-ghost", 6, 44002, Dst, client.OverlayIp!)], () => collectors[Gw.Preferred].Has("p-ghost")),
+            "the dead app row's packet did not fall through to the tail");
 
         // An un-named flow never reaches an app row either way.
-        obsC.Write(Packet("p-other", 17, OtherPort, Dst, client.OverlayIp!));
-        Assert.True(await collectors[Gw.Preferred].WaitForAsync("p-other"), "the plain flow did not take the tail");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet("p-other", 17, OtherPort, Dst, client.OverlayIp!)], () => collectors[Gw.Preferred].Has("p-other")),
+            "the plain flow did not take the tail");
     }
 
     [Fact]
@@ -93,15 +97,18 @@ public sealed class AppFlowGatewayPickTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel, gwApp);
 
-        obsC.Write(Packet("first", 6, AppPort, Dst, client.OverlayIp!));
-        Assert.True(await collectors[Gw.App].WaitForAsync("first"));
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet("first", 6, AppPort, Dst, client.OverlayIp!)], () => collectors[Gw.App].Has("first")),
+            "the app's packet did not leave through App");
 
         await gwApp.DisposeAsync(); // the node's own exit — the server drops it and its gateway advertisement follows
         Assert.True(await WaitFor(() => !client.GetPeers().Any(pp => pp.Gateway && pp.NodeIdHex == gwApp.NodeIdHex)), "the departed gateway is still listed");
 
-        obsC.Write(Packet("second", 6, AppPort, Dst, client.OverlayIp!));
-        Assert.True(await collectors[Gw.Preferred].WaitForAsync("second"), "the app's traffic blackholed with its gateway gone");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet("second", 6, AppPort, Dst, client.OverlayIp!)], () => collectors[Gw.Preferred].Has("second")),
+            "the app's traffic blackholed with its gateway gone");
     }
 
     // ---- helpers (the ExitPickOrderTests harness) -----------------------------------------------------------------------------

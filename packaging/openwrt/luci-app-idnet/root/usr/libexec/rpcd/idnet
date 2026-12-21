@@ -1,0 +1,30 @@
+#!/bin/sh
+# rpcd plugin for luci-app-idnet (spec #380). Exposes the client's web token + web_host to the LuCI
+# view through a ROOT-ONLY ACL (never a non-root session), and a service restart. UCI owns only the
+# lifecycle; the token lives in the client's 0600 web-token file, not in UCI.
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+	list)
+		echo '{"token":{},"restart":{}}'
+		;;
+	call)
+		case "$2" in
+			token)
+				TOKEN="$(cat "${XDG_CONFIG_HOME:-/root/.config}/idnet/web-token" 2>/dev/null)"
+				WEB_HOST="$(uci -q get idnet.main.web_host)"
+				json_init
+				json_add_string "token" "$TOKEN"
+				json_add_string "web_host" "$WEB_HOST"
+				json_dump
+				;;
+			restart)
+				/etc/init.d/idnet restart >/dev/null 2>&1
+				rc=$?
+				json_init
+				if [ "$rc" = 0 ]; then json_add_boolean "ok" 1; else json_add_boolean "ok" 0; fi
+				json_dump
+				;;
+		esac
+		;;
+esac

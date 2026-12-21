@@ -28,10 +28,14 @@
     <ProjectReference Include="..\..\src\IdNet.Client.Core\IdNet.Client.Core.csproj" />
     <!-- ExtendedModeTests exercises the Linux platform layer (DomainRuleEngine, DnsInterceptor). -->
     <ProjectReference Include="..\..\src\IdNet.Client.Linux\IdNet.Client.Linux.csproj" />
+    <!-- OpenWrtPlatformTests / OpenWrtGatewayTests / OpenWrtDnsTests exercise the OpenWrt platform layer (spec #380). -->
+    <ProjectReference Include="..\..\src\IdNet.Client.OpenWrt\IdNet.Client.OpenWrt.csproj" />
     <!-- MacPlatformTests exercises the macOS platform layer (refusals + routing inputs). -->
     <ProjectReference Include="..\..\src\IdNet.Client.Mac\IdNet.Client.Mac.csproj" />
     <!-- WinPlatformTests / WinNetConfigTests exercise the Windows platform layer (refusals + IP Helper route lists). -->
     <ProjectReference Include="..\..\src\IdNet.Client.Windows\IdNet.Client.Windows.csproj" />
+    <!-- ReleaseManifestToolTests exercises the official-feed manifest generator/signer (spec #378) — the build-side tool the CI release workflow runs. -->
+    <ProjectReference Include="..\..\tools\IdNet.ReleaseManifest\IdNet.ReleaseManifest.csproj" />
   </ItemGroup>
 
   <ItemGroup>

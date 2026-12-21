@@ -40,7 +40,9 @@ Android.
 - **Client-side DNS.** Each client answers the `<name>.default.idnet` zone itself and, per machine, either leaves
   system DNS untouched (default) or resolves foreign names over DoH.
 - **Operator tooling.** A web dashboard (traffic and host metrics), searchable logs on the server and every client, a
-  connectivity doctor, backups, and client self-update from releases published on the server.
+  connectivity doctor, backups, and client self-update from releases published on the server — or, when no server was
+  ever announced, from the built-in official update feed (the project's GitHub Releases, signed with a built-in
+  release key).
 
 ## How it works
 
@@ -76,8 +78,16 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | `src/IdNet.Client.Droid` | Android app — a WebView shell over the shared client stack (built separately; needs the .NET Android workload) |
 | `packages/ui` | **`@idnet/ui`** — the shared web-UI kit (primitives, design tokens, Storybook stories) behind the server admin and the client SPA |
 | `tests/IdNet.Tests` | xUnit: unit, contract, golden-vector and in-process end-to-end tests |
+| `tools/IdNet.ReleaseManifest` | build-side signer of the official update feed's `manifest.json` (`.github/workflows/release.yml`, spec #378) — referenced by the test project only, never shipped |
 
 All binaries are self-contained single files — no .NET install is needed on the target.
+
+## Install
+
+Install or update idnet on Linux, macOS, Windows, a Linux server or OpenWrt with one copyable command per platform —
+see [INSTALL.md](INSTALL.md). Prefer a manual download or a prerelease? The
+[releases page](https://github.com/idchrono/id-network/releases/latest) carries every stable build (Android APK
+included); the script commands follow the latest stable release.
 
 ## Quick start
 
@@ -86,7 +96,7 @@ All binaries are self-contained single files — no .NET install is needed on th
 ```bash
 dotnet build IdNet.slnx -c Release
 dotnet test  IdNet.slnx -c Release
-./scripts/build.sh     # -> artifacts/: idnet-server, idnet-client-linux, idnet-client-mac, idnet-client-win.exe (+ idnet-android.apk with the toolchain)
+./scripts/build.sh     # -> artifacts/: idnet-server, idnet-client-linux, idnet-client-mac, idnet-client-win.exe (+ idnet-client-android.apk with the toolchain)
 ```
 
 ### 2. Deploy the server
@@ -144,8 +154,9 @@ with a QR code (single-use, valid 10 minutes — the link is the credential). Th
 | Windows | `idnet-client-win.exe --config "<link>"` from an elevated terminal |
 
 Each desktop client runs a local web UI at `http://127.0.0.1:8788/` (token printed at startup) for profiles,
-connection, devices, traffic rules, logs and diagnostics. To install or update a desktop client as a service, use the one command the server's **`/downloads/`** page shows
-(https only) — it verifies the release and runs the client's own installer. The underlying verbs are
+connection, devices, traffic rules, logs and diagnostics. To install or update a desktop client (or the server) as a
+service, use the one command per platform in [INSTALL.md](INSTALL.md) — it verifies the release and runs the binary's
+own installer. The underlying verbs are
 `idnet-client-linux install-service`, `idnet-client-mac install-service` and `idnet-client-win.exe install-service`
 (add `--join '<link>'` on a first install); `uninstall-service [--purge-data]` removes it.
 

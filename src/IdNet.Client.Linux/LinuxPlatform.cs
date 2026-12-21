@@ -716,7 +716,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             Group = "root",
             EnvironmentFile = ClientWebEnvFile, // #321 item 13: the client's own file, never the server's /etc/idnet/web.env
             KillSignal = "SIGINT",
-            TimeoutStopSec = 10,
+            TimeoutStopSec = 30, // #379: over the client's own TeardownGrace (20 s, ClientHost) — the incident's restart was SIGKILLed at 10 s before the bounded-exit path could run, losing the last log lines (DetachStore never ran); 30 = grace + margin for FinalFlush/Dispose/DetachStore
             ExecStopPost = SystemdUnit.QuoteArgument(target) + " cleanup-routing --keep-leak-guard", // #319: quoted like ExecStart, and the stop hook keeps the leak guard — a restart must not fail-open
         };
         var unitText = SystemdUnit.Render(descriptor);

@@ -26,7 +26,7 @@ public class UpdateSigningTests
             new DownloadVersionEntry
             {
                 Version = V2,
-                Artifacts = [Artifact("linux-x64", "idnet-client-linux-x64", 'a'), Artifact("android", "idnet-android.apk", 'b')],
+                Artifacts = [Artifact("linux-x64", "idnet-client-linux-x64", 'a'), Artifact("android", "idnet-client-android.apk", 'b')],
             },
             new DownloadVersionEntry { Version = "2026.10.01.090000", Artifacts = [Artifact("linux-x64", "idnet-client-linux-x64", 'c')] },
         ],
@@ -40,7 +40,7 @@ public class UpdateSigningTests
         var golden = "{\"latest\":\"2026.11.01.120000\",\"versions\":["
             + "{\"version\":\"2026.11.01.120000\",\"artifacts\":["
             + "{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"" + new string('a', 64) + "\",\"size\":111},"
-            + "{\"platform\":\"android\",\"file\":\"idnet-android.apk\",\"sha256\":\"" + new string('b', 64) + "\",\"size\":111}]},"
+            + "{\"platform\":\"android\",\"file\":\"idnet-client-android.apk\",\"sha256\":\"" + new string('b', 64) + "\",\"size\":111}]},"
             + "{\"version\":\"2026.10.01.090000\",\"artifacts\":["
             + "{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"" + new string('c', 64) + "\",\"size\":111}]}]}";
 
@@ -53,6 +53,27 @@ public class UpdateSigningTests
         var signed = UpdateSigning.Sign(Fixture(), Seed);
         Assert.NotNull(signed.Signature);
         Assert.Equal(Encoding.UTF8.GetString(UpdateSigning.CanonicalPayload(Fixture())), Encoding.UTF8.GetString(UpdateSigning.CanonicalPayload(signed)));
+    }
+
+    [Fact]
+    public void A_Url_Carrying_Artifact_Emits_The_Absolute_Url_After_Size_And_Sign_Verifiably()
+    {
+        // Spec #378's additive wire field, golden-pinned: "url" rides AFTER "size" (record declaration order) and is
+        // omitted when null — the fixture above (no Url) proves the pre-#378 bytes are untouched; this pins the new shape.
+        const string url = "https://github.com/idchrono/id-network/releases/download/2026.11.01.120000/idnet-client-linux-x64";
+        var manifest = new DownloadsManifest
+        {
+            Latest = V2,
+            Versions = [new DownloadVersionEntry { Version = V2, Artifacts = [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = new string('a', 64), Size = 111, Url = url }] }],
+        };
+
+        var golden = "{\"latest\":\"2026.11.01.120000\",\"versions\":[{\"version\":\"2026.11.01.120000\",\"artifacts\":["
+            + "{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"" + new string('a', 64) + "\",\"size\":111,\"url\":\"" + url + "\"}]}]}";
+        Assert.Equal(golden, Encoding.UTF8.GetString(UpdateSigning.CanonicalPayload(manifest)));
+
+        var signed = UpdateSigning.Sign(manifest, Seed); // the URL rides inside the signed content — a swapped URL fails like any other byte flip
+        Assert.True(UpdateSigning.TryVerify(signed, PubHex));
+        Assert.False(UpdateSigning.TryVerify(signed with { Versions = [manifest.Versions[0] with { Artifacts = [manifest.Versions[0].Artifacts[0] with { Url = url + "-evil" }] }] }, PubHex));
     }
 
     // ---- sign → verify ------------------------------------------------------------------------------------------

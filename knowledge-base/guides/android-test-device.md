@@ -4,8 +4,11 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
 sources:
+  - id: spec-388
+    resource: https://github.com/idchrono/id-network/issues/388
+    title: 'Rename the Android APK artifact to idnet-client-android.apk — the build + adb install lines and the build.sh source title carry the new name'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: 'Server: restore the always-on embedded exit node — the egress check may now advertise the server''s built-in exit once approved'
@@ -26,7 +29,7 @@ sources:
     title: Android toolchain + build commands (verified combo)
   - id: build-sh
     resource: scripts/build.sh
-    title: APK publish step (--android, SDK discovery, artifacts/idnet-android.apk)
+    title: APK publish step (--android, SDK discovery, artifacts/idnet-client-android.apk)
   - id: join
     resource: src/IdNet.Client.Droid/JoinActivity.cs
     title: idnet://join?url=… deep-link target (also accepts a raw http(s) config url)
@@ -168,9 +171,9 @@ so the adb session drops the moment the tunnel comes up — test full tunnels **
 ```bash
 dotnet publish src/IdNet.Client.Droid -c Release              # -> src/IdNet.Client.Droid/bin/Release/net10.0-android/*-Signed.apk
 # or as part of the full build, version-stamped:
-./scripts/build.sh --android                                  # -> artifacts/idnet-android.apk (fatal if the toolchain is missing)
+./scripts/build.sh --android                                  # -> artifacts/idnet-client-android.apk (fatal if the toolchain is missing)
 
-adb install -r artifacts/idnet-android.apk                    # -r keeps the app's data (profiles, settings)
+adb install -r artifacts/idnet-client-android.apk             # -r keeps the app's data (profiles, settings)
 # build + deploy + launch in one step on the only connected device:
 dotnet build src/IdNet.Client.Droid -c Debug -t:Run
 ```

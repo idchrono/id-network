@@ -48,41 +48,28 @@ public sealed class AppFlowFragmentAffinityTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel, gwApp);
         Assert.Equal(withHook ? 0 : (int?)null, client.FragmentAffinityCount); // a node without a hook never even allocates the table
 
         // A UDP datagram of the app, in three fragments: only the first carries the UDP header (the app's source port).
-        foreach (var pkt in Datagram(client.OverlayIp!, id: 0x1234, srcPort: AppPort, marker: "app"))
-        {
-            obsC.Write(pkt);
-        }
-
         var via = withHook ? appNode : selection;
         var other = withHook ? selection : appNode;
-        foreach (var part in Parts("app"))
-        {
-            Assert.True(await via.WaitForAsync(part), $"{part} did not leave through the {(withHook ? "app's node" : "selection")}");
-        }
+        var appParts = Parts("app");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, Datagram(client.OverlayIp!, id: 0x1234, srcPort: AppPort, marker: "app"), () => appParts.All(via.Has)),
+            $"{string.Join(", ", appParts.Where(p => !via.Has(p)))} did not leave through the {(withHook ? "app's node" : "selection")}");
 
         // A datagram the hook has no opinion about stays with the unchanged order — and nothing is remembered for it.
-        foreach (var pkt in Datagram(client.OverlayIp!, id: 0x1235, srcPort: OtherPort, marker: "other"))
-        {
-            obsC.Write(pkt);
-        }
-
-        foreach (var part in Parts("other"))
-        {
-            Assert.True(await selection.WaitForAsync(part), $"{part} did not leave through the selection");
-        }
+        var otherParts = Parts("other");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, Datagram(client.OverlayIp!, id: 0x1235, srcPort: OtherPort, marker: "other"), () => otherParts.All(selection.Has)),
+            $"{string.Join(", ", otherParts.Where(p => !selection.Has(p)))} did not leave through the selection");
 
         // Later fragments whose first fragment never came by (another datagram id) follow the unchanged order too.
         var orphans = Datagram(client.OverlayIp!, id: 0x1236, srcPort: AppPort, marker: "orphan").Skip(1).ToList();
-        foreach (var pkt in orphans)
-        {
-            obsC.Write(pkt);
-        }
-
-        Assert.True(await selection.WaitForAsync("orphan-last"));
-        Assert.True(await selection.WaitForAsync("orphan-mid"));
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, orphans, () => selection.Has("orphan-last") && selection.Has("orphan-mid")),
+            "the orphan later fragments did not leave through the selection");
 
         foreach (var part in Parts("app").Concat(Parts("other")).Concat(["orphan-mid", "orphan-last"]))
         {

@@ -223,7 +223,8 @@ public sealed class UpdateService
     internal Func<string, Task<string?>>? ManifestFetcher { get; set; }
 
     /// <summary>The update source (a downloads root ending in <c>/</c>) — read at every <see cref="CheckAsync"/>; DesktopApp
-    /// wires it to <c>UpdateSettings.Source</c>. Unset or a null answer = no update source → no fetch at all.</summary>
+    /// wires it to <c>UpdateSettings.Source ?? UpdateFeeds.OfficialRoot</c> (spec #378: the built-in official feed is the
+    /// fallback when no server ever announced a source). Unset or a null answer = no update source → no fetch at all.</summary>
     internal Func<string?>? SourceProvider { get; set; }
 
     /// <summary>Spec #210: the pinned update-signing public key (hex) — DesktopApp wires it to the profile pin (learned from
@@ -248,7 +249,7 @@ public sealed class UpdateService
         var arch = RuntimeInformation.OSArchitecture;
         if (OperatingSystem.IsLinux())
         {
-            return arch switch { Architecture.X64 => "linux-x64", Architecture.Arm64 => "linux-arm64", _ => null }; // no other Linux artifact is published — never guess one
+            return LinuxRidFor(arch, RuntimeInformation.RuntimeIdentifier); // musl → the OpenWrt artifact (spec #380); glibc → the desktop Linux one
         }
 
         if (OperatingSystem.IsMacOS())
@@ -264,13 +265,30 @@ public sealed class UpdateService
         return null;
     }
 
-    /// <summary>The fixed file name a RID's artifact is published under — the deploy layout contract shared with scripts/build.sh --release (plan client-auto-update): idnet-client-linux-x64 / -linux-arm64 / -mac / -win.exe. The announcement carries hashes only, so this table decides what to fetch; keep it in sync when a platform lands (phase 3 adds "android" → idnet-android.apk).</summary>
+    /// <summary>The Linux platform key from OS architecture + the runtime identifier (pure, exposed for tests): a
+    /// <c>linux-musl-arm64</c> runtime is the OpenWrt client (spec #380 — <c>openwrt-arm64</c>; spec #387 dropped the
+    /// x64 publish, so a <c>linux-musl-x64</c> runtime has no artifact — the <c>no-artifact</c> state of #301), a
+    /// glibc runtime is the desktop Linux client (<c>linux-arm64</c> / <c>linux-x64</c>). Any other architecture has no
+    /// published artifact (null — never guess one). Additive: the glibc keys are byte-identical to before.</summary>
+    internal static string? LinuxRidFor(Architecture arch, string runtimeIdentifier)
+    {
+        var musl = runtimeIdentifier.StartsWith("linux-musl", StringComparison.Ordinal);
+        return arch switch
+        {
+            Architecture.X64 => musl ? null : "linux-x64",   // a musl-x64 runtime has no published artifact (spec #387) — never guess one
+            Architecture.Arm64 => musl ? "openwrt-arm64" : "linux-arm64",
+            _ => null,
+        };
+    }
+
+    /// <summary>The fixed file name a RID's artifact is published under — the deploy layout contract shared with scripts/build.sh --release (plan client-auto-update): idnet-client-linux-x64 / -linux-arm64 / -mac / -win.exe / -openwrt-arm64. The announcement carries hashes only, so this table decides what to fetch; keep it in sync when a platform lands (phase 3 adds "android" → idnet-client-android.apk, spec #380 the openwrt key, spec #387 the x64 one removed).</summary>
     public static string FileNameForRid(string rid) => rid switch
     {
         "linux-x64" => "idnet-client-linux-x64",
         "linux-arm64" => "idnet-client-linux-arm64",
         "osx-arm64" => "idnet-client-mac",
         "win-x64" => "idnet-client-win.exe",
+        "openwrt-arm64" => "idnet-client-openwrt-arm64",
         _ => throw new ArgumentException($"no client artifact is published for platform '{rid}'"),
     };
 
@@ -444,7 +462,7 @@ public sealed class UpdateService
             return;
         }
 
-        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, LastAnnouncement, PinnedKeyProvider?.Invoke());
+        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, LastAnnouncement, UpdateFeeds.PinFor(manifestBase, PinnedKeyProvider?.Invoke())); // spec #378: the official feed verifies against the built-in release key, every other root against the profile pin — the #210 layers themselves unchanged
         if (rejection is not null)
         {
             RejectOffer(rejection); // records OutcomeRejected itself — the wording lives in Error
@@ -744,11 +762,36 @@ public sealed class UpdateService
     /// (TLS failures read "The SSL connection could not be established, see inner exception." — a dead end in the card and the log,
     /// reported by users on macOS 2026-11), and the innermost message names what actually died (the rejected certificate, the TLS
     /// alert, DNS, the refused port). Same convention as the Android UpdateFlow's download failures. A blank root message (exotic
-    /// exception types) renders as the type name, so a failure line never reads "download failed:  from …".</summary>
+    /// exception types) renders as the type name, so a failure line never reads "download failed:  from …".
+    /// A timed-out attempt is the one exception to "name the innermost message" (#376): <see cref="HttpClient"/>.Timeout cancels the
+    /// request and its chain bottoms out at an unactionable bare "A task was canceled." (connect phase) or a socket "Operation
+    /// canceled" (response phase), so the timeout is named as the timeout instead of surfacing that bare string.</summary>
     private static string WhyFailed(Exception e)
     {
+        if (IsTimeout(e))
+        {
+            return $"the update source did not answer within {ManifestTimeout.TotalSeconds:0} s — the connection timed out";
+        }
+
         var root = e.GetBaseException();
         return string.IsNullOrWhiteSpace(root.Message) ? root.GetType().Name : root.Message;
+    }
+
+    /// <summary>True when <paramref name="e"/> is an <see cref="HttpClient"/> request timeout (#376). HttpClient.Timeout answers a
+    /// request that got no answer in time by cancelling it, so the top of the chain is a <see cref="TaskCanceledException"/> (an
+    /// <see cref="OperationCanceledException"/>); the connect-phase shape also nests a <see cref="TimeoutException"/>. This is the
+    /// only cancellation that reaches the failure lines — every fetch / download / check catch filters a genuine caller cancellation
+    /// with <c>!ct.IsCancellationRequested</c>, and the unattended run holds no token — so a cancellation here IS the timeout, and
+    /// naming it beats the bare "A task was canceled." / "Operation canceled" the innermost message would otherwise show.</summary>
+    private static bool IsTimeout(Exception e)
+    {
+        if (e is OperationCanceledException) { return true; }
+        for (var x = e.InnerException; x is not null; x = x.InnerException)
+        {
+            if (x is TimeoutException) { return true; }
+        }
+
+        return false;
     }
 
     // ---- download pipeline --------------------------------------------------------------------------------------

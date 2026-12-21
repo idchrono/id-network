@@ -3,7 +3,8 @@
 Technical documentation for **idnet**, a self-hosted **Home Lab Network** written in C# / .NET 10. It joins the
 devices of a home lab — servers, NAS boxes, workstations, laptops, phones — into one private IPv4 overlay (the
 `default` network, `100.64.0.0/16`) with end-to-end encryption, every frame relayed through a small coordination + relay
-server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows and Android. The
+server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows, Android and OpenWrt
+routers (the router client is a full-tunnel gateway for its home LAN — [openwrt-client](clients/openwrt-client.md), #380). The
 server hosts exactly one network, runs an embedded web admin UI (where devices are added and revoked) and an
 always-on **embedded mesh node** (device `server`) — the admin UI's overlay host and, since
 [#334](https://github.com/idchrono/id-network/issues/334), the mesh's **built-in internet exit**: it advertises the
@@ -22,9 +23,13 @@ See [index.md](index.md) for a structured listing by category, or [log.md](log.m
 ## Source layout (ground truth)
 
 ```
+INSTALL.md                       # spec #386 — the root install page: five copyable GitHub Release install/update commands (Linux x64/arm64 + macOS Apple Silicon, Windows x64, Linux server, OpenWrt arm64), flag pass-through examples, re-run-updates rule, Android APK link, stable-only note
+install/                         # spec #386 — static self-contained GitHub Release bootstraps (install.sh, install.ps1, install-server.sh, install-openwrt.sh): read releases/latest/download/manifest.json, select the platform entry, SHA-256 verify, hand over to install-service "$@"; install-openwrt.sh checks the router before any download/host change
 package.json · package-lock.json # npm workspaces root of the web UIs (idnet-ui, private): workspaces = packages/ui + the two Web/ui apps — one lockfile, `npm ci` once at the root; scripts run Storybook (local only)
 packages/ui/                     # @idnet/ui — the shared UI kit workspace and the ONLY home of web-UI primitives (#52, fully adopted by #66): src/themes.css = the one design-token home for both SPAs (incl. --w-card 480px), src/ui.css = every shared component rule by zone (base/type · token gate · header + .net-head · table · card/modal · toasts · nav strip + compact ☰ menu · Sparkline · P1 atoms · forms · P3 status · P4 containers · P5 overlays — the P6 shell renders off the gate/header rules), src/responsive.css = the compact/medium/touch zones (moved in with P0), src/components/ = the primitives (AppHeader, TokenGate, Modal/Confirm/useConfirm, Toasts/useToasts, Overlay, Banner, Card/Section/SectionHead, Table/Th/Tr/Td/TrSection, TableWrap, Badge/ApplyBadge/Dot/ConnState/StatTile, Select/Textarea/Checkbox/FieldRow/SettingLine/ReadOnlyLine, Icon/IconButton, ChipGroup, CopyButton, MonoBlock, Text/Hint/Spinner/EmptyState/ModalFooter, ShaCell, Button/Input/Field/NavBar/Sparkline), src/logconsole/ = LogConsole/LogManagement + queryState/highlight/types (moved in with P6, LogConsole.css stays component-local), src/format.ts = fmtBytes/fmtRate/relTime; source-only (exports → src, the three stylesheets), one *.stories.tsx per component + README (the "add a primitive" recipe + the anti-divergence rule: one primitive = one look, no app-side geometry overrides)
 .storybook/                      # ONE local Storybook 10 for the kit + both apps — root `npm run storybook` (:6006), toolbar theme switch; the sidebar is exactly one ui/<Name> entry per primitive (42 titles), every state × both themes; not published, no CI
+.github/workflows/               release.yml           # spec #378 — the tag-triggered release workflow: tag-shape guard (no 'v' prefix) → master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them) → dotnet + vitest gates → ONE build.sh --release pass → ReleaseManifest signs manifest.json (IDNET_RELEASE_SIGN_KEY) → gh release create (a dev tag adds --prerelease; the official client update feed)
+                                 ci.yml               # spec #395 — the pull-request verification workflow: three parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test · web-ui-tests: both vitest suites concurrently · release-build: android workload + ONE build.sh --release pass over every platform) fanned into the verify aggregator — the single required status check in branch protection; a workflow-level concurrency group cancels superseded runs; NO manifest signing and NO release publishing
 src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine, coordination, OS networking
   AppVersion.cs
   Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs TrafficLedger.cs ServerKeyStore.cs   # ServerKeyStore: <data>/server-key.json
@@ -37,7 +42,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
   Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs Ipv4Cidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
-  Updates/       UpdateManifest.cs   # shared downloads-manifest wire model + UpdateOffers.SelectOffer / AnnouncedHashConflict — server catalog AND client update-source checks (features/client-updates/, plans #28, #38)
+  Updates/       UpdateManifest.cs UpdateFeeds.cs   # shared downloads-manifest wire model (DownloadArtifact.Url additive, #378) + UpdateOffers.SelectOffer / AnnouncedHashConflict + the built-in official update feed (UpdateFeeds: OfficialRoot + release public key + PinFor — the #210 pin wrap) — server catalog AND client update-source checks (features/client-updates/, plans #28, #38, spec #378)
   Maintenance/   TempFiles.cs   # shared temporary-debris scanner (#237): a declared TempFilesSource (root, patterns, dirs-vs-files, stale floor, live paths) → Inspect sums / Clean deletes on ONE selection, failures reported never thrown — powers the client start sweep and both hosts' storage cards
   Web/           SecurityHeaders.cs   # the #279 baseline security-header trio (X-Frame-Options / X-Content-Type-Options / Referrer-Policy, deliberately no CSP) both embedded web servers emit on every response
   Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam
@@ -71,6 +76,8 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app assignment (cgroup v2)
+src/IdNet.Client.OpenWrt/        Program.cs OpenWrtPlatform.cs   # -> idnet-client-openwrt-arm64 (linux-musl, OpenWrt 24.10+, aarch64-only since #387): the router client — full-tunnel gateway for the home LAN on the shared Client.Core (#380)
+                                 OpenWrtGateway.cs OpenWrtDns.cs OpenWrtSystemDns.cs OpenWrtService.cs   # LAN MASQUERADE + FORWARD leak guard (fw4 flow-offload snapshot/restore), dnsmasq upstream chain, WAN resolver detection, procd/UCI lifecycle renderers
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
                                  MacSocketOwner.cs MacAppInventory.cs BinaryPlist.cs MacLocalRelay.cs   # per-app routing: PCB-list owner lookup (pid → bundle id / path), .app inventory, bplist reader, "this device" userspace termination relay
                                  LocalTcpFlow.cs BpfDevice.cs BpfFraming.cs   # termination TCP core (two sequence spaces) + /dev/bpf WAN egress (routing-table bypass) + Ethernet frame builders/parsers + next-hop resolution
@@ -78,10 +85,12 @@ src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception + the Android-free DownloadBridge.cs /__idnet/dl-* blob-save store, AndroidPlatform, APK update flow) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
+packaging/openwrt/               # manual ipk recipes (#380, no opkg feed hosting): idnet-client-openwrt/Makefile (musl binary + opkg deps) and luci-app-idnet/ (the hybrid LuCI app — native overview/service views, SPA iframe deep page, root-only rpcd token ACL)
 scripts/
-  build.sh ui-build.sh url-scheme.sh open-firewall.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI; open-firewall.sh: default-deny host firewall for the server VPS
-  tests/open-firewall.test.sh tests/install-bootstrap.test.sh
+  build.sh ui-build.sh url-scheme.sh open-firewall.sh   # build.sh: also cross-compiles the OpenWrt musl RID (linux-musl-arm64, --no-openwrt skips); ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI; open-firewall.sh: default-deny host firewall for the server VPS
+  tests/open-firewall.test.sh tests/install-bootstrap.test.sh tests/github-install.test.sh tests/github-install.test.ps1
   build.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), idnet:// scheme (install/deploy live in the binaries since #215)
+tools/IdNet.ReleaseManifest/        # specs #378/#386/#394 — the build-side official-feed manifest generator/signer (canonical release artifact table: 4 desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 — #394 retired the openwrt-x64 row, sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed); referenced by the test project only, never shipped and not referenced by the server
 ```
 
 There is no `src/IdNet.WebShared/` any more ([#66](https://github.com/idchrono/id-network/issues/66) P6): its two residents —

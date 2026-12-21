@@ -4,8 +4,11 @@ title: Server web UI Control Center
 description: 'The server admin SPA and the two public pages after #155: every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-25T23:55:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: 'Server: restore the always-on embedded exit node — the Mesh access card gains one exit line (on / awaiting gateway approval / NAT degraded) and the demo gains IDNET_UI_DEMO_EXIT'
@@ -82,7 +85,11 @@ credential to one click on "Sign in" (a rejected submit keeps the gate visible, 
   primitive (a real `<a>`), the other actions are `Button`/`CopyButton`; the three states (live, expired, unknown) share
   the same card.
 - `/downloads/` — `PageShell width="narrow"` + `PageHeader` + one `Panel` per release (artifact `Table`, `ShaCell`) and a
-  `Disclosure` for the older versions; empty and unreachable states use `EmptyState`/a retry `Button`.
+  `Disclosure` for the older versions; empty and unreachable states use `EmptyState`/a retry `Button`. Spec #386 made
+  the page a **release catalog only**: the install/update panel, its copyable commands, the https-only hint, the
+  `?demo-https=1` demo escape and the `PublicDownloadsInstall` Storybook story are removed — `downloads-public.test.tsx`
+  guards that no install panel, id or `install*.sh` command text renders in any state (`downloads-install` is gone from
+  the visual-check capture list).
 - Both entries import only the kit stylesheets (`themes.css`, `ui.css`, `responsive.css`); Vite's single-file plugin
   inlines them, so each page stays one self-contained file.
 

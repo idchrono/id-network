@@ -1,0 +1,75 @@
+# Install idnet
+
+Each command below downloads the official signed release manifest
+(`https://github.com/idchrono/id-network/releases/latest/download/manifest.json`), selects the artifact for the
+machine, verifies its SHA-256 and hands over to the binary's own `install-service` (systemd unit, LaunchDaemon or
+Windows service). Re-running the same command is the supported way to **update** — the installed binary is replaced in
+place and the service, settings and data are kept.
+
+The scripts need root (`sudo` or a root shell) — or an elevated PowerShell on Windows. The commands are pinned to the
+`master` branch, the stable branch that matches `releases/latest`.
+
+## Linux client (x64 / arm64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh
+```
+
+## macOS client (Apple Silicon)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh
+```
+
+## Windows client (x64, elevated PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+```
+
+Android: download and install the APK from the [latest stable release](https://github.com/idchrono/id-network/releases/latest).
+
+## Linux server (x64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
+```
+
+## OpenWrt client (arm64, root shell)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh
+```
+
+The OpenWrt script checks the router first (OpenWrt 24.10+, `ip-full`/iproute2, `iptables-nft`, the TUN device,
+`ca-bundle`, `libstdcpp6`/`libgcc1`) and refuses before downloading anything or changing host state if a requirement is
+missing. OpenWrt's shell is root, so no `sudo` is needed.
+
+## Flags and options
+
+Installer flags pass through after `sh -s --` on Linux, macOS, the server and OpenWrt. On Windows the join link comes
+from `$env:IDNET_JOIN`.
+
+```sh
+# enrol a Linux or macOS client straight away
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join 'https://<server>/join/<token>'
+
+# install or update the server with install-service flags
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --web-port 8787 --run-as idnet
+
+# enrol an OpenWrt router and set its web host
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1
+```
+
+```powershell
+# enrol a Windows client straight away
+$env:IDNET_JOIN = 'https://<server>/join/<token>'; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+```
+
+## Stable releases only
+
+The script commands read `https://github.com/idchrono/id-network/releases/latest/download/manifest.json`, which GitHub
+serves only for stable (`master`) releases — prereleases from `develop` are skipped. For a prerelease or a manual
+download, use the [releases page](https://github.com/idchrono/id-network/releases/latest). Linux arm64 has no official
+release artifact yet: `install.sh` stops with a clear no-artifact message on that platform instead of selecting the
+wrong architecture.

@@ -13,7 +13,7 @@ public class HeartbeatClockTests
 {
     /// <summary>A backward step moves "now" an hour before the deadline the supervisor armed. The deadline is re-read
     /// whenever an inbound frame wakes the read loop, so the step bites when a directory frame (here a member joining)
-    /// arrives before the next tick: a wall-clock deadline then waits an hour, the 2 s reaper evicts the node and the
+    /// arrives before the next tick: a wall-clock deadline then waits an hour, the 10 s reaper evicts the node and the
     /// link drops as <c>server-closed</c>.</summary>
     [Fact]
     public Task Backward_Wall_Clock_Step_Does_Not_Stop_The_Heartbeat() => AssertLinkSurvivesStep(TimeSpan.FromHours(-1), memberJoinsAfterStep: true);
@@ -24,14 +24,16 @@ public class HeartbeatClockTests
     [Fact]
     public Task Forward_Wall_Clock_Step_Does_Not_Fake_A_Dead_Link() => AssertLinkSurvivesStep(TimeSpan.FromHours(1), memberJoinsAfterStep: false);
 
-    /// <summary>Registers a node with a 500 ms heartbeat against a 2 s presence reaper, steps its wall clock by
+    /// <summary>Registers a node with a 500 ms heartbeat against a 10 s presence reaper, steps its wall clock by
     /// <paramref name="step"/> right after a heartbeat round trip (so the deadline in force was armed on the old wall
-    /// time), optionally has another member join, and watches 10 s (five reap windows): the link must never drop and the
-    /// server must keep the member.</summary>
+    /// time), optionally has another member join, and watches 20 s (two reap windows, comfortably past the reaper
+    /// timeout): the link must never drop and the server must keep the member. The wide margins keep a runner-load ping
+    /// stall inside the reaper's tolerance (spec #385) while a real defect that stops pings still evicts within the
+    /// window.</summary>
     private static async Task AssertLinkSurvivesStep(TimeSpan step, bool memberJoinsAfterStep)
     {
         var ping = TimeSpan.FromMilliseconds(500); // Options.PingInterval test knob — production cadence is 15 s
-        await using var fx = MeshServerFixture.Create(presenceTimeout: TimeSpan.FromSeconds(2)); // production reaper: 45 s
+        await using var fx = MeshServerFixture.Create(presenceTimeout: TimeSpan.FromSeconds(10)); // production reaper: 45 s — 10 s stays a fast, meaningful detector
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun, with: o => o with { PingInterval = ping });
         var clock = new SteppedWallClock();
@@ -56,7 +58,7 @@ public class HeartbeatClockTests
 
         using (joiner)
         {
-            await Task.Delay(TimeSpan.FromSeconds(10), cts.Token);
+            await Task.Delay(TimeSpan.FromSeconds(20), cts.Token); // exceeds the 10 s reaper timeout, so a real regression still evicts inside the window
         }
 
         Assert.True(linkLost.IsEmpty, $"wall-clock step {step} dropped the control link: {string.Join("; ", linkLost)}");

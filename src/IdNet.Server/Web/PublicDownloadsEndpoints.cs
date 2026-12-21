@@ -22,6 +22,7 @@ internal static class PublicDownloadsEndpoints
         var unixInstaller = ui.TryGetInstaller("install.sh"); // spec #215: the rendered one-command installers
         var windowsInstaller = ui.TryGetInstaller("install.ps1");
         var serverInstaller = ui.TryGetInstaller("install-server.sh"); // spec #234: the server bootstrap
+        var openwrtInstaller = ui.TryGetInstaller("install-openwrt.sh"); // spec #380: the OpenWrt bootstrap
 
         app.MapGet("/downloads/", () => IsOn(o) ? RenderIndex(indexTemplate) : Results.NotFound());
         app.MapGet("/downloads/manifest.json", () => IsOn(o)
@@ -35,6 +36,9 @@ internal static class PublicDownloadsEndpoints
             : Results.NotFound());
         app.MapGet("/downloads/install-server.sh", (HttpContext ctx) => IsOn(o)
             ? ServeInstaller(ctx, serverInstaller, o, InstallerScripts.RenderServer)
+            : Results.NotFound());
+        app.MapGet("/downloads/install-openwrt.sh", (HttpContext ctx) => IsOn(o)
+            ? ServeInstaller(ctx, openwrtInstaller, o, InstallerScripts.RenderOpenWrt)
             : Results.NotFound());
         app.MapGet("/downloads/{version}/{file}", (string version, string file) => IsOn(o)
             ? ServeArtifact(o, version, file)

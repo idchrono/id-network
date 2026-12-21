@@ -8,7 +8,8 @@
     "state": "up-to-date",
     "lastCheck": {
       "atUtc": "@iso@",
-      "outcome": "no-source"
+      "outcome": "unreachable",
+      "detail": "no usable manifest at https://github.com/idchrono/id-network/releases/latest/download/manifest.json"
     },
     "autoUpdate": false,
     "staged": false,

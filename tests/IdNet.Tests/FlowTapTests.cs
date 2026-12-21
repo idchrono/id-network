@@ -59,6 +59,7 @@ public sealed class FlowTapTests
         await using var gw = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
         await gw.StartAsync(cts.Token);
         Assert.True(await WaitFor(() => client.GetPeers().Any(p => p.Gateway)), "the client never saw the exit node");
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gw);
 
         // A gateway-routed flow: the verdict names the exit, the counters see only this flow — not a sibling source
         // port, not another destination port, not an answer to a different local port.
