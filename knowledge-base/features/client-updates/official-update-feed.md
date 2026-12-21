@@ -38,7 +38,7 @@ sources:
     title: Docs-contract + static script assertions (README/INSTALL.md commands, raw paths exist, manifest URL equals UpdateFeeds.OfficialRoot + manifest.json, no {{…}} placeholders, install-service logic) plus scripts/tests/github-install.test.sh and .ps1 runtime harnesses
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), the dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, the manifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease)
+    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain), the dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, the manifest signing, gh release create release/* (dotfiles stay out; stable adds --latest, a dev tag --prerelease --latest=false)
   - id: issue-210
     resource: https://github.com/idchrono/id-network/issues/210
     title: 'Client updates: signed downloads manifest — offer/hash must be vouched, not self-attested (strict announcement binding + pinned-key signature, desktop and Android)'
@@ -173,9 +173,10 @@ artifact it finds and writes the signed `manifest.json` the GitHub Release carri
 
 Trigger: `push: tags: ['[0-9]*']` with a guard that the tag matches `^\d{4}\.\d{2}\.\d{2}\.\d{4}$` — the tag IS the
 version stamp, NO `v` prefix (clients compare stamps ordinally via `AppVersion.Compare`, and GitHub serves the assets
-at `releases/download/<tag>/<file>`). **Channel guard:** the tagged commit must already be merged into `origin/master`
-→ a **stable** release, or into `origin/develop` → a **dev** release (`git merge-base --is-ancestor`); a tag on any
-other branch stops the run without publishing. `ubuntu-latest` (every platform cross-compiles from Linux via
+at `releases/download/<tag>/<file>`). **Channel guard:** the tagged commit must lie on `origin/master`'s first-parent
+chain → a **stable** release, or on `origin/develop`'s → a **dev** prerelease (`git rev-list --first-parent`); any
+other commit stops the run without publishing. First-parent, not ancestry: the `develop` → `master` release PR makes
+every `develop` commit an ancestor of `master`, so `merge-base --is-ancestor` published a `develop` tag as stable. `ubuntu-latest` (every platform cross-compiles from Linux via
 `scripts/build.sh`; no macOS/Windows runners needed), `permissions: contents: write`, a 60-minute job ceiling. Steps:
 checkout (full history) + tag-shape guard → channel guard → setup-dotnet from the root `global.json` (the 10.0 SDK the
 repository is developed on — before the pin the runner's preinstalled 11.x SDK built the release) +
@@ -184,7 +185,7 @@ the runner-owned temp dir so the profile-store tests' 0700 chmod never lands on 
 `npm ci` + the two vitest suites → `scripts/tests/run-all.sh` (the hermetic script harnesses, among them the install
 bootstraps this feed serves) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (RID
 auto-detects linux-x64; macOS/Windows/Android ride the same pass; `--android` makes the APK mandatory) → the manifest
-tool signs with `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" release/*` (a **dev** tag adds `--prerelease`).
+tool signs with `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" --latest release/*` (a **dev** tag gets `--prerelease --latest=false` instead).
 Release assets: the 6 canonical artifacts — the 4 desktop/Android clients, the OpenWrt arm64 client and
 `idnet-server-linux-x64` — (+ the original `idnet-server`) + `manifest.json`; `release/*` leaves dotfiles out, because
 GitHub renames an asset whose name starts with a dot (`.release-stamp` used to land as `default.release-stamp`). A red

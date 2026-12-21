@@ -5,9 +5,12 @@ name: release
 # stamp — NO 'v' prefix: clients compare stamps ordinally (AppVersion.Compare) and GitHub serves the assets at
 # releases/download/<tag>/<file>.
 #
-# Release policy: a release is cut ONLY from a commit already merged into master (→ a STABLE release, the one
-# 'releases/latest' serves) or develop (→ a DEV release, marked prerelease so it stays out of 'releases/latest').
-# A tag on any other branch is refused without publishing. Pull requests get a verification build + tests WITHOUT
+# Release policy: a release is cut ONLY from a commit made on master (→ a STABLE release, the one 'releases/latest'
+# serves) or on develop (→ a DEV release, marked prerelease so it stays out of 'releases/latest'). "Made on" means the
+# commit sits on the branch's FIRST-PARENT chain — the branch's own commits and its PR merge commits — not merely in
+# its history: the develop → master release PR pulls every develop commit into master's history, and the
+# master → develop sync PR does the reverse, so plain ancestry would publish a develop tag as stable. A tag on any
+# other commit is refused without publishing. Pull requests get a verification build + tests WITHOUT
 # publishing anything — that is ci.yml.
 #
 # A red run publishes nothing (gh release create is the last step), so a gate that failed on a flake is recovered by
@@ -44,17 +47,22 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve the release channel (master→stable, develop→dev)
+      # First-parent, not ancestry: once the develop → master release PR merges, every develop commit is an ancestor of
+      # master too (and the sync PR makes master's commits ancestors of develop), so `merge-base --is-ancestor` turned a
+      # develop tag — or a re-run of one — into a STABLE release. A commit belongs to the branch whose first-parent
+      # chain it lies on: master's PR merge commits for master, develop's for develop. The answer never changes later.
+      - name: Resolve the release channel (master→release, develop→prerelease)
         id: channel
         run: |
           set -euo pipefail
           git fetch --no-tags origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/develop:refs/remotes/origin/develop'
-          if git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+          on_first_parent() { git rev-list --first-parent "$1" | grep -x "$GITHUB_SHA" >/dev/null; } # no -q: an early exit would SIGPIPE rev-list and fail the pipe under pipefail
+          if on_first_parent origin/master; then
             channel=stable; prerelease=false
-          elif git merge-base --is-ancestor "$GITHUB_SHA" origin/develop; then
+          elif on_first_parent origin/develop; then
             channel=dev; prerelease=true
           else
-            echo "::error::release tag '$GITHUB_REF_NAME' points at commit '$GITHUB_SHA', which is on neither master nor develop — releases are cut only from master (stable) or develop (dev); merge the change into one of them first, then tag the merged commit"
+            echo "::error::release tag '$GITHUB_REF_NAME' points at commit '$GITHUB_SHA', which is not a commit of master or develop (their first-parent history: the branch's own commits and PR merge commits) — releases are cut only from master (release) or develop (prerelease); merge the change into one of them first, then tag the merge commit on that branch"
             exit 1
           fi
           echo "channel=$channel prerelease=$prerelease (tagged commit $GITHUB_SHA)"
@@ -106,8 +114,8 @@ jobs:
           # as a meaningless 'default.release-stamp'. The tag is the version; manifest.json lists the platforms.
           if [ "${{ steps.channel.outputs.prerelease }}" = "true" ]; then
             echo "publishing '$GITHUB_REF_NAME' as a DEV release (prerelease — kept out of releases/latest, the stable feed)"
-            gh release create "$GITHUB_REF_NAME" --prerelease release/*
+            gh release create "$GITHUB_REF_NAME" --prerelease --latest=false release/*
           else
             echo "publishing '$GITHUB_REF_NAME' as a STABLE release (feeds releases/latest)"
-            gh release create "$GITHUB_REF_NAME" release/*
+            gh release create "$GITHUB_REF_NAME" --latest release/*
           fi
