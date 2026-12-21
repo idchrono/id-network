@@ -1,11 +1,14 @@
 ---
 type: Component
 title: Official client update feed (GitHub Releases)
-description: 'Since spec #378 a release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL CLIENT UPDATE FEED. UpdateFeeds holds the three built-in facts — the feed root, the release-signing public key and the PinFor rule that feeds the #210 trust gate (the official feed verifies against the built-in release key, every other root against the profile pin, fail-closed unchanged). Clients with no announced source fall back to the feed (desktop + Android, behind the one-time feedEpoch migration); the manifest carries the additive DownloadArtifact.Url (absolute releases/download URLs, join fallback kept); tools/IdNet.ReleaseManifest signs the document in CI with the IDNET_RELEASE_SIGN_KEY secret. Since spec #386 the manifest also carries the two OpenWrt clients and the Linux x64 server, and the static GitHub Release install scripts under install/ + INSTALL.md read releases/latest/download/manifest.json to install or update every platform. The server backend and routes are untouched — its /downloads/ surface stays legacy, while the public /downloads/ page UI changed to a release catalog only in #386 — and server updates stay operator-run.'
+description: 'Since spec #378 a release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL CLIENT UPDATE FEED. UpdateFeeds holds the three built-in facts — the feed root, the release-signing public key and the PinFor rule that feeds the #210 trust gate (the official feed verifies against the built-in release key, every other root against the profile pin, fail-closed unchanged). Clients with no announced source fall back to the feed (desktop + Android, behind the one-time feedEpoch migration); the manifest carries the additive DownloadArtifact.Url (absolute releases/download URLs, join fallback kept); tools/IdNet.ReleaseManifest signs the document in CI with the IDNET_RELEASE_SIGN_KEY secret. Since spec #386 the manifest also carries the OpenWrt arm64 client and the Linux x64 server (#394 retired the openwrt-x64 row — OpenWrt is arm64-only), and the static GitHub Release install scripts under install/ + INSTALL.md read releases/latest/download/manifest.json to install or update every platform. The server backend and routes are untouched — its /downloads/ surface stays legacy, while the public /downloads/ page UI changed to a release catalog only in #386 — and server updates stay operator-run.'
 tags: [client, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T19:50:00+05:00 }
 sources:
+  - id: spec-394
+    resource: https://github.com/idchrono/id-network/issues/394
+    title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
   - id: spec-388
     resource: https://github.com/idchrono/id-network/issues/388
     title: 'Rename the Android APK artifact to idnet-client-android.apk — the CI tool canonical table maps the new name to the unchanged android key; already-published releases are honoured as published'
@@ -23,10 +26,10 @@ sources:
     title: DownloadArtifact.Url (the additive absolute artifact URL) + the ONE ArtifactUrl precedence rule shared by UpdateOffers.SelectOffer / NewestForPlatform + CanonicalRoot made internal so "is this root the official feed?" never drifts from the announcement binding
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
-    title: The build-side manifest generator/signer — the canonical release artifact table (four desktop/Android clients + the two OpenWrt clients + server-linux-x64 since spec #386), sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed
+    title: The build-side manifest generator/signer — the canonical release artifact table (four desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 since spec #386; #394 retired the openwrt-x64 row), sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed
   - id: github-install-scripts
     resource: install/
-    title: Static GitHub Release install bootstraps (spec #386) — install.sh (Linux x64/arm64 + macOS arm64), install.ps1 (Windows x64), install-server.sh (Linux server), install-openwrt.sh (OpenWrt arm64/x64): read releases/latest/download/manifest.json, select the platform entry, SHA-256 verify, hand over to install-service "$@"
+    title: Static GitHub Release install bootstraps (spec #386) — install.sh (Linux x64/arm64 + macOS arm64), install.ps1 (Windows x64), install-server.sh (Linux server), install-openwrt.sh (OpenWrt arm64 — an x86_64 router is refused explicitly since #394): read releases/latest/download/manifest.json, select the platform entry, SHA-256 verify, hand over to install-service "$@"
   - id: install-doc
     resource: INSTALL.md
     title: The root install page (spec #386) — five copyable GitHub commands pinned to raw.githubusercontent.com/idchrono/id-network/master/install/, flag pass-through examples, re-run-updates rule, Android APK link, stable-only note
@@ -141,11 +144,14 @@ artifact it finds and writes the signed `manifest.json` the GitHub Release carri
   clients of spec #378: `idnet-client-linux-x64` → `linux-x64`, `idnet-client-mac` → `osx-arm64`,
   `idnet-client-win.exe` → `win-x64`, `idnet-client-android.apk` → `android` (renamed from `idnet-android.apk` by
   [#388](https://github.com/idchrono/id-network/issues/388) — the platform key stays `android`), plus spec
-  [#386](https://github.com/idchrono/id-network/issues/386)'s three additions: `idnet-client-openwrt-arm64` →
-  `openwrt-arm64`, `idnet-client-openwrt-x64` → `openwrt-x64`, `idnet-server-linux-x64` → `server-linux-x64`
-  (linux-arm64 and server-linux-arm64 are out of the release by decision — a returning platform is a row here + a CI
-  pass, nothing else). The additions are additive platform keys (old clients ignore unknown keys; the signing format
-  is unchanged), and OpenWrt clients can now also resolve offers from the official feed. The #388 rename is hard on
+  [#386](https://github.com/idchrono/id-network/issues/386)'s additions: `idnet-client-openwrt-arm64` →
+  `openwrt-arm64` and `idnet-server-linux-x64` → `server-linux-x64` — six rows now: [#394](https://github.com/idchrono/id-network/issues/394)
+  retired the table's `openwrt-x64` row (no release since #387 carries the artifact, so the row was skipped with a
+  warning on every #387-on release; the skip-with-warning loop stays for genuinely missing canonical platforms, and
+  a complete #387-on directory is warning-free). linux-arm64 and server-linux-arm64 are out of the release by
+  decision — a returning platform is a row here + a CI pass, nothing else. The additions are additive platform keys
+  (old clients ignore unknown keys; the signing format is unchanged), and the OpenWrt client resolves its offers
+  from the official feed under `openwrt-arm64`. The #388 rename is hard on
   this side too: a release directory still carrying the old file name skips the platform with the missing-name
   warning below, while ALREADY-PUBLISHED GitHub Releases keep their old asset and their signed manifest names it —
   clients honour those manifests as published (`Url`/`file`), so pre-rename releases keep offering and installing.
@@ -160,8 +166,8 @@ artifact it finds and writes the signed `manifest.json` the GitHub Release carri
   canonical payload, written as compact JSON (the repo's manifest convention) atomically (temp + move). A canonical
   name missing from the directory is skipped with a warning (the release simply does not carry that platform); an
   empty result is a hard error — there is nothing to publish (since #386 a server-only directory is a valid manifest,
-  an unknown-artifacts-only directory is the hard error). `ReleaseManifestToolTests` pins the canonical bytes (seven
-  artifacts in the golden) and the signature verification (`InternalsVisibleTo IdNet.Tests`).
+  an unknown-artifacts-only directory is the hard error). `ReleaseManifestToolTests` pins the canonical bytes (six
+  artifacts in the golden — #394 retired the openwrt-x64 row) and the signature verification (`InternalsVisibleTo IdNet.Tests`).
 
 # The release workflow (`.github/workflows/release.yml`)
 
@@ -177,8 +183,8 @@ profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → setup-
 suites → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (RID auto-detects linux-x64;
 macOS/Windows/Android ride the same pass; `--android` makes the APK mandatory) → the manifest tool signs with
 `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" release/*` (dotglob — `.release-stamp` rides along; a **dev** tag
-adds `--prerelease`). Release assets: the 7 canonical artifacts — the 4 desktop/Android clients, the two OpenWrt
-clients and `idnet-server-linux-x64` — (+ the original `idnet-server` and `.release-stamp`). **Server updates stay
+adds `--prerelease`). Release assets: the 6 canonical artifacts — the 4 desktop/Android clients, the OpenWrt arm64
+client and `idnet-server-linux-x64` — (+ the original `idnet-server` and `.release-stamp`). **Server updates stay
 operator-run** — the workflow does not deploy to the VPS; the one-command update is `install/install-server.sh` in
 `INSTALL.md` ([deploy and run](../../guides/deploy-run.md#release-via-github-actions-the-official-client-update-feed-spec-378)).
 
@@ -208,7 +214,8 @@ The official feed's signed manifest is also the source of the script install sur
 [`INSTALL.md`](../../../INSTALL.md) carries five copyable one-line commands pinned to
 `https://raw.githubusercontent.com/idchrono/id-network/master/install/…`, backed by the self-contained static
 bootstraps under `install/` — `install.sh` (Linux x64/arm64 + macOS Apple Silicon), `install.ps1` (Windows x64,
-elevated PowerShell), `install-server.sh` (Linux server) and `install-openwrt.sh` (OpenWrt arm64/x64, root shell).
+elevated PowerShell), `install-server.sh` (Linux server) and `install-openwrt.sh` (OpenWrt arm64, root shell — an
+x86_64 router is refused explicitly since #394).
 Each script reads `https://github.com/idchrono/id-network/releases/latest/download/manifest.json` — exactly
 `UpdateFeeds.OfficialRoot + "manifest.json"` — selects the latest version entry's artifact for its platform (the
 manifest table now carries the OpenWrt and server platform keys, above), refuses non-https URLs, verifies the

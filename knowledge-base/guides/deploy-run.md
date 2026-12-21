@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T19:50:00+05:00 }
 sources:
+  - id: spec-394
+    resource: https://github.com/idchrono/id-network/issues/394
+    title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
   - id: spec-388
     resource: https://github.com/idchrono/id-network/issues/388
     title: 'Rename the Android APK artifact to idnet-client-android.apk — the build artifact lists carry the new name'
@@ -29,7 +32,7 @@ sources:
     title: The pull-request verification workflow — the dotnet + vitest gates and ONE build.sh --release pass over every release platform, with NO manifest signing and NO release publishing
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
-    title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + 2 OpenWrt clients + server-linux-x64 since spec #386), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
+    title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 since spec #386; #394 retired the openwrt-x64 row), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
   - id: spec-337
     resource: https://github.com/idchrono/id-network/issues/337
     title: 'Network settings reset — cleanup-routing runs the one shared NetworkReset.Run sequence (drain, guard lift, exit-node NAT in both modes, leftover probe) that the web UI Diagnostics → Network settings action runs too'
@@ -187,11 +190,11 @@ git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 --is-ancestor`: the tagged commit must sit on `origin/master` → **stable**, else on `origin/develop` → **dev**, else
 the run stops without publishing) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites (the release
 gate; `TMPDIR` is pinned to the runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the
-root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 7 canonical
-release artifacts: 4 desktop/Android clients, both OpenWrt clients, `idnet-server-linux-x64`) →
+root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 6 canonical
+release artifacts: 4 desktop/Android clients, the OpenWrt arm64 client, `idnet-server-linux-x64`) →
 `tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
 absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" release/*` (a **dev** tag adds
-`--prerelease`) — the release carries the 7 canonical artifacts (+ the original `idnet-server` and `.release-stamp`) +
+`--prerelease`) — the release carries the 6 canonical artifacts (+ the original `idnet-server` and `.release-stamp`) +
 `manifest.json`.
 
 Notes: **stable vs dev** — a `master` tag is an ordinary release and is what `releases/latest` (the official feed's
@@ -208,7 +211,8 @@ host, verify its SHA-256 and run its `install-service` ([install and update](../
 
 The primary path is [`INSTALL.md`](../../INSTALL.md) on GitHub: one copyable command per platform — `install.sh` for
 Linux (x64/arm64) and macOS Apple Silicon, `install.ps1` for Windows x64 (elevated), `install-server.sh` for the Linux
-server and `install-openwrt.sh` for OpenWrt (arm64/x64, root shell) — pinned to the stable `master` branch. Each static
+server and `install-openwrt.sh` for OpenWrt (arm64, root shell — an x86_64 router is refused explicitly since #394) —
+pinned to the stable `master` branch. Each static
 script reads `https://github.com/idchrono/id-network/releases/latest/download/manifest.json`, verifies the artifact's
 sha256 and runs the binary's own `install-service`, which installs the client as a system service or updates an
 existing install in place; re-running the same command updates it

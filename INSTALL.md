@@ -35,7 +35,7 @@ Android: download and install the APK from the [latest stable release](https://g
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
 ```
 
-## OpenWrt client (arm64 / x64, root shell)
+## OpenWrt client (arm64, root shell)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh

@@ -157,7 +157,7 @@ make_fakes_without "$FAKE_NO_IPTABLES" iptables
 
 # ---- manifest fixtures ----------------------------------------------------------------------
 MAIN_MANIFEST="$WORK/manifest.json"
-# The current official release shape (spec #378/#386): no linux-arm64 and no server-linux-arm64.
+# The current official release shape (spec #378/#386/#394): no linux-arm64, no server-linux-arm64 and no openwrt-x64.
 cat > "$MAIN_MANIFEST" <<EOF
 {"latest":"$VERSION","versions":[{"version":"$VERSION","artifacts":[
 {"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-linux-x64"},
@@ -165,7 +165,6 @@ cat > "$MAIN_MANIFEST" <<EOF
 {"platform":"win-x64","file":"idnet-client-win.exe","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-win.exe"},
 {"platform":"android","file":"idnet-client-android.apk","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-android.apk"},
 {"platform":"openwrt-arm64","file":"idnet-client-openwrt-arm64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-openwrt-arm64"},
-{"platform":"openwrt-x64","file":"idnet-client-openwrt-x64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-openwrt-x64"},
 {"platform":"server-linux-x64","file":"idnet-server-linux-x64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-server-linux-x64"}
 ]}]}
 EOF
@@ -196,7 +195,10 @@ OPENWRT_ARM64_ONLY_MANIFEST="$WORK/openwrt-arm64-only.json"
 single_artifact_manifest "$OPENWRT_ARM64_ONLY_MANIFEST" openwrt-arm64 idnet-client-openwrt-arm64
 
 OPENWRT_HTTP_MANIFEST="$WORK/openwrt-http.json"
-single_artifact_manifest "$OPENWRT_HTTP_MANIFEST" openwrt-x64 idnet-client-openwrt-x64 http
+single_artifact_manifest "$OPENWRT_HTTP_MANIFEST" openwrt-arm64 idnet-client-openwrt-arm64 http
+
+OPENWRT_NO_ARM64_MANIFEST="$WORK/openwrt-no-arm64.json"
+single_artifact_manifest "$OPENWRT_NO_ARM64_MANIFEST" linux-x64 idnet-client-linux-x64
 
 MALFORMED_SHA_MANIFEST="$WORK/malformed-sha.json"
 cat > "$MALFORMED_SHA_MANIFEST" <<EOF
@@ -394,10 +396,11 @@ check "install-openwrt.sh: fetched the manifest then the openwrt-arm64 artifact"
 
 new_case
 FAKE_ARCH=x86_64
+FAKE_MANIFEST="$OPENWRT_ARM64_ONLY_MANIFEST"
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 run_script "$INSTALL_OPENWRT_SH"
-check "install-openwrt.sh: x86_64 selects openwrt-x64 and executes install-service" '[ $RC -eq 0 ] && marker_has "install-service" && out_has "for openwrt-x64 from GitHub Releases" && calls_has "https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-openwrt-x64"'
+check "install-openwrt.sh: an x86_64 router is refused explicitly — arm64-only publish, before any download or marker" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "no longer published" && err_has "arm64 only" && err_has "$RELEASES_URL"'
 
 new_case
 TEST_ROOT="$WORK/openwrt-root"
@@ -457,6 +460,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: an unsupported router architecture aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "not supported" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 FAKE_UID=1000
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
@@ -464,6 +468,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: a non-root run aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "needs root" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 RUN_FAKE_DIR="$FAKE_NO_IP"
@@ -471,6 +476,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: missing ip-full aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "ip-full" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 FAKE_IP_KIND=busybox
@@ -478,6 +484,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: busybox ip is refused before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "iproute2" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 RUN_FAKE_DIR="$FAKE_NO_IPTABLES"
@@ -485,6 +492,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: missing iptables-nft aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "iptables-nft" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 FAKE_IPTABLES_KIND=legacy
@@ -492,6 +500,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: a legacy iptables backend is refused before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "nft backend" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 rm -f "$TEST_ROOT/dev/net/tun"
@@ -499,6 +508,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: a missing TUN device aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "TUN device" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 rm -rf "$TEST_ROOT/etc/ssl/certs"
@@ -506,6 +516,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: missing ca-bundle aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "ca-bundle" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 rm -f "$TEST_ROOT/usr/lib/libstdc++.so.6"
@@ -513,6 +524,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: missing libstdcpp6 aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "libstdcpp6" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 rm -f "$TEST_ROOT/usr/lib/libgcc_s.so.1"
@@ -520,14 +532,15 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: missing libgcc1 aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "libgcc1" && err_has "$RELEASES_URL"'
 
 new_case
-FAKE_ARCH=x86_64
-FAKE_MANIFEST="$OPENWRT_ARM64_ONLY_MANIFEST"
+FAKE_ARCH=aarch64
+FAKE_MANIFEST="$OPENWRT_NO_ARM64_MANIFEST"
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 run_script "$INSTALL_OPENWRT_SH"
-check "install-openwrt.sh: a missing openwrt-x64 manifest entry aborts before artifact download" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 1 ] && err_has "openwrt-x64" && err_has "$RELEASES_URL"'
+check "install-openwrt.sh: a missing openwrt-arm64 manifest entry aborts before artifact download" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 1 ] && err_has "openwrt-arm64" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 FAKE_MANIFEST="$OPENWRT_HTTP_MANIFEST"
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
@@ -535,6 +548,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: a non-https artifact URL is refused before downloading it" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 1 ] && err_has "non-https" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 FAKE_HASH="$(printf '0%.0s' $(seq 1 64))"
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
@@ -542,6 +556,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: a sha256 mismatch aborts before executing anything" '[ $RC -ne 0 ] && marker_empty && err_has "checksum mismatch" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 FAKE_MANIFEST_MODE=fail
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
@@ -549,6 +564,7 @@ run_script "$INSTALL_OPENWRT_SH"
 check "install-openwrt.sh: an unfetchable manifest aborts with cause and releases URL" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 1 ] && err_has "could not fetch" && err_has "$RELEASES_URL"'
 
 new_case
+FAKE_ARCH=aarch64
 FAKE_MANIFEST="$BAD_MANIFEST"
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"

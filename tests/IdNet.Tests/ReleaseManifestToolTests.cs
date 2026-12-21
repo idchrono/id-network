@@ -8,16 +8,17 @@ namespace IdNet.Tests;
 /// <summary>Spec #378's build-side signer: what <c>tools/IdNet.ReleaseManifest</c> writes into the GitHub Release —
 /// one version entry carrying every canonical release artifact found in the build dir (sha256 + size of the bytes on
 /// disk, absolute <c>releases/download/&lt;tag&gt;/&lt;file&gt;</c> URLs), signed with the release seed. Spec #386 adds
-/// the two OpenWrt clients and the Linux x64 server to the official table so the GitHub install bootstraps can resolve
-/// every platform from the same signed manifest. The golden pins the canonical bytes byte-exact so the published
-/// document can never drift; the signature half proves the document verifies against the seed's public half — the key
-/// <see cref="UpdateFeeds.OfficialReleasePublicKeyHex"/> carries.</summary>
+/// the OpenWrt arm64 client and the Linux x64 server to the official table (#394 retired the openwrt-x64 row) so the
+/// GitHub install bootstraps can resolve every platform from the same signed manifest. The golden pins the canonical
+/// bytes byte-exact so the published document can never drift; the signature half proves the document verifies against
+/// the seed's public half — the key <see cref="UpdateFeeds.OfficialReleasePublicKeyHex"/> carries.</summary>
+[Collection("engine-session")] // the golden test captures the shared Console.Error — serialized with the other Console-capturing suites (cf. CliUsageTests)
 public class ReleaseManifestToolTests
 {
     private const string Version = "2027.01.15.1200"; // the spec's example tag — no 'v' prefix, the stamp clients compare ordinally
     private const string RepoBase = "https://github.com/idchrono/id-network";
 
-    /// <summary>Fixed four-byte-class fixtures: the full canonical release set (clients, OpenWrt clients and server) with trivially known bytes.</summary>
+    /// <summary>Fixed four-byte-class fixtures: the full canonical release set (clients, the OpenWrt client and server) with trivially known bytes.</summary>
     private static readonly (string Name, byte[] Bytes)[] CanonicalFixtures =
     [
         ("idnet-client-linux-x64", [1, 2, 3]),
@@ -25,7 +26,6 @@ public class ReleaseManifestToolTests
         ("idnet-client-win.exe", [6]),
         ("idnet-client-android.apk", [7, 8, 9, 10]),
         ("idnet-client-openwrt-arm64", [11, 12, 13, 14, 15]),
-        ("idnet-client-openwrt-x64", [16, 17]),
         ("idnet-server-linux-x64", [18, 19, 20, 21, 22, 23]),
     ];
 
@@ -53,7 +53,7 @@ public class ReleaseManifestToolTests
             Assert.Equal(Version, manifest.Latest); // the release marks itself latest
             var entry = Assert.Single(manifest.Versions);
             Assert.Equal(Version, entry.Version);
-            Assert.Equal(7, entry.Artifacts.Count);
+            Assert.Equal(6, entry.Artifacts.Count);
             foreach (var (name, bytes) in CanonicalFixtures)
             {
                 var a = entry.Artifacts.Single(x => x.File == name);
@@ -64,7 +64,6 @@ public class ReleaseManifestToolTests
                     "idnet-client-win.exe" => "win-x64",
                     "idnet-client-android.apk" => "android",
                     "idnet-client-openwrt-arm64" => "openwrt-arm64",
-                    "idnet-client-openwrt-x64" => "openwrt-x64",
                     _ => "server-linux-x64",
                 }, a.Platform);
                 Assert.Equal(Sha(bytes), a.Sha256);                    // the hash of the bytes ON DISK — what clients verify downloads against
@@ -102,7 +101,20 @@ public class ReleaseManifestToolTests
         var dir = ArtifactDirWith(CanonicalFixtures);
         try
         {
-            var manifest = ReleaseManifestTool.BuildReleaseManifest(dir, Version, RepoBase, TestManifests.Seed);
+            DownloadsManifest manifest;
+            var err = new StringWriter();
+            var prevErr = Console.Error;
+            try
+            {
+                Console.SetError(err); // capture stderr: the complete six-artifact directory must not trip the skip-with-warning loop
+                manifest = ReleaseManifestTool.BuildReleaseManifest(dir, Version, RepoBase, TestManifests.Seed);
+            }
+            finally
+            {
+                Console.SetError(prevErr);
+            }
+
+            Assert.Equal(string.Empty, err.ToString()); // a complete directory emits no warning on stderr — the warning loop only serves genuinely missing canonical platforms
             Assert.Equal(Golden, manifest.ToJson()); // the exact document CI publishes — keys in record order, url after size, signature last
         }
         finally { Directory.Delete(dir, true); }
@@ -111,7 +123,7 @@ public class ReleaseManifestToolTests
     /// <summary>The exact document the tool writes for <see cref="CanonicalFixtures"/> at <see cref="Version"/> —
     /// pinned byte-for-byte: keys in record order, "url" after "size", the signature last.</summary>
     private const string Golden = """
-        {"latest":"2027.01.15.1200","versions":[{"version":"2027.01.15.1200","artifacts":[{"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","size":3,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-linux-x64"},{"platform":"osx-arm64","file":"idnet-client-mac","sha256":"2fa1b377bf67309f65e5e7bc9d924345ca648dec4e601a398a9cb497dcba3765","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-mac"},{"platform":"win-x64","file":"idnet-client-win.exe","sha256":"67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6","size":1,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-win.exe"},{"platform":"android","file":"idnet-client-android.apk","sha256":"6ff2c765a84cd1cb50960c12d9c436bac1260375f05fa967e2903197f66c4220","size":4,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-android.apk"},{"platform":"openwrt-arm64","file":"idnet-client-openwrt-arm64","sha256":"e8d9fa6e3c0e842df1594d9d938fe91df999f179e899899448aff5de6284381c","size":5,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-arm64"},{"platform":"openwrt-x64","file":"idnet-client-openwrt-x64","sha256":"3a393a862889fd2bcc4a2939b02eab350625a27342e6a8257769839cbd458e5b","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-x64"},{"platform":"server-linux-x64","file":"idnet-server-linux-x64","sha256":"287b4c9b0a0cbbf84d9e9759197b0c382a0e2223ac293a62e67b623930d2e670","size":6,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-server-linux-x64"}]}],"signature":"12810c2907073ac551dada85fdcde5e20328eb8a7dff25c0a785ff769e0c44902e150f6ce7dfdce30429224dd4c67f98c72650babbd763ba6c6117629fe1a40d"}
+        {"latest":"2027.01.15.1200","versions":[{"version":"2027.01.15.1200","artifacts":[{"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","size":3,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-linux-x64"},{"platform":"osx-arm64","file":"idnet-client-mac","sha256":"2fa1b377bf67309f65e5e7bc9d924345ca648dec4e601a398a9cb497dcba3765","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-mac"},{"platform":"win-x64","file":"idnet-client-win.exe","sha256":"67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6","size":1,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-win.exe"},{"platform":"android","file":"idnet-client-android.apk","sha256":"6ff2c765a84cd1cb50960c12d9c436bac1260375f05fa967e2903197f66c4220","size":4,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-android.apk"},{"platform":"openwrt-arm64","file":"idnet-client-openwrt-arm64","sha256":"e8d9fa6e3c0e842df1594d9d938fe91df999f179e899899448aff5de6284381c","size":5,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-arm64"},{"platform":"server-linux-x64","file":"idnet-server-linux-x64","sha256":"287b4c9b0a0cbbf84d9e9759197b0c382a0e2223ac293a62e67b623930d2e670","size":6,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-server-linux-x64"}]}],"signature":"7b5364816a324d6330c02b48cf0cc67b1a56f77e0b392eba08d7c1e5c53fb87d1ad8616193091e2679769008585a78a42e7628b544efcff9018b25ed5c88540b"}
         """;
 
     [Fact]
@@ -194,7 +206,7 @@ public class ReleaseManifestToolTests
                 var onDisk = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
                 Assert.True(UpdateSigning.TryVerify(onDisk, UpdateSigning.PublicHex(TestManifests.Seed))); // the env-var seed's public half vouches — no other key source exists on this path
                 Assert.Equal(Version, onDisk.Latest);
-                Assert.Equal(7, onDisk.Versions[0].Artifacts.Count);
+                Assert.Equal(6, onDisk.Versions[0].Artifacts.Count);
             });
 
             // No --key-file AND no env var → a hard failure naming the secret: never a silently unsigned (or wrongly keyed) manifest.
