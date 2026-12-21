@@ -108,7 +108,7 @@ public class ApkUpdateSigningTests
     [Fact]
     public void A_Corrupt_Manifest_Never_Reaches_Landing_Even_Through_The_Defensive_Wrapper()
     {
-        var offer = new ApkUpdate.Offer(Newer, Sha, $"{Base}/{Newer}/idnet-android.apk"); // selection would have answered null — the wrapper still refuses to trust it
+        var offer = new ApkUpdate.Offer(Newer, Sha, $"{Base}/{Newer}/idnet-client-android.apk"); // selection would have answered null — the wrapper still refuses to trust it
         Assert.Contains("corrupt", ApkUpdate.VerifyOffer("{ this is not json", Base, offer, null, TestManifests.PinnedHex), StringComparison.Ordinal);
     }
 }

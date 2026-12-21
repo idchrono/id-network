@@ -266,7 +266,8 @@ public sealed class UpdateService
     }
 
     /// <summary>The Linux platform key from OS architecture + the runtime identifier (pure, exposed for tests): a
-    /// <c>linux-musl-*</c> runtime is the OpenWrt client (spec #380 — <c>openwrt-arm64</c> / <c>openwrt-x64</c>), a
+    /// <c>linux-musl-arm64</c> runtime is the OpenWrt client (spec #380 — <c>openwrt-arm64</c>; spec #387 dropped the
+    /// x64 publish, so a <c>linux-musl-x64</c> runtime has no artifact — the <c>no-artifact</c> state of #301), a
     /// glibc runtime is the desktop Linux client (<c>linux-arm64</c> / <c>linux-x64</c>). Any other architecture has no
     /// published artifact (null — never guess one). Additive: the glibc keys are byte-identical to before.</summary>
     internal static string? LinuxRidFor(Architecture arch, string runtimeIdentifier)
@@ -274,13 +275,13 @@ public sealed class UpdateService
         var musl = runtimeIdentifier.StartsWith("linux-musl", StringComparison.Ordinal);
         return arch switch
         {
-            Architecture.X64 => musl ? "openwrt-x64" : "linux-x64",
+            Architecture.X64 => musl ? null : "linux-x64",   // a musl-x64 runtime has no published artifact (spec #387) — never guess one
             Architecture.Arm64 => musl ? "openwrt-arm64" : "linux-arm64",
             _ => null,
         };
     }
 
-    /// <summary>The fixed file name a RID's artifact is published under — the deploy layout contract shared with scripts/build.sh --release (plan client-auto-update): idnet-client-linux-x64 / -linux-arm64 / -mac / -win.exe / -openwrt-arm64 / -openwrt-x64. The announcement carries hashes only, so this table decides what to fetch; keep it in sync when a platform lands (phase 3 adds "android" → idnet-android.apk, spec #380 the openwrt keys).</summary>
+    /// <summary>The fixed file name a RID's artifact is published under — the deploy layout contract shared with scripts/build.sh --release (plan client-auto-update): idnet-client-linux-x64 / -linux-arm64 / -mac / -win.exe / -openwrt-arm64. The announcement carries hashes only, so this table decides what to fetch; keep it in sync when a platform lands (phase 3 adds "android" → idnet-client-android.apk, spec #380 the openwrt key, spec #387 the x64 one removed).</summary>
     public static string FileNameForRid(string rid) => rid switch
     {
         "linux-x64" => "idnet-client-linux-x64",
@@ -288,7 +289,6 @@ public sealed class UpdateService
         "osx-arm64" => "idnet-client-mac",
         "win-x64" => "idnet-client-win.exe",
         "openwrt-arm64" => "idnet-client-openwrt-arm64",
-        "openwrt-x64" => "idnet-client-openwrt-x64",
         _ => throw new ArgumentException($"no client artifact is published for platform '{rid}'"),
     };
 

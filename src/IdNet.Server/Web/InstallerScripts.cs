@@ -15,8 +15,8 @@ internal static class InstallerScripts
     /// <summary>The platforms the server bootstrap knows (spec #234: systemd is the only server service, so Linux only).</summary>
     public static readonly IReadOnlyList<string> ServerPlatforms = ["server-linux-x64", "server-linux-arm64"];
 
-    /// <summary>The platforms the OpenWrt bootstrap knows (spec #380: musl aarch64/x86_64 only).</summary>
-    public static readonly IReadOnlyList<string> OpenWrtPlatforms = ["openwrt-arm64", "openwrt-x64"];
+    /// <summary>The platforms the OpenWrt bootstrap knows (spec #380: musl aarch64 only — spec #387 dropped the x64 publish).</summary>
+    public static readonly IReadOnlyList<string> OpenWrtPlatforms = ["openwrt-arm64"];
 
     /// <summary>Validates the <c>base</c> query value: an absolute https URL with a host and no userinfo/query/fragment,
     /// normalized to exactly one trailing slash. Anything else is refused (400) — the page supplies its own

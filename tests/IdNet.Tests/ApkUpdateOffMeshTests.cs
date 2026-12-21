@@ -45,10 +45,10 @@ public class ApkUpdateOffMeshTests
         Assert.NotNull(offer);
         Assert.Equal(Newer, offer.Version);
         Assert.Equal(sha, offer.Sha256); // the ANDROID entry's hash — not another platform's
-        Assert.Equal($"{Base}/{Newer}/idnet-android.apk", offer.Url);              // {downloadsUrl}/{version}/{file}, exactly like desktop
+        Assert.Equal($"{Base}/{Newer}/idnet-client-android.apk", offer.Url);              // {downloadsUrl}/{version}/{file}, exactly like desktop
 
         var noSlash = ApkUpdate.SelectOfferFromManifest(json, Base, Current);      // and without it: same URL, no missing separator
-        Assert.Equal($"{Base}/{Newer}/idnet-android.apk", noSlash!.Url);
+        Assert.Equal($"{Base}/{Newer}/idnet-client-android.apk", noSlash!.Url);
     }
 
     [Fact]
@@ -114,7 +114,7 @@ public class ApkUpdateOffMeshTests
         Assert.NotNull(offer);
         Assert.Equal(middle, offer.Version);
         Assert.Equal("bb", offer.Sha256);
-        Assert.Equal($"{Base}/{middle}/idnet-android.apk", offer.Url); // the download URL follows the OFFERED version's dir
+        Assert.Equal($"{Base}/{middle}/idnet-client-android.apk", offer.Url); // the download URL follows the OFFERED version's dir
     }
 
     [Fact]
@@ -159,7 +159,7 @@ public class ApkUpdateOffMeshTests
         var selected = ServerRoot.TrimEnd('/'); // UpdateFlow.CheckAsync hands the update source over without its trailing slash
 
         var honest = ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer, real)])), selected, Current)!;
-        Assert.Equal($"{selected}/{Newer}/idnet-android.apk", honest.Url);                 // an http source is a source like any other
+        Assert.Equal($"{selected}/{Newer}/idnet-client-android.apk", honest.Url);                 // an http source is a source like any other
         Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, selected, honest));     // agreeing hash → the offer lands
 
         var forged = ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer, tampered)])), selected, Current)!;

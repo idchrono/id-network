@@ -38,7 +38,7 @@ public class DownloadsWebApiTests : IAsyncLifetime
         PublishRelease(OldVersion, ("linux-x64", "idnet-client-linux-x64"), ("osx-arm64", "idnet-client-mac"));
         var newest = PublishRelease(NewVersion, ("linux-x64", "idnet-client-linux-x64"), ("win-x64", "idnet-client-win.exe"));
         // listed in the manifest but absent on disk — the catalog cross-check must drop it from the response too
-        newest.Artifacts.Add(new DownloadArtifact { Platform = "android", File = "idnet-android.apk", Sha256 = new string('0', 64), Size = 1 });
+        newest.Artifacts.Add(new DownloadArtifact { Platform = "android", File = "idnet-client-android.apk", Sha256 = new string('0', 64), Size = 1 });
         File.WriteAllText(Path.Combine(_dlDir, "manifest.json"), _manifest.ToJson());
 
         _state = new DownloadsState(_dlDir);

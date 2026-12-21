@@ -16,7 +16,7 @@ using IdNet.Storage;
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
 // shared with the Linux/macOS clients; this project is the OpenWrt layer — OpenWrtPlatform (TUN, the reused NetConfig
 // policy routing + OpenWrtGateway LAN MASQUERADE/FORWARD guard, OpenWrtDns dnsmasq chain, OpenWrtSystemDns WAN
-// resolver detection, procd/UCI service install). Published self-contained for linux-musl-arm64 / linux-musl-x64.
+// resolver detection, procd/UCI service install). Published self-contained for linux-musl-arm64.
 //
 // The same binary doubles as a headless procd service: `idnet-client-openwrt --config '<join-link>'` joins straight
 // from a web-UI config — nothing else to set up. `run` (the Linux per-app systemd user-scope helper) is not offered:

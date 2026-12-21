@@ -4,8 +4,11 @@ title: Official client update feed (GitHub Releases)
 description: 'Since spec #378 a release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL CLIENT UPDATE FEED. UpdateFeeds holds the three built-in facts — the feed root, the release-signing public key and the PinFor rule that feeds the #210 trust gate (the official feed verifies against the built-in release key, every other root against the profile pin, fail-closed unchanged). Clients with no announced source fall back to the feed (desktop + Android, behind the one-time feedEpoch migration); the manifest carries the additive DownloadArtifact.Url (absolute releases/download URLs, join fallback kept); tools/IdNet.ReleaseManifest signs the document in CI with the IDNET_RELEASE_SIGN_KEY secret. Since spec #386 the manifest also carries the two OpenWrt clients and the Linux x64 server, and the static GitHub Release install scripts under install/ + INSTALL.md read releases/latest/download/manifest.json to install or update every platform. The server backend and routes are untouched — its /downloads/ surface stays legacy, while the public /downloads/ page UI changed to a release catalog only in #386 — and server updates stay operator-run.'
 tags: [client, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
 sources:
+  - id: spec-388
+    resource: https://github.com/idchrono/id-network/issues/388
+    title: 'Rename the Android APK artifact to idnet-client-android.apk — the CI tool canonical table maps the new name to the unchanged android key; already-published releases are honoured as published'
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -136,12 +139,16 @@ artifact it finds and writes the signed `manifest.json` the GitHub Release carri
 
 - **The canonical release artifact table (`CanonicalReleaseArtifacts`) lives in the tool** — the four desktop/Android
   clients of spec #378: `idnet-client-linux-x64` → `linux-x64`, `idnet-client-mac` → `osx-arm64`,
-  `idnet-client-win.exe` → `win-x64`, `idnet-android.apk` → `android`, plus spec
+  `idnet-client-win.exe` → `win-x64`, `idnet-client-android.apk` → `android` (renamed from `idnet-android.apk` by
+  [#388](https://github.com/idchrono/id-network/issues/388) — the platform key stays `android`), plus spec
   [#386](https://github.com/idchrono/id-network/issues/386)'s three additions: `idnet-client-openwrt-arm64` →
   `openwrt-arm64`, `idnet-client-openwrt-x64` → `openwrt-x64`, `idnet-server-linux-x64` → `server-linux-x64`
   (linux-arm64 and server-linux-arm64 are out of the release by decision — a returning platform is a row here + a CI
   pass, nothing else). The additions are additive platform keys (old clients ignore unknown keys; the signing format
-  is unchanged), and OpenWrt clients can now also resolve offers from the official feed.
+  is unchanged), and OpenWrt clients can now also resolve offers from the official feed. The #388 rename is hard on
+  this side too: a release directory still carrying the old file name skips the platform with the missing-name
+  warning below, while ALREADY-PUBLISHED GitHub Releases keep their old asset and their signed manifest names it —
+  clients honour those manifests as published (`Url`/`file`), so pre-rename releases keep offering and installing.
 - **CLI:** `--dir <artifactDir> --version <tag> [--repo-base <url>] [--out <manifestPath>] [--key-file <path>]`. The
   signing seed comes from `--key-file` (a file whose trimmed content is the 64-hex seed) or, when that is not given,
   from the `IDNET_RELEASE_SIGN_KEY` env var (CI's secret); a wrong length or malformed hex is a hard error — signing

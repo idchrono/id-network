@@ -27,7 +27,7 @@ const downloadsOn: DownloadsResponse = {
             version: "2025.10.28.091500",
             artifacts: [
                 { platform: "macos", file: "idnet-client-mac", sha256: "c".repeat(64), size: 7_340_032 },
-                { platform: "android", file: "idnet-android.apk", sha256: "d".repeat(64), size: 6_291_456 },
+                { platform: "android", file: "idnet-client-android.apk", sha256: "d".repeat(64), size: 6_291_456 },
             ],
         },
     ],
@@ -595,11 +595,11 @@ describe("downloads page — the server artifacts are whitelisted (spec #234)", 
     });
 });
 
-// Spec #380 follow-up — `idnet-client-openwrt-arm64` / `idnet-client-openwrt-x64` joined ReleasePublisher.ArtifactNames and
-// the card's mirror (utils.ts ARTIFACT_NAMES) in lockstep, so the folder review must accept them instead of silently
-// skipping them: a folder carrying ONLY the router files reviews, uploads every one of them and publishes as an
-// OpenWrt-only release. Strays stay skipped.
-describe("downloads page — the OpenWrt artifacts are whitelisted (spec #380)", () => {
+// Spec #380 follow-up — the OpenWrt names joined ReleasePublisher.ArtifactNames and the card's mirror
+// (utils.ts ARTIFACT_NAMES) in lockstep, so the folder review accepts them instead of silently skipping them.
+// Spec #387 then dropped the x64 publish — arm64-only going forward: a folder carrying ONLY the arm64 router file
+// reviews, uploads it and publishes as an OpenWrt-only release, while the x64 name is a stray the card skips again.
+describe("downloads page — the OpenWrt arm64 artifact is whitelisted (spec #380, x64 dropped in #387)", () => {
     const STAMP_W = "2026.11.08.101500"; // the staged OpenWrt-release folder picked below
 
     beforeEach(() => {
@@ -608,54 +608,51 @@ describe("downloads page — the OpenWrt artifacts are whitelisted (spec #380)",
         vi.stubGlobal("XMLHttpRequest", FakeXHR);
     });
 
-    it("a folder carrying only the OpenWrt names reviews, uploads both files and publishes an OpenWrt-only release", async () => {
+    it("a folder carrying only the OpenWrt arm64 name reviews, uploads the file and publishes an OpenWrt-only release", async () => {
         const published = {
             version: STAMP_W,
             latest: true,
             artifacts: [
                 { platform: "openwrt-arm64", file: "idnet-client-openwrt-arm64", sha256: "a".repeat(64), size: 95_000_000 },
-                { platform: "openwrt-x64", file: "idnet-client-openwrt-x64", sha256: "b".repeat(64), size: 97_000_000 },
             ],
         };
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/publish": published });
         await openTab("Maintenance");
 
-        pickFolder([artifactFile(`release-${STAMP_W}/idnet-client-openwrt-arm64`), artifactFile(`release-${STAMP_W}/idnet-client-openwrt-x64`)]);
-        await waitFor(() => expect(publishBtn().disabled).toBe(false)); // the OpenWrt names alone arm the review — nothing gets skipped any more
+        pickFolder([artifactFile(`release-${STAMP_W}/idnet-client-openwrt-arm64`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false)); // the arm64 name alone arms the review — nothing gets skipped
 
-        expect(document.body.textContent).toContain(`release ${STAMP_W} — 2 artifact(s):`);
+        expect(document.body.textContent).toContain(`release ${STAMP_W} — 1 artifact(s):`);
         const review = [...document.querySelectorAll("p.mono.dim")].map((p) => p.textContent ?? "");
-        expect(review).toHaveLength(2);
+        expect(review).toHaveLength(1);
         expect(review[0]).toContain("idnet-client-openwrt-arm64");
-        expect(review[1]).toContain("idnet-client-openwrt-x64");
 
         fireEvent.click(publishBtn());
-        await waitFor(() => expect(FakeXHR.requests).toHaveLength(2)); // one raw PUT per router file, same route as every other artifact
+        await waitFor(() => expect(FakeXHR.requests).toHaveLength(1)); // one raw PUT for the router file, same route as every other artifact
         expect(FakeXHR.requests.map((r) => r.url)).toEqual([
             `/api/downloads/artifact/${STAMP_W}/idnet-client-openwrt-arm64`,
-            `/api/downloads/artifact/${STAMP_W}/idnet-client-openwrt-x64`,
         ]);
-        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain(`published ${STAMP_W} — 2 artifact(s), now latest`));
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain(`published ${STAMP_W} — 1 artifact(s), now latest`));
         const publishes = fetchMock.mock.calls
             .filter(([p, init]) => String(p) === "/api/downloads/publish" && (init as RequestInit).method === "POST")
             .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { version: string });
         expect(publishes).toEqual([{ version: STAMP_W }]); // the all-OpenWrt folder publishes as its own release
     });
 
-    it("a mixed folder uploads the OpenWrt files beside the client ones and still skips the strays", async () => {
+    it("a mixed folder uploads the OpenWrt arm64 file beside the client ones and still skips the strays — x64 included (#387)", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn });
         await openTab("Maintenance");
 
         pickFolder([
             artifactFile(`release-${STAMP_W}/idnet-client-linux-x64`),
             artifactFile(`release-${STAMP_W}/idnet-client-openwrt-arm64`),
-            artifactFile(`release-${STAMP_W}/idnet-client-openwrt-x64`),
+            artifactFile(`release-${STAMP_W}/idnet-client-openwrt-x64`), // #387: the x64 publish is gone — the name is a stray again
             artifactFile(`release-${STAMP_W}/manifest.json`),
             artifactFile(`release-${STAMP_W}/.stamped`),
             artifactFile(`release-${STAMP_W}/idnet-client-openwrt-mips`), // no MIPS router binary ships — the name stays a stray
         ]);
         await waitFor(() => expect(publishBtn().disabled).toBe(false));
         const review = [...document.querySelectorAll("p.mono.dim")].map((p) => (p.textContent ?? "").split(" · ")[0]);
-        expect(review).toEqual(["idnet-client-linux-x64", "idnet-client-openwrt-arm64", "idnet-client-openwrt-x64"]); // the whitelist admits the router pair and nothing else
+        expect(review).toEqual(["idnet-client-linux-x64", "idnet-client-openwrt-arm64"]); // the whitelist admits the arm64 router artifact and nothing else
     });
 });
