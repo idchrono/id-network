@@ -261,11 +261,12 @@ run_script() { # $1 = script path, rest = arguments after sh -s --
 make_openwrt_root() { # $1 = DISTRIB_RELEASE
   TEST_ROOT="$WORK/openwrt-root"
   rm -rf "$TEST_ROOT"
-  mkdir -p "$TEST_ROOT/etc/ssl/certs" "$TEST_ROOT/dev/net" "$TEST_ROOT/usr/lib"
+  mkdir -p "$TEST_ROOT/etc/ssl/certs" "$TEST_ROOT/dev/net" "$TEST_ROOT/lib" "$TEST_ROOT/usr/lib"
   printf "DISTRIB_RELEASE='%s'\n" "$1" > "$TEST_ROOT/etc/openwrt_release"
   ln -s /dev/null "$TEST_ROOT/dev/net/tun"
+  # OpenWrt's real layout: libstdcpp6 ships /usr/lib/libstdc++.so.6, libgcc1 ships /lib/libgcc_s.so.1.
   : > "$TEST_ROOT/usr/lib/libstdc++.so.6"
-  : > "$TEST_ROOT/usr/lib/libgcc_s.so.1"
+  : > "$TEST_ROOT/lib/libgcc_s.so.1"
 }
 
 # =============================================================================================
@@ -521,15 +522,32 @@ TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
 rm -f "$TEST_ROOT/usr/lib/libstdc++.so.6"
 run_script "$INSTALL_OPENWRT_SH"
-check "install-openwrt.sh: missing libstdcpp6 aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "libstdcpp6" && err_has "$RELEASES_URL"'
+check "install-openwrt.sh: missing libstdcpp6 aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "opkg install libstdcpp6 — see" && ! err_has "libgcc1" && err_has "$RELEASES_URL"'
 
 new_case
 FAKE_ARCH=aarch64
 TEST_ROOT="$WORK/openwrt-root"
 make_openwrt_root "24.10.0"
-rm -f "$TEST_ROOT/usr/lib/libgcc_s.so.1"
+rm -f "$TEST_ROOT/lib/libgcc_s.so.1"
 run_script "$INSTALL_OPENWRT_SH"
-check "install-openwrt.sh: missing libgcc1 aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "libgcc1" && err_has "$RELEASES_URL"'
+check "install-openwrt.sh: missing libgcc1 aborts before downloading" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "opkg install libgcc1 — see" && ! err_has "libstdcpp6" && err_has "$RELEASES_URL"'
+
+new_case
+FAKE_ARCH=aarch64
+TEST_ROOT="$WORK/openwrt-root"
+make_openwrt_root "24.10.0"
+rm -f "$TEST_ROOT/usr/lib/libstdc++.so.6" "$TEST_ROOT/lib/libgcc_s.so.1"
+run_script "$INSTALL_OPENWRT_SH"
+check "install-openwrt.sh: both C++ runtime packages missing are named together" '[ $RC -ne 0 ] && marker_empty && [ "$(calls_count)" -eq 0 ] && err_has "opkg install libstdcpp6 libgcc1" && err_has "$RELEASES_URL"'
+
+new_case
+FAKE_ARCH=aarch64
+TEST_ROOT="$WORK/openwrt-root"
+make_openwrt_root "24.10.0"
+mv "$TEST_ROOT/lib/libgcc_s.so.1" "$TEST_ROOT/usr/lib/libgcc_s.so.1"
+mv "$TEST_ROOT/usr/lib/libstdc++.so.6" "$TEST_ROOT/lib/libstdc++.so.6"
+run_script "$INSTALL_OPENWRT_SH"
+check "install-openwrt.sh: the C++ runtime is accepted from either /lib or /usr/lib" '[ $RC -eq 0 ] && ! err_has "libstdcpp6" && ! err_has "libgcc1"'
 
 new_case
 FAKE_ARCH=aarch64
