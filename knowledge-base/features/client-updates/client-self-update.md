@@ -6,6 +6,9 @@ tags: [client, updates, security]
 status: stable
 generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt) — the openwrt-arm64/openwrt-x64 offer keys (UpdateService.LinuxRidFor: linux-musl-* → openwrt-*), the two canonical artifact names and the procd self-update restart seam'
@@ -110,7 +113,7 @@ sources:
     title: The built-in official update feed (spec #378) — OfficialRoot (the GitHub-releases root) + OfficialReleasePublicKeyHex + IsOfficial/PinFor (the ONE pin wrap before VerifyOffer: the official feed verifies against the release key, every other root the profile pin) + the ReleasePublicKeyHexOverride test seam
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
-    title: The build-side official-feed manifest generator/signer (spec #378) — the canonical client artifact table, sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed; not shipped
+    title: The build-side official-feed manifest generator/signer (spec #378, manifest table extended by spec #386) — the canonical release artifact table (4 desktop/Android clients + 2 OpenWrt clients + server-linux-x64), sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed; not shipped
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -186,7 +189,7 @@ Let a client replace its own binary with a newer build published at its update s
 # Install vs update
 
 The product owns both ends (spec [#215](https://github.com/idchrono/id-network/issues/215)): a client is installed by its
-own `install-service` verb — directly or through the `/downloads/` one-liner — and **re-running that same command is the
+own `install-service` verb — directly or through the GitHub Release one-liner in `INSTALL.md` (or the legacy `/downloads/` bootstrap, spec #386) — and **re-running that same command is the
 supported in-place update**: it compares the installed binary's `--version`, stops the service, replaces the bytes and
 restarts, without rewriting the unit/plist/`service-args.json` (so a pinned `--web`/`--exit-node`/`--config` survives).
 The retired shell installers and deploy scripts are gone; see [install and update](install-service.md). The rest of

@@ -12,7 +12,7 @@
 // answers 401 {error:"unauthorized"} unless Authorization carries the LIVE session — expireSession() expires it (sliding TTL), and the
 // stubServer/renderAtGate option failAuthStatus:N makes the next N GET /api/auth/status answer 500 (probe-failure tests). A table row
 // of the form `401` (any numeric status) answers that path with the error status + {error:"unauthorized"} instead of a canned 200.
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { vi, expect } from "vitest";
 import App from "../App";
@@ -618,7 +618,7 @@ export function stubServer(
     return fetchMock;
 }
 
-export const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+export const settle = (): Promise<void> => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
 
 /** Renders App signed-in and waits for the gate to flip away (no jest-dom here — plain className check like the vanilla classList). */
 export async function renderAuthed(overrides: Record<string, unknown> = {}) {

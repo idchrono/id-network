@@ -6,6 +6,9 @@ tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
 generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt) — build.sh --release also emits the musl idnet-client-openwrt-arm64/-x64 artifacts, and the /downloads/install-openwrt.sh bootstrap installs/updates the router client over https'
@@ -23,7 +26,7 @@ sources:
     title: The pull-request verification workflow — the dotnet + vitest gates and ONE build.sh --release pass over every release platform, with NO manifest signing and NO release publishing
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
-    title: The build-side official-feed manifest generator/signer — canonical client artifact table, sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
+    title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + 2 OpenWrt clients + server-linux-x64 since spec #386), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
   - id: spec-337
     resource: https://github.com/idchrono/id-network/issues/337
     title: 'Network settings reset — cleanup-routing runs the one shared NetworkReset.Run sequence (drain, guard lift, exit-node NAT in both modes, leftover probe) that the web UI Diagnostics → Network settings action runs too'
@@ -181,27 +184,35 @@ git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 --is-ancestor`: the tagged commit must sit on `origin/master` → **stable**, else on `origin/develop` → **dev**, else
 the run stops without publishing) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites (the release
 gate; `TMPDIR` is pinned to the runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the
-root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 4 client
-artifacts + `idnet-server-linux-x64`) → `tools/IdNet.ReleaseManifest` signs `manifest.json` with
-`IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes, absolute `releases/download/<tag>/<file>` URLs) →
-`gh release create "$TAG" release/*` (a **dev** tag adds `--prerelease`) — the release carries the 4 client artifacts
-+ `idnet-server-linux-x64` (+ the original `idnet-server` and `.release-stamp`) + `manifest.json`.
+root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 7 canonical
+release artifacts: 4 desktop/Android clients, both OpenWrt clients, `idnet-server-linux-x64`) →
+`tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
+absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" release/*` (a **dev** tag adds
+`--prerelease`) — the release carries the 7 canonical artifacts (+ the original `idnet-server` and `.release-stamp`) +
+`manifest.json`.
 
 Notes: **stable vs dev** — a `master` tag is an ordinary release and is what `releases/latest` (the official feed's
 root) serves; a `develop` tag is a **prerelease** and stays out of `releases/latest`, so the official feed only ever
-points at stable builds (dev releases are still listed under Releases, for testing); **linux-arm64 is out of the
-release by decision** (returning it is one CI pass + a manifest entry + a row in the tool's table, nothing else — such
-machines record the `no-artifact` outcome and silently stay up-to-date); the release key is long-lived — a clean
-rotation needs a future `nextKey`-aware build (the manifest carries a single `signature` field), so rotation is a
-multi-step migration.
+points at stable builds (dev releases are still listed under Releases, for testing); **linux-arm64 and
+server-linux-arm64 are out of the release by decision** (returning one is one CI pass + a manifest entry + a row in
+the tool's table, nothing else — such machines record the `no-artifact` outcome and silently stay up-to-date); the
+release key is long-lived — a clean rotation needs a future `nextKey`-aware build (the manifest carries a single
+`signature` field), so rotation is a multi-step migration. The signed manifest is also what the GitHub install scripts
+read: the root `INSTALL.md` and `install/install*.sh|ps1` (spec #386) download the latest release's artifact for the
+host, verify its SHA-256 and run its `install-service` ([install and update](../features/client-updates/install-service.md#github-release-install-scripts-and-installmd-spec-386)).
 
 ## 1. Install the clients
 
-The primary path is the server's public **`/downloads/`** page: it shows one command per desktop OS (https only) that
-downloads the current release, verifies its sha-256 and runs the client's own `install-service` — which installs the
-client as a system service, or updates an existing install in place
-([install and update](../features/client-updates/install-service.md)). A manual `scp` of the built binary still works
-for a machine with no page access (`chmod +x` it there; `--config <link>` to enrol).
+The primary path is [`INSTALL.md`](../../INSTALL.md) on GitHub: one copyable command per platform — `install.sh` for
+Linux (x64/arm64) and macOS Apple Silicon, `install.ps1` for Windows x64 (elevated), `install-server.sh` for the Linux
+server and `install-openwrt.sh` for OpenWrt (arm64/x64, root shell) — pinned to the stable `master` branch. Each static
+script reads `https://github.com/idchrono/id-network/releases/latest/download/manifest.json`, verifies the artifact's
+sha256 and runs the binary's own `install-service`, which installs the client as a system service or updates an
+existing install in place; re-running the same command updates it
+([install and update](../features/client-updates/install-service.md)). The server's `/downloads/` page is a release
+catalog only since spec #386 (the legacy `/downloads/install*.sh` routes remain reachable by direct URL). A manual
+`scp` of the built binary still works for a machine with no GitHub access (`chmod +x` it there; `--config <link>` to
+enrol).
 
 ## 2. Start the server (on the VPS)
 
@@ -619,8 +630,8 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 
 ## Remote host permissions (sudo requirement)
 
-Every install (`idnet-server install-service`, or the client's `install-service` behind the `/downloads/` command)
-registers a **systemd system unit**, so it needs a target with systemd (`/run/systemd/system` present — containers
+Every install (`idnet-server install-service`, or the client's `install-service` behind the install command from
+`INSTALL.md` — or the legacy `/downloads/` bootstrap) registers a **systemd system unit**, so it needs a target with systemd (`/run/systemd/system` present — containers
 without it fail) and **root** (the command refuses a non-root run; run it via `sudo`). A non-root SSH session is fine as
 long as `sudo -n true` succeeds: an interactive password prompt cannot be answered in a non-tty provisioning step, and
 `sudo -n` is exactly what distinguishes the two. On Fedora/RHEL the wheel group grants
@@ -797,8 +808,8 @@ The rules persist across reboots (ufw is enabled at boot).
 The desktop client installs itself: `sudo idnet-client-linux install-service [--join URL|FILE]` copies the binary to
 `/usr/local/bin/idnet-client-linux`, writes and enables `idnet-client-linux.service`, and starts it. Re-running the same
 command updates the binary in place (the unit and its arguments are never rewritten); `--dry-run` prints the plan and the
-unit text without touching the system. The primary path is still the server's `/downloads/` one-liner, which
-downloads + verifies the release and calls exactly this verb
+unit text without touching the system. The primary path is still the GitHub Release one-liner from `INSTALL.md`
+(`install/install.sh`), which downloads + verifies the release and calls exactly this verb
 ([install and update](../features/client-updates/install-service.md)).
 
 ```bash
@@ -846,21 +857,26 @@ sudo ./idnet-client-linux install-service --join /etc/idnet/gw.json --exit-node
 sudo ./idnet-client-linux install-service --join /etc/idnet/office.json
 ```
 
-A consumer node on another machine can be provisioned over one ssh call with the public installer (it downloads and
-verifies the current release, then installs the service unenrolled or with a one-time join link):
+A consumer node on another machine can be provisioned over one ssh call with the public GitHub bootstrap
+(spec #386: `install/install.sh` reads the official release manifest, downloads and verifies the current release, then
+installs the service unenrolled or with a one-time join link):
 
 ```bash
-ssh <host> 'curl -fsSL "https://<server>/downloads/install.sh?base=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=\"\"))" "https://<server>/downloads/")" | sudo sh -s -- --join "<link>"'
+ssh <host> 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join "<link>"'
 # or scp a locally built client and run it: sudo ./idnet-client-linux install-service --join <link>
 ```
 
-An OpenWrt router (24.10+, aarch64 — x86_64 is refused explicitly since #387) provisions the same way with its own bootstrap — it checks the release
-floor, architecture and dependencies, verifies the artifact and installs the procd service
+An OpenWrt router (24.10+, aarch64 — releases carry arm64 only since #387) provisions the same way with its own GitHub bootstrap
+(`install/install-openwrt.sh`) — it checks the release
+floor, architecture and dependencies before any download or host change, verifies the artifact and installs the procd service
 ([OpenWrt client](../clients/openwrt-client.md), #380):
 
 ```bash
-ssh root@router 'curl -fsSL "https://<server>/downloads/install-openwrt.sh?base=<url-encoded https downloads root>" | sh -s -- --join "<link>" --web-host 192.168.1.1'
+ssh root@router 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh -s -- --join "<link>" --web-host 192.168.1.1'
 ```
+
+The legacy server-hosted commands (`/downloads/install.sh?base=…`, `/downloads/install-openwrt.sh?base=…`) still work
+by direct URL for a server's own catalog ([downloads endpoint](../features/client-updates/downloads-endpoint.md#install-bootstraps-specs-215-234-380)).
 
 The role is part of the service arguments (`--exit-node`); changing it means re-installing with or without the flag (or
 editing the unit), because an update deliberately never rewrites the service definition. `--exit-node` writes

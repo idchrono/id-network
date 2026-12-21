@@ -315,7 +315,8 @@ public sealed class LeakGuardLifecycleTests
         try
         {
             Assert.Null(fx.App.RequestConnect(p)); // arm #1: no interface name yet
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+            // State flips before the synchronous StateChanged handlers refresh the guard — wait for the refreshed effects.
+            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.Installs >= 2 && fx.Platform.ResyncedSets.Count >= 2, CancellationToken.None, 30_000);
 
             Assert.Equal(2, fx.Platform.Installs); // the edge INTO the session re-converged (idempotent install = refresh)
             Assert.Null(fx.Platform.Policies[0].TunnelInterface);

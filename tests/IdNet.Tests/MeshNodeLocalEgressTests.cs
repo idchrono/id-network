@@ -89,12 +89,15 @@ public sealed class MeshNodeLocalEgressTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel, gwRule, gwApp);
 
         foreach (var s in Scenarios)
         {
-            obsC.Write(Packet(s.Marker, s.Protocol, s.SrcPort, s.Dst ?? gwSel.OverlayIp!, client.OverlayIp!));
             var via = withEgress ? s.WithEgress : s.WithoutEgress;
-            Assert.True(await collectors[via].WaitForAsync(s.Marker), $"{s.Marker} did not leave through {via}");
+            var packet = Packet(s.Marker, s.Protocol, s.SrcPort, s.Dst ?? gwSel.OverlayIp!, client.OverlayIp!);
+            Assert.True(
+                await MeshEgressTestSupport.WriteUntilAsync(obsC, [packet], () => collectors[via].Has(s.Marker)),
+                $"{s.Marker} did not leave through {via}");
         }
 
         AssertOneExitEach(collectors, Scenarios.Select(s => (s.Marker, withEgress ? s.WithEgress : s.WithoutEgress)));
@@ -133,12 +136,13 @@ public sealed class MeshNodeLocalEgressTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel);
 
         var expected = new List<(string Marker, Via Via)>();
         async Task SendAsync(string marker, IPAddress dst, Via via)
         {
-            obsC.Write(Packet(marker, 6, OtherPort, dst, client.OverlayIp!));
-            Assert.True(await collectors[via].WaitForAsync(marker), $"{marker} did not leave through {via}");
+            var packet = Packet(marker, 6, OtherPort, dst, client.OverlayIp!);
+            Assert.True(await MeshEgressTestSupport.WriteUntilAsync(obsC, [packet], () => collectors[via].Has(marker)), $"{marker} did not leave through {via}");
             expected.Add((marker, via));
         }
 
@@ -195,21 +199,18 @@ public sealed class MeshNodeLocalEgressTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel);
         Assert.Equal(0, client.FragmentAffinityCount);
 
         var expected = new List<(string Marker, Via Via)>();
         async Task SendAsync(IEnumerable<byte[]> fragments, IEnumerable<string> parts, Via via)
         {
-            foreach (var pkt in fragments)
-            {
-                obsC.Write(pkt);
-            }
-
-            foreach (var part in parts)
-            {
-                Assert.True(await collectors[via].WaitForAsync(part), $"{part} did not leave through {via}");
-                expected.Add((part, via));
-            }
+            var packets = fragments.ToList();
+            var partsList = parts.ToList();
+            Assert.True(
+                await MeshEgressTestSupport.WriteUntilAsync(obsC, packets, () => partsList.All(collectors[via].Has)),
+                $"{string.Join(", ", partsList.Where(p => !collectors[via].Has(p)))} did not leave through {via}");
+            expected.AddRange(partsList.Select(part => (part, via)));
         }
 
         await SendAsync(Datagram(client.OverlayIp!, Unmapped, 0x2001, LocalAppPort, "app"), Parts("app"), Via.Local);       // the app's verdict
@@ -297,13 +298,14 @@ public sealed class MeshNodeLocalEgressTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel);
         Assert.Null(client.LocalEgress);
         Assert.Null(client.FragmentAffinityCount); // no hook: no table
 
         async Task SendAsync(string marker, Via via)
         {
-            obsC.Write(Packet(marker, 6, OtherPort, Unmapped, client.OverlayIp!));
-            Assert.True(await collectors[via].WaitForAsync(marker), $"{marker} did not leave through {via}");
+            var packet = Packet(marker, 6, OtherPort, Unmapped, client.OverlayIp!);
+            Assert.True(await MeshEgressTestSupport.WriteUntilAsync(obsC, [packet], () => collectors[via].Has(marker)), $"{marker} did not leave through {via}");
         }
 
         await SendAsync("before-wiring", Via.Selection);
