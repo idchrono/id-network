@@ -398,7 +398,7 @@ aarch64 (the declared hardware floor: ≥256 MB RAM, flash/extroot for the ~100 
 `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime) — each missing dependency names its `opkg install`
 remedy. Only then does it download, SHA-256-verify and run the binary's own `install-service "$@"` (flags after
 `sh -s --`, e.g. `--join '<link>' --web-host 192.168.1.1`); re-running it is the supported update path. The public
-page renders the OpenWrt row (`OpenWrt · arm64 / x64 · root shell` — the label quotes the UI string as the source
+page renders the OpenWrt row (`OpenWrt · arm64 · root shell` — the label quotes the UI string as the source
 writes it) piping to plain `sh`, not `sudo sh` — OpenWrt's shell IS root (the script refuses a non-root run);
 [packaging/openwrt/README.md](../../../packaging/openwrt/README.md) also documents the manual ipk path
 (`opkg install ./file.ipk`, no feed hosting).

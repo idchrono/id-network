@@ -106,7 +106,7 @@ export const PublicDownloads: Story = {
 
 // Spec #234: the install panel renders its copyable commands only in a secure context, and Storybook on http://localhost is
 // not one — the same override the vitest cases use shows the panel's five rows (three client + the Linux · server command
-// of install-server.sh + the OpenWrt · arm64 / x64 · root shell command of install-openwrt.sh, spec #380) against the very
+// of install-server.sh + the OpenWrt · arm64 · root shell command of install-openwrt.sh, spec #380) against the very
 // same fixture catalog the demo serves.
 export const PublicDownloadsInstall: Story = {
     name: "Downloads · install commands",

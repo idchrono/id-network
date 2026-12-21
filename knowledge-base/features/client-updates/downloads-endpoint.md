@@ -149,7 +149,7 @@ a non-root/non-admin run all abort **before** anything is executed. The server b
 verifies the sha256 and runs the binary's own `install-service "$@"` (the EXIT trap removes the temp file when it returns) — install flags arrive after `sh -s --`
 (`… | sudo sh -s -- --web-port 8787 --run-as idnet`); re-running the command after publishing a new release is the supported
 one-command server update (unit and `web.env` kept) — see [install-service → Page bootstraps](install-service.md#page-bootstraps-and-the-https-rule).
-The public page shows the five commands (Linux, macOS, Windows, Linux · server, OpenWrt · arm64 / x64 · root shell) only
+The public page shows the five commands (Linux, macOS, Windows, Linux · server, OpenWrt · arm64 · root shell) only
 over https (`location.protocol`); over http it shows a single hint instead, because piping a
 script over cleartext is unverifiable code execution (the dev-only `?demo-https=1` flag lets the fixtures demo capture
 the block). The OpenWrt row (the #380 follow-up) points at `install-openwrt.sh` with the same `?base=` idiom and pipes to

@@ -119,7 +119,7 @@ function installRows(origin: string): InstallRow[] {
         { os: "macOS", detail: "Apple Silicon", command: unix },
         { os: "Windows", detail: "x64 · elevated PowerShell", command: windows },
         { os: "Linux", detail: "server", command: server },
-        { os: "OpenWrt", detail: "arm64 / x64 · root shell", command: openwrt },
+        { os: "OpenWrt", detail: "arm64 · root shell", command: openwrt },
     ];
 }
 

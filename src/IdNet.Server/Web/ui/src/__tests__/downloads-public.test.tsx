@@ -185,7 +185,7 @@ describe("public downloads — install block", () => {
         expect(view.container.querySelector("#downloads-install-insecure")).toBeNull();
 
         const labels = [...panel.querySelectorAll(".row-label")].map((l) => l.textContent);
-        expect(labels).toEqual(["Linux · x64 / arm64", "macOS · Apple Silicon", "Windows · x64 · elevated PowerShell", "Linux · server", "OpenWrt · arm64 / x64 · root shell"]);
+        expect(labels).toEqual(["Linux · x64 / arm64", "macOS · Apple Silicon", "Windows · x64 · elevated PowerShell", "Linux · server", "OpenWrt · arm64 · root shell"]);
 
         const expected = commands();
         const rendered = [...panel.querySelectorAll("pre.cfg")].map((p) => p.textContent);
@@ -246,7 +246,7 @@ describe("public downloads — install block", () => {
         vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64", clipboard: { writeText } });
         const view = await mount(true);
 
-        const label = rowLabel(view.container, "OpenWrt · arm64 / x64 · root shell");
+        const label = rowLabel(view.container, "OpenWrt · arm64 · root shell");
         expect(label, "the OpenWrt row is missing").toBeTruthy(); // the panel offers the router bootstrap over https
         expect(label?.nextElementSibling?.querySelector("button")?.textContent).toBe("copy"); // the kit CopyButton, not a new widget
         expect(label?.nextElementSibling?.nextElementSibling?.textContent).toBe(commands().openwrt); // its command block below the row
