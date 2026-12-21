@@ -9,6 +9,9 @@ sources:
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
     title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
+  - id: spec-395
+    resource: https://github.com/idchrono/id-network/issues/395
+    title: 'Split the CI PR gate into parallel jobs (dotnet tests / web UI / release build) — three parallel gates + the verify aggregator (the single required status check), NuGet cache, concurrent vitest suites, workflow-level concurrency group'
   - id: spec-388
     resource: https://github.com/idchrono/id-network/issues/388
     title: 'Rename the Android APK artifact to idnet-client-android.apk — the build artifact lists carry the new name'
@@ -29,7 +32,7 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest gates, ONE build.sh --release pass, ReleaseManifest signing, gh release create (a dev tag adds --prerelease)
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: The pull-request verification workflow — the dotnet + vitest gates and ONE build.sh --release pass over every release platform, with NO manifest signing and NO release publishing
+    title: The pull-request verification workflow — three parallel gates (dotnet-tests: NuGet-cached dotnet test, NO android workload; web-ui-tests: both vitest suites concurrently; release-build: android workload + ONE build.sh --release pass over every release platform) fanned into the verify aggregator, the single required status check in branch protection, with NO manifest signing and NO release publishing
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
     title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 since spec #386; #394 retired the openwrt-x64 row), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
@@ -165,7 +168,12 @@ clients which never heard of a server check ([official update feed](../features/
 A release is cut **only from a commit already merged into `master` or `develop`**: a tag on `master` publishes a
 **stable** release (the one `releases/latest` serves), a tag on `develop` publishes a **dev** release (marked
 prerelease, so it stays out of `releases/latest`); a tag on any other branch is refused without publishing. Pull
-requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`.
+requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`: since
+[#395](https://github.com/idchrono/id-network/issues/395) the gates run as three parallel jobs (`dotnet-tests` —
+the TMPDIR-pinned `dotnet test` behind a NuGet cache and NO android workload; `web-ui-tests` — both vitest suites
+concurrently; `release-build` — the android workload + the verification build) fanned into the `verify` aggregator,
+the single required status check in branch protection (unchanged); a workflow-level `concurrency` group cancels
+superseded PR runs. Wall-clock drops to the slowest gate (~4:45, the dotnet suite); billed minutes stay ≈ unchanged.
 The server's code is NOT touched: the workflow does not deploy to the VPS (server updates stay manual — from the
 release's `idnet-server-linux-x64` asset or the `update-server.sh` flow below), and the server's own `/downloads/`
 catalog keeps working as before for announced sources ([downloads endpoint](../features/client-updates/downloads-endpoint.md)).
