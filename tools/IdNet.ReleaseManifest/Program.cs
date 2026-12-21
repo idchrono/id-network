@@ -24,7 +24,7 @@ public static class ReleaseManifestTool
         ("idnet-client-linux-x64", "linux-x64"),
         ("idnet-client-mac", "osx-arm64"),
         ("idnet-client-win.exe", "win-x64"),
-        ("idnet-android.apk", "android"),
+        ("idnet-client-android.apk", "android"),
         ("idnet-client-openwrt-arm64", "openwrt-arm64"),
         ("idnet-client-openwrt-x64", "openwrt-x64"),
         ("idnet-server-linux-x64", "server-linux-x64"),

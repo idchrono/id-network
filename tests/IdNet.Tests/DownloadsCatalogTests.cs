@@ -40,12 +40,12 @@ public class DownloadsCatalogTests
     [Fact]
     public void Manifest_Round_Trips_Through_Wire_Shape()
     {
-        var manifest = Manifest("2026.10.08-153000", Entry("2026.10.08-153000", Artifact("linux-x64", "idnet-client-linux-x64", 987), Artifact("android", "idnet-android.apk", 42)));
+        var manifest = Manifest("2026.10.08-153000", Entry("2026.10.08-153000", Artifact("linux-x64", "idnet-client-linux-x64", 987), Artifact("android", "idnet-client-android.apk", 42)));
 
         // Wire shape per plan: camelCase keys, nulls omitted — pinned exactly.
         var expected = "{\"latest\":\"2026.10.08-153000\",\"versions\":[{\"version\":\"2026.10.08-153000\",\"artifacts\":[" +
             $"{{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"{HashFor("idnet-client-linux-x64")}\",\"size\":987}}," +
-            $"{{\"platform\":\"android\",\"file\":\"idnet-android.apk\",\"sha256\":\"{HashFor("idnet-android.apk")}\",\"size\":42}}]}}]}}";
+            $"{{\"platform\":\"android\",\"file\":\"idnet-client-android.apk\",\"sha256\":\"{HashFor("idnet-client-android.apk")}\",\"size\":42}}]}}]}}";
         Assert.Equal(expected, manifest.ToJson());
 
         var back = DownloadsManifest.Parse(manifest.ToJson());

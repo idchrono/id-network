@@ -352,7 +352,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     {
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("the newest release")));
 
-        Assert.Equal(HttpStatusCode.OK, (await Put(OldVersion, "idnet-android.apk", Content("an older stamp"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(OldVersion, "idnet-client-android.apk", Content("an older stamp"))).StatusCode);
         using var stale = await Publish(OldVersion);
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
         Assert.Contains("older than", JsonDocument.Parse(await stale.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
@@ -424,7 +424,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     {
         // Distinct platforms: under per-platform retention (plan #132) a v2 publishing the SAME artifact would replace
         // v1's copy entirely, leaving one release — the DELETE-under-test needs two coexisting ones.
-        await StageAndPublishAsync(OldVersion, ("idnet-android.apk", Content("old bytes")));
+        await StageAndPublishAsync(OldVersion, ("idnet-client-android.apk", Content("old bytes")));
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("new bytes")));
 
         using var del = await _http.SendAsync(Req(HttpMethod.Delete, $"/api/downloads/{NewVersion}"));
@@ -447,7 +447,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     public async Task Delete_When_Manifest_Rewrite_Fails_Answers_500_JSON_Naming_The_Reason()
     {
         // Distinct platforms so both releases coexist under per-platform retention (plan #132) — the delete must reach the manifest rewrite.
-        await StageAndPublishAsync(OldVersion, ("idnet-android.apk", Content("old bytes")));
+        await StageAndPublishAsync(OldVersion, ("idnet-client-android.apk", Content("old bytes")));
         await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("new bytes")));
 
         // Sabotage the manifest rewrite deterministically on every platform: a DIRECTORY named manifest.json makes the

@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
 sources:
+  - id: spec-388
+    resource: https://github.com/idchrono/id-network/issues/388
+    title: 'Rename the Android APK artifact to idnet-client-android.apk — the build artifact lists carry the new name'
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -124,7 +127,7 @@ sources:
 
 How to run the server (the standalone **`idnet-server` binary under systemd** — the only deploy form), add clients,
 and join nodes. Both binaries come from [`scripts/build.sh`](../../scripts/build.sh) (`artifacts/idnet-server`,
-`artifacts/idnet-client-linux`, plus `artifacts/idnet-android.apk`) — they bundle the .NET runtime, so target hosts need
+`artifacts/idnet-client-linux`, plus `artifacts/idnet-client-android.apk`) — they bundle the .NET runtime, so target hosts need
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
 secret.
 
@@ -144,7 +147,7 @@ secret.
 
 ```bash
 # both binaries (self-contained single-file):
-./scripts/build.sh                            # -> artifacts/idnet-server + artifacts/idnet-client-linux (+ idnet-android.apk when an android toolchain is present; --android / --no-android)
+./scripts/build.sh                            # -> artifacts/idnet-server + artifacts/idnet-client-linux (+ idnet-client-android.apk when an android toolchain is present; --android / --no-android)
 # or the publishable release layout (canonical names + .release-stamp) for the new install/publish flow:
 ./scripts/build.sh --release --out release
 # version is YYYY.MM.DD.HHMMSS, stamped inside each binary via InformationalVersion (not in the file name);

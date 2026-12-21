@@ -26,7 +26,7 @@ public class UpdateSigningTests
             new DownloadVersionEntry
             {
                 Version = V2,
-                Artifacts = [Artifact("linux-x64", "idnet-client-linux-x64", 'a'), Artifact("android", "idnet-android.apk", 'b')],
+                Artifacts = [Artifact("linux-x64", "idnet-client-linux-x64", 'a'), Artifact("android", "idnet-client-android.apk", 'b')],
             },
             new DownloadVersionEntry { Version = "2026.10.01.090000", Artifacts = [Artifact("linux-x64", "idnet-client-linux-x64", 'c')] },
         ],
@@ -40,7 +40,7 @@ public class UpdateSigningTests
         var golden = "{\"latest\":\"2026.11.01.120000\",\"versions\":["
             + "{\"version\":\"2026.11.01.120000\",\"artifacts\":["
             + "{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"" + new string('a', 64) + "\",\"size\":111},"
-            + "{\"platform\":\"android\",\"file\":\"idnet-android.apk\",\"sha256\":\"" + new string('b', 64) + "\",\"size\":111}]},"
+            + "{\"platform\":\"android\",\"file\":\"idnet-client-android.apk\",\"sha256\":\"" + new string('b', 64) + "\",\"size\":111}]},"
             + "{\"version\":\"2026.10.01.090000\",\"artifacts\":["
             + "{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"" + new string('c', 64) + "\",\"size\":111}]}]}";
 

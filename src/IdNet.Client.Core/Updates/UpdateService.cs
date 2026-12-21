@@ -281,7 +281,7 @@ public sealed class UpdateService
         };
     }
 
-    /// <summary>The fixed file name a RID's artifact is published under — the deploy layout contract shared with scripts/build.sh --release (plan client-auto-update): idnet-client-linux-x64 / -linux-arm64 / -mac / -win.exe / -openwrt-arm64. The announcement carries hashes only, so this table decides what to fetch; keep it in sync when a platform lands (phase 3 adds "android" → idnet-android.apk, spec #380 the openwrt key, spec #387 the x64 one removed).</summary>
+    /// <summary>The fixed file name a RID's artifact is published under — the deploy layout contract shared with scripts/build.sh --release (plan client-auto-update): idnet-client-linux-x64 / -linux-arm64 / -mac / -win.exe / -openwrt-arm64. The announcement carries hashes only, so this table decides what to fetch; keep it in sync when a platform lands (phase 3 adds "android" → idnet-client-android.apk, spec #380 the openwrt key, spec #387 the x64 one removed).</summary>
     public static string FileNameForRid(string rid) => rid switch
     {
         "linux-x64" => "idnet-client-linux-x64",

@@ -83,7 +83,7 @@ public class ReleasePublisher : IDisposable
     /// OpenWrt client of spec #380 rides the same pipeline, arm64-only since spec #387 dropped the x64 publish); the
     /// array order is also the artifact order inside a manifest entry (the order <c>write_manifest</c> emits).
     /// Additive: the existing platforms keep their bytes.</summary>
-    public static readonly IReadOnlyList<string> ArtifactNames = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk", "idnet-client-openwrt-arm64", "idnet-server-linux-x64", "idnet-server-linux-arm64"];
+    public static readonly IReadOnlyList<string> ArtifactNames = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-client-android.apk", "idnet-client-openwrt-arm64", "idnet-server-linux-x64", "idnet-server-linux-arm64"];
 
     /// <summary>The artifact-name → platform mapping, verbatim from the retired deploy script plus the <c>server-*</c> keys of spec #234 (the prefix is what keeps a server binary out of every client's own-key offer match) and the <c>openwrt-arm64</c> key of spec #380 (arm64-only since spec #387). An unknown name maps to null → rejected.</summary>
     public static string? PlatformOf(string name) => name switch
@@ -92,7 +92,7 @@ public class ReleasePublisher : IDisposable
         "idnet-client-linux-arm64" => "linux-arm64",
         "idnet-client-mac" => "osx-arm64",
         "idnet-client-win.exe" => "win-x64",
-        "idnet-android.apk" => "android",
+        "idnet-client-android.apk" => "android",
         "idnet-client-openwrt-arm64" => "openwrt-arm64",
         "idnet-server-linux-x64" => "server-linux-x64",
         "idnet-server-linux-arm64" => "server-linux-arm64",

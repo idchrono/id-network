@@ -16,8 +16,8 @@ public static class ApkUpdate
     public const string PlatformKey = "android";
 
     /// <summary>The fixed file name the Android APK is published under — deploy-layout contract shared with scripts/build.sh
-    /// (<c>artifacts/idnet-android.apk</c>) and the server's downloads dir: <c>&lt;BaseUrl&gt;/&lt;version&gt;/idnet-android.apk</c>.</summary>
-    public const string ApkFileName = "idnet-android.apk";
+    /// (<c>artifacts/idnet-client-android.apk</c>) and the server's downloads dir: <c>&lt;BaseUrl&gt;/&lt;version&gt;/idnet-client-android.apk</c>.</summary>
+    public const string ApkFileName = "idnet-client-android.apk";
 
     /// <summary><c>PackageInstaller.EXTRA_STATUS</c> / <c>EXTRA_STATUS_MESSAGE</c> / <c>Intent.EXTRA_INTENT</c> as literals — the session result
     /// broadcast carries these, and the pure status mapping below must be assertable on the host where no Android binding exists.</summary>

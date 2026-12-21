@@ -32,7 +32,7 @@ public class ApkUpdateOfficialFeedTests
                     new DownloadArtifact
                     {
                         Platform = ApkUpdate.PlatformKey, // "android"
-                        File = ApkUpdate.ApkFileName,     // idnet-android.apk
+                        File = ApkUpdate.ApkFileName,     // idnet-client-android.apk
                         Sha256 = sha,
                         Size = 1234,
                         Url = withUrl ? $"{RepoBase}/releases/download/{version}/{ApkUpdate.ApkFileName}" : null,
@@ -54,7 +54,7 @@ public class ApkUpdateOfficialFeedTests
         Assert.NotNull(offer);
         Assert.Equal(Newer, offer.Version);
         Assert.Equal(sha, offer.Sha256);
-        Assert.Equal($"{RepoBase}/releases/download/{Newer}/idnet-android.apk", offer.Url); // the carried absolute URL — not a join of the root
+        Assert.Equal($"{RepoBase}/releases/download/{Newer}/idnet-client-android.apk", offer.Url); // the carried absolute URL — not a join of the root
 
         // The gate UpdateFlow.CheckAsync applies: PinFor resolves the official root to the release key (here: the seam's
         // test pair) — no announcement vouches, no profile pin needed; the feed key alone vouches (AC7 + AC2's Android half).
@@ -98,7 +98,7 @@ public class ApkUpdateOfficialFeedTests
 
         var offer = ApkUpdate.SelectOfferFromManifest(json, serverRoot, Current);
         Assert.NotNull(offer);
-        Assert.Equal($"{serverRoot}{Newer}/idnet-android.apk", offer.Url); // the join {root}/{version}/{file} — unchanged
+        Assert.Equal($"{serverRoot}{Newer}/idnet-client-android.apk", offer.Url); // the join {root}/{version}/{file} — unchanged
 
         // The pin wrap for a non-official root: the profile's deployment key decides (the #210 layer 2, untouched).
         Assert.Null(ApkUpdate.VerifyOffer(json, serverRoot, offer, null, UpdateFeeds.PinFor(serverRoot, TestManifests.PinnedHex)));

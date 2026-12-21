@@ -40,7 +40,7 @@ Build self-contained idnet binaries into ./artifacts/:
   idnet-client-mac           — the macOS (osx-arm64, Apple Silicon) mesh client: local web UI, or a headless launchd service (utun; `idnet-client-mac --help`)
   idnet-client-win.exe       — the Windows 10/11 x64 mesh client as ONE single file (wintun.dll embedded, self-extracted at startup): local web UI, or a headless service (`idnet-client-win --help`, run elevated)
   idnet-client-openwrt-arm64 — the OpenWrt 24.10+ mesh client (linux-musl, aarch64): full-tunnel gateway for the home LAN, procd/UCI service + LuCI (`idnet-client-openwrt --help`)
-Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
+Also builds the Android APK (artifacts/idnet-client-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
 
 Usage: scripts/build.sh [options]
@@ -328,7 +328,7 @@ if [[ "$ANDROID" != off ]]; then
 fi
 
 if [[ "$build_apk" == true ]]; then
-  echo "==> publishing $ANDROID_PROJ -> ${OUT}/idnet-android.apk (SDK: $sdk)"
+  echo "==> publishing $ANDROID_PROJ -> ${OUT}/idnet-client-android.apk (SDK: $sdk)"
   # Debug-signed output is fine for sideloading; replace the signing key before any distribution.
   # ApplicationDisplayVersion = the APK's versionName, kept identical to the desktop binary's stamped version.
   # The manifest generator caches aggressively and ignores global property changes, so drop the per-config obj dir first.
@@ -342,8 +342,8 @@ if [[ "$build_apk" == true ]]; then
   # The bin-root APK is rewritten every build; the publish/ subdir copy can be stale with deterministic timestamps.
   apk="$(find "src/IdNet.Client.Droid/bin/$CONFIG" -name '*-Signed.apk' -not -path '*/publish/*' | head -1)"
   [[ -n "$apk" ]] || { echo "error: APK not found after publish" >&2; exit 1; }
-  cp "$apk" "$OUT/idnet-android.apk"
-  echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
+  cp "$apk" "$OUT/idnet-client-android.apk"
+  echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-client-android.apk"
 fi
 
 echo "run:   $LINUX_BIN --config FILE ...            (Linux)"
