@@ -163,7 +163,7 @@ cat > "$MAIN_MANIFEST" <<EOF
 {"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-linux-x64"},
 {"platform":"osx-arm64","file":"idnet-client-mac","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-mac"},
 {"platform":"win-x64","file":"idnet-client-win.exe","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-win.exe"},
-{"platform":"android","file":"idnet-android.apk","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-android.apk"},
+{"platform":"android","file":"idnet-client-android.apk","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-android.apk"},
 {"platform":"openwrt-arm64","file":"idnet-client-openwrt-arm64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-openwrt-arm64"},
 {"platform":"openwrt-x64","file":"idnet-client-openwrt-x64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-client-openwrt-x64"},
 {"platform":"server-linux-x64","file":"idnet-server-linux-x64","sha256":"$ARTIFACT_HASH","size":123,"url":"https://github.com/idchrono/id-network/releases/download/$VERSION/idnet-server-linux-x64"}

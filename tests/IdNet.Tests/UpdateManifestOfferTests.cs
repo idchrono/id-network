@@ -36,12 +36,12 @@ public class UpdateManifestOfferTests
     [Fact]
     public void Manifest_Round_Trips_Through_CamelCase_Wire_Shape()
     {
-        var manifest = Manifest(Newer, Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64"), Artifact("android", "idnet-android.apk")));
+        var manifest = Manifest(Newer, Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64"), Artifact("android", "idnet-client-android.apk")));
 
         // camelCase keys pinned exactly — byte-compatibility with what the publish path / ReleasePublisher writes is the whole point of sharing this type.
         var expected = "{\"latest\":\"" + Newer + "\",\"versions\":[{\"version\":\"" + Newer + "\",\"artifacts\":[" +
             $"{{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"{HashFor("idnet-client-linux-x64")}\",\"size\":7}}," +
-            $"{{\"platform\":\"android\",\"file\":\"idnet-android.apk\",\"sha256\":\"{HashFor("idnet-android.apk")}\",\"size\":7}}]}}]}}";
+            $"{{\"platform\":\"android\",\"file\":\"idnet-client-android.apk\",\"sha256\":\"{HashFor("idnet-client-android.apk")}\",\"size\":7}}]}}]}}";
         Assert.Equal(expected, manifest.ToJson());
 
         var back = DownloadsManifest.Parse(manifest.ToJson());
@@ -125,13 +125,13 @@ public class UpdateManifestOfferTests
         var v1 = "2098.12.31.235959"; // newer than Current, older than Newer
         var manifest = Manifest(Newer,
             Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64")),
-            Entry(v1, Artifact("android", "idnet-android.apk")));
+            Entry(v1, Artifact("android", "idnet-client-android.apk")));
 
         var android = UpdateOffers.SelectOffer(manifest, BaseUrl, "android", Current);
         Assert.NotNull(android);
         Assert.Equal(v1, android.Version); // the retained v1 APK, not "silently up-to-date behind v2"
-        Assert.Equal(HashFor("idnet-android.apk"), android.Sha256);
-        Assert.Equal($"{BaseUrl}/{v1}/idnet-android.apk", android.Url);
+        Assert.Equal(HashFor("idnet-client-android.apk"), android.Sha256);
+        Assert.Equal($"{BaseUrl}/{v1}/idnet-client-android.apk", android.Url);
 
         Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "android", v1)); // equal stamp: never reinstall
         Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "android", "2099.01.01.000000")); // current > v1: never downgrade, no cross-platform rescue

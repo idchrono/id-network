@@ -23,7 +23,7 @@ public class ReleaseManifestToolTests
         ("idnet-client-linux-x64", [1, 2, 3]),
         ("idnet-client-mac", [4, 5]),
         ("idnet-client-win.exe", [6]),
-        ("idnet-android.apk", [7, 8, 9, 10]),
+        ("idnet-client-android.apk", [7, 8, 9, 10]),
         ("idnet-client-openwrt-arm64", [11, 12, 13, 14, 15]),
         ("idnet-client-openwrt-x64", [16, 17]),
         ("idnet-server-linux-x64", [18, 19, 20, 21, 22, 23]),
@@ -62,7 +62,7 @@ public class ReleaseManifestToolTests
                     "idnet-client-linux-x64" => "linux-x64",
                     "idnet-client-mac" => "osx-arm64",
                     "idnet-client-win.exe" => "win-x64",
-                    "idnet-android.apk" => "android",
+                    "idnet-client-android.apk" => "android",
                     "idnet-client-openwrt-arm64" => "openwrt-arm64",
                     "idnet-client-openwrt-x64" => "openwrt-x64",
                     _ => "server-linux-x64",
@@ -111,7 +111,7 @@ public class ReleaseManifestToolTests
     /// <summary>The exact document the tool writes for <see cref="CanonicalFixtures"/> at <see cref="Version"/> —
     /// pinned byte-for-byte: keys in record order, "url" after "size", the signature last.</summary>
     private const string Golden = """
-        {"latest":"2027.01.15.1200","versions":[{"version":"2027.01.15.1200","artifacts":[{"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","size":3,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-linux-x64"},{"platform":"osx-arm64","file":"idnet-client-mac","sha256":"2fa1b377bf67309f65e5e7bc9d924345ca648dec4e601a398a9cb497dcba3765","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-mac"},{"platform":"win-x64","file":"idnet-client-win.exe","sha256":"67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6","size":1,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-win.exe"},{"platform":"android","file":"idnet-android.apk","sha256":"6ff2c765a84cd1cb50960c12d9c436bac1260375f05fa967e2903197f66c4220","size":4,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-android.apk"},{"platform":"openwrt-arm64","file":"idnet-client-openwrt-arm64","sha256":"e8d9fa6e3c0e842df1594d9d938fe91df999f179e899899448aff5de6284381c","size":5,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-arm64"},{"platform":"openwrt-x64","file":"idnet-client-openwrt-x64","sha256":"3a393a862889fd2bcc4a2939b02eab350625a27342e6a8257769839cbd458e5b","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-x64"},{"platform":"server-linux-x64","file":"idnet-server-linux-x64","sha256":"287b4c9b0a0cbbf84d9e9759197b0c382a0e2223ac293a62e67b623930d2e670","size":6,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-server-linux-x64"}]}],"signature":"a59e10933a63cb6d0052adfbc911b74ca63b29a246ffd5ceacf4a6348d641fd84585bc81d20837fc3a0dd184d69076bf900e38d3c23592e16fcf51f5bcee4e01"}
+        {"latest":"2027.01.15.1200","versions":[{"version":"2027.01.15.1200","artifacts":[{"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","size":3,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-linux-x64"},{"platform":"osx-arm64","file":"idnet-client-mac","sha256":"2fa1b377bf67309f65e5e7bc9d924345ca648dec4e601a398a9cb497dcba3765","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-mac"},{"platform":"win-x64","file":"idnet-client-win.exe","sha256":"67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6","size":1,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-win.exe"},{"platform":"android","file":"idnet-client-android.apk","sha256":"6ff2c765a84cd1cb50960c12d9c436bac1260375f05fa967e2903197f66c4220","size":4,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-android.apk"},{"platform":"openwrt-arm64","file":"idnet-client-openwrt-arm64","sha256":"e8d9fa6e3c0e842df1594d9d938fe91df999f179e899899448aff5de6284381c","size":5,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-arm64"},{"platform":"openwrt-x64","file":"idnet-client-openwrt-x64","sha256":"3a393a862889fd2bcc4a2939b02eab350625a27342e6a8257769839cbd458e5b","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-x64"},{"platform":"server-linux-x64","file":"idnet-server-linux-x64","sha256":"287b4c9b0a0cbbf84d9e9759197b0c382a0e2223ac293a62e67b623930d2e670","size":6,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-server-linux-x64"}]}],"signature":"12810c2907073ac551dada85fdcde5e20328eb8a7dff25c0a785ff769e0c44902e150f6ce7dfdce30429224dd4c67f98c72650babbd763ba6c6117629fe1a40d"}
         """;
 
     [Fact]

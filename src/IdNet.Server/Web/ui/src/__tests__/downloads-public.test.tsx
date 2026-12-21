@@ -167,7 +167,7 @@ describe("public downloads — visitor platform mark", () => {
                     { platform: "linux-arm64", file: "idnet-client-linux-arm64", sha256: "e".repeat(64), size: 19000000 },
                     { platform: "osx-arm64", file: "idnet-client-mac", sha256: "f".repeat(64), size: 18000000 },
                     { platform: "win-x64", file: "idnet-client-win.exe", sha256: "0".repeat(64), size: 17000000 },
-                    { platform: "android", file: "idnet-android.apk", sha256: "1".repeat(64), size: 16000000 },
+                    { platform: "android", file: "idnet-client-android.apk", sha256: "1".repeat(64), size: 16000000 },
                     { platform: "server-linux-x64", file: "idnet-server-linux-x64", sha256: "2".repeat(64), size: 64000000 },
                     { platform: "server-linux-arm64", file: "idnet-server-linux-arm64", sha256: "3".repeat(64), size: 62000000 },
                 ],
