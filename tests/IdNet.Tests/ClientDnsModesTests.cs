@@ -308,6 +308,10 @@ public sealed class ClientDnsModesTests
             // The re-pin loop moves the DoH provider's pin (the fake answers every A query — its own host included —
             // with 198.51.100.7) while the plain entry sits untouched: never re-dialed, never re-resolved, route kept.
             await WaitUntilAsync(() => engine.DnsStatus is { } st2 && st2.DnsPinned is [["192.0.2.1"], ["198.51.100.7"]], cts.Token, 15_000);
+            // The status shows the new pin the moment ApplyDohPins records it, a step before it swaps the routes (DnsStatus
+            // reads the pins without the DNS lock) — a loaded CI runner once caught that gap (add-direct counted 0). Wait for
+            // the swap, as Repin_Resolves_The_Provider_Over_Doh_And_Moves_The_Routes does, then pin its exact shape.
+            await WaitUntilAsync(() => platform.Count("add-direct 198.51.100.7") >= 1 && platform.Count("remove-direct 203.0.113.53") >= 1, cts.Token);
             Assert.Equal(1, platform.Count("add-direct 198.51.100.7"));
             Assert.Equal(1, platform.Count("remove-direct 203.0.113.53"));
             Assert.Equal(0, platform.Count("remove-direct 192.0.2.1"));

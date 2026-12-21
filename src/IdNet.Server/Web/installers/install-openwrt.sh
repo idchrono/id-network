@@ -102,9 +102,17 @@ if [ ! -d /etc/ssl/certs ]; then
     exit 1
 fi
 
-# The .NET musl apphost links the C++ runtime — without it the binary cannot start.
-if [ ! -e /usr/lib/libstdc++.so.6 ] || [ ! -e /usr/lib/libgcc_s.so.1 ]; then
-    echo "error: the .NET runtime needs libstdcpp6 + libgcc1 — opkg update && opkg install libstdcpp6 libgcc1" >&2
+# The .NET musl apphost links the C++ runtime — without it the binary cannot start. OpenWrt's packages split the
+# two across the loader's search path: libgcc1 ships /lib/libgcc_s.so.1, libstdcpp6 ships /usr/lib/libstdc++.so.6,
+# so each is probed in both directories and only the packages actually missing are named.
+has_lib() {
+    [ -e "/lib/$1" ] || [ -e "/usr/lib/$1" ]
+}
+MISSING_LIBS=''
+has_lib libstdc++.so.6 || MISSING_LIBS='libstdcpp6'
+has_lib libgcc_s.so.1 || MISSING_LIBS="${MISSING_LIBS:+$MISSING_LIBS }libgcc1"
+if [ -n "$MISSING_LIBS" ]; then
+    echo "error: the .NET runtime needs $MISSING_LIBS (not found in /lib or /usr/lib) — opkg update && opkg install $MISSING_LIBS" >&2
     exit 1
 fi
 
