@@ -74,20 +74,20 @@ describe("public downloads page", () => {
 
         stub.succeedWith(MANIFEST);
         fireEvent.click(view.container.querySelector("#downloads-retry") as HTMLButtonElement);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
 
-        const headings = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) .ui-panel-title h3")].map((h) => h.textContent);
+        const headings = [...view.container.querySelectorAll("section.ui-panel .ui-panel-title h3")].map((h) => h.textContent);
         expect(headings[0]).toContain("2026.11.05-1812"); // sorted newest-first despite the manifest order
         expect(headings[1]).toContain("2026.11.03-0901");
-        const badges = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) .badge")]; // the latest stamp carries the badge
+        const badges = [...view.container.querySelectorAll("section.ui-panel .badge")]; // the latest stamp carries the badge
         expect(badges).toHaveLength(1);
         expect(badges[0].textContent).toBe("latest");
         expect(badges[0].closest(".ui-panel-head")?.textContent).toContain("2026.11.05-1812");
-        const hrefs = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) a")].map((a) => a.getAttribute("href"));
+        const hrefs = [...view.container.querySelectorAll("section.ui-panel a")].map((a) => a.getAttribute("href"));
         expect(hrefs).toContain("/downloads/2026.11.05-1812/idnet-2026.11.05-1812-windows-x64.zip");
         expect(view.container.querySelector("#downloads-error")).toBeNull(); // the error is replaced by the catalog
         // regression guard: a // comment inside the row JSX once shipped as visible text — a row holds elements, never bare text
-        const strays = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
+        const strays = [...view.container.querySelectorAll("section.ui-panel tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
         expect(strays).toHaveLength(0);
     });
 
@@ -95,9 +95,9 @@ describe("public downloads page", () => {
         const stub = stubFetch();
         stub.succeedWith(MANIFEST);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
 
-        const sections = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")];
+        const sections = [...view.container.querySelectorAll("section.ui-panel")];
         expect(sections[0].querySelector(".ui-panel-title h3")?.textContent).toContain("2026.11.05-1812"); // the lead is the release resolveLatest marked…
         expect(sections[0].querySelector(".badge")?.textContent).toBe("latest"); // …with its badge, above the fold
         expect(sections[0].closest("details")).toBeNull(); // the latest is never collapsed
@@ -119,7 +119,7 @@ describe("public downloads page", () => {
         const stub = stubFetch();
         stub.succeedWith(MANIFEST);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
 
         const full = "b".repeat(64); // the lead release's linux-x64 artifact from MANIFEST
         const cell = [...view.container.querySelectorAll("td.sha")].find((td) => td.getAttribute("title") === full) as HTMLTableCellElement;
@@ -149,120 +149,11 @@ describe("public downloads page", () => {
     });
 });
 
-// Spec #215: the one-command install block. Over https the page offers a copyable command per OS built from its own
-// origin; over http it must offer none (a piped script over cleartext is unverifiable code execution). Spec #234 adds the
-// fourth row — the server bootstrap — under the SAME gate, for every visitor; spec #380's follow-up adds the fifth — the
-// OpenWrt router bootstrap (plain `sh`, the router shell is root) under the same gate.
-describe("public downloads — install block", () => {
-    async function mount(secure: boolean) {
-        const stub = stubFetch();
-        stub.succeedWith(MANIFEST);
-        const view = render(<Downloads secureOverride={secure} />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(2));
-        return view;
-    }
-
-    /** Every command the panel offers, rebuilt from the page's own origin (the same rule installRows applies). */
-    function commands() {
-        const base = encodeURIComponent(`${window.location.origin}/downloads/`);
-        return {
-            unix: `curl -fsSL '${window.location.origin}/downloads/install.sh?base=${base}' | sudo sh`,
-            windows: `irm '${window.location.origin}/downloads/install.ps1?base=${base}' | iex`,
-            server: `curl -fsSL '${window.location.origin}/downloads/install-server.sh?base=${base}' | sudo sh`,
-            openwrt: `curl -fsSL '${window.location.origin}/downloads/install-openwrt.sh?base=${base}' | sh`,
-        };
-    }
-
-    /** The RowsGrid label of one row, or undefined when the panel offers no such row. */
-    function rowLabel(container: Element, text: string): HTMLElement | undefined {
-        return [...container.querySelectorAll<HTMLElement>(".row-label")].find((l) => l.textContent === text);
-    }
-
-    it("over https renders the three client rows plus the server and OpenWrt rows, every command carrying this page's origin", async () => {
-        const view = await mount(true);
-        const panel = view.container.querySelector("#downloads-install-panel") as HTMLElement;
-        expect(panel).not.toBeNull();
-        expect(view.container.querySelector("#downloads-install-insecure")).toBeNull();
-
-        const labels = [...panel.querySelectorAll(".row-label")].map((l) => l.textContent);
-        expect(labels).toEqual(["Linux · x64 / arm64", "macOS · Apple Silicon", "Windows · x64 · elevated PowerShell", "Linux · server", "OpenWrt · arm64 / x64 · root shell"]);
-
-        const expected = commands();
-        const rendered = [...panel.querySelectorAll("pre.cfg")].map((p) => p.textContent);
-        // the server command rides install-server.sh and the OpenWrt one install-openwrt.sh (plain `sh` — the router
-        // shell is root, no sudo), both shown to all visitors
-        expect(rendered).toEqual([expected.unix, expected.unix, expected.windows, expected.server, expected.openwrt]);
-    });
-
-    it("the server row is a copyable row like the client ones and its note names the systemd service and the in-place update", async () => {
-        const view = await mount(true);
-        const panel = view.container.querySelector("#downloads-install-panel") as HTMLElement;
-        const label = rowLabel(view.container, "Linux · server");
-        expect(label, "the Linux · server row is missing").toBeTruthy(); // the panel offers the server row over https
-        expect(label?.nextElementSibling?.querySelector("button")?.textContent).toBe("copy"); // the kit CopyButton, not a new widget
-        expect(label?.nextElementSibling?.nextElementSibling?.textContent).toBe(commands().server); // its command block below the row
-
-        const note = panel.querySelector("#downloads-install-server-note")?.textContent ?? "";
-        expect(note).toContain("idnet-server");
-        expect(note).toContain("systemd service");
-        expect(note).toContain("re-run"); // re-running updates the installed server in place
-    });
-
-    it("over http offers no command, only the https hint — the server and OpenWrt commands included", async () => {
-        const view = await mount(false);
-        expect(view.container.querySelector("#downloads-install")).toBeNull();
-        expect(view.container.querySelector("#downloads-install-server-note")).toBeNull(); // the note belongs to the secure panel
-        expect(view.container.querySelector("#downloads-install-insecure")?.textContent).toContain("only over https");
-        expect(view.container.textContent).not.toContain("install.sh?base=");
-        expect(view.container.textContent).not.toContain("install-server.sh");
-        expect(view.container.textContent).not.toContain("install-openwrt.sh");
-        expect(view.container.textContent).not.toContain("Linux · server");
-        expect(view.container.textContent).not.toContain("OpenWrt");
-    });
-
-    it("the copy button puts the whole command on the clipboard", async () => {
-        const writeText = vi.fn(() => Promise.resolve());
-        vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64", clipboard: { writeText } });
-        const view = await mount(true);
-
-        fireEvent.click(view.container.querySelector("#downloads-install button") as HTMLButtonElement);
-
-        expect(writeText).toHaveBeenCalledWith(commands().unix);
-    });
-
-    it("the server row's copy button puts the install-server.sh command on the clipboard", async () => {
-        const writeText = vi.fn(() => Promise.resolve());
-        vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64", clipboard: { writeText } });
-        const view = await mount(true);
-
-        const label = rowLabel(view.container, "Linux · server") as HTMLElement;
-        fireEvent.click(label.nextElementSibling!.querySelector("button") as HTMLButtonElement);
-
-        expect(writeText).toHaveBeenCalledWith(commands().server);
-    });
-
-    it("the OpenWrt row is a copyable row like the others and pipes to plain sh — the router shell is root, no sudo", async () => {
-        const writeText = vi.fn(() => Promise.resolve());
-        vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64", clipboard: { writeText } });
-        const view = await mount(true);
-
-        const label = rowLabel(view.container, "OpenWrt · arm64 / x64 · root shell");
-        expect(label, "the OpenWrt row is missing").toBeTruthy(); // the panel offers the router bootstrap over https
-        expect(label?.nextElementSibling?.querySelector("button")?.textContent).toBe("copy"); // the kit CopyButton, not a new widget
-        expect(label?.nextElementSibling?.nextElementSibling?.textContent).toBe(commands().openwrt); // its command block below the row
-        expect(commands().openwrt).toContain("install-openwrt.sh?base="); // the same ?base= idiom as every other row
-        expect(commands().openwrt.endsWith("| sh")).toBe(true); // no sudo: install-openwrt.sh expects the root shell OpenWrt already gives
-
-        fireEvent.click(label!.nextElementSibling!.querySelector("button") as HTMLButtonElement);
-        expect(writeText).toHaveBeenCalledWith(commands().openwrt);
-    });
-});
-
-// Visitor platform detection + install note (plan #83 item 6): the page must mark exactly the artifact row that
+// Visitor platform detection (plan #83 item 6): the page must mark exactly the artifact row that
 // matches the browser it runs in, and never mark when it is not sure. Spec #234 adds the rule that no browser ever maps
 // onto a `server-*` key — the server artifacts of a release are listed, but never claimed as "your device".
 // Tests drive the real Downloads mount with a stubbed navigator + fetch — the same entry point the served downloads.html uses.
-describe("public downloads — visitor platform mark + install note", () => {
+describe("public downloads — visitor platform mark", () => {
     // The ReleasePublisher.PlatformOf tokens with the artifact names the real manifest ships (ReleasePublisher.cs:63-74),
     // so a false mark anywhere below would be a real visitor downloading the wrong build. The two trailing server-* rows
     // are the spec #234 pair: they render among the client rows and must stay unmarked for every browser.
@@ -293,7 +184,7 @@ describe("public downloads — visitor platform mark + install note", () => {
         const stub = stubFetch();
         stub.succeedWith(PLATFORMS);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel)")).toHaveLength(1));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(1));
         return view;
     }
 
@@ -331,7 +222,7 @@ describe("public downloads — visitor platform mark + install note", () => {
             const view = await mountCatalog();
 
             // The platform cells of the server rows stay the bare key — a chip would append " your device" to the text.
-            const cells = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) tr")]
+            const cells = [...view.container.querySelectorAll("section.ui-panel tr")]
                 .filter((tr) => tr.querySelector("th") === null)
                 .map((tr) => tr.querySelector("td")?.textContent ?? "");
             expect(cells.filter((t) => t.startsWith("server-"))).toEqual(["server-linux-x64", "server-linux-arm64"]);
@@ -343,7 +234,7 @@ describe("public downloads — visitor platform mark + install note", () => {
         stubNavigator("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36", "Linux x86_64");
         const view = await mountCatalog();
 
-        const anchors = [...view.container.querySelectorAll("section.ui-panel:not(#downloads-install-panel) a")];
+        const anchors = [...view.container.querySelectorAll("section.ui-panel a")];
         const serverLinks = anchors.filter((a) => (a.getAttribute("href") ?? "").includes("idnet-server-"));
         expect(serverLinks.map((a) => a.getAttribute("href"))).toEqual([
             "/downloads/2026.11.05-1812/idnet-server-linux-x64",
@@ -352,12 +243,11 @@ describe("public downloads — visitor platform mark + install note", () => {
         expect(serverLinks.every((a) => a.hasAttribute("download"))).toBe(true); // the same download attribute convention as the client files
     });
 
-    it("an unrecognized userAgent marks nothing and keeps the note generic", async () => {
+    it("an unrecognized userAgent marks nothing", async () => {
         stubNavigator("Mozilla/5.0 (SymbianOS/9.4; U; Series60/5.0) AppleWebKit/525.13", "");
         const view = await mountCatalog();
 
         expect(markedPlatforms(view.container)).toEqual([]); // degrade to no mark, not a wrong one
-        expect(view.container.querySelector("#downloads-install-note")).toBeNull(); // the static note is replaced by the install block (spec #215)
     });
 
     it("an iPhone visitor is never marked as a Mac despite the 'like Mac OS X' in its UA", async () => {
@@ -367,15 +257,67 @@ describe("public downloads — visitor platform mark + install note", () => {
         expect(markedPlatforms(view.container)).toEqual([]); // no iOS artifact ships — the spoofed Mac UA must not hit the osx-arm64 row
     });
 
-    it("the install block replaces the old note and leads the release tables", async () => {
+    it("a Windows x64 visitor sees the win-x64 row marked", async () => {
         stubNavigator("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36", "Win32");
         const view = await mountCatalog();
 
         expect(markedPlatforms(view.container)).toEqual(["win-x64"]);
-        const install = view.container.querySelector("#downloads-install-panel") as HTMLElement;
-        expect(install).not.toBeNull();
-        expect(view.container.querySelector("#downloads-install-note")).toBeNull();
-        const release = view.container.querySelector("section.ui-panel:not(#downloads-install-panel)") as HTMLElement;
-        expect(install.compareDocumentPosition(release) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // the one-command install comes first
+    });
+});
+
+// Spec #386: the public page is a release catalog only — the GitHub install steps live in INSTALL.md, so no install
+// panel, copyable command, https-only hint or demo-https escape hatch renders in any state.
+describe("public downloads — catalog only (no install block)", () => {
+    const INSTALL_TEXT = [
+        "#downloads-install-panel",
+        "#downloads-install",
+        "#downloads-install-insecure",
+        "#downloads-install-note",
+        "#downloads-install-server-note",
+    ];
+    const INSTALL_STRINGS = [
+        "install.sh",
+        "install.ps1",
+        "install-server.sh",
+        "install-openwrt.sh",
+        "install or update",
+        "only over https",
+        "sudo sh",
+        "| iex",
+    ];
+
+    function assertNoInstallBlock(container: HTMLElement) {
+        for (const selector of INSTALL_TEXT) expect(container.querySelector(selector), selector).toBeNull();
+        for (const needle of INSTALL_STRINGS) expect(container.textContent).not.toContain(needle);
+    }
+
+    it("catalog state renders only the header and release panels", async () => {
+        const stub = stubFetch();
+        stub.succeedWith(MANIFEST);
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
+
+        assertNoInstallBlock(view.container);
+        expect(view.container.querySelector(".page-header")?.textContent).toContain("idnet"); // the header is still there
+        expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2); // then only the release panels
+    });
+
+    it("empty state renders only the header and empty panel", async () => {
+        const stub = stubFetch();
+        stub.failWith(404);
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.textContent).toContain("nothing published yet"));
+
+        assertNoInstallBlock(view.container);
+        expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(1);
+    });
+
+    it("unreachable state renders only the header and error panel", async () => {
+        stubFetch();
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.querySelector("#downloads-error")).not.toBeNull());
+
+        assertNoInstallBlock(view.container);
+        expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(1);
     });
 });

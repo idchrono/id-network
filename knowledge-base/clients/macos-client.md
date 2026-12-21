@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/deepseek-v4.1-flash, at: 2026-12-14T21:57:05Z }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: issue-363
     resource: https://github.com/idchrono/id-network/issues/363
     title: 'macOS 27: full-tunnel connect cuts off all networking and the leak guard fails to arm — on-link LAN CIDRs skip the gateway bypass route and the guard signature matches both pfctl /32 dialects'
@@ -444,8 +447,8 @@ tunnel by default (all of this host's traffic routes through the mesh's advertis
 starts skip the re-import (the stored profile stays as it is across restarts and self-updates — #351: one profile per device; a one-time link is burned once)
 and reconnect via the store's desired-state restore. On a failed
 initial connect it **stays up** — the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting.
-The client installs itself: `idnet-client-mac install-service [--join URL|FILE]` (or the one command from the server's
-`/downloads/` page) writes a root **LaunchDaemon** (`/Library/LaunchDaemons/network.idnet.mac.plist`, label
+The client installs itself: `idnet-client-mac install-service [--join URL|FILE]` (or the one command from
+[`INSTALL.md`](../../INSTALL.md)) writes a root **LaunchDaemon** (`/Library/LaunchDaemons/network.idnet.mac.plist`, label
 `network.idnet.mac`) with `RunAtLoad` + `KeepAlive` (restart-on-exit, like systemd `Restart=always`),
 `ProgramArguments = [idnet-client-mac, --join…]` (the join link becomes `--config` in the daemon's arguments),
 `ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. The plist

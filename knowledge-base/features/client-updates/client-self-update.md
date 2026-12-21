@@ -4,8 +4,11 @@ title: Client self-update & auto update
 description: How desktop, Android and OpenWrt clients read new versions from the ONE persisted update source — the connected server's announced downloads root, refreshed by every announcement — or, when no source was ever announced, from the built-in official update feed (the project's GitHub Releases, spec #378, verified against the built-in release key); the #210 trust gate decides every offer (strict announcement binding, or the manifest signature against the key the root resolves to — the release key for the official feed, the profile pin otherwise — fail-closed with neither) — verify against the offer's SHA-256 and atomically install new builds; two-step manual update (Download then install, #237 S1) vs opt-in auto update (the desktop switch, with a deploy pin disabling it); artifact hygiene — delete-on-install, the 1 h start sweep and the temporary-files inventory + Clean (#237 S2/S3); desired-state reconnect across restarts; every check records its outcome (`lastCheck`) so the Updates panel can say why nothing was offered without leaving the silence contract (#301).
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt) — the openwrt-arm64/openwrt-x64 offer keys (UpdateService.LinuxRidFor: linux-musl-* → openwrt-*), the two canonical artifact names and the procd self-update restart seam'
@@ -107,7 +110,7 @@ sources:
     title: The built-in official update feed (spec #378) — OfficialRoot (the GitHub-releases root) + OfficialReleasePublicKeyHex + IsOfficial/PinFor (the ONE pin wrap before VerifyOffer: the official feed verifies against the release key, every other root the profile pin) + the ReleasePublicKeyHexOverride test seam
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
-    title: The build-side official-feed manifest generator/signer (spec #378) — the canonical client artifact table, sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed; not shipped
+    title: The build-side official-feed manifest generator/signer (spec #378, manifest table extended by spec #386) — the canonical release artifact table (4 desktop/Android clients + 2 OpenWrt clients + server-linux-x64), sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed; not shipped
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -183,7 +186,7 @@ Let a client replace its own binary with a newer build published at its update s
 # Install vs update
 
 The product owns both ends (spec [#215](https://github.com/idchrono/id-network/issues/215)): a client is installed by its
-own `install-service` verb — directly or through the `/downloads/` one-liner — and **re-running that same command is the
+own `install-service` verb — directly or through the GitHub Release one-liner in `INSTALL.md` (or the legacy `/downloads/` bootstrap, spec #386) — and **re-running that same command is the
 supported in-place update**: it compares the installed binary's `--version`, stops the service, replaces the bytes and
 restarts, without rewriting the unit/plist/`service-args.json` (so a pinned `--web`/`--exit-node`/`--config` survives).
 The retired shell installers and deploy scripts are gone; see [install and update](install-service.md). The rest of

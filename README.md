@@ -82,6 +82,13 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 
 All binaries are self-contained single files — no .NET install is needed on the target.
 
+## Install
+
+Install or update idnet on Linux, macOS, Windows, a Linux server or OpenWrt with one copyable command per platform —
+see [INSTALL.md](INSTALL.md). Prefer a manual download or a prerelease? The
+[releases page](https://github.com/idchrono/id-network/releases/latest) carries every stable build (Android APK
+included); the script commands follow the latest stable release.
+
 ## Quick start
 
 ### 1. Build and test
@@ -147,8 +154,9 @@ with a QR code (single-use, valid 10 minutes — the link is the credential). Th
 | Windows | `idnet-client-win.exe --config "<link>"` from an elevated terminal |
 
 Each desktop client runs a local web UI at `http://127.0.0.1:8788/` (token printed at startup) for profiles,
-connection, devices, traffic rules, logs and diagnostics. To install or update a desktop client as a service, use the one command the server's **`/downloads/`** page shows
-(https only) — it verifies the release and runs the client's own installer. The underlying verbs are
+connection, devices, traffic rules, logs and diagnostics. To install or update a desktop client (or the server) as a
+service, use the one command per platform in [INSTALL.md](INSTALL.md) — it verifies the release and runs the binary's
+own installer. The underlying verbs are
 `idnet-client-linux install-service`, `idnet-client-mac install-service` and `idnet-client-win.exe install-service`
 (add `--join '<link>'` on a first install); `uninstall-service [--purge-data]` removes it.
 
