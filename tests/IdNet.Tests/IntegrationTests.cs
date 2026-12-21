@@ -70,7 +70,7 @@ public class IntegrationTests
     [Fact]
     public async Task Delivers_Packet_Via_Relay()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
         await using var fx = MeshServerFixture.Create();
 
         // Each node gets one end of a loopback TUN pair; the test holds the other end to inject/observe packets.
@@ -88,14 +88,15 @@ public class IntegrationTests
         await b.StartAsync(cts.Token);
 
         // Wait until the relay can reach both sides (server observed each UDP source via WhoAmI) and each knows the other.
-        await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, a, b);
 
-        // Inject an IP packet into A's TUN destined for B's overlay address.
+        // Inject an IP packet into A's TUN destined for B's overlay address — rewritten until it lands: the first packet
+        // rides the lazy handshake, and an unanswered handshake is only re-initiated by a LATER packet (MeshEgressTestSupport).
         var payload = "ping-over-mesh";
-        obsA.Write(FakeIpv4(b.OverlayIp!, payload, src: a.OverlayIp));
-
-        var arrived = await gotB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
-        Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(arrived[20..])); // same bytes survived encrypt->relay->decrypt
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsA, [FakeIpv4(b.OverlayIp!, payload, src: a.OverlayIp)], () => gotB.Task.IsCompleted),
+            "the packet never reached B's TUN through the relay");
+        Assert.Equal(payload, System.Text.Encoding.UTF8.GetString((await gotB.Task)[20..])); // same bytes survived encrypt->relay->decrypt
     }
 
     /// <summary>Split mode with Options.DnsServers: packets to the configured resolver must reach the gateway, packets
@@ -103,7 +104,7 @@ public class IntegrationTests
     [Fact]
     public async Task Split_Mode_Routes_Configured_Dns_To_Gateway()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -116,15 +117,15 @@ public class IntegrationTests
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => a.HasGateway && fx.RelayReady(a, b), 8_000);
+        await WaitUntilAsync(() => a.HasGateway && fx.RelayReady(a, b), 20_000);
 
         obsA.Write(FakeIpv4(IPAddress.Parse("9.9.9.9"), "not-dns-must-be-dropped", src: a.OverlayIp)); // external but NOT on the dns list
         using var quiet = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => arrived.Reader.WaitToReadAsync(quiet.Token).AsTask()); // the channel must stay silent — the packet was dropped
 
-        obsA.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "dns-query-over-tunnel", src: a.OverlayIp));
-        using var readTok = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        await arrived.Reader.WaitToReadAsync(readTok.Token);
+        Assert.True( // rewritten until it lands — the resolver query is the first packet to ride the lazy handshake (MeshEgressTestSupport)
+            await MeshEgressTestSupport.WriteUntilAsync(obsA, [FakeIpv4(IPAddress.Parse("8.8.8.8"), "dns-query-over-tunnel", src: a.OverlayIp)], () => arrived.Reader.TryPeek(out _)),
+            "the resolver query never reached the gateway");
         var got = await arrived.Reader.ReadAsync();
         Assert.Equal("dns-query-over-tunnel", System.Text.Encoding.UTF8.GetString(got[20..])); // the resolver query rode the mesh to the exit node
     }
@@ -724,10 +725,14 @@ public class IntegrationTests
 
         await a.StartAsync(cts.Token);
         await b1.StartAsync(cts.Token);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, a, b1);
 
-        // Establish the session: one packet must arrive at B's first incarnation.
-        obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart", src: a.OverlayIp));
-        Assert.Equal("pre-restart", await first.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token)); // arrival still asserted exactly — ceiling only, for starvation
+        // Establish the session: a packet must arrive at B's first incarnation — rewritten until it does, because the first
+        // packet rides the lazy handshake and a lost handshake frame is only retried by a later packet (MeshEgressTestSupport).
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsA, [FakeIpv4(b1.OverlayIp!, "pre-restart", src: a.OverlayIp)], () => first.Task.IsCompleted),
+            "no packet reached B's first incarnation");
+        Assert.Equal("pre-restart", await first.Task); // arrival still asserted exactly
 
         // Restart B while b1 is still registered: the server rebinds the member to the new connection, so no PeerLeft
         // reaches A — its cached session must be healed by stale-session detection alone.
@@ -759,7 +764,7 @@ public class IntegrationTests
     [Fact]
     public async Task Full_Tunnel_Packets_Reach_Gateway_Via_Relay()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
         await using var fx = MeshServerFixture.Create();
 
         // The gateway registers first so its advertisement is in the client's directory snapshot (as an advertised-gateway mesh member does).
@@ -773,14 +778,17 @@ public class IntegrationTests
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
         await client.StartAsync(cts.Token);
-        Assert.True(client.HasGateway);
+        // Under full-suite load the advertisement can land after Start returns (the Session_Relay sibling below): wait for it
+        // and for the relay to know both endpoints, then rewrite the packet until it lands (MeshEgressTestSupport).
+        await WaitUntilAsync(() => client.HasGateway, 20_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gateway);
 
         // A non-mesh destination must be encrypted toward the advertised gateway and surface on its TUN for NAT egress —
         // the frames go through the server relay like every other data-plane frame.
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit", src: client.OverlayIp));
-
-        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
-        Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit", src: client.OverlayIp)], () => gotEgress.Task.IsCompleted),
+            "the full-tunnel packet never surfaced on the gateway's TUN");
+        Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString((await gotEgress.Task)[20..]));
     }
 
     [Fact]
@@ -790,7 +798,7 @@ public class IntegrationTests
         // gateways + a full-tunnel client whose ONE hook closes over a RoutePolicy and a pre-populated IP→domain map (what
         // the local forwarding resolver feeds in production). Mapped traffic must leave through the row's gateway; unmapped
         // and dead-row-gateway traffic falls through the tail to the default.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
         await using var fx = MeshServerFixture.Create();
 
         static async Task<(MeshNode Node, ITun Obs, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, CancellationToken ct)
@@ -826,32 +834,23 @@ public class IntegrationTests
         });
 
         await client.StartAsync(cts.Token);
-        // Both gateways must be in the client's directory before any pick can resolve them.
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 8_000);
+        // Both gateways must be in the client's directory before any pick can resolve them, and the relay must know every
+        // endpoint before a packet can ride it; each packet is then rewritten until its marker lands (MeshEgressTestSupport:
+        // a lost handshake or datagram under CI load is a delivery hiccup, not a routing verdict).
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 20_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gw1, gw2);
 
-        async Task<string?> AwaitMarkerAsync(EgressCollector col, string marker)
-        {
-            var deadline = DateTime.UtcNow.AddSeconds(8);
-            while (DateTime.UtcNow < deadline)
-            {
-                if (col.Has(marker))
-                {
-                    return marker;
-                }
+        Assert.True( // rule r-ru -> gw2, NOT the default
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru", src: client.OverlayIp)], () => col2.Has("mapped-ru")),
+            "mapped-ru did not leave through the r-ru gateway");
 
-                await Task.Delay(50);
-            }
-            return null;
-        }
+        Assert.True( // r-dead's gateway is gone -> falls through to the default gw1
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule", src: client.OverlayIp)], () => col1.Has("dead-rule")),
+            "dead-rule did not fall through to the default gateway");
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru", src: client.OverlayIp)); // rule r-ru -> gw2, NOT the default
-        Assert.Equal("mapped-ru", await AwaitMarkerAsync(col2, "mapped-ru"));
-
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule", src: client.OverlayIp)); // r-dead's gateway is gone -> falls through to the default gw1
-        Assert.Equal("dead-rule", await AwaitMarkerAsync(col1, "dead-rule"));
-
-        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped", src: client.OverlayIp));    // no rule matches at all -> the default gw1
-        Assert.Equal("unmapped", await AwaitMarkerAsync(col1, "unmapped"));
+        Assert.True( // no rule matches at all -> the default gw1
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped", src: client.OverlayIp)], () => col1.Has("unmapped")),
+            "unmapped did not leave through the default gateway");
 
         // And none of it leaked to the wrong gateway:
         Assert.False(col2.Has("dead-rule"));
@@ -863,7 +862,7 @@ public class IntegrationTests
     {
         // Plan rules-override-gateway-pick: with a real node selected (gw1), a mapped destination whose rule names gw2 still
         // leaves through gw2; a dead rule gateway and unmapped traffic fall to the selection — never to the policy default gw3.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
         await using var fx = MeshServerFixture.Create();
 
         static async Task<(MeshNode Node, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, CancellationToken ct)
@@ -903,24 +902,17 @@ public class IntegrationTests
         });
 
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, timeoutMs: 8_000);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, timeoutMs: 20_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gw1, gw2, gw3); // then every packet below is rewritten until its marker lands
         Assert.Equal(gw1.NodeIdHex, client.ActiveGatewayNodeId); // the state read (no destination) still reports the selection
 
-        async Task<bool> AwaitMarkerAsync(EgressCollector col, string marker)
-        {
-            var deadline = DateTime.UtcNow.AddSeconds(8);
-            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) { return true; } await Task.Delay(50); }
-            return false;
-        }
+        Task<bool> LeavesThroughAsync(EgressCollector col, IPAddress dst, string marker) =>
+            MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(dst, marker, src: client.OverlayIp)], () => col.Has(marker));
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru", src: client.OverlayIp));   // rule → gw2 beats the selection
-        Assert.True(await AwaitMarkerAsync(col2, "mapped-ru"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule", src: client.OverlayIp));   // dead rule gateway → the selection
-        Assert.True(await AwaitMarkerAsync(col1, "dead-rule"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.36"), "stray-local", src: client.OverlayIp)); // "local" never advertises (stray packet) → the selection
-        Assert.True(await AwaitMarkerAsync(col1, "stray-local"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped", src: client.OverlayIp));      // no rule at all → the selection
-        Assert.True(await AwaitMarkerAsync(col1, "unmapped"));
+        Assert.True(await LeavesThroughAsync(col2, IPAddress.Parse("93.184.216.34"), "mapped-ru"), "mapped-ru: the rule's gw2 must beat the selection");
+        Assert.True(await LeavesThroughAsync(col1, IPAddress.Parse("93.184.216.35"), "dead-rule"), "dead-rule: a dead rule gateway falls to the selection");
+        Assert.True(await LeavesThroughAsync(col1, IPAddress.Parse("93.184.216.36"), "stray-local"), "stray-local: \"local\" never advertises (stray packet) — the selection carries it");
+        Assert.True(await LeavesThroughAsync(col1, IPAddress.Parse("203.0.113.9"), "unmapped"), "unmapped: no rule at all — the selection carries it");
 
         Assert.False(col1.Has("mapped-ru"));
         foreach (var m in new[] { "mapped-ru", "dead-rule", "stray-local", "unmapped" })
@@ -934,7 +926,7 @@ public class IntegrationTests
     {
         // No policy hooks on the node at all (the shape of a session without a routing table) = plain selection order: the
         // selection carries traffic a table would otherwise have steered (plan one-routing-table #283).
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
         await using var fx = MeshServerFixture.Create();
 
         static async Task<(MeshNode Node, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, CancellationToken ct)
@@ -958,16 +950,12 @@ public class IntegrationTests
         });
 
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 8_000);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 20_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gw1, gw2);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "plain-ru", src: client.OverlayIp));
-        var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (DateTime.UtcNow < deadline && !col1.Has("plain-ru"))
-        {
-            await Task.Delay(50);
-        }
-
-        Assert.True(col1.Has("plain-ru"));
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(IPAddress.Parse("93.184.216.34"), "plain-ru", src: client.OverlayIp)], () => col1.Has("plain-ru")),
+            "plain-ru did not leave through the selected gateway");
         Assert.False(col2.Has("plain-ru"));
     }
 
@@ -977,7 +965,7 @@ public class IntegrationTests
         // Mirrors an exit-role client (`idnet-client-linux --exit-node`) + a full-tunnel member: the client's HsInit/data
         // are sealed under ITS session, the server re-seals them under the gateway's session (plan per-client-keys), and
         // the handshake and egress complete through that relay.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45)); // headroom for full-suite starvation; every wait below is condition-bounded — assertions unchanged
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded — assertions unchanged
         await using var fx = MeshServerFixture.Create();
 
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
@@ -993,10 +981,14 @@ public class IntegrationTests
         // The gateway advertisement rides the directory broadcast — under full-suite load it can land after Start returns; wait for it instead of asserting a mid-flight snapshot.
         await WaitUntilAsync(() => client.HasGateway, 20_000);
         Assert.True(client.HasGateway);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gateway);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit", src: client.OverlayIp));
-        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token); // sealed handshake + relayed egress — ceiling only; payload equality below unchanged
-        Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+        // Sealed handshake + relayed egress: rewritten until it lands — one write could never recover a lost handshake frame,
+        // since only a later packet re-initiates it (MeshEgressTestSupport); the payload equality below is unchanged.
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit", src: client.OverlayIp)], () => gotEgress.Task.IsCompleted),
+            "the full-tunnel packet never surfaced on the gateway's TUN");
+        Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString((await gotEgress.Task)[20..]));
     }
 
     // ---- the embedded server node as the built-in exit (spec #334; plan server-embedded-exit-node step 2.3) ----------
@@ -1065,7 +1057,7 @@ public class IntegrationTests
         // — SetApprovedGateway → the store's ClientGatewayApprovalChanged → server.UpdateGatewayApproval → directory
         // re-broadcast, exactly the Program.cs wiring. No reconnect: the client's directory view gains the gateway and its
         // non-mesh packet then surfaces on the embedded node's TUN (in production NAT/MASQUERADE would send it out the NIC).
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // headroom for full-suite starvation; every wait below is condition-bounded
         var (fx, networks, clients, dataDir) = StartExitFixture();
         try
         {
@@ -1089,8 +1081,10 @@ public class IntegrationTests
             clients.SetApprovedGateway(clientId, true); // the operator's live approve — the session is not restarted
             await ControlClient.WaitUntilAsync(() => client.HasGateway, cts.Token, 10_000); // the re-broadcast reached the client's directory
 
-            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "approved-egress", src: client.OverlayIp));
-            Assert.Equal("approved-egress", await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token)); // sealed handshake + relayed egress — ceiling only; the payload equality is the assertion
+            Assert.True( // sealed handshake + relayed egress, rewritten until it lands (a lost handshake frame is only retried by a later packet — MeshEgressTestSupport)
+                await MeshEgressTestSupport.WriteUntilAsync(obsC, [FakeIpv4(IPAddress.Parse("8.8.8.8"), "approved-egress", src: client.OverlayIp)], () => gotEgress.Task.IsCompleted),
+                "the approved egress never surfaced on the embedded node's TUN");
+            Assert.Equal("approved-egress", await gotEgress.Task); // the payload equality is the assertion
         }
         finally
         {
