@@ -171,7 +171,7 @@ describe("backups page form", () => {
         await settle();
 
         expect(patchCalls()).toHaveLength(0); // the partial-patch path — no round trip, the server config is left untouched
-        expect(document.querySelector("#toasts")?.textContent).toContain("nothing to save");
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("nothing to save"));
     });
 
     it("flags out-of-range or relative settings in plain words on the error line and sends no PATCH", async () => {

@@ -4,7 +4,7 @@
 // surfacing the fakeServer's verbatim {error} copy (the real endpoint's messages included). qrcode is mocked so the
 // canvas survives jsdom (no 2d context there) and its call args are assertable. Plan #82 adds the dead-end exits:
 // in-panel regenerate, the stale-QR hint on a failed confirm, and the Retry on a failed status GET.
-import { cleanup, fireEvent } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, SECURITY_SECRET, settle, stubServer, VALID_CODE } from "./fakeServer";
 
@@ -79,7 +79,7 @@ describe("security page", () => {
         expect(text("#security-status")).toBe("Two-factor authentication: enabled"); // status flipped without a reload
         expect(document.querySelector("#security-setup")).toBeNull(); // enrollment card gone; disable prompt takes its place
         expect(document.querySelector("#security-disable-code")).not.toBeNull();
-        expect(document.querySelector("#toasts")?.textContent).toContain("two-factor authentication enabled");
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("two-factor authentication enabled"));
     });
 
     it("a wrong confirm code shows the server's clock-drift error verbatim and keeps the setup open", async () => {
@@ -145,7 +145,7 @@ describe("security page", () => {
         await settle();
         expect(posts(fetchMock, "/api/security/totp/disable")).toEqual([{ code: "000000" }, { code: VALID_CODE }]); // the wrong attempt is on the wire too; only the valid one changed anything
         expect(text("#security-status")).toBe("Two-factor authentication: disabled");
-        expect(document.querySelector("#toasts")?.textContent).toContain("two-factor authentication disabled");
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("two-factor authentication disabled"));
     });
 
     it("the open setup panel regenerates in place: a fresh setup POST, a redrawn QR, the error cleared", async () => {

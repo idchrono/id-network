@@ -174,16 +174,13 @@ public sealed class DnsWishIntegrationTests : IAsyncDisposable
 
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, cts.Token, 8_000); // both gateways in the directory before any pick can resolve them
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gw1, gw2);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped-zero-rules", src: client.OverlayIp));
-        var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (!col1.Has("unmapped-zero-rules") && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(50).WaitAsync(cts.Token);
-        }
-
-        Assert.True(col1.Has("unmapped-zero-rules"), "the default gateway must receive unmapped egress exactly as today"); // the zero-rule state changed nothing about selection
-        Assert.False(col2.Has("unmapped-zero-rules"));                                                            // …and it leaked nowhere else
+        var packet = FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped-zero-rules", src: client.OverlayIp);
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [packet], () => col1.Has("unmapped-zero-rules")),
+            "the default gateway must receive unmapped egress exactly as today"); // the zero-rule state changed nothing about selection
+        Assert.False(col2.Has("unmapped-zero-rules"));                            // …and it leaked nowhere else
     }
 
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)

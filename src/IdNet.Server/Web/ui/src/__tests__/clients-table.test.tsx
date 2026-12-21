@@ -345,7 +345,7 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
         fireEvent.click(copy);
         await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith("copy"));
         expect(copied).toBe("100.64.0.2"); // the exact IP went to the clipboard
-        expect(cell.textContent).toBe("copied"); // the kit's 1500 ms flip label
+        await waitFor(() => expect(cell.textContent).toBe("copied")); // the kit's 1500 ms flip label
 
         const waiting = rowFor("phone").querySelector('td[data-label="overlay ip"]'); // never joined → no address assigned
         expect(waiting?.textContent).toBe("—");
@@ -464,7 +464,7 @@ describe("rename device (plan #83 item 4)", () => {
         if (!patch) throw new Error("OK sent no PATCH");
         expect(String(patch[0])).toBe("/api/clients/c-joined"); // the exact path, id encoded through the shared api() wrapper
         expect(JSON.parse(String((patch[1] as RequestInit).body))).toEqual({ name: "workstation" }); // the exact { name } body
-        expect(document.querySelector("#toasts")?.textContent).toContain("rename workstation");
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("rename workstation"));
         await waitFor(() => expect(rowFor("workstation")).toBeDefined()); // the loadClients() refetch landed the new name…
         expect(document.querySelector("#clients tbody")?.textContent).not.toContain("laptop"); // …and the old one is gone — the list, not the DOM, carries it
     });
@@ -665,7 +665,7 @@ describe("gateway approval (plan #213)", () => {
         if (!call) throw new Error("approving sent no PATCH");
         expect(String(call[0])).toBe("/api/clients/c-claim");
         expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ approvedGateway: true });
-        expect(document.querySelector("#toasts")?.textContent).toContain("approved gateway box");
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("approved gateway box"));
         await waitFor(() => expect(rowFor("box").textContent).toContain("exit")); // the refetch landed the effective role…
         expect(rowFor("box").textContent).not.toContain("gateway pending"); // …and the pending marker is gone
         expect([...rowFor("box").querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent === "revoke gateway")).toBe(true); // the action flipped
