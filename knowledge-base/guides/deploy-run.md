@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T19:50:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T00:12:54+05:00 }
 sources:
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
@@ -32,7 +32,7 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest gates, ONE build.sh --release pass, ReleaseManifest signing, gh release create (a dev tag adds --prerelease)
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: The pull-request verification workflow — three parallel gates (dotnet-tests: NuGet-cached dotnet test, NO android workload; web-ui-tests: both vitest suites concurrently; release-build: android workload + ONE build.sh --release pass over every release platform) fanned into the verify aggregator, the single required status check in branch protection, with NO manifest signing and NO release publishing
+    title: The pull-request verification workflow — three parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently; release-build: android workload + ONE build.sh --release pass over every release platform) fanned into the verify aggregator, the single required status check in branch protection, with NO manifest signing and NO release publishing
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
     title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 since spec #386; #394 retired the openwrt-x64 row), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
@@ -170,10 +170,13 @@ A release is cut **only from a commit already merged into `master` or `develop`*
 prerelease, so it stays out of `releases/latest`); a tag on any other branch is refused without publishing. Pull
 requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`: since
 [#395](https://github.com/idchrono/id-network/issues/395) the gates run as three parallel jobs (`dotnet-tests` —
-the TMPDIR-pinned `dotnet test` behind a NuGet cache and NO android workload; `web-ui-tests` — both vitest suites
-concurrently; `release-build` — the android workload + the verification build) fanned into the `verify` aggregator,
-the single required status check in branch protection (unchanged); a workflow-level `concurrency` group cancels
-superseded PR runs. Wall-clock drops to the slowest gate (~4:45, the dotnet suite); billed minutes stay ≈ unchanged.
+the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache — #395 first shipped this gate without
+the workload, but the suite's restore graph walks `IdNet.Client.Core`'s android TFM (no RID in this job, so both
+TFMs sit in the graph) and restore fails NETSDK1147 without it, so the step is back; `web-ui-tests` — both vitest
+suites concurrently; `release-build` — the android workload + the verification build) fanned into the `verify`
+aggregator, the single required status check in branch protection (unchanged); a workflow-level `concurrency` group
+cancels superseded PR runs. Wall-clock drops to the slowest gate (~6 min, the dotnet suite); billed minutes stay ≈
+unchanged.
 The server's code is NOT touched: the workflow does not deploy to the VPS (server updates stay manual — from the
 release's `idnet-server-linux-x64` asset or the `update-server.sh` flow below), and the server's own `/downloads/`
 catalog keeps working as before for announced sources ([downloads endpoint](../features/client-updates/downloads-endpoint.md)).

@@ -37,8 +37,15 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      # The suite links the Android sources' pure halves but never builds the APK, so this job installs NO
-      # android workload (only release-build does). Cache the restored packages — the key covers every project
+      # Required even though the suite never builds the APK: IdNet.Tests project-references IdNet.Client.Core,
+      # which multi-targets net10.0 and net10.0-android, and this job sets no RuntimeIdentifier, so both TFMs
+      # sit in the restore graph and restore fails NETSDK1147 ("android workload must be installed") without
+      # it. The pre-#395 job installed it for the same reason — #395 dropped it on the "never builds the APK"
+      # misreading and the gate stayed red on every PR since. Same step as release-build.
+      - name: Android workload (the test restore graph walks Client.Core's android TFM)
+        run: dotnet workload install android
+
+      # Cache the restored packages — the key covers every project
       # and props/targets file plus the solution; restore-keys keeps partial hits when just one of them changes.
       - uses: actions/cache@v4
         with:
