@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T01:45:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T02:46:00+05:00 }
 sources:
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
@@ -32,7 +32,7 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, the one check to require; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing
+    title: The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing
   - id: sdk-pin
     resource: global.json
     title: The .NET SDK pin both workflows and local builds resolve — 10.0.100 with rollForward latestFeature (the newest installed 10.0.x, never the runner's preinstalled 11.x)
@@ -183,9 +183,12 @@ job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, 
 (both vitest suites concurrently, Node 24), `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
 --release` layout, the GitHub Release and server-rendered install bootstraps, `update-server.sh`, `open-firewall.sh`)
-and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator, the
-one check to require (it fails on any gate result other than success; a new gate only joins its `needs`).
-Requiring `verify` before a merge is a repository-ruleset setting (operator), not something the workflow can enforce.
+and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
+fails on any gate result other than success; a new gate only joins its `needs`). The repository ruleset (`develop` +
+`master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
+workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
+PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every
+merge until the ruleset names the new check.
 The .NET SDK comes from the root `global.json` (10.0.100, `rollForward: latestFeature`), which `setup-dotnet` installs
 and the CLI honours — without it the runner's newest preinstalled SDK (11.x) silently built everything. Every job has
 a `timeout-minutes` ceiling; the `concurrency` group cancels superseded PR runs and never a `develop` run.
