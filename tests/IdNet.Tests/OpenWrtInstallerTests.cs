@@ -7,10 +7,11 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The rendered OpenWrt install bootstrap (spec #380, Approach §6) over real HTTP: the current openwrt-arm64 /
-/// openwrt-x64 offers baked into <c>/downloads/install-openwrt.sh</c>, the https-only base validation, the no-store
-/// reply, the OpenWrt-floor + dependency refusals (before any host state changes) and the empty catalog. The on-device
-/// install itself (24.10+ check, opkg deps, sha256 verify, install-service) stays on the manual-checks list.</summary>
+/// <summary>The rendered OpenWrt install bootstrap (spec #380, Approach §6; spec #387 arm64-only) over real HTTP: the
+/// current openwrt-arm64 offer baked into <c>/downloads/install-openwrt.sh</c> (no x64 offer left), the https-only base
+/// validation, the no-store reply, the OpenWrt-floor + dependency refusals (before any host state changes), the
+/// explicit x86_64 refusal, and the empty catalog. The on-device install itself (24.10+ check, opkg deps, sha256
+/// verify, install-service) stays on the manual-checks list.</summary>
 public class OpenWrtInstallerTests : IAsyncLifetime
 {
     private const string Version = "2026.10.09.090000";
@@ -27,7 +28,7 @@ public class OpenWrtInstallerTests : IAsyncLifetime
     {
         _dlDir = Path.Combine(Path.GetTempPath(), $"idnet-openwrt-installer-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dlDir);
-        PublishRelease(Version, ("openwrt-arm64", "idnet-client-openwrt-arm64"), ("openwrt-x64", "idnet-client-openwrt-x64"));
+        PublishRelease(Version, ("openwrt-arm64", "idnet-client-openwrt-arm64")); // spec #387: arm64-only publish
         File.WriteAllText(Path.Combine(_dlDir, "manifest.json"), _manifest.ToJson());
         _state = new DownloadsState(_dlDir);
         _web = new WebServer(new WebOptions(0, "t", _registry, _clients, DownloadsEnabled: true, DownloadsDir: _dlDir, DownloadsState: _state));
@@ -83,9 +84,15 @@ public class OpenWrtInstallerTests : IAsyncLifetime
         Assert.Contains($"OFFER_OPENWRT_ARM64_URL='https://vpn.example.com/downloads/{Version}/{arm.File}'", body, StringComparison.Ordinal);
         Assert.Contains($"OFFER_OPENWRT_ARM64_SHA256='{arm.Sha256}'", body, StringComparison.Ordinal);
 
-        var x64 = _manifest.Versions.Single().Artifacts.Single(a => a.Platform == "openwrt-x64");
-        Assert.Contains($"OFFER_OPENWRT_X64_VERSION='{Version}'", body, StringComparison.Ordinal);
-        Assert.Contains($"OFFER_OPENWRT_X64_SHA256='{x64.Sha256}'", body, StringComparison.Ordinal);
+        // Spec #387: the x64 offer is gone — no OFFER_OPENWRT_X64_* left in the rendered bootstrap.
+        Assert.DoesNotContain("OFFER_OPENWRT_X64", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("openwrt-x64", body, StringComparison.Ordinal);
+
+        // Spec #387: an x86_64 router is refused explicitly — and before any host state change (the refusal sits in
+        // the hardware check, far ahead of the mktemp/download/install-service steps).
+        Assert.Contains("x86_64 targets are no longer published", body, StringComparison.Ordinal);
+        Assert.True(body.IndexOf("x86_64 targets are no longer published", StringComparison.Ordinal)
+            < body.IndexOf("mktemp", StringComparison.Ordinal));
 
         // The refusals happen BEFORE any host state changes; the handover is the verified install-service.
         Assert.Contains("OpenWrt 24.10+", body, StringComparison.Ordinal);

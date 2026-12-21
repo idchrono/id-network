@@ -1,10 +1,10 @@
 ---
 type: Component
 title: OpenWrt client (idnet-client-openwrt)
-description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish and the additive openwrt-* release-manifest keys (#380).'
+description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
 sources:
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
@@ -12,12 +12,15 @@ sources:
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt): full-tunnel gateway for the home LAN on the shared Client.Core — procd/UCI service, LuCI hybrid, musl publish'
+  - id: spec-387
+    resource: https://github.com/idchrono/id-network/issues/387
+    title: 'Drop the OpenWrt x64 release artifact — publish arm64 only (the x64 RID/name/key leave the release pipeline, the server whitelist, the bootstrap and the client update tables; x86_64 routers get an explicit bootstrap refusal)'
   - id: platform
     resource: src/IdNet.Client.OpenWrt/OpenWrtPlatform.cs
-    title: OpenWrtPlatform — IClientPlatform + ILeakGuard: LinuxTun, the reused NetConfig routing + OpenWrtGateway.Install, the dnsmasq redirect, WAN-change watch, refuse-by-name reasons, the procd self-update restart plan, install/uninstall-service, the LuCI CORS origins, cleanup-routing + leftovers probe
+    title: 'OpenWrtPlatform — IClientPlatform + ILeakGuard: LinuxTun, the reused NetConfig routing + OpenWrtGateway.Install, the dnsmasq redirect, WAN-change watch, refuse-by-name reasons, the procd self-update restart plan, install/uninstall-service, the LuCI CORS origins, cleanup-routing + leftovers probe'
   - id: gateway
     resource: src/IdNet.Client.OpenWrt/OpenWrtGateway.cs
-    title: OpenWrtGateway — the LAN-gateway halves: IDNETMASQ MASQUERADE + IDNETFWD/IDNETFWD6 FORWARD guard command builders, the fw4 flow-offload UCI snapshot/restore, LAN-CIDR truth, the verified guard removal and the leftovers probe
+    title: 'OpenWrtGateway — the LAN-gateway halves: IDNETMASQ MASQUERADE + IDNETFWD/IDNETFWD6 FORWARD guard command builders, the fw4 flow-offload UCI snapshot/restore, LAN-CIDR truth, the verified guard removal and the leftovers probe'
   - id: dns
     resource: src/IdNet.Client.OpenWrt/OpenWrtDns.cs
     title: OpenWrtDns — the dnsmasq upstream chain (UCI noresolv/server snapshot → install → restore), pure command builders + the openwrt-dns.json snapshot
@@ -35,16 +38,16 @@ sources:
     title: the #380 seam addition — IClientPlatform.WebCorsOrigins (default empty; the per-request Bearer check unchanged)
   - id: web-cors
     resource: src/IdNet.Client.Core/Web/ClientWebServer.cs
-    title: WebOptions.CorsOrigins + the CORS origin-allowlist middleware (allowlisted Origin → ACAO + Vary: Origin, preflight OPTIONS → 204 before the Bearer check)
+    title: 'WebOptions.CorsOrigins + the CORS origin-allowlist middleware (allowlisted Origin → ACAO + Vary: Origin, preflight OPTIONS → 204 before the Bearer check)'
   - id: update-rid
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
-    title: UpdateService.LinuxRidFor — a linux-musl-* runtime selects the openwrt-arm64/openwrt-x64 platform key (glibc keys byte-identical); FileNameForRid gains the two openwrt artifact names
+    title: UpdateService.LinuxRidFor — a linux-musl-arm64 runtime selects the openwrt-arm64 platform key (a linux-musl-x64 runtime has no artifact — #387; glibc keys byte-identical); FileNameForRid maps the openwrt-arm64 artifact name
   - id: release
     resource: src/IdNet.Server/Web/ReleasePublisher.cs
-    title: the additive whitelist + platform mapping — idnet-client-openwrt-arm64/-x64 under openwrt-arm64/openwrt-x64 (existing platforms keep their bytes)
+    title: the whitelist + platform mapping — idnet-client-openwrt-arm64 under openwrt-arm64 (the x64 name left with #387 — the old name now maps to null; existing platforms keep their bytes)
   - id: bootstrap
     resource: src/IdNet.Server/Web/installers/install-openwrt.sh
-    title: the legacy server-rendered OpenWrt bootstrap template — 24.10+ floor, aarch64/x86_64 only, dependency checks, SHA-256 verify, install-service handover (InstallerScripts.RenderOpenWrt / OpenWrtPlatforms); still served on GET /downloads/install-openwrt.sh?base=… but no longer linked from the public page since spec #386
+    title: the legacy server-rendered OpenWrt bootstrap template — 24.10+ floor, aarch64-only (x86_64 refused explicitly since #387), dependency checks, SHA-256 verify, install-service handover (InstallerScripts.RenderOpenWrt / OpenWrtPlatforms); still served on GET /downloads/install-openwrt.sh?base=… but no longer linked from the public page since spec #386
   - id: github-bootstrap
     resource: install/install-openwrt.sh
     title: the GitHub Release OpenWrt bootstrap (spec #386) — static script behind INSTALL.md; reads releases/latest/download/manifest.json, selects openwrt-arm64/openwrt-x64, checks the router (24.10+ floor, arch, root, dependencies — IDNET_INSTALL_TEST_ROOT seam) before any download/host change, SHA-256 verifies and hands over to install-service "$@"
@@ -53,7 +56,7 @@ sources:
     title: the manual ipk recipes (no opkg feed) — idnet-client-openwrt Makefile (kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle, libstdcpp6, libgcc1) + the separate luci-app-idnet (rpcd token ACL, menu, views)
   - id: build
     resource: scripts/build.sh
-    title: publish_openwrt — linux-musl-arm64/-x64 self-contained single-file publish, canonical per-arch names, --no-openwrt, .release-stamp openwrt-* entries
+    title: publish_openwrt — linux-musl-arm64 self-contained single-file publish (the x64 build left with #387), canonical name, --no-openwrt, .release-stamp openwrt-arm64 entry
   - id: tests
     resource: tests/IdNet.Tests/OpenWrtGatewayTests.cs
     title: the off-host pins — OpenWrtGatewayTests / OpenWrtDnsTests / OpenWrtSystemDnsTests / OpenWrtServiceTests / OpenWrtPlatformTests / OpenWrtInstallerTests / OpenWrtReleaseTests / ClientWebCorsTests (+ the additive DesktopWebApiTests / ReleasePublisherTests cases)
@@ -72,12 +75,16 @@ Everything above the operating system is shared: `ClientHost` + `DesktopApp` + `
 This project is only the OpenWrt layer behind the `IClientPlatform` seam — `OpenWrtPlatform` (TUN, routing, DNS,
 service, self-update restart), `OpenWrtGateway` (LAN MASQUERADE + FORWARD guard), `OpenWrtDns` / `OpenWrtSystemDns`
 (the dnsmasq chain + WAN resolver detection) and `OpenWrtService` (the procd/UCI renderers). Wire, crypto and
-persisted shapes are untouched; the only release-side change is the additive `openwrt-*` manifest platform key.
+persisted shapes are untouched; the only release-side change is the additive `openwrt-arm64` manifest platform key
+(arm64-only since [#387](https://github.com/idchrono/id-network/issues/387) dropped the x64 publish).
 
-**Target:** OpenWrt **24.10+** (mature firewall4/nftables) on **powerful aarch64/x86_64** hardware only — ≥256 MB
-RAM, flash/extroot for the ~100 MB install. No MIPS, no small-flash targets, no older OpenWrt (the installer
-refuses with an actionable message before any host state changes). Published self-contained single-file for
-`linux-musl-arm64` / `linux-musl-x64`; musl SQLite rides the existing `SQLitePCLRaw.bundle_e_sqlite3`
+**Target:** OpenWrt **24.10+** (mature firewall4/nftables) on **powerful aarch64** hardware only — ≥256 MB
+RAM, flash/extroot for the ~100 MB install. No x86_64 (the bootstrap refuses one explicitly since #387), no MIPS,
+no small-flash targets, no older OpenWrt (the installer refuses with an actionable message before any host state
+changes). Published self-contained single-file for `linux-musl-arm64` only — #387 dropped the `linux-musl-x64`
+publish, future releases only: the x64 assets already published on GitHub releases and in server download dirs stay
+as they are, but a musl-x64 runtime no longer resolves a platform key (the `no-artifact` state of #301), so an
+existing x64 install stops receiving updates. musl SQLite rides the existing `SQLitePCLRaw.bundle_e_sqlite3`
 (`SourceGear.sqlite3` ships `linux-musl-*` runtimes — no provider fallback). Workstation GC is pinned in the
 csproj (the router has even less RAM to spare than a desktop).
 
@@ -237,31 +244,40 @@ and the per-run token then matters).
 The OpenWrt artifact rides the SAME release pipeline and feed mechanism as every other client — no special
 channel, no hardcoded downloads root in packaging (the #378 feed move applies to it like every client):
 
-- **`scripts/build.sh`** — `publish_openwrt` cross-compiles `linux-musl-arm64` + `linux-musl-x64` from any host
+- **`scripts/build.sh`** — `publish_openwrt` cross-compiles `linux-musl-arm64` from any host
   (self-contained single-file, compression as today, native musl deps embedded); built by default,
-  `--no-openwrt` skips. `--release` canonical names: `idnet-client-openwrt-arm64` / `idnet-client-openwrt-x64`,
-  with `openwrt-arm64` / `openwrt-x64` entries in `.release-stamp`.
-- **Additive release integration** — `ReleasePublisher.ArtifactNames` + `PlatformOf` gain the two names under
-  the `openwrt-arm64` / `openwrt-x64` manifest keys (existing platforms keep their canonical bytes; old clients
-  ignore the unknown keys); since spec #386 the official GitHub Release manifest carries the same two platform keys
-  (`tools/IdNet.ReleaseManifest`'s canonical release table), so OpenWrt clients resolve official-feed offers and the
-  GitHub install script finds their artifact. `UpdateService.LinuxRidFor` selects the key from OS architecture + the
-  runtime identifier: a `linux-musl-*` runtime → `openwrt-*`, glibc → the unchanged `linux-*` desktop keys;
-  `FileNameForRid` maps them to the canonical artifact names. See
+  `--no-openwrt` skips. `--release` canonical name: `idnet-client-openwrt-arm64`, with an `openwrt-arm64`
+  entry in `.release-stamp` — the x64 RID/name/key left with #387 (arm64-only publish).
+- **Release integration** — `ReleasePublisher.ArtifactNames` + `PlatformOf` carry `idnet-client-openwrt-arm64`
+  under the `openwrt-arm64` manifest key (existing platforms keep their canonical bytes; old clients ignore the
+  unknown keys). The x64 name left with #387: `PlatformOf("idnet-client-openwrt-x64")` is now null, so staging
+  the old name is a 400 before any disk touch. Since spec #386 the official GitHub Release manifest
+  (`tools/IdNet.ReleaseManifest`'s canonical release table) also carries the OpenWrt platform keys — the table
+  lists both `openwrt-arm64` and `openwrt-x64`, but no release since #387 carries the latter (the tool skips a
+  canonical artifact missing from the release directory with a warning), so the signed feed resolves
+  `openwrt-arm64` only from #387 on. `UpdateService.LinuxRidFor` selects the key from OS architecture
+  + the runtime identifier: a `linux-musl-arm64` runtime → `openwrt-arm64`, a `linux-musl-x64` runtime → no
+  artifact (null — never guess one), glibc → the unchanged `linux-*` desktop keys; `FileNameForRid` maps the
+  arm64 key to its canonical artifact name and throws for the old `openwrt-x64` one. See
   [downloads endpoint](../features/client-updates/downloads-endpoint.md) and
   [official update feed](../features/client-updates/official-update-feed.md).
 - **`install-openwrt.sh`** — the primary bootstrap is the static GitHub Release script `install/install-openwrt.sh`
   (spec #386, linked from [`INSTALL.md`](../../INSTALL.md):
   `curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh`): it
-  reads `releases/latest/download/manifest.json`, selects `openwrt-arm64`/`openwrt-x64`, refuses non-OpenWrt / < 24.10
-  / non-aarch64-x86_64 with actionable messages, verifies root + `ip-full` (iproute2, not busybox) + `iptables-nft`
+  reads `releases/latest/download/manifest.json`, selects `openwrt-arm64`/`openwrt-x64` (the x64 entry is absent
+  from manifests of #387-on releases), refuses non-OpenWrt / < 24.10 / non-aarch64-x86_64 with actionable messages,
+  verifies root + `ip-full` (iproute2, not busybox) + `iptables-nft`
   (nft backend) + `/dev/net/tun` + `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime) BEFORE
   any download or host state change (absolute probes carry the test-only `IDNET_INSTALL_TEST_ROOT` seam), downloads,
   SHA-256-verifies and hands over to the binary's own `install-service "$@"` (flags after `sh -s --`). Re-running it
   is the supported update path. The legacy server-rendered template
   `src/IdNet.Server/Web/installers/install-openwrt.sh` (`GET /downloads/install-openwrt.sh?base=…`,
-  `InstallerScripts.RenderOpenWrt` over the `OpenWrtPlatforms` offers) keeps its exact behaviour unchanged, but the
-  public `/downloads/` page no longer renders the install block (spec #386) — direct-URL callers keep working.
+  `InstallerScripts.RenderOpenWrt` over the `OpenWrtPlatforms` offers — arm64 only since #387) refuses non-OpenWrt /
+  < 24.10 hosts, refuses an x86_64 router explicitly ("x86_64 targets are no longer published — arm64 only") and any
+  other architecture than aarch64, verifies the same dependency set before any download or host state change, then
+  downloads, SHA-256-verifies and hands over to `install-service "$@"`. The public `/downloads/` page no longer
+  renders the install block (spec #386) — direct-URL callers keep working;
+  [packaging/openwrt/README.md](../../../packaging/openwrt/README.md) also documents the manual ipk path
 - **ipk packaging** (`packaging/openwrt/`) — manual `opkg install ./file.ipk` artifacts, **no opkg feed
   hosting**: the client Makefile depends `kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle` (the exact
   kmod closure resolved by opkg per target) plus `libstdcpp6, libgcc1`; the procd init is written by
@@ -297,6 +313,9 @@ state dir so a crashed run's changes are restorable; an absent snapshot means id
 - **No offload acceleration while the guard stands** — the kill-switch promise outranks throughput.
 - **~100 MB install + runtime RAM** — the declared hardware floor (≥256 MB RAM, flash/extroot); the installer
   refuses unsupported targets.
+- **x86_64 routers are no longer targeted** — #387 made the publish arm64-only: the bootstrap refuses an x86_64
+  router explicitly, and an existing x64 install stops receiving updates (the client records `no-artifact`); the
+  x64 assets already published stay as they are (future releases only, decided with the user).
 - **No per-device (MAC/IP) rules** and no exit-node role — refused by name / out of scope v1.
 - The router's own host-originated egress is not OUTPUT-guarded: the guard lives in FORWARD (the LAN's
   forwarded traffic); the host's own packets ride the same policy routing into the tunnel while connected.

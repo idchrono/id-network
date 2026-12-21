@@ -13,6 +13,9 @@ sources:
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt) — the artifact whitelist gains idnet-client-openwrt-arm64/-x64 under the additive openwrt-arm64/openwrt-x64 manifest keys; GET /downloads/install-openwrt.sh joins the public bootstraps'
+  - id: spec-387
+    resource: https://github.com/idchrono/id-network/issues/387
+    title: 'Drop the OpenWrt x64 release artifact — publish arm64 only (the stage whitelist loses idnet-client-openwrt-x64 — the old name is now unknown → 400 before any disk touch)'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: 'Server: restore the always-on embedded exit node — GET /api/server/mesh gains gateway (up && approved) and exitNat {ok, reason?} additively; gateway on GET /api/clients can now be the embedded `server` row once approved'
@@ -889,13 +892,11 @@ Raw request-body stream (NOT JSON — the bytes go straight to `<dl-dir>/.stagin
 computed on the fly; the only size cap is Kestrel's global 100 MB request-body limit). `version` must be a release
 stamp (`YYYY.MM.DD.HHMMSS`, passing the shape regex AND `DownloadsCatalog.IsSafeName`); `name` must be one of the
 whitelist `idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe |
-idnet-client-android.apk | idnet-client-openwrt-arm64 | idnet-client-openwrt-x64 | idnet-server-linux-x64 | idnet-server-linux-arm64`
+idnet-client-android.apk | idnet-client-openwrt-arm64 | idnet-server-linux-x64 | idnet-server-linux-arm64`
 (the two server names of spec #234 — the same release train publishes them, under the `server-linux-x64` /
-`server-linux-arm64` manifest keys no client ever resolves — the two OpenWrt names of spec #380, under the
-additive `openwrt-arm64` / `openwrt-x64` keys only the musl OpenWrt client resolves, and spec #388's rename of the
-Android entry to `idnet-client-android.apk` under the unchanged `android` key — the old name is no longer accepted
-for new uploads, while already-published version dirs keep their old file and are honoured as published; existing
-platforms keep their bytes).
+`server-linux-arm64` manifest keys no client ever resolves — and the OpenWrt name of spec #380, under the
+`openwrt-arm64` key only the musl OpenWrt client resolves; #387 dropped the x64 publish, so the old
+`idnet-client-openwrt-x64` name is unknown now → 400; spec #388's rename of the Android entry to `idnet-client-android.apk` under the unchanged `android` key — the old name is no longer accepted for new uploads, while already-published version dirs keep their old file and are honoured as published; existing platforms keep their bytes).
 Anything else is rejected **before** any disk touch. A re-stage of the same `(version, name)`
 replaces the previous body. Success echoes the integrity data the client uses for its own cross-check:
 

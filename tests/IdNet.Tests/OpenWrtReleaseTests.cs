@@ -7,9 +7,10 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The additive OpenWrt release integration (spec #380, Approach §6 — the Signature/Url additive precedent):
-/// the openwrt platform keys ride the SAME manifest/offer pipeline as every other client, the canonical bytes of the
-/// existing platforms are unchanged, and a musl runtime selects the openwrt artifact while glibc keeps the desktop one.
+/// <summary>The additive OpenWrt release integration (spec #380, Approach §6 — the Signature/Url additive precedent;
+/// spec #387 arm64-only): the openwrt platform key rides the SAME manifest/offer pipeline as every other client, the
+/// canonical bytes of the existing platforms are unchanged, and a musl-arm64 runtime selects the openwrt artifact
+/// while glibc keeps the desktop one — a musl-x64 runtime has no published artifact (null — never guess one).
 /// Old clients ignore the unknown key (it is just another platform entry to them).</summary>
 public class OpenWrtReleaseTests
 {
@@ -59,14 +60,14 @@ public class OpenWrtReleaseTests
 
     [Theory]
     [InlineData(Newer, "openwrt-arm64", true)]
-    [InlineData(Newer, "openwrt-x64", true)]
+    [InlineData(Newer, "openwrt-x64", false)] // spec #387: no release carries the x64 artifact any more — nothing resolves
     [InlineData(Current, "openwrt-arm64", false)] // equal stamp: never reinstall
     [InlineData(Older, "openwrt-arm64", false)]   // older stamp: never downgrade
     public void SelectOffer_Resolves_The_OpenWrt_Artifact_By_Stamp(string version, string platform, bool expectsOffer)
     {
         var manifest = new DownloadsManifest
         {
-            Versions = [new DownloadVersionEntry { Version = version, Artifacts = [Artifact("openwrt-arm64", "idnet-client-openwrt-arm64"), Artifact("openwrt-x64", "idnet-client-openwrt-x64")] }],
+            Versions = [new DownloadVersionEntry { Version = version, Artifacts = [Artifact("openwrt-arm64", "idnet-client-openwrt-arm64")] }],
         };
 
         var offer = UpdateOffers.SelectOffer(manifest, BaseUrl, platform, Current);
@@ -119,12 +120,12 @@ public class OpenWrtReleaseTests
     public void FileNameForRid_Knows_The_OpenWrt_Artifacts()
     {
         Assert.Equal("idnet-client-openwrt-arm64", UpdateService.FileNameForRid("openwrt-arm64"));
-        Assert.Equal("idnet-client-openwrt-x64", UpdateService.FileNameForRid("openwrt-x64"));
+        Assert.Throws<ArgumentException>(() => UpdateService.FileNameForRid("openwrt-x64")); // spec #387: the x64 publish is gone — no artifact to name
     }
 
     [Theory]
     [InlineData(Architecture.Arm64, "linux-musl-arm64", "openwrt-arm64")]
-    [InlineData(Architecture.X64, "linux-musl-x64", "openwrt-x64")]
+    [InlineData(Architecture.X64, "linux-musl-x64", null)]  // spec #387: no published musl-x64 artifact — the no-artifact state of #301
     [InlineData(Architecture.Arm64, "linux-arm64", "linux-arm64")] // glibc keeps the desktop key (additive, unchanged)
     [InlineData(Architecture.X64, "linux-x64", "linux-x64")]
     [InlineData(Architecture.Arm, "linux-musl-arm", null)]         // no published artifact for small hardware

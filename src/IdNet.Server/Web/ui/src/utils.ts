@@ -3,8 +3,8 @@
 
 // app.js:574-587 — release-upload helpers, values verbatim from the vanilla source. Spec #234 added the two server names:
 // the same release train carries the server binaries, so the admin card uploads them like the client ones. Spec #380's
-// follow-up adds the two OpenWrt names in the same lockstep — the router artifacts ride the same release train.
-export const ARTIFACT_NAMES = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-client-android.apk", "idnet-client-openwrt-arm64", "idnet-client-openwrt-x64", "idnet-server-linux-x64", "idnet-server-linux-arm64"]; // keep in lockstep with ReleasePublisher.ArtifactNames — anything else in the picked folder is skipped
+// follow-up adds the OpenWrt names in the same lockstep; spec #387 drops the x64 one — the router client is arm64-only.
+export const ARTIFACT_NAMES = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-client-android.apk", "idnet-client-openwrt-arm64", "idnet-server-linux-x64", "idnet-server-linux-arm64"]; // keep in lockstep with ReleasePublisher.ArtifactNames — anything else in the picked folder is skipped
 export const RELEASE_STAMP = /^\d{4}\.\d{2}\.\d{2}\.\d{6}$/; // date +%Y.%m.%d.%H%M%S — the shape the server's IsReleaseStamp demands
 
 // The staged folder is either <picked>/release-<stamp>/… (a flat staging dir with its artifacts, manifest.json,
