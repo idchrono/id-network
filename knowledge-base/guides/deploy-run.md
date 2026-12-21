@@ -14,7 +14,10 @@ sources:
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), dotnet + vitest gates, ONE build.sh --release pass, ReleaseManifest signing, gh release create
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest gates, ONE build.sh --release pass, ReleaseManifest signing, gh release create (a dev tag adds --prerelease)
+  - id: ci-workflow
+    resource: .github/workflows/ci.yml
+    title: The pull-request verification workflow — the dotnet + vitest gates and ONE build.sh --release pass over every release platform, with NO manifest signing and NO release publishing
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
     title: The build-side official-feed manifest generator/signer — canonical client artifact table, sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
@@ -126,8 +129,9 @@ secret.
 > gives you coordination, relay and the admin UI in one SSH trip; the web UI also answers on the mesh
 > via its own `server` node, and that node is the mesh's built-in internet exit — always claiming the gateway
 > role, effective once you approve its device in the web UI (Devices). Releases ALSO ride GitHub Actions: pushing a
-> version tag builds every platform and publishes a GitHub Release whose signed `manifest.json` is the official
-> client update feed (spec #378) — the server deploy below stays manual
+> version tag on a commit merged into `master` (→ stable) or `develop` (→ dev) builds every platform and publishes a
+> GitHub Release whose signed `manifest.json` is the official client update feed (spec #378); pull requests get a
+> verification build + tests with no publishing — the server deploy below stays manual
 > ([Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378)).
 
 ## 0. Build (any dev machine)
@@ -146,6 +150,10 @@ secret.
 Pushing a version tag builds every release platform in ONE pass and publishes a GitHub Release whose signed
 `manifest.json` becomes the **official client update feed** — the built-in root (`UpdateFeeds.OfficialRoot`) that
 clients which never heard of a server check ([official update feed](../features/client-updates/official-update-feed.md)).
+A release is cut **only from a commit already merged into `master` or `develop`**: a tag on `master` publishes a
+**stable** release (the one `releases/latest` serves), a tag on `develop` publishes a **dev** release (marked
+prerelease, so it stays out of `releases/latest`); a tag on any other branch is refused without publishing. Pull
+requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`.
 The server's code is NOT touched: the workflow does not deploy to the VPS (server updates stay manual — from the
 release's `idnet-server-linux-x64` asset or the `update-server.sh` flow below), and the server's own `/downloads/`
 catalog keeps working as before for announced sources ([downloads endpoint](../features/client-updates/downloads-endpoint.md)).
@@ -160,23 +168,29 @@ Per release:
 
 ```bash
 # the tag IS the version stamp — YYYY.MM.DD.HHMM, NO 'v' prefix (clients compare stamps ordinally,
-# and GitHub serves the assets at releases/download/<tag>/<file>)
+# and GitHub serves the assets at releases/download/<tag>/<file>). Tag a commit already merged into master
+# (→ a stable release) or develop (→ a dev release); the channel guard refuses a tag on any other branch.
 git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 ```
 
 `.github/workflows/release.yml` then runs on the tag (`ubuntu-latest` — every platform cross-compiles from Linux via
-`scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → `dotnet test tests/IdNet.Tests -c Release` +
-the two vitest suites (the release gate) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release`
-pass (the 4 client artifacts + `idnet-server-linux-x64`) → `tools/IdNet.ReleaseManifest` signs `manifest.json` with
+`scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git merge-base
+--is-ancestor`: the tagged commit must sit on `origin/master` → **stable**, else on `origin/develop` → **dev**, else
+the run stops without publishing) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites (the release
+gate; `TMPDIR` is pinned to the runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the
+root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 4 client
+artifacts + `idnet-server-linux-x64`) → `tools/IdNet.ReleaseManifest` signs `manifest.json` with
 `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes, absolute `releases/download/<tag>/<file>` URLs) →
-`gh release create "$TAG" release/*` — the release carries the 4 client artifacts + `idnet-server-linux-x64` (+ the
-original `idnet-server` and `.release-stamp`) + `manifest.json`.
+`gh release create "$TAG" release/*` (a **dev** tag adds `--prerelease`) — the release carries the 4 client artifacts
++ `idnet-server-linux-x64` (+ the original `idnet-server` and `.release-stamp`) + `manifest.json`.
 
-Notes: **ordinary releases only** — `releases/latest` skips prereleases; **linux-arm64 is out of the release by
-decision** (returning it is one CI pass + a manifest entry + a row in the tool's table, nothing else — such machines
-record the `no-artifact` outcome and silently stay up-to-date); the release key is long-lived — a clean rotation needs
-a future `nextKey`-aware build (the manifest carries a single `signature` field), so rotation is a multi-step
-migration.
+Notes: **stable vs dev** — a `master` tag is an ordinary release and is what `releases/latest` (the official feed's
+root) serves; a `develop` tag is a **prerelease** and stays out of `releases/latest`, so the official feed only ever
+points at stable builds (dev releases are still listed under Releases, for testing); **linux-arm64 is out of the
+release by decision** (returning it is one CI pass + a manifest entry + a row in the tool's table, nothing else — such
+machines record the `no-artifact` outcome and silently stay up-to-date); the release key is long-lived — a clean
+rotation needs a future `nextKey`-aware build (the manifest carries a single `signature` field), so rotation is a
+multi-step migration.
 
 ## 1. Install the clients
 

@@ -3,7 +3,12 @@ name: release
 # Spec #378: pushing a version tag builds every release platform in ONE pass and publishes a GitHub Release whose
 # signed manifest.json becomes the official client update feed (UpdateFeeds.OfficialRoot). The tag IS the version
 # stamp — NO 'v' prefix: clients compare stamps ordinally (AppVersion.Compare) and GitHub serves the assets at
-# releases/download/<tag>/<file>. Ordinary release only: 'releases/latest' skips prereleases.
+# releases/download/<tag>/<file>.
+#
+# Release policy: a release is cut ONLY from a commit already merged into master (→ a STABLE release, the one
+# 'releases/latest' serves) or develop (→ a DEV release, marked prerelease so it stays out of 'releases/latest').
+# A tag on any other branch is refused without publishing. Pull requests get a verification build + tests WITHOUT
+# publishing anything — that is ci.yml.
 on:
   push:
     tags:
@@ -16,7 +21,17 @@ jobs:
   release:
     runs-on: ubuntu-latest # standard runner: every platform cross-compiles from Linux (scripts/build.sh)
     steps:
+      # The profile-store tests place their store under the temp root and ProfileStore.Save chmods that directory
+      # 0700 (ServiceFiles.EnsureDirectory); on the runner /tmp is root-owned (mode 1777), so chmod on it fails
+      # with UnauthorizedAccessException and 51 tests red. Point TMPDIR at the runner-owned temp dir — the CI
+      # analogue of the local TMPDIR=/tmp/opencode — so the chmod lands on a directory this job owns. The runner
+      # exports RUNNER_TEMP, but job-level env can't reference the runner context — so pin it via GITHUB_ENV.
+      - name: Pin TMPDIR to the runner-owned temp dir
+        run: echo "TMPDIR=${RUNNER_TEMP}" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history for all branches + tags: the channel guard needs origin/master and origin/develop
 
       - name: Guard the tag shape (YYYY.MM.DD.HHMM, no 'v' prefix)
         run: |
@@ -24,6 +39,23 @@ jobs:
             echo "::error::release tag '$GITHUB_REF_NAME' must match YYYY.MM.DD.HHMM with no 'v' prefix — the version stamp is compared ordinally by clients"
             exit 1
           fi
+
+      - name: Resolve the release channel (master→stable, develop→dev)
+        id: channel
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/develop:refs/remotes/origin/develop'
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            channel=stable; prerelease=false
+          elif git merge-base --is-ancestor "$GITHUB_SHA" origin/develop; then
+            channel=dev; prerelease=true
+          else
+            echo "::error::release tag '$GITHUB_REF_NAME' points at commit '$GITHUB_SHA', which is on neither master nor develop — releases are cut only from master (stable) or develop (dev); merge the change into one of them first, then tag the merged commit"
+            exit 1
+          fi
+          echo "channel=$channel prerelease=$prerelease (tagged commit $GITHUB_SHA)"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -59,4 +91,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s dotglob # .release-stamp rides along with the assets
-          gh release create "$GITHUB_REF_NAME" release/*
+          if [ "${{ steps.channel.outputs.prerelease }}" = "true" ]; then
+            echo "publishing '$GITHUB_REF_NAME' as a DEV release (prerelease — kept out of releases/latest, the stable feed)"
+            gh release create "$GITHUB_REF_NAME" --prerelease release/*
+          else
+            echo "publishing '$GITHUB_REF_NAME' as a STABLE release (feeds releases/latest)"
+            gh release create "$GITHUB_REF_NAME" release/*
+          fi
