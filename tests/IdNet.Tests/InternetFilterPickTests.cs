@@ -79,20 +79,24 @@ public sealed class InternetFilterPickTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel, gwRule, gwApp);
 
         var expectedRefused = 0;
         foreach (var s in Scenarios)
         {
-            obsC.Write(Packet(s, client.OverlayIp!));
+            var packet = Packet(s, client.OverlayIp!);
             var via = withBlock ? s.WithBlock : s.WithoutBlock;
             if (via == Outcome.Refused)
             {
                 expectedRefused++;
+                obsC.Write(packet);
                 Assert.True(await WaitFor(() => refusedPackets.Count == expectedRefused), $"{s.Marker} was not refused");
                 continue;
             }
 
-            Assert.True(await collectors[via].WaitForAsync(s.Marker), $"{s.Marker} did not leave through {via}");
+            Assert.True(
+                await MeshEgressTestSupport.WriteUntilAsync(obsC, [packet], () => collectors[via].Has(s.Marker)),
+                $"{s.Marker} did not leave through {via}");
         }
 
         foreach (var s in Scenarios) // a refused packet reaches NO gateway; an accepted one reaches exactly one
@@ -210,9 +214,12 @@ public sealed class InternetFilterPickTests
         });
         await preferred.StartAsync(cts.Token);
         await WaitUntilAsync(() => preferred.GetPeers().Count(p => p.Gateway) == 1, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, preferred, gwSel);
 
-        obsP.Write(Packet(new Scenario("d-pref", 6, OtherPortDefault, Unmapped, 443, Outcome.Selection, Outcome.Selection), preferred.OverlayIp!));
-        Assert.True(await selection.WaitForAsync("d-pref"), "the preferred node did not outrank the block default");
+        var prefPacket = Packet(new Scenario("d-pref", 6, OtherPortDefault, Unmapped, 443, Outcome.Selection, Outcome.Selection), preferred.OverlayIp!);
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsP, [prefPacket], () => selection.Has("d-pref")),
+            "the preferred node did not outrank the block default");
     }
 
     // ---- helpers (the AppFlowGatewayPickTests harness) ------------------------------------------------------------------------

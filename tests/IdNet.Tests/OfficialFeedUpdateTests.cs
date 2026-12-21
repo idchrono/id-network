@@ -123,7 +123,7 @@ public class OfficialFeedUpdateTests
             // NO PinnedKeyProvider and NO announcement: the fresh-install path — the feed key is the only vouch left.
             var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => UpdateFeeds.OfficialRoot };
             svc.ManifestFetcher = _ => Task.FromResult<string?>(manifestJson); // the feed's manifest over the seam; the artifact download rides the real pipeline at the carried URL
-            svc.AutoUpdateEnabled = () => true;
+            svc.AutoUpdateEnabled = () => false; // keep the fire-and-forget landing out of the check-only assertions below…
             svc.Installer = staged => { installs.Add(staged); return Task.FromResult<string?>(null); };
 
             await svc.CheckAsync();
@@ -134,6 +134,8 @@ public class OfficialFeedUpdateTests
             Assert.Equal(UpdateService.OutcomeOk, svc.LastCheck?.Outcome);
             Assert.Empty(stub.Served.ToArray()); // the CHECK fetched the manifest through the seam only — nothing downloaded yet
 
+            svc.AutoUpdateEnabled = () => true; // …then turn auto-update ON over the standing offer and drive the unattended pipeline
+            svc.TryStartAutoApply();
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await ControlClient.WaitUntilAsync(() => installs.Count > 0 || svc.State == UpdateService.Status.Error, cts.Token); // the landing kicks the unattended pipeline — no button…
 

@@ -66,13 +66,15 @@ public sealed class ExitPickOrderTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel, gwDom, gwApp);
         Assert.Equal(gwSel.NodeIdHex, client.ActiveGatewayNodeId); // the state read consults no rows: the tail answers
 
         foreach (var s in Scenarios)
         {
-            obsC.Write(Packet(s, client.OverlayIp!));
             var via = appFirst ? s.AppFirst : s.DomainFirst;
-            Assert.True(await collectors[via].WaitForAsync(s.Marker), $"{s.Marker} did not leave through {via}");
+            Assert.True(
+                await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet(s, client.OverlayIp!)], () => collectors[via].Has(s.Marker)),
+                $"{s.Marker} did not leave through {via}");
         }
 
         foreach (var s in Scenarios) // one packet, one exit: nothing reached a second gateway — no hidden step diverted it
@@ -119,11 +121,12 @@ public sealed class ExitPickOrderTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwTail, gwQuiet);
 
         foreach (var (marker, port) in new[] { ("off-row", 43011), ("local-row", 43012) })
         {
-            obsC.Write(Packet(new Scenario(marker, 6, port, Unmapped, 443, Gw.Preferred, Gw.Preferred), client.OverlayIp!));
-            Assert.True(await tail.WaitForAsync(marker), $"{marker} did not leave through the tail gateway");
+            var packet = Packet(new Scenario(marker, 6, port, Unmapped, 443, Gw.Preferred, Gw.Preferred), client.OverlayIp!);
+            Assert.True(await MeshEgressTestSupport.WriteUntilAsync(obsC, [packet], () => tail.Has(marker)), $"{marker} did not leave through the tail gateway");
             Assert.False(quiet.Has(marker), $"{marker} also left through the quiet gateway");
         }
     }
@@ -152,11 +155,13 @@ public sealed class ExitPickOrderTests
         });
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwAnchor, gwSel);
 
         // No preference set: the anchored gateway answers; the auto default never outranks it.
         var p = new Scenario("auto-anchor", 6, 43021, Unmapped, 443, Gw.Preferred, Gw.Preferred);
-        obsC.Write(Packet(p, client.OverlayIp!));
-        Assert.True(await anchor.WaitForAsync("auto-anchor"), "the auto default diverted traffic from the anchored gateway");
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet(p, client.OverlayIp!)], () => anchor.Has("auto-anchor")),
+            "the auto default diverted traffic from the anchored gateway");
         Assert.False(sel.Has("auto-anchor"));
     }
 
