@@ -27,7 +27,7 @@ const downloadsOn: DownloadsResponse = {
             version: "2025.10.28.091500",
             artifacts: [
                 { platform: "macos", file: "idnet-client-mac", sha256: "c".repeat(64), size: 7_340_032 },
-                { platform: "android", file: "idnet-android.apk", sha256: "d".repeat(64), size: 6_291_456 },
+                { platform: "android", file: "idnet-client-android.apk", sha256: "d".repeat(64), size: 6_291_456 },
             ],
         },
     ],

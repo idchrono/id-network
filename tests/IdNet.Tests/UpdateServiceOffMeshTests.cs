@@ -480,14 +480,14 @@ public class UpdateServiceOffMeshTests
             Versions =
             [
                 new DownloadVersionEntry { Version = Newer, Artifacts = [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = Sha(linux), Size = linux.LongLength }] },
-                new DownloadVersionEntry { Version = middle, Artifacts = [new DownloadArtifact { Platform = "android", File = "idnet-android.apk", Sha256 = Sha(apk), Size = apk.LongLength }] },
+                new DownloadVersionEntry { Version = middle, Artifacts = [new DownloadArtifact { Platform = "android", File = "idnet-client-android.apk", Sha256 = Sha(apk), Size = apk.LongLength }] },
             ],
         }));
         using var server = new DownloadServer(p => p switch
         {
             "/downloads/manifest.json" => (200, manifestBytes),
             _ when p == $"/downloads/{Newer}/idnet-client-linux-x64" => (200, linux),
-            _ when p == $"/downloads/{middle}/idnet-android.apk" => (200, apk),
+            _ when p == $"/downloads/{middle}/idnet-client-android.apk" => (200, apk),
             _ => (404, null),
         });
 
@@ -506,7 +506,7 @@ public class UpdateServiceOffMeshTests
             await android.CheckAsync();
             Assert.Equal(UpdateService.Status.UpdateAvailable, android.State);
             Assert.Equal(middle, android.Update!.Version); // the retained v1 entry is the android client's release
-            Assert.Equal($"{server.BaseUrl}{middle}/idnet-android.apk", android.Update.Url); // URL follows the OFFERED version's dir
+            Assert.Equal($"{server.BaseUrl}{middle}/idnet-client-android.apk", android.Update.Url); // URL follows the OFFERED version's dir
 
             var staged = await android.DownloadAsync();
             try

@@ -170,7 +170,7 @@ public class ReleasePublisherTests
         {
             var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(1, 16)));
-            publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(2, 16)));
+            publisher.Stage(Stamp(1), "idnet-client-android.apk", new MemoryStream(Content(2, 16)));
             publisher.Publish(Stamp(1));
 
             publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(3, 16)));
@@ -178,7 +178,7 @@ public class ReleasePublisherTests
 
             Assert.Equal(Stamp(2), merged.Latest);
             Assert.Equal(new[] { Stamp(2), Stamp(1) }, merged.Versions.Select(v => v.Version)); // newest-first by ordinal stamp
-            Assert.Equal(["idnet-android.apk"], merged.Versions[1].Artifacts.Select(a => a.File)); // v1 trimmed: its linux copy was replaced, the android one survives
+            Assert.Equal(["idnet-client-android.apk"], merged.Versions[1].Artifacts.Select(a => a.File)); // v1 trimmed: its linux copy was replaced, the android one survives
             var catalog = DownloadsCatalog.Load(dir);
             Assert.Equal(new[] { Stamp(2), Stamp(1) }, catalog.Versions.Select(v => v.Version)); // both survive the disk cross-check
         }
@@ -198,7 +198,7 @@ public class ReleasePublisherTests
         {
             var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(1, 16)));
-            publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(2, 16)));
+            publisher.Stage(Stamp(1), "idnet-client-android.apk", new MemoryStream(Content(2, 16)));
             publisher.Publish(Stamp(1));
             publisher.Stage(Stamp(2), "idnet-client-mac", new MemoryStream(Content(3, 16)));
             publisher.Publish(Stamp(2));
@@ -208,14 +208,14 @@ public class ReleasePublisherTests
             Assert.True(File.Exists(Path.Combine(dir, Stamp(3), "idnet-client-linux-x64"))); // linux: the newest copy only…
             Assert.False(File.Exists(Path.Combine(dir, Stamp(1), "idnet-client-linux-x64"))); // …the superseded one is gone
             Assert.True(File.Exists(Path.Combine(dir, Stamp(2), "idnet-client-mac"))); // platforms the publish skipped keep their bytes
-            Assert.True(File.Exists(Path.Combine(dir, Stamp(1), "idnet-android.apk")));
+            Assert.True(File.Exists(Path.Combine(dir, Stamp(1), "idnet-client-android.apk")));
             Assert.Equal(new[] { Stamp(3), Stamp(2), Stamp(1) }, Directory.EnumerateDirectories(dir).Select(d => Path.GetFileName(d)!).OrderByDescending(n => n, StringComparer.Ordinal)); // no dir lost its last file here
 
             var manifest = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
             Assert.Equal(Stamp(3), manifest.Latest);
             Assert.Equal(["idnet-client-linux-x64"], manifest.Versions.Single(v => v.Version == Stamp(3)).Artifacts.Select(a => a.File));
             Assert.Equal(["idnet-client-mac"], manifest.Versions.Single(v => v.Version == Stamp(2)).Artifacts.Select(a => a.File));
-            Assert.Equal(["idnet-android.apk"], manifest.Versions.Single(v => v.Version == Stamp(1)).Artifacts.Select(a => a.File)); // trimmed to what survived
+            Assert.Equal(["idnet-client-android.apk"], manifest.Versions.Single(v => v.Version == Stamp(1)).Artifacts.Select(a => a.File)); // trimmed to what survived
         }
         finally
         {
@@ -230,7 +230,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            PublishOne(dir, Stamp(1), "idnet-android.apk", Content(1, 16));
+            PublishOne(dir, Stamp(1), "idnet-client-android.apk", Content(1, 16));
 
             var publisher = NewPublisher(dir);
             foreach (var name in ReleasePublisher.ArtifactNames)
@@ -286,11 +286,11 @@ public class ReleasePublisherTests
             var apk = Content(2, 32);
             var publisher = NewPublisher(dir);
             publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(linux));
-            publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(apk));
+            publisher.Stage(Stamp(1), "idnet-client-android.apk", new MemoryStream(apk));
             publisher.Publish(Stamp(1));
 
             publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(linux));
-            publisher.Stage(Stamp(2), "idnet-android.apk", new MemoryStream(apk)); // every staged platform matches its retained copy byte for byte
+            publisher.Stage(Stamp(2), "idnet-client-android.apk", new MemoryStream(apk)); // every staged platform matches its retained copy byte for byte
             var before = Snapshot(dir);
 
             var e = Assert.Throws<NothingChangedToPublishException>(() => publisher.Publish(Stamp(2)));
@@ -299,7 +299,7 @@ public class ReleasePublisherTests
             Assert.True(Directory.Exists(Path.Combine(dir, ".staging-" + Stamp(2)))); // …and the staging is preserved for a retry
 
             // The retry the preserved staging exists for: restage one artifact with a real change and the same stamp publishes.
-            publisher.Stage(Stamp(2), "idnet-android.apk", new MemoryStream(Content(3, 32)));
+            publisher.Stage(Stamp(2), "idnet-client-android.apk", new MemoryStream(Content(3, 32)));
             var merged = publisher.Publish(Stamp(2));
             Assert.Equal(Stamp(2), merged.Latest);
         }
@@ -343,7 +343,7 @@ public class ReleasePublisherTests
             PublishOne(dir, "2026.10.05.120500", "idnet-client-linux-x64", Content(1, 16));
 
             var publisher = NewPublisher(dir);
-            publisher.Stage("2026.10.01.120100", "idnet-android.apk", new MemoryStream(Content(2, 16))); // valid stamp, just older than the newest dir
+            publisher.Stage("2026.10.01.120100", "idnet-client-android.apk", new MemoryStream(Content(2, 16))); // valid stamp, just older than the newest dir
             var before = Snapshot(dir);
 
             var e = Assert.Throws<VersionOlderThanPublishedException>(() => publisher.Publish("2026.10.01.120100"));
@@ -591,14 +591,14 @@ public class ReleasePublisherTests
         {
             var publisher = NewPublisher(dir);
             var body = Content(4, 48);
-            var staged = publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(body));
+            var staged = publisher.Stage(Stamp(1), "idnet-client-android.apk", new MemoryStream(body));
 
-            var merged = publisher.Publish(Stamp(1), ManifestJson(Stamp(1), ("idnet-android.apk", staged.Sha256, staged.Size)));
+            var merged = publisher.Publish(Stamp(1), ManifestJson(Stamp(1), ("idnet-client-android.apk", staged.Sha256, staged.Size)));
 
             var artifact = Assert.Single(Assert.Single(merged.Versions).Artifacts);
             Assert.Equal("android", artifact.Platform); // the APK rides the same shape unconditionally
             Assert.Equal(Sha256Hex(body), artifact.Sha256);
-            Assert.Equal(body, File.ReadAllBytes(Path.Combine(dir, Stamp(1), "idnet-android.apk")));
+            Assert.Equal(body, File.ReadAllBytes(Path.Combine(dir, Stamp(1), "idnet-client-android.apk")));
         }
         finally
         {
@@ -656,14 +656,15 @@ public class ReleasePublisherTests
         Assert.Equal("linux-arm64", ReleasePublisher.PlatformOf("idnet-client-linux-arm64"));
         Assert.Equal("osx-arm64", ReleasePublisher.PlatformOf("idnet-client-mac"));
         Assert.Equal("win-x64", ReleasePublisher.PlatformOf("idnet-client-win.exe"));
-        Assert.Equal("android", ReleasePublisher.PlatformOf("idnet-android.apk"));
+        Assert.Equal("android", ReleasePublisher.PlatformOf("idnet-client-android.apk"));
+        Assert.Null(ReleasePublisher.PlatformOf("idnet-android.apk")); // spec #388's hard rename: the old name is off the whitelist — a pre-rename upload is rejected with 400 at stage time
         Assert.Equal("openwrt-arm64", ReleasePublisher.PlatformOf("idnet-client-openwrt-arm64")); // spec #380: the OpenWrt client rides the same pipeline
         Assert.Equal("openwrt-x64", ReleasePublisher.PlatformOf("idnet-client-openwrt-x64"));
         Assert.Equal("server-linux-x64", ReleasePublisher.PlatformOf("idnet-server-linux-x64"));
         Assert.Equal("server-linux-arm64", ReleasePublisher.PlatformOf("idnet-server-linux-arm64"));
         Assert.Null(ReleasePublisher.PlatformOf("idnet-client-linux"));
         Assert.Null(ReleasePublisher.PlatformOf("idnet-server")); // the raw build output is not an artifact name — only the canonical server names are
-        Assert.Equal(["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk", "idnet-client-openwrt-arm64", "idnet-client-openwrt-x64", "idnet-server-linux-x64", "idnet-server-linux-arm64"], ReleasePublisher.ArtifactNames); // server names after the seven client names = manifest artifact order
+        Assert.Equal(["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-client-android.apk", "idnet-client-openwrt-arm64", "idnet-client-openwrt-x64", "idnet-server-linux-x64", "idnet-server-linux-arm64"], ReleasePublisher.ArtifactNames); // server names after the seven client names = manifest artifact order
         Assert.True(ReleasePublisher.IsReleaseStamp("2025.12.31.235959"));
         Assert.False(ReleasePublisher.IsReleaseStamp("202.12.31.235959"));
     }
@@ -676,7 +677,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            PublishOne(dir, Stamp(1), "idnet-android.apk", Content(1, 16));
+            PublishOne(dir, Stamp(1), "idnet-client-android.apk", Content(1, 16));
             var (publisher, _) = PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
 
             var manifest = publisher.Delete(Stamp(2));
@@ -703,7 +704,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            PublishOne(dir, Stamp(1), "idnet-android.apk", Content(1, 16));
+            PublishOne(dir, Stamp(1), "idnet-client-android.apk", Content(1, 16));
             var (publisher, _) = PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
             File.WriteAllText(Path.Combine(dir, "manifest.json"), poison); // a hand-edit between the publishes
 
@@ -749,7 +750,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            PublishOne(dir, Stamp(1), "idnet-android.apk", Content(1, 16));
+            PublishOne(dir, Stamp(1), "idnet-client-android.apk", Content(1, 16));
             PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
 
             var reloads = 0;
@@ -771,7 +772,7 @@ public class ReleasePublisherTests
         var dir = TempDir();
         try
         {
-            PublishOne(dir, Stamp(1), "idnet-android.apk", Content(1, 16));
+            PublishOne(dir, Stamp(1), "idnet-client-android.apk", Content(1, 16));
             var (publisher, _) = PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
 
             // The manifest forgets Stamp(1) (as after a corrupt-manifest rewrite): Stamp(1)'s dir remains as a stray, so deleting the last ENTRY is allowed even though it empties the catalog.
@@ -842,7 +843,7 @@ public class ReleasePublisherTests
         try
         {
             var publisher = new ReleasePublisher(dir, signingKeyPath: keyFile);
-            publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(1, 16)));
+            publisher.Stage(Stamp(1), "idnet-client-android.apk", new MemoryStream(Content(1, 16)));
             publisher.Publish(Stamp(1));
             publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(2, 16)));
             publisher.Publish(Stamp(2));
@@ -872,7 +873,7 @@ public class ReleasePublisherTests
         try
         {
             var keyed = new ReleasePublisher(dir, signingKeyPath: keyFile);
-            keyed.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(Content(1, 16)));
+            keyed.Stage(Stamp(1), "idnet-client-android.apk", new MemoryStream(Content(1, 16)));
             keyed.Publish(Stamp(1));
             keyed.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(2, 16)));
             keyed.Publish(Stamp(2));

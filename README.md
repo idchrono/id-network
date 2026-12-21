@@ -89,7 +89,7 @@ All binaries are self-contained single files — no .NET install is needed on th
 ```bash
 dotnet build IdNet.slnx -c Release
 dotnet test  IdNet.slnx -c Release
-./scripts/build.sh     # -> artifacts/: idnet-server, idnet-client-linux, idnet-client-mac, idnet-client-win.exe (+ idnet-android.apk with the toolchain)
+./scripts/build.sh     # -> artifacts/: idnet-server, idnet-client-linux, idnet-client-mac, idnet-client-win.exe (+ idnet-client-android.apk with the toolchain)
 ```
 
 ### 2. Deploy the server

@@ -21,7 +21,7 @@ public class ReleaseManifestToolTests
         ("idnet-client-linux-x64", [1, 2, 3]),
         ("idnet-client-mac", [4, 5]),
         ("idnet-client-win.exe", [6]),
-        ("idnet-android.apk", [7, 8, 9, 10]),
+        ("idnet-client-android.apk", [7, 8, 9, 10]),
     ];
 
     private static string ArtifactDirWith(params (string Name, byte[] Bytes)[] files)
@@ -103,7 +103,7 @@ public class ReleaseManifestToolTests
     /// <summary>The exact document the tool writes for <see cref="CanonicalFixtures"/> at <see cref="Version"/> —
     /// pinned byte-for-byte: keys in record order, "url" after "size", the signature last.</summary>
     private const string Golden = """
-        {"latest":"2027.01.15.1200","versions":[{"version":"2027.01.15.1200","artifacts":[{"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","size":3,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-linux-x64"},{"platform":"osx-arm64","file":"idnet-client-mac","sha256":"2fa1b377bf67309f65e5e7bc9d924345ca648dec4e601a398a9cb497dcba3765","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-mac"},{"platform":"win-x64","file":"idnet-client-win.exe","sha256":"67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6","size":1,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-win.exe"},{"platform":"android","file":"idnet-android.apk","sha256":"6ff2c765a84cd1cb50960c12d9c436bac1260375f05fa967e2903197f66c4220","size":4,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-android.apk"}]}],"signature":"f2a5f8f60294c39bfdc165e991178bea2b1d7b220bc4d343ae7d3b6000c9e542e9020a0cfdffd853232e000c8a862ecb9f8cb80926b99d41a8a4a3eea59a6707"}
+        {"latest":"2027.01.15.1200","versions":[{"version":"2027.01.15.1200","artifacts":[{"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","size":3,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-linux-x64"},{"platform":"osx-arm64","file":"idnet-client-mac","sha256":"2fa1b377bf67309f65e5e7bc9d924345ca648dec4e601a398a9cb497dcba3765","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-mac"},{"platform":"win-x64","file":"idnet-client-win.exe","sha256":"67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6","size":1,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-win.exe"},{"platform":"android","file":"idnet-client-android.apk","sha256":"6ff2c765a84cd1cb50960c12d9c436bac1260375f05fa967e2903197f66c4220","size":4,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-android.apk"}]}],"signature":"c38dda93baf27c9e7c0bebee4a6a3899ec6ce908f265d94b5d5645764ab32643a6a8ff2d55d267c6ec09edc892d4a6ea4727e40e8e17d9a4cfb2341a79c0750b"}
         """;
 
     [Fact]

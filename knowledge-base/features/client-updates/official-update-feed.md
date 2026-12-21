@@ -4,8 +4,11 @@ title: Official client update feed (GitHub Releases)
 description: 'Since spec #378 a release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL CLIENT UPDATE FEED. UpdateFeeds holds the three built-in facts — the feed root, the release-signing public key and the PinFor rule that feeds the #210 trust gate (the official feed verifies against the built-in release key, every other root against the profile pin, fail-closed unchanged). Clients with no announced source fall back to the feed (desktop + Android, behind the one-time feedEpoch migration); the manifest carries the additive DownloadArtifact.Url (absolute releases/download URLs, join fallback kept); tools/IdNet.ReleaseManifest signs the document in CI with the IDNET_RELEASE_SIGN_KEY secret. The server is untouched — its /downloads/ surface stays legacy and server updates stay manual.'
 tags: [client, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T00:05:49+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
 sources:
+  - id: spec-388
+    resource: https://github.com/idchrono/id-network/issues/388
+    title: 'Rename the Android APK artifact to idnet-client-android.apk — the CI tool canonical table maps the new name to the unchanged android key; already-published releases are honoured as published'
   - id: spec-378
     resource: https://github.com/idchrono/id-network/issues/378
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key'
@@ -121,8 +124,13 @@ deliberately not referenced): walks a `scripts/build.sh --release` output direct
 artifact it finds and writes the signed `manifest.json` the GitHub Release carries.
 
 - **The canonical client artifact table** lives in the tool: `idnet-client-linux-x64` → `linux-x64`,
-  `idnet-client-mac` → `osx-arm64`, `idnet-client-win.exe` → `win-x64`, `idnet-android.apk` → `android` (linux-arm64
-  is out of the release by decision — a returning platform is a row here + a CI pass, nothing else).
+  `idnet-client-mac` → `osx-arm64`, `idnet-client-win.exe` → `win-x64`, `idnet-client-android.apk` → `android`
+  (renamed from `idnet-android.apk` by [#388](https://github.com/idchrono/id-network/issues/388) — the platform key
+  stays `android`; linux-arm64 is out of the release by decision — a returning platform is a row here + a CI pass,
+  nothing else). The rename is hard on this side too: a release directory still carrying the old file name skips the
+  platform with the missing-name warning below, while ALREADY-PUBLISHED GitHub Releases keep their old asset and
+  their signed manifest names it — clients honour those manifests as published (`Url`/`file`), so pre-rename releases
+  keep offering and installing.
 - **CLI:** `--dir <artifactDir> --version <tag> [--repo-base <url>] [--out <manifestPath>] [--key-file <path>]`. The
   signing seed comes from `--key-file` (a file whose trimmed content is the 64-hex seed) or, when that is not given,
   from the `IDNET_RELEASE_SIGN_KEY` env var (CI's secret); a wrong length or malformed hex is a hard error — signing

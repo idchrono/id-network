@@ -21,7 +21,7 @@ public static class ReleaseManifestTool
         ("idnet-client-linux-x64", "linux-x64"),
         ("idnet-client-mac", "osx-arm64"),
         ("idnet-client-win.exe", "win-x64"),
-        ("idnet-android.apk", "android"),
+        ("idnet-client-android.apk", "android"),
     ];
 
     /// <summary>The repository base the artifact URLs are built from when <c>--repo-base</c> is not given.</summary>

@@ -114,7 +114,7 @@ public class OfficialFeedUpdateTests
             ("linux-x64", "idnet-client-linux-x64", Sha(payload), payload.LongLength),
             ("osx-arm64", "idnet-client-mac", new string('b', 64), 2),
             ("win-x64", "idnet-client-win.exe", new string('c', 64), 3),
-            ("android", "idnet-android.apk", new string('d', 64), 4));
+            ("android", "idnet-client-android.apk", new string('d', 64), 4));
 
         var tempDir = Directory.CreateTempSubdirectory("idnet-official-feed-").FullName;
         try
@@ -246,7 +246,7 @@ public class OfficialFeedUpdateTests
             ("linux-x64", "idnet-client-linux-x64", new string('a', 64), 1),
             ("osx-arm64", "idnet-client-mac", new string('b', 64), 2),
             ("win-x64", "idnet-client-win.exe", new string('c', 64), 3),
-            ("android", "idnet-android.apk", new string('d', 64), 4));
+            ("android", "idnet-client-android.apk", new string('d', 64), 4));
 
         var svc = new UpdateService(Current) { RidProvider = () => "linux-arm64", SourceProvider = () => UpdateFeeds.OfficialRoot };
         svc.ManifestFetcher = _ => Task.FromResult<string?>(manifestJson);

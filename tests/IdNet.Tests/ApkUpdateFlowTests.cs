@@ -16,7 +16,7 @@ public class ApkUpdateFlowTests
     public void Android_Artifact_Contract_Matches_The_Deploy_Layout()
     {
         Assert.Equal("android", ApkUpdate.PlatformKey);                 // the manifest / announcement platform key the server publishes generically
-        Assert.Equal("idnet-android.apk", ApkUpdate.ApkFileName);       // scripts/build.sh: artifacts/idnet-android.apk → <dl-dir>/<stamp>/idnet-android.apk
+        Assert.Equal("idnet-client-android.apk", ApkUpdate.ApkFileName);       // scripts/build.sh: artifacts/idnet-client-android.apk → <dl-dir>/<stamp>/idnet-client-android.apk
     }
 
     // ---- hash verification (bytes + the offer's expected hash → ok / mismatch) -------------------------------------
