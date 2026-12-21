@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, GitHub + 
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; since spec #386 the primary script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service), while the legacy /downloads/install.sh|install.ps1|install-server.sh|install-openwrt.sh routes stay served unchanged (the public /downloads/ page no longer renders the install block); plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T19:50:00+05:00 }
 sources:
+  - id: spec-394
+    resource: https://github.com/idchrono/id-network/issues/394
+    title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -386,7 +389,8 @@ curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/
 
 Platform rows: `install.sh` covers Linux x64/arm64 and macOS Apple Silicon; `install.ps1` Windows x64 (elevated
 PowerShell); `install-server.sh` the Linux server x64 (and arm64 if a future manifest carries it); `install-openwrt.sh`
-OpenWrt arm64/x64 (root shell — OpenWrt's shell is root, so no `sudo`). `INSTALL.md` also carries the root/elevated
+OpenWrt arm64 (root shell — OpenWrt's shell is root, so no `sudo`; an x86_64 router is refused explicitly since
+#394). `INSTALL.md` also carries the root/elevated
 requirement, the Android APK link (`https://github.com/idchrono/id-network/releases/latest`), the re-run-to-update rule
 (installed binary replaced in place; unit/plist/service args, settings and data kept), the flag pass-through examples
 (`sh -s -- …`, `$env:IDNET_JOIN`), and the stable-only note (`releases/latest` serves only stable `master` releases;
@@ -407,7 +411,8 @@ downloaded file and names the cause plus `https://github.com/idchrono/id-network
 reads `installing idnet [server] v<version> for <platform> from GitHub Releases`. PowerShell `install.ps1` takes
 `param([string]$Join = $env:IDNET_JOIN, [switch]$DryRun)` and passes `--join` / `--dry-run` to `install-service`.
 `install-openwrt.sh` reuses the legacy template's host checks BEFORE any download or host mutation (the OpenWrt 24.10+
-floor from `/etc/openwrt_release`, aarch64/x86_64 arch, root, `ip-full`/iproute2, `iptables-nft`, `/dev/net/tun`,
+floor from `/etc/openwrt_release`, aarch64-only arch — an x86_64 router is refused explicitly since #394 — root,
+`ip-full`/iproute2, `iptables-nft`, `/dev/net/tun`,
 `ca-bundle`, `libstdcpp6`/`libgcc1`) and prefixes the absolute probes with the test-only root seam
 `IDNET_INSTALL_TEST_ROOT` (empty by default; the shell test supplies a fixture root).
 

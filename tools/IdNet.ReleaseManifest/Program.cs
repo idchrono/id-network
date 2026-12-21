@@ -17,8 +17,9 @@ public static class ReleaseManifestTool
 {
     /// <summary>The canonical release artifact names of a <c>--release</c> build and their platform keys — the tool's
     /// own table, kept in sync with <c>scripts/build.sh --release</c>: the four desktop/Android clients (spec #378), the
-    /// two OpenWrt clients and the Linux x64 server (spec #386). linux-arm64 and server-linux-arm64 are out of the
-    /// release by decision; a returning platform is a row here + a CI pass, nothing else.</summary>
+    /// OpenWrt arm64 client and the Linux x64 server (spec #386; #394 retired the openwrt-x64 row — OpenWrt is
+    /// arm64-only). linux-arm64 and server-linux-arm64 are out of the release by decision; a returning platform is a
+    /// row here + a CI pass, nothing else.</summary>
     private static readonly (string File, string Platform)[] CanonicalReleaseArtifacts =
     [
         ("idnet-client-linux-x64", "linux-x64"),
@@ -26,7 +27,6 @@ public static class ReleaseManifestTool
         ("idnet-client-win.exe", "win-x64"),
         ("idnet-client-android.apk", "android"),
         ("idnet-client-openwrt-arm64", "openwrt-arm64"),
-        ("idnet-client-openwrt-x64", "openwrt-x64"),
         ("idnet-server-linux-x64", "server-linux-x64"),
     ];
 

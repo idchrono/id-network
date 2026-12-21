@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-21T19:44:35+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T00:12:54+05:00 }
 sources:
+  - id: spec-394
+    resource: https://github.com/idchrono/id-network/issues/394
+    title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
   - id: spec-395
     resource: https://github.com/idchrono/id-network/issues/395
     title: 'Split the CI PR gate into parallel jobs (dotnet tests / web UI / release build) — three parallel gates + the verify aggregator (the single required status check), NuGet cache, concurrent vitest suites, workflow-level concurrency group'
@@ -29,10 +32,10 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest gates, ONE build.sh --release pass, ReleaseManifest signing, gh release create (a dev tag adds --prerelease)
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: The pull-request verification workflow — three parallel gates (dotnet-tests: NuGet-cached dotnet test, NO android workload; web-ui-tests: both vitest suites concurrently; release-build: android workload + ONE build.sh --release pass over every release platform) fanned into the verify aggregator, the single required status check in branch protection, with NO manifest signing and NO release publishing
+    title: The pull-request verification workflow — three parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently; release-build: android workload + ONE build.sh --release pass over every release platform) fanned into the verify aggregator, the single required status check in branch protection, with NO manifest signing and NO release publishing
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
-    title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + 2 OpenWrt clients + server-linux-x64 since spec #386), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
+    title: The build-side official-feed manifest generator/signer — canonical release artifact table (4 desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 since spec #386; #394 retired the openwrt-x64 row), sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed; not shipped
   - id: spec-337
     resource: https://github.com/idchrono/id-network/issues/337
     title: 'Network settings reset — cleanup-routing runs the one shared NetworkReset.Run sequence (drain, guard lift, exit-node NAT in both modes, leftover probe) that the web UI Diagnostics → Network settings action runs too'
@@ -167,10 +170,13 @@ A release is cut **only from a commit already merged into `master` or `develop`*
 prerelease, so it stays out of `releases/latest`); a tag on any other branch is refused without publishing. Pull
 requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`: since
 [#395](https://github.com/idchrono/id-network/issues/395) the gates run as three parallel jobs (`dotnet-tests` —
-the TMPDIR-pinned `dotnet test` behind a NuGet cache and NO android workload; `web-ui-tests` — both vitest suites
-concurrently; `release-build` — the android workload + the verification build) fanned into the `verify` aggregator,
-the single required status check in branch protection (unchanged); a workflow-level `concurrency` group cancels
-superseded PR runs. Wall-clock drops to the slowest gate (~4:45, the dotnet suite); billed minutes stay ≈ unchanged.
+the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache — #395 first shipped this gate without
+the workload, but the suite's restore graph walks `IdNet.Client.Core`'s android TFM (no RID in this job, so both
+TFMs sit in the graph) and restore fails NETSDK1147 without it, so the step is back; `web-ui-tests` — both vitest
+suites concurrently; `release-build` — the android workload + the verification build) fanned into the `verify`
+aggregator, the single required status check in branch protection (unchanged); a workflow-level `concurrency` group
+cancels superseded PR runs. Wall-clock drops to the slowest gate (~6 min, the dotnet suite); billed minutes stay ≈
+unchanged.
 The server's code is NOT touched: the workflow does not deploy to the VPS (server updates stay manual — from the
 release's `idnet-server-linux-x64` asset or the `update-server.sh` flow below), and the server's own `/downloads/`
 catalog keeps working as before for announced sources ([downloads endpoint](../features/client-updates/downloads-endpoint.md)).
@@ -195,11 +201,11 @@ git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 --is-ancestor`: the tagged commit must sit on `origin/master` → **stable**, else on `origin/develop` → **dev**, else
 the run stops without publishing) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites (the release
 gate; `TMPDIR` is pinned to the runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the
-root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 7 canonical
-release artifacts: 4 desktop/Android clients, both OpenWrt clients, `idnet-server-linux-x64`) →
+root-owned `/tmp`) → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 6 canonical
+release artifacts: 4 desktop/Android clients, the OpenWrt arm64 client, `idnet-server-linux-x64`) →
 `tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
 absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" release/*` (a **dev** tag adds
-`--prerelease`) — the release carries the 7 canonical artifacts (+ the original `idnet-server` and `.release-stamp`) +
+`--prerelease`) — the release carries the 6 canonical artifacts (+ the original `idnet-server` and `.release-stamp`) +
 `manifest.json`.
 
 Notes: **stable vs dev** — a `master` tag is an ordinary release and is what `releases/latest` (the official feed's
@@ -216,7 +222,8 @@ host, verify its SHA-256 and run its `install-service` ([install and update](../
 
 The primary path is [`INSTALL.md`](../../INSTALL.md) on GitHub: one copyable command per platform — `install.sh` for
 Linux (x64/arm64) and macOS Apple Silicon, `install.ps1` for Windows x64 (elevated), `install-server.sh` for the Linux
-server and `install-openwrt.sh` for OpenWrt (arm64/x64, root shell) — pinned to the stable `master` branch. Each static
+server and `install-openwrt.sh` for OpenWrt (arm64, root shell — an x86_64 router is refused explicitly since #394) —
+pinned to the stable `master` branch. Each static
 script reads `https://github.com/idchrono/id-network/releases/latest/download/manifest.json`, verifies the artifact's
 sha256 and runs the binary's own `install-service`, which installs the client as a system service or updates an
 existing install in place; re-running the same command updates it

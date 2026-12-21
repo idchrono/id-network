@@ -117,12 +117,13 @@ public class GithubInstallTests
         var openwrt = Read("install", "install-openwrt.sh");
         foreach (var expected in new[]
         {
-            "openwrt-arm64", "openwrt-x64", "/etc/openwrt_release", "24.10", "IDNET_INSTALL_TEST_ROOT",
+            "openwrt-arm64", "x86_64 targets are no longer published", "/etc/openwrt_release", "24.10", "IDNET_INSTALL_TEST_ROOT",
             "install-service \"$@\"", "checksum mismatch", "ip-full", "iptables-nft", "kmod-tun", "ca-bundle", "libstdcpp6",
         })
         {
             Assert.Contains(expected, openwrt, StringComparison.Ordinal);
         }
+        Assert.DoesNotContain("openwrt-x64", openwrt, StringComparison.Ordinal); // spec #394: the x64 platform mapping is retired — arm64 only
 
         var ps = Read("install", "install.ps1");
         foreach (var expected in new[]

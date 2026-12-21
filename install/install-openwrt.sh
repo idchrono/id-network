@@ -5,7 +5,7 @@
 #   ... | sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1
 #
 # Reads the official signed release manifest (GitHub Releases, stable channel — releases/latest skips prereleases),
-# checks the router (OpenWrt 24.10+, aarch64/x86_64, root, ip-full/iproute2, iptables-nft, TUN, ca-bundle and the .NET
+# checks the router (OpenWrt 24.10+, aarch64, root, ip-full/iproute2, iptables-nft, TUN, ca-bundle and the .NET
 # runtime libraries) BEFORE any download or host change, picks the artifact for this router, downloads and SHA-256
 # verifies it, then hands over to the client's own `install-service` (procd init + UCI lifecycle section + start).
 # Re-running the command updates the client in place. Every refusal happens before host state changes — never a
@@ -27,7 +27,7 @@ fail() {
 
 # ---- OpenWrt floor: 24.10+ (firewall4/nftables), refused with an actionable message before anything is touched ----
 if [ ! -f "${TEST_ROOT}/etc/openwrt_release" ]; then
-    fail "this is not an OpenWrt router (/etc/openwrt_release is missing) — idnet-client-openwrt targets OpenWrt 24.10+ on powerful aarch64/x86_64 hardware only."
+    fail "this is not an OpenWrt router (/etc/openwrt_release is missing) — idnet-client-openwrt targets OpenWrt 24.10+ on powerful aarch64 hardware only."
 fi
 
 DISTRIB_RELEASE=''
@@ -53,12 +53,14 @@ if [ "$REL_MAJOR" -lt 24 ] || { [ "$REL_MAJOR" -eq 24 ] && [ "$REL_MINOR" -lt 10
     fail "OpenWrt $DISTRIB_RELEASE is too old — idnet-client-openwrt needs OpenWrt 24.10+ (mature firewall4/nftables). Upgrade the router first; nothing was installed."
 fi
 
-# ---- hardware: powerful aarch64/x86_64 only (no MIPS, no small-flash targets) ------------------------------------
+# ---- hardware: powerful aarch64 only (no x86_64, no MIPS, no small-flash targets) --------------------------------
 case "$(uname -m 2>/dev/null || echo unknown)" in
     aarch64|arm64) PLATFORM='openwrt-arm64' ;;
-    x86_64|amd64) PLATFORM='openwrt-x64' ;;
+    x86_64|amd64)
+        fail "this router is x86_64 — x86_64 targets are no longer published, arm64 only. Use an aarch64 router; nothing was installed."
+        ;;
     *)
-        fail "this router's architecture ($(uname -m 2>/dev/null || echo unknown)) is not supported — idnet-client-openwrt targets powerful aarch64/x86_64 hardware only (>=256 MB RAM, flash/extroot for the ~100 MB install)."
+        fail "this router's architecture ($(uname -m 2>/dev/null || echo unknown)) is not supported — idnet-client-openwrt targets powerful aarch64 hardware only (>=256 MB RAM, flash/extroot for the ~100 MB install)."
         ;;
 esac
 
