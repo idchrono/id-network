@@ -6,8 +6,9 @@
 # Every case runs in a fresh sandbox: build.sh is copied to a fake repo root and PATH is prepended with a `dotnet`
 # stub whose `publish` writes RID-stamped fake binaries into the -o dir, so the assertions cover the release layout
 # without a real build — the canonical client AND server names, the surviving idnet-server (update-server.sh and
-# install-service keep needing it), and the .release-stamp RID set merged across the two Linux passes.
-# Prints PASS/FAIL per check; exits non-zero when any check fails.
+# install-service keep needing it), the .release-stamp RID set merged across the two Linux passes, and the OpenWrt
+# client's per-arch rename. Prints PASS/FAIL per check; exits non-zero when any check fails. CI runs it (with every
+# other harness) through scripts/tests/run-all.sh.
 
 set -uo pipefail
 
@@ -50,6 +51,7 @@ case "$proj" in
   *IdNet.Client.Linux.csproj)     name=idnet-client-linux ;;
   *IdNet.Client.Mac.csproj)       name=idnet-client-mac ;;
   *IdNet.Client.Windows.csproj)   name=idnet-client-win.exe ;;
+  *IdNet.Client.OpenWrt.csproj)   name=idnet-client-openwrt ;;
   *) echo "fake dotnet: unexpected project '$proj'" >&2; exit 1 ;;
 esac
 printf 'fake %s rid=%s\n' "$name" "$rid" > "$out/$name"
@@ -58,11 +60,11 @@ STUB
   chmod +x "$W/bin/dotnet"
 }
 
-run_build() { # $1 = case number, rest = build.sh args
+run_build() { # $1 = case number, rest = build.sh args; the Linux passes alone — every cross-compiled client is off
   local n="$1"; shift
   local W="$WORK/case$n"
   env PATH="$W/bin:$PATH" FAKE_LOG="$W/log" \
-    bash "$W/scripts/build.sh" --no-macos --no-windows --no-android --version 2026.11.15.000000 --out "$W/out" "$@" > "$W/stdout" 2> "$W/stderr"
+    bash "$W/scripts/build.sh" --no-macos --no-windows --no-openwrt --no-android --version 2026.11.15.000000 --out "$W/out" "$@" > "$W/stdout" 2> "$W/stderr"
   RC=$?
 }
 
@@ -78,7 +80,7 @@ check "two passes: the original idnet-server survives (update-server.sh installs
 check "two passes: each server copy carries ITS pass RID, not the last-pass overwrite" 'grep -q "rid=linux-x64" "$OUT/idnet-server-linux-x64" && grep -q "rid=linux-arm64" "$OUT/idnet-server-linux-arm64"'
 stamp="$(cut -d' ' -f1 "$OUT/.release-stamp")"
 check "two passes: .release-stamp carries the pinned version" '[ "$stamp" = "2026.11.15.000000" ]'
-check "two passes: .release-stamp merged the client + server-linux-* keys across the passes" 'for k in linux-x64 linux-arm64 server-linux-x64 server-linux-arm64; do [[ " $(cut -d" " -f2- "$OUT/.release-stamp") " == *" $k "* ]] || exit 1; done'
+check "two passes: .release-stamp merged the client + server-linux-* keys across the passes" '( for k in linux-x64 linux-arm64 server-linux-x64 server-linux-arm64; do [[ " $(cut -d" " -f2- "$OUT/.release-stamp") " == *" $k "* ]] || exit 1; done )'
 
 # ---- C2: a single Linux pass — presence check adds only what the dir carries ------------------------------
 make_sandbox
@@ -95,6 +97,20 @@ check "foreign RID: succeeds" '[ $RC -eq 0 ]'
 check "foreign RID: no canonical server name minted, idnet-server stays" '[ ! -f "$OUT/idnet-server-osx-arm64" ] && [ -f "$OUT/idnet-server" ]'
 check "foreign RID: says there is no canonical server name for the RID" 'grep -q "no canonical server name for RID .osx-arm64" "$WORK/case$CASE/stderr"'
 check "foreign RID: stamp carries no server keys" '! grep -q "server-linux" "$OUT/.release-stamp"'
+
+# ---- C4: the OpenWrt client rides a release pass (#380; arm64-only since #387) ----------------------------
+# The musl publish lands as idnet-client-openwrt and is renamed to the per-arch name the manifest tool's canonical table
+# expects; the stamp gains its key. run_build turns OpenWrt off, so this case calls build.sh with it left on.
+make_sandbox
+OUT="$WORK/case$CASE/out"
+W="$WORK/case$CASE"
+env PATH="$W/bin:$PATH" FAKE_LOG="$W/log" \
+  bash "$W/scripts/build.sh" --no-macos --no-windows --no-android --version 2026.11.15.000000 --out "$OUT" --release -r linux-x64 \
+  > "$W/stdout" 2> "$W/stderr"
+RC=$?
+check "openwrt: the pass succeeds" '[ $RC -eq 0 ]'
+check "openwrt: the musl arm64 build carries its canonical per-arch name, not the project name" '[ -f "$OUT/idnet-client-openwrt-arm64" ] && [ ! -e "$OUT/idnet-client-openwrt" ] && grep -q "rid=linux-musl-arm64" "$OUT/idnet-client-openwrt-arm64"'
+check "openwrt: the stamp carries the openwrt-arm64 key" '[[ " $(cut -d" " -f2- "$OUT/.release-stamp") " == *" openwrt-arm64 "* ]]'
 
 # ---- wintun cases (spec #320): the Windows pass, offline — a `curl` stub serves $FAKE_ZIP_SRC (or junk bytes) ------
 # The cache lives at <sandbox>/src/IdNet.Client.Windows/wintun.dll (build.sh resolves REPO_ROOT from its own copy).
@@ -150,7 +166,7 @@ run_win() { # $1 = case number; Windows on; $RUN_PATH overrides PATH (default: s
   local n="$1"; shift
   local W="$WORK/case$n"
   env PATH="${RUN_PATH:-$W/bin:$PATH}" FAKE_LOG="$W/log" FAKE_ZIP_SRC="${FAKE_ZIP_SRC:-}" \
-    "$BASH" "$W/scripts/build.sh" --no-macos --no-android -r linux-x64 --version 2026.11.15.000000 --out "$W/out" "$@" \
+    "$BASH" "$W/scripts/build.sh" --no-macos --no-openwrt --no-android -r linux-x64 --version 2026.11.15.000000 --out "$W/out" "$@" \
     > "$W/stdout" 2> "$W/stderr"
   RC=$?
 }

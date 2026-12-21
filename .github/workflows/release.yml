@@ -9,6 +9,9 @@ name: release
 # 'releases/latest' serves) or develop (→ a DEV release, marked prerelease so it stays out of 'releases/latest').
 # A tag on any other branch is refused without publishing. Pull requests get a verification build + tests WITHOUT
 # publishing anything — that is ci.yml.
+#
+# A red run publishes nothing (gh release create is the last step), so a gate that failed on a flake is recovered by
+# re-running this workflow on the same tag (Actions → the run → Re-run jobs); no new tag is needed.
 on:
   push:
     tags:
@@ -20,6 +23,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest # standard runner: every platform cross-compiles from Linux (scripts/build.sh)
+    timeout-minutes: 60
     steps:
       # The profile-store tests place their store under the temp root and ProfileStore.Save chmods that directory
       # 0700 (ServiceFiles.EnsureDirectory); on the runner /tmp is root-owned (mode 1777), so chmod on it fails
@@ -29,7 +33,7 @@ jobs:
       - name: Pin TMPDIR to the runner-owned temp dir
         run: echo "TMPDIR=${RUNNER_TEMP}" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # full history for all branches + tags: the channel guard needs origin/master and origin/develop
 
@@ -57,9 +61,11 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-dotnet@v4
+      # The SDK pin lives in global.json (the same one ci.yml and local builds resolve): without it the runner's newest
+      # preinstalled SDK (11.x) built the release instead of the 10.0 SDK the repository is developed and tested on.
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
       - name: Android workload (the APK rides the release)
         run: dotnet workload install android
@@ -67,9 +73,9 @@ jobs:
       - name: dotnet test suite (the release gate)
         run: dotnet test tests/IdNet.Tests -c Release
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24' # the development baseline, as in ci.yml
           cache: npm
 
       - name: Web UI suites (client + server)
@@ -77,6 +83,11 @@ jobs:
           npm ci
           npm run test --workspace @idnet/client-ui
           npm run test --workspace @idnet/server-ui
+
+      # The Linux half of ci.yml's script gates: build.sh --release layout, the install bootstraps this release feeds,
+      # update-server.sh, open-firewall.sh. (The install.ps1 harness needs a Windows runner — it gates PRs in ci.yml.)
+      - name: Script harnesses (scripts/tests/*.test.sh)
+        run: bash scripts/tests/run-all.sh
 
       - name: Build the release artifacts (one pass, every platform)
         run: ./scripts/build.sh --release --version "$GITHUB_REF_NAME" --android --out release
@@ -90,7 +101,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          shopt -s dotglob # .release-stamp rides along with the assets
+          # release/* leaves dotfiles out on purpose: GitHub renames an asset whose name starts with '.', so the
+          # build's .release-stamp (the input of the operator-side `idnet-server publish-release <dir>`) used to land
+          # as a meaningless 'default.release-stamp'. The tag is the version; manifest.json lists the platforms.
           if [ "${{ steps.channel.outputs.prerelease }}" = "true" ]; then
             echo "publishing '$GITHUB_REF_NAME' as a DEV release (prerelease — kept out of releases/latest, the stable feed)"
             gh release create "$GITHUB_REF_NAME" --prerelease release/*
