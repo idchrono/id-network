@@ -275,8 +275,9 @@ channel, no hardcoded downloads root in packaging (the #378 feed move applies to
   explicitly ("x86_64 targets are no longer published, arm64 only" — #394 retired the `openwrt-x64` mapping,
   mirroring the legacy template's refusal), refuses non-OpenWrt / < 24.10 hosts with actionable messages,
   verifies root + `ip-full` (iproute2, not busybox) + `iptables-nft`
-  (nft backend) + `/dev/net/tun` + `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime) BEFORE
-  any download or host state change (absolute probes carry the test-only `IDNET_INSTALL_TEST_ROOT` seam), downloads,
+  (nft backend) + `/dev/net/tun` + `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime — OpenWrt
+  ships `libgcc_s.so.1` in `/lib` and `libstdc++.so.6` in `/usr/lib`, so each is probed in both and only the missing
+  package is named) BEFORE any download or host state change (absolute probes carry the test-only `IDNET_INSTALL_TEST_ROOT` seam), downloads,
   SHA-256-verifies and hands over to the binary's own `install-service "$@"` (flags after `sh -s --`). Re-running it
   is the supported update path. The legacy server-rendered template
   `src/IdNet.Server/Web/installers/install-openwrt.sh` (`GET /downloads/install-openwrt.sh?base=…`,
