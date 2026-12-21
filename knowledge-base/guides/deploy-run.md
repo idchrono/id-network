@@ -29,7 +29,7 @@ sources:
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
     title: The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing
@@ -171,9 +171,9 @@ secret.
 Pushing a version tag builds every release platform in ONE pass and publishes a GitHub Release whose signed
 `manifest.json` becomes the **official client update feed** — the built-in root (`UpdateFeeds.OfficialRoot`) that
 clients which never heard of a server check ([official update feed](../features/client-updates/official-update-feed.md)).
-A release is cut **only from a commit already merged into `master` or `develop`**: a tag on `master` publishes a
-**stable** release (the one `releases/latest` serves), a tag on `develop` publishes a **dev** release (marked
-prerelease, so it stays out of `releases/latest`); a tag on any other branch is refused without publishing. Pull
+A release is cut **only from a commit of `master` or `develop`**: a tag on `master` publishes a **stable** release
+(the one `releases/latest` serves), a tag on `develop` publishes a **dev** release (marked prerelease, so it stays out
+of `releases/latest`); a tag on any other commit is refused without publishing. Pull
 requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`, which also
 re-verifies `develop` on every push (post-merge, and it seeds the default-branch caches every PR run can restore) and
 runs on manual dispatch: since [#395](https://github.com/idchrono/id-network/issues/395) the gates run as parallel
@@ -207,22 +207,24 @@ Per release:
 
 ```bash
 # the tag IS the version stamp — YYYY.MM.DD.HHMM, NO 'v' prefix (clients compare stamps ordinally,
-# and GitHub serves the assets at releases/download/<tag>/<file>). Tag a commit already merged into master
-# (→ a stable release) or develop (→ a dev release); the channel guard refuses a tag on any other branch.
+# and GitHub serves the assets at releases/download/<tag>/<file>). Tag a commit of master (→ a stable release)
+# or develop (→ a dev prerelease) — normally the branch tip, a PR merge commit; the guard refuses any other commit.
 git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 ```
 
 `.github/workflows/release.yml` then runs on the tag (`ubuntu-latest` — every platform cross-compiles from Linux via
-`scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git merge-base
---is-ancestor`: the tagged commit must sit on `origin/master` → **stable**, else on `origin/develop` → **dev**, else
-the run stops without publishing) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
+`scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
+--first-parent`: the tagged commit must lie on `origin/master`'s first-parent chain → **stable**, else on
+`origin/develop`'s → **dev**, else the run stops without publishing; first-parent, not ancestry, because the
+`develop` → `master` release PR makes every `develop` commit an ancestor of `master` — and the sync PR the reverse —
+so the old `merge-base --is-ancestor` check published a `develop` tag, or a re-run of one, as stable) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
 runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → ONE
 `./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 6 canonical
 release artifacts: 4 desktop/Android clients, the OpenWrt arm64 client, `idnet-server-linux-x64`) →
 `tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
-absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" release/*` (a **dev** tag adds
-`--prerelease`) — the release carries the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
+absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" --latest release/*` (a **dev** tag
+gets `--prerelease --latest=false` instead) — the release carries the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
 `.release-stamp` stays out (GitHub renames an asset whose name starts with a dot, so it used to land as a meaningless
 `default.release-stamp`). A red run publishes nothing — `gh release create` is the last step — so a gate that failed
 on a flake is recovered by re-running the workflow on the same tag (Actions → the run → Re-run jobs); no new tag.
