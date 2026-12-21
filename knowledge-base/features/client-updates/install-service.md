@@ -1,11 +1,23 @@
 ---
 type: Component
-title: Client and server install (install-service / uninstall-service, page bootstraps)
-description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh|install-openwrt.sh` bootstraps (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
+title: Client and server install (install-service / uninstall-service, GitHub + legacy bootstraps)
+description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; since spec #386 the primary script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service), while the legacy /downloads/install.sh|install.ps1|install-server.sh|install-openwrt.sh routes stay served unchanged (the public /downloads/ page no longer renders the install block); plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
+  - id: github-install-scripts
+    resource: install/
+    title: Static GitHub Release install bootstraps (spec #386) — self-contained install.sh / install.ps1 / install-server.sh / install-openwrt.sh reading releases/latest/download/manifest.json, selecting the platform entry, verifying SHA-256 and handing over to install-service "$@"; install-openwrt.sh checks the router before any download/host change and carries the IDNET_INSTALL_TEST_ROOT test seam
+  - id: install-doc
+    resource: INSTALL.md
+    title: The root install page (spec #386) — five copyable one-line platform commands pinned to raw.githubusercontent.com/idchrono/id-network/master/install/, flag pass-through examples (sh -s -- …, $env:IDNET_JOIN), re-run-updates rule, Android APK link, stable-only note
+  - id: github-install-tests
+    resource: tests/IdNet.Tests/GithubInstallTests.cs
+    title: Docs-contract + static script assertions (GithubInstallTests) plus the runtime harnesses scripts/tests/github-install.test.sh (fake PATH + manifest/artifact fixtures, test-root seam) and scripts/tests/github-install.test.ps1 (stubbed cmdlets)
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt): install-service writes the procd init (/etc/init.d/idnet) + the UCI lifecycle section (/etc/config/idnet), the https-only install-openwrt.sh bootstrap checks the 24.10+ floor/arch/dependencies before the SHA-256-verified install-service handover'
@@ -83,14 +95,18 @@ sources:
     title: The committed bootstrap templates — POSIX install.sh (Linux + macOS), its PowerShell twin install.ps1, and (spec #234) the server bootstrap install-server.sh (all under Web/installers/, embedded, never served raw)
   - id: page-install-block
     resource: src/IdNet.Server/Web/ui/src/downloads.tsx
-    title: Public downloads page — the install/update Panel, the https gate, the demo-only ?demo-https=1 escape
+    title: Public downloads page — catalog only since spec #386; the spec #215/#234/#380 install/update Panel, the installRows/isSecureInstallContext helpers, the secureOverride prop, the https gate and the demo-only ?demo-https=1 escape were removed
 ---
 
 # Purpose
 
 The product installs, updates and removes itself; there is no installer or deploy script to keep in sync with the
 binaries (spec [#215](https://github.com/idchrono/id-network/issues/215)). Every desktop client and `idnet-server`
-expose the same two verbs, and the public `/downloads/` page turns them into one copyable command per OS.
+expose the same two verbs; since spec [#386](https://github.com/idchrono/id-network/issues/386) the root
+[`INSTALL.md`](../../../INSTALL.md) on GitHub turns them into one copyable command per platform — backed by the static
+bootstrap scripts under `install/` that read the official signed GitHub Release manifest. The server's public
+`/downloads/` page is a catalog only since #386 (its install block was removed); the legacy server-rendered
+`/downloads/install*.sh` routes stay served unchanged.
 
 ```text
 idnet-client-linux install-service    [--join URL|FILE] [--web [PORT]|off] [--web-host HOST]
@@ -148,7 +164,8 @@ installing works on a machine where nothing is running and no config exists.
   service, atomically replaces the bytes (`SelfInstall.ReplaceExecutable`; Windows stops the service first) and starts
   it again **once the probe says the service is actually up**. **The unit/plist/`service-args.json` is never
   rewritten** — the one exception is the one-time `--config` scrub below (#277) — so a hand-pinned `--web` /
-  `--exit-node` survives. This is what a user gets when they re-run the `/downloads/` command.
+  `--exit-node` survives. This is what a user gets when they re-run the install command from `INSTALL.md` (or the
+  legacy `/downloads/` bootstrap).
 - **Join** — `--join URL|FILE` goes into the service arguments on the first install only (`--config …` in the unit,
   the same pair in `service-args.json`), preserving the [#205](https://github.com/idchrono/id-network/issues/205)
   bootstrap-only import: a later update never re-imports (or resurrects) a profile, and the burned `--config` pair
@@ -346,55 +363,84 @@ Pinned by `ProcessRunnerTimeoutTests` (real child processes: timeout throws with
 tree provably releases an `flock` lock) — the exit-0/open-pipe drain fallback above is runner behaviour but is not
 pinned by a test.
 
-# Page bootstraps and the https rule
+# GitHub Release install scripts and INSTALL.md (spec #386)
 
+The primary script install surface is on GitHub, not the server: [`INSTALL.md`](../../../INSTALL.md) at the repository
+root carries five copyable one-line commands pinned to
+`https://raw.githubusercontent.com/idchrono/id-network/master/install/…` (the `master` branch is the stable channel
+matching `releases/latest`; the URLs resolve once the scripts land on `master` with the next stable release):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join 'https://<server>/join/<token>'
+irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+$env:IDNET_JOIN = 'https://<server>/join/<token>'; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --web-port 8787 --run-as idnet
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1
+```
+
+Platform rows: `install.sh` covers Linux x64/arm64 and macOS Apple Silicon; `install.ps1` Windows x64 (elevated
+PowerShell); `install-server.sh` the Linux server x64 (and arm64 if a future manifest carries it); `install-openwrt.sh`
+OpenWrt arm64/x64 (root shell — OpenWrt's shell is root, so no `sudo`). `INSTALL.md` also carries the root/elevated
+requirement, the Android APK link (`https://github.com/idchrono/id-network/releases/latest`), the re-run-to-update rule
+(installed binary replaced in place; unit/plist/service args, settings and data kept), the flag pass-through examples
+(`sh -s -- …`, `$env:IDNET_JOIN`), and the stable-only note (`releases/latest` serves only stable `master` releases;
+prereleases from `develop` stay out; Linux arm64 has no official artifact and `install.sh` stops with a clear
+no-artifact message).
+
+The four scripts under `install/` are self-contained (safe to pipe to `sh`/`iex`, no sibling sourcing) and carry **no
+baked offers and no `?base=` parameter** (contrast the legacy page bootstraps below): each reads
+`https://github.com/idchrono/id-network/releases/latest/download/manifest.json` — exactly
+`UpdateFeeds.OfficialRoot + "manifest.json"` — parses the latest version entry's artifact object for its platform with
+POSIX `awk` (no `jq`/Python dependency on the POSIX scripts) or `ConvertFrom-Json` (PowerShell), rejects a non-https
+artifact URL or malformed 64-hex sha256, downloads the artifact (`curl` with `wget` fallback; `Invoke-WebRequest`),
+verifies its SHA-256 (`sha256sum` / `shasum -a 256`; `Get-FileHash -Algorithm SHA256`), `chmod 0755` and runs
+`"$TMP" install-service "$@"` (not `exec` — the EXIT trap removes the temp files after `install-service` returns).
+Every refusal (unsupported host/arch, platform absent from the manifest — e.g. `linux-arm64` on the current official
+release — non-root/non-admin, unfetchable/malformed manifest, checksum mismatch) aborts before executing the
+downloaded file and names the cause plus `https://github.com/idchrono/id-network/releases/latest`; the install line
+reads `installing idnet [server] v<version> for <platform> from GitHub Releases`. PowerShell `install.ps1` takes
+`param([string]$Join = $env:IDNET_JOIN, [switch]$DryRun)` and passes `--join` / `--dry-run` to `install-service`.
+`install-openwrt.sh` reuses the legacy template's host checks BEFORE any download or host mutation (the OpenWrt 24.10+
+floor from `/etc/openwrt_release`, aarch64/x86_64 arch, root, `ip-full`/iproute2, `iptables-nft`, `/dev/net/tun`,
+`ca-bundle`, `libstdcpp6`/`libgcc1`) and prefixes the absolute probes with the test-only root seam
+`IDNET_INSTALL_TEST_ROOT` (empty by default; the shell test supplies a fixture root).
+
+Trust anchor: the same GitHub-over-HTTPS boundary that serves the script and the release; the artifact is pinned by
+the manifest's SHA-256, while the manifest's Ed25519 signature is not verifiable in portable shell (documented risk; a
+future verifier may add it). Tests: `GithubInstallTests` (docs contract — README `INSTALL.md` link, the five commands,
+raw paths resolving to `install/` files on `master`, every script's manifest URL equals
+`UpdateFeeds.OfficialRoot + "manifest.json"`, no `{{…}}` placeholders, expected platform/SHA/install-service logic),
+`scripts/tests/github-install.test.sh` (fake `PATH` tools + manifest/artifact fixtures across `install.sh`,
+`install-server.sh`, `install-openwrt.sh`) and `scripts/tests/github-install.test.ps1` (PowerShell 7 harness stubbing
+`Invoke-RestMethod`/`Invoke-WebRequest`/`Get-FileHash`, admin check and artifact invocation).
+
+# Legacy page bootstraps and the https rule
+
+The legacy server-rendered routes remain — no behaviour change by spec
+[#386](https://github.com/idchrono/id-network/issues/386) — but the public `/downloads/` page no longer renders the
+install block (spec #386 deleted `InstallPanel`, `installRows`, `isSecureInstallContext`, `InstallRow`, the
+`secureOverride` prop, the https-only hint and the `?demo-https=1` escape from `downloads.tsx`; the page is a release
+catalog only). The routes:
 `GET /downloads/install.sh?base=<https-root>`, `/downloads/install.ps1?base=…` — since spec
 [#234](https://github.com/idchrono/id-network/issues/234) — `/downloads/install-server.sh?base=…` and — since spec
 [#380](https://github.com/idchrono/id-network/issues/380) — `/downloads/install-openwrt.sh?base=…` (see
-[downloads endpoint](downloads-endpoint.md#install-bootstraps-specs-215-234-380)) render committed templates with the current
-per-platform offer (version, absolute URL, sha256) baked in. The bootstrap downloads, verifies the hash and hands the
-verified file to `install-service`, so the install logic stays in the binary; a mismatch, unsupported OS, missing offer or non-root run
-aborts before anything executes.
-
-The public page (`downloads.tsx`) renders four copyable commands — Linux (x64/arm64 auto), macOS (Apple Silicon),
-Windows (x64, elevated) and **Linux · server** — built from `location.origin`:
-
-```sh
-curl -fsSL 'https://<server>/downloads/install.sh?base=<url-encoded root>' | sudo sh
-irm 'https://<server>/downloads/install.ps1?base=<url-encoded root>' | iex
-curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh
-curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh -s -- --web-port 8787 --run-as idnet
-```
-
-**Commands are shown only when the page is served over https.** Over http the block renders a single hint instead:
-piping a script over cleartext is unverifiable code execution, and the server cannot repair that from inside the
-script. (The fixtures demo serves http, so a dev-only `?demo-https=1` flag renders the block for the visual checks.)
-
-**The `Linux · server` row installs or updates `idnet-server` itself** (spec #234, note `#downloads-install-server-note`
-under the block): a **one-command server install/update** for machines that have no build checkout — the rendered
-`install-server.sh` bakes the `server-linux-x64` / `server-linux-arm64` offers, needs root, detects `uname -s/-m`, and
-after a matching sha256 runs the downloaded binary's own `install-service "$@"` (the EXIT trap removes the temp file
-when it returns). Re-running it after publishing a
-new release replaces the binary in place, **keeping the unit and `web.env`** (the same re-run semantics as
-`install-service` above). Anything after `sh -s --` is forwarded verbatim to `install-service` — install flags like
-`--web-port 8787` or `--run-as idnet` arrive untouched. The one-command form carries **no token flag**: without
-`--web-token-stdin`/`--web-token-file` (which a plain `| sudo sh` never supplies) the server **mints its own admin code
-at first start** (0600 in the data dir). The scope is **Linux only** — systemd is the only server service, so the
-`server-*` offers stop at `server-linux-x64` / `server-linux-arm64`, and any other OS aborts with a pointer to the
-downloads page and a manual `idnet-server install-service` run. The row needs no extra trust story: whoever reaches the
-public page may install a server, and it sits behind the same https gate as the client commands.
-
-**The OpenWrt bootstrap (`install-openwrt.sh`, spec #380)** is the same idiom pointed at `idnet-client-openwrt`, with
-the router's refusals moved BEFORE any host state changes: it bakes the `openwrt-arm64` / `openwrt-x64` offers
-(`InstallerScripts.OpenWrtPlatforms` / `RenderOpenWrt`), refuses a non-OpenWrt host or a release older than **24.10**
-(mature firewall4/nftables) with an actionable upgrade message, refuses any architecture but aarch64/x86_64 (the
-declared hardware floor: ≥256 MB RAM, flash/extroot for the ~100 MB install), and verifies root + `ip-full` (iproute2,
-not busybox `ip`) + `iptables-nft` (the nft backend) + `/dev/net/tun` (kmod-tun) + `ca-bundle` + `libstdcpp6`/`libgcc1`
-(the .NET musl apphost's C++ runtime) — each missing dependency names its `opkg install` remedy. Only then does it
-download, SHA-256-verify and run the binary's own `install-service "$@"` (flags after `sh -s --`, e.g.
-`--join '<link>' --web-host 192.168.1.1`); re-running it is the supported update path. The public page does not render
-an OpenWrt row yet — the command is copied from the [OpenWrt client](../../clients/openwrt-client.md#build-release-distribution)
-doc or [packaging/openwrt/README.md](../../../packaging/openwrt/README.md), which also documents the manual ipk path
+[downloads endpoint](downloads-endpoint.md#install-bootstraps-specs-215-234-380)) render committed templates with the
+current per-platform offer (version, absolute URL, sha256) baked in. Each bootstrap downloads, verifies the hash and
+hands the verified file to `install-service`, so the install logic stays in the binary; a mismatch, unsupported OS,
+missing offer or non-root run aborts before anything executes. Direct URL callers still supply `?base=<https root>`
+under the original https-only contract; the offer tables and platform sets are unchanged: `linux-x64`/`linux-arm64`/
+`osx-arm64`/`win-x64` for the client template, `server-linux-x64`/`server-linux-arm64` for the server template (Linux
+only, root, flags after `sh -s --`, no token flag — the server mints its own admin code at first start at 0600 in the
+data dir; re-running it keeps the unit and `web.env`), `openwrt-arm64`/`openwrt-x64` for the OpenWrt template (24.10+
+floor, aarch64/x86_64, root, `ip-full`/iproute2, `iptables-nft`, `/dev/net/tun`, `ca-bundle`, `libstdcpp6`/`libgcc1`
+verified before any download or host change — each missing dependency names its `opkg install` remedy). The old page
+rows — including the `Linux · server` note `#downloads-install-server-note` and the OpenWrt row — are gone with the
+page block; the OpenWrt router command is in `INSTALL.md` and the
+[OpenWrt client](../../clients/openwrt-client.md#build-release-distribution) doc, and
+[packaging/openwrt/README.md](../../../packaging/openwrt/README.md) documents the manual ipk path
 (`opkg install ./file.ipk`, no feed hosting).
 
 # Compatibility
@@ -413,4 +459,6 @@ doc or [packaging/openwrt/README.md](../../../packaging/openwrt/README.md), whic
 - **Retired (spec #215):** `scripts/install-service-linux.sh`, `install-service-macos.sh`,
   `install-service-windows.ps1`, `deploy-client-node.sh`, `deploy-server.sh` and their build-reuse test. Developers
   install from a local build with `scripts/build.sh` and run the binary directly (no service registration); bulk
-  client provisioning over ssh is `ssh host 'curl -fsSL https://<server>/downloads/install.sh?base=… | sudo sh'`.
+  client provisioning over ssh uses the GitHub one-liner
+  `ssh host 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join …'`
+  (the legacy `ssh host 'curl -fsSL https://<server>/downloads/install.sh?base=… | sudo sh'` still works by direct URL).

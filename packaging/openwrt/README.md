@@ -35,11 +35,13 @@ ssh root@router opkg install /tmp/idnet-client-openwrt_*.ipk
 ssh root@router idnet-client-openwrt install-service --join 'https://<server>/join/<token>' --web-host 192.168.1.1
 ```
 
-Or skip opkg entirely and use the server-announced bootstrap (the supported one-command path):
+Or skip opkg entirely and use the static GitHub Release bootstrap from `INSTALL.md` (the supported one-command path):
 
 ```sh
-curl -fsSL 'https://<server>/downloads/install-openwrt.sh?base=https%3A%2F%2F<server>%2Fdownloads%2F' | sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh
 ```
+
+The legacy server-hosted `/downloads/install-openwrt.sh?base=…` route still works by direct URL.
 
 ## LuCI token access
 

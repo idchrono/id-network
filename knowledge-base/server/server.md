@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-12T20:54:36+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
   - id: spec-329
@@ -461,8 +464,11 @@ conversion) each card's action buttons sit in a fixed 3-column grid (`#clients t
 the same action set gets the same height and the buttons keep their slots. The **public pages** help the visitor too: the `/downloads/` index leads with the
 **latest** release — older ones sit behind a closed **older versions (N)** toggle (plan #84) — marks the
 artifact row matching the visitor's platform with a "your device" chip (client-side `navigator` detection; anything
-it cannot pin down shows **no** chip — no mark beats a wrong mark) plus an install-note line under the
-tables (`#downloads-install-note`), and the live join page offers **`/downloads/` as the not-installed fallback** —
+it cannot pin down shows **no** chip — no mark beats a wrong mark), and since spec
+[#386](https://github.com/idchrono/id-network/issues/386) is a **release catalog only**: the install/update block, its
+copyable commands, the https-only hint and the older `#downloads-install-note` line are gone — install commands live
+in [`INSTALL.md`](../../INSTALL.md) and the static GitHub Release scripts under `install/` ([install and update](../features/client-updates/install-service.md#github-release-install-scripts-and-installmd-spec-386)).
+The live join page offers **`/downloads/` as the not-installed fallback** —
 "Don't have the idnet app on this device yet? Download it". Host-side, the startup banner gained the tunnel line
 `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)` under the `web ui` line while the bind is loopback
 (`<host>` is a literal the operator replaces); with a non-loopback bind (the Web UI bind setting, #236) the banner prints the exposure Warn instead, and

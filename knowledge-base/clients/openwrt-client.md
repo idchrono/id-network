@@ -4,8 +4,11 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish and the additive openwrt-* release-manifest keys (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt): full-tunnel gateway for the home LAN on the shared Client.Core — procd/UCI service, LuCI hybrid, musl publish'
@@ -41,7 +44,10 @@ sources:
     title: the additive whitelist + platform mapping — idnet-client-openwrt-arm64/-x64 under openwrt-arm64/openwrt-x64 (existing platforms keep their bytes)
   - id: bootstrap
     resource: src/IdNet.Server/Web/installers/install-openwrt.sh
-    title: the https-only OpenWrt bootstrap template — 24.10+ floor, aarch64/x86_64 only, dependency checks, SHA-256 verify, install-service handover (InstallerScripts.RenderOpenWrt / OpenWrtPlatforms)
+    title: the legacy server-rendered OpenWrt bootstrap template — 24.10+ floor, aarch64/x86_64 only, dependency checks, SHA-256 verify, install-service handover (InstallerScripts.RenderOpenWrt / OpenWrtPlatforms); still served on GET /downloads/install-openwrt.sh?base=… but no longer linked from the public page since spec #386
+  - id: github-bootstrap
+    resource: install/install-openwrt.sh
+    title: the GitHub Release OpenWrt bootstrap (spec #386) — static script behind INSTALL.md; reads releases/latest/download/manifest.json, selects openwrt-arm64/openwrt-x64, checks the router (24.10+ floor, arch, root, dependencies — IDNET_INSTALL_TEST_ROOT seam) before any download/host change, SHA-256 verifies and hands over to install-service "$@"
   - id: packaging
     resource: packaging/openwrt/README.md
     title: the manual ipk recipes (no opkg feed) — idnet-client-openwrt Makefile (kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle, libstdcpp6, libgcc1) + the separate luci-app-idnet (rpcd token ACL, menu, views)
@@ -237,17 +243,25 @@ channel, no hardcoded downloads root in packaging (the #378 feed move applies to
   with `openwrt-arm64` / `openwrt-x64` entries in `.release-stamp`.
 - **Additive release integration** — `ReleasePublisher.ArtifactNames` + `PlatformOf` gain the two names under
   the `openwrt-arm64` / `openwrt-x64` manifest keys (existing platforms keep their canonical bytes; old clients
-  ignore the unknown keys). `UpdateService.LinuxRidFor` selects the key from OS architecture + the runtime
-  identifier: a `linux-musl-*` runtime → `openwrt-*`, glibc → the unchanged `linux-*` desktop keys;
+  ignore the unknown keys); since spec #386 the official GitHub Release manifest carries the same two platform keys
+  (`tools/IdNet.ReleaseManifest`'s canonical release table), so OpenWrt clients resolve official-feed offers and the
+  GitHub install script finds their artifact. `UpdateService.LinuxRidFor` selects the key from OS architecture + the
+  runtime identifier: a `linux-musl-*` runtime → `openwrt-*`, glibc → the unchanged `linux-*` desktop keys;
   `FileNameForRid` maps them to the canonical artifact names. See
-  [downloads endpoint](../features/client-updates/downloads-endpoint.md).
-- **`install-openwrt.sh`** — the https-only bootstrap served from the announced downloads root
-  (`GET /downloads/install-openwrt.sh?base=…`, `InstallerScripts.RenderOpenWrt` over the `OpenWrtPlatforms`
-  offers, the same pattern as `install.sh`): refuses non-OpenWrt / < 24.10 / non-aarch64-x86_64 with actionable
-  messages, verifies root + `ip-full` (iproute2, not busybox) + `iptables-nft` (nft backend) + `/dev/net/tun` +
-  `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime), downloads, SHA-256-verifies and
-  hands over to the binary's own `install-service "$@"`. Every refusal happens BEFORE any host state changes.
-  Re-running it is the supported update path.
+  [downloads endpoint](../features/client-updates/downloads-endpoint.md) and
+  [official update feed](../features/client-updates/official-update-feed.md).
+- **`install-openwrt.sh`** — the primary bootstrap is the static GitHub Release script `install/install-openwrt.sh`
+  (spec #386, linked from [`INSTALL.md`](../../INSTALL.md):
+  `curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh`): it
+  reads `releases/latest/download/manifest.json`, selects `openwrt-arm64`/`openwrt-x64`, refuses non-OpenWrt / < 24.10
+  / non-aarch64-x86_64 with actionable messages, verifies root + `ip-full` (iproute2, not busybox) + `iptables-nft`
+  (nft backend) + `/dev/net/tun` + `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime) BEFORE
+  any download or host state change (absolute probes carry the test-only `IDNET_INSTALL_TEST_ROOT` seam), downloads,
+  SHA-256-verifies and hands over to the binary's own `install-service "$@"` (flags after `sh -s --`). Re-running it
+  is the supported update path. The legacy server-rendered template
+  `src/IdNet.Server/Web/installers/install-openwrt.sh` (`GET /downloads/install-openwrt.sh?base=…`,
+  `InstallerScripts.RenderOpenWrt` over the `OpenWrtPlatforms` offers) keeps its exact behaviour unchanged, but the
+  public `/downloads/` page no longer renders the install block (spec #386) — direct-URL callers keep working.
 - **ipk packaging** (`packaging/openwrt/`) — manual `opkg install ./file.ipk` artifacts, **no opkg feed
   hosting**: the client Makefile depends `kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle` (the exact
   kmod closure resolved by opkg per target) plus `libstdcpp6, libgcc1`; the procd init is written by
