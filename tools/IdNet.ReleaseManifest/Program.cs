@@ -4,24 +4,30 @@ using IdNet.Core.Updates;
 namespace IdNet.ReleaseManifest;
 
 /// <summary>The official-feed manifest generator/signer (spec #378): walks a <c>scripts/build.sh --release</c> output
-/// directory, hashes every canonical CLIENT artifact it finds, and writes the signed <c>manifest.json</c> the GitHub
+/// directory, hashes every canonical release artifact it finds, and writes the signed <c>manifest.json</c> the GitHub
 /// Release carries — the document the built-in official feed serves and clients verify against
-/// <see cref="UpdateFeeds.OfficialReleasePublicKeyHex"/>. The name→platform map lives HERE (the server's
-/// <c>ReleasePublisher.ArtifactNames</c> is deliberately not referenced — the server is untouched, and linux-arm64 is
-/// out of the release by decision). GitHub serves release assets at <c>releases/download/&lt;tag&gt;/&lt;file&gt;</c>,
-/// not at a joinable tree, so every artifact carries its absolute <see cref="DownloadArtifact.Url"/>; the signature is
-/// the same Ed25519 envelope spec #210 established (<see cref="UpdateSigning.Sign"/> over the canonical payload).</summary>
+/// <see cref="UpdateFeeds.OfficialReleasePublicKeyHex"/>. Spec #386 extends the table to the OpenWrt clients and the
+/// Linux x64 server so the static GitHub install bootstraps can resolve every platform from the same signed manifest.
+/// The name→platform map lives HERE (the server's <c>ReleasePublisher.ArtifactNames</c> is deliberately not referenced
+/// — the server is untouched, and linux-arm64 is out of the release by decision). GitHub serves release assets at
+/// <c>releases/download/&lt;tag&gt;/&lt;file&gt;</c>, not at a joinable tree, so every artifact carries its absolute
+/// <see cref="DownloadArtifact.Url"/>; the signature is the same Ed25519 envelope spec #210 established
+/// (<see cref="UpdateSigning.Sign"/> over the canonical payload).</summary>
 public static class ReleaseManifestTool
 {
-    /// <summary>The canonical client artifact names of a <c>--release</c> build and their platform keys — the tool's own
-    /// table, kept in sync with <c>scripts/build.sh --release</c> (linux-arm64 is out of the release by decision; a
-    /// returning platform is a row here + a CI pass, nothing else).</summary>
-    private static readonly (string File, string Platform)[] CanonicalClientArtifacts =
+    /// <summary>The canonical release artifact names of a <c>--release</c> build and their platform keys — the tool's
+    /// own table, kept in sync with <c>scripts/build.sh --release</c>: the four desktop/Android clients (spec #378), the
+    /// two OpenWrt clients and the Linux x64 server (spec #386). linux-arm64 and server-linux-arm64 are out of the
+    /// release by decision; a returning platform is a row here + a CI pass, nothing else.</summary>
+    private static readonly (string File, string Platform)[] CanonicalReleaseArtifacts =
     [
         ("idnet-client-linux-x64", "linux-x64"),
         ("idnet-client-mac", "osx-arm64"),
         ("idnet-client-win.exe", "win-x64"),
         ("idnet-android.apk", "android"),
+        ("idnet-client-openwrt-arm64", "openwrt-arm64"),
+        ("idnet-client-openwrt-x64", "openwrt-x64"),
+        ("idnet-server-linux-x64", "server-linux-x64"),
     ];
 
     /// <summary>The repository base the artifact URLs are built from when <c>--repo-base</c> is not given.</summary>
@@ -31,13 +37,13 @@ public static class ReleaseManifestTool
     public const string KeyEnvVar = "IDNET_RELEASE_SIGN_KEY";
 
     /// <summary>Builds the SIGNED feed manifest for one release: one version entry (the release itself) carrying every
-    /// canonical client artifact found in <paramref name="artifactDir"/> — sha256 + size of the bytes ON DISK, and
+    /// canonical release artifact found in <paramref name="artifactDir"/> — sha256 + size of the bytes ON DISK, and
     /// <c>Url = {repoBase}/releases/download/{version}/{file}</c>. A canonical name missing from the directory is
     /// skipped with a warning (the release simply does not carry that platform); an empty directory is a hard error —
     /// there is nothing to publish. The result is signed with <paramref name="seed"/> (32 bytes) via
     /// <see cref="UpdateSigning.Sign"/>.</summary>
     /// <exception cref="DirectoryNotFoundException"><paramref name="artifactDir"/> does not exist.</exception>
-    /// <exception cref="InvalidDataException">the directory carries NONE of the canonical client artifacts.</exception>
+    /// <exception cref="InvalidDataException">the directory carries NONE of the canonical release artifacts.</exception>
     internal static DownloadsManifest BuildReleaseManifest(string artifactDir, string version, string repoBase, byte[] seed)
     {
         if (!Directory.Exists(artifactDir))
@@ -51,7 +57,7 @@ public static class ReleaseManifestTool
         }
 
         var artifacts = new List<DownloadArtifact>();
-        foreach (var (file, platform) in CanonicalClientArtifacts)
+        foreach (var (file, platform) in CanonicalReleaseArtifacts)
         {
             var path = Path.Combine(artifactDir, file);
             if (!File.Exists(path))
@@ -73,7 +79,7 @@ public static class ReleaseManifestTool
 
         if (artifacts.Count == 0)
         {
-            throw new InvalidDataException($"'{artifactDir}' carries none of the canonical client artifacts — nothing to publish");
+            throw new InvalidDataException($"'{artifactDir}' carries none of the canonical release artifacts — nothing to publish");
         }
 
         var manifest = new DownloadsManifest

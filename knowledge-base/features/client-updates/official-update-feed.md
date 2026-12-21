@@ -1,11 +1,14 @@
 ---
 type: Component
 title: Official client update feed (GitHub Releases)
-description: 'Since spec #378 a release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL CLIENT UPDATE FEED. UpdateFeeds holds the three built-in facts — the feed root, the release-signing public key and the PinFor rule that feeds the #210 trust gate (the official feed verifies against the built-in release key, every other root against the profile pin, fail-closed unchanged). Clients with no announced source fall back to the feed (desktop + Android, behind the one-time feedEpoch migration); the manifest carries the additive DownloadArtifact.Url (absolute releases/download URLs, join fallback kept); tools/IdNet.ReleaseManifest signs the document in CI with the IDNET_RELEASE_SIGN_KEY secret. The server is untouched — its /downloads/ surface stays legacy and server updates stay manual.'
+description: 'Since spec #378 a release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL CLIENT UPDATE FEED. UpdateFeeds holds the three built-in facts — the feed root, the release-signing public key and the PinFor rule that feeds the #210 trust gate (the official feed verifies against the built-in release key, every other root against the profile pin, fail-closed unchanged). Clients with no announced source fall back to the feed (desktop + Android, behind the one-time feedEpoch migration); the manifest carries the additive DownloadArtifact.Url (absolute releases/download URLs, join fallback kept); tools/IdNet.ReleaseManifest signs the document in CI with the IDNET_RELEASE_SIGN_KEY secret. Since spec #386 the manifest also carries the two OpenWrt clients and the Linux x64 server, and the static GitHub Release install scripts under install/ + INSTALL.md read releases/latest/download/manifest.json to install or update every platform. The server backend and routes are untouched — its /downloads/ surface stays legacy, while the public /downloads/ page UI changed to a release catalog only in #386 — and server updates stay operator-run.'
 tags: [client, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T00:05:49+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: spec-378
     resource: https://github.com/idchrono/id-network/issues/378
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key'
@@ -17,7 +20,16 @@ sources:
     title: DownloadArtifact.Url (the additive absolute artifact URL) + the ONE ArtifactUrl precedence rule shared by UpdateOffers.SelectOffer / NewestForPlatform + CanonicalRoot made internal so "is this root the official feed?" never drifts from the announcement binding
   - id: release-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
-    title: The build-side manifest generator/signer — the canonical client artifact table, sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed
+    title: The build-side manifest generator/signer — the canonical release artifact table (four desktop/Android clients + the two OpenWrt clients + server-linux-x64 since spec #386), sha256 + size of the released bytes, releases/download/<tag>/<file> URLs, UpdateSigning.Sign over the canonical payload, the IDNET_RELEASE_SIGN_KEY / --key-file seed
+  - id: github-install-scripts
+    resource: install/
+    title: Static GitHub Release install bootstraps (spec #386) — install.sh (Linux x64/arm64 + macOS arm64), install.ps1 (Windows x64), install-server.sh (Linux server), install-openwrt.sh (OpenWrt arm64/x64): read releases/latest/download/manifest.json, select the platform entry, SHA-256 verify, hand over to install-service "$@"
+  - id: install-doc
+    resource: INSTALL.md
+    title: The root install page (spec #386) — five copyable GitHub commands pinned to raw.githubusercontent.com/idchrono/id-network/master/install/, flag pass-through examples, re-run-updates rule, Android APK link, stable-only note
+  - id: github-install-tests
+    resource: tests/IdNet.Tests/GithubInstallTests.cs
+    title: Docs-contract + static script assertions (README/INSTALL.md commands, raw paths exist, manifest URL equals UpdateFeeds.OfficialRoot + manifest.json, no {{…}} placeholders, install-service logic) plus scripts/tests/github-install.test.sh and .ps1 runtime harnesses
   - id: release-workflow
     resource: .github/workflows/release.yml
     title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev channel guard (the tagged commit must already be merged into one of them), the dotnet + vitest gates, ONE build.sh --release pass, the manifest signing, gh release create (a dev tag adds --prerelease)
@@ -39,8 +51,10 @@ Actions: **pushing a version tag builds the release platforms and publishes a Gi
 `manifest.json` becomes the official client update feed.** Clients gain a built-in official feed root plus the
 project's release-signing public key; `UpdateOffers.VerifyOffer` verifies the feed's manifest against that built-in
 key, preserving the [#210](https://github.com/idchrono/id-network/issues/210) fail-closed trust gate. The server's
-code is not touched — its `/downloads/` surface becomes legacy
-([downloads endpoint](downloads-endpoint.md)), and server updates remain manual from the release assets.
+backend and routes are not touched — its `/downloads/` surface stays legacy
+([downloads endpoint](downloads-endpoint.md)); since spec #386 the public `/downloads/` page UI is a release catalog only
+and the install commands live in `INSTALL.md`. Server updates remain operator-run from the release assets (or the
+`install-server.sh` one-liner in `INSTALL.md`, spec #386).
 
 # The built-in facts (`UpdateFeeds`)
 
@@ -111,30 +125,36 @@ epoch; the unknown-keys-ignored convention keeps the key additive. Details:
 - On the wire (`ToJson` / the canonical payload) `"url"` rides AFTER `"size"` (record declaration order) and is
   omitted when null — golden-pinned in `UpdateSigningTests` and `ReleaseManifestToolTests`. The URL rides INSIDE the
   signed content — a swapped URL fails verification like any other byte flip.
-- The server's `ReleasePublisher` never writes `Url` (the server is untouched); only the official-feed manifests carry
-  it.
+- The server's `ReleasePublisher` never writes `Url` (the server backend is untouched); only the official-feed manifests
+  carry it.
 
 # The CI signer (`tools/IdNet.ReleaseManifest`)
 
 A build-side console tool (references `IdNet.Core`; NOT shipped, and the server's `ReleasePublisher.ArtifactNames` is
-deliberately not referenced): walks a `scripts/build.sh --release` output directory, hashes every canonical CLIENT
+deliberately not referenced): walks a `scripts/build.sh --release` output directory, hashes every canonical RELEASE
 artifact it finds and writes the signed `manifest.json` the GitHub Release carries.
 
-- **The canonical client artifact table** lives in the tool: `idnet-client-linux-x64` → `linux-x64`,
-  `idnet-client-mac` → `osx-arm64`, `idnet-client-win.exe` → `win-x64`, `idnet-android.apk` → `android` (linux-arm64
-  is out of the release by decision — a returning platform is a row here + a CI pass, nothing else).
+- **The canonical release artifact table (`CanonicalReleaseArtifacts`) lives in the tool** — the four desktop/Android
+  clients of spec #378: `idnet-client-linux-x64` → `linux-x64`, `idnet-client-mac` → `osx-arm64`,
+  `idnet-client-win.exe` → `win-x64`, `idnet-android.apk` → `android`, plus spec
+  [#386](https://github.com/idchrono/id-network/issues/386)'s three additions: `idnet-client-openwrt-arm64` →
+  `openwrt-arm64`, `idnet-client-openwrt-x64` → `openwrt-x64`, `idnet-server-linux-x64` → `server-linux-x64`
+  (linux-arm64 and server-linux-arm64 are out of the release by decision — a returning platform is a row here + a CI
+  pass, nothing else). The additions are additive platform keys (old clients ignore unknown keys; the signing format
+  is unchanged), and OpenWrt clients can now also resolve offers from the official feed.
 - **CLI:** `--dir <artifactDir> --version <tag> [--repo-base <url>] [--out <manifestPath>] [--key-file <path>]`. The
   signing seed comes from `--key-file` (a file whose trimmed content is the 64-hex seed) or, when that is not given,
   from the `IDNET_RELEASE_SIGN_KEY` env var (CI's secret); a wrong length or malformed hex is a hard error — signing
   with the wrong key would make every client reject the feed. Exit 0 on success, 1 with a stderr message on any
   failure.
-- **What it writes:** one version entry (the release itself) carrying every canonical client artifact found — sha256 +
+- **What it writes:** one version entry (the release itself) carrying every canonical release artifact found — sha256 +
   size of the bytes ON DISK, and `Url = {repoBase}/releases/download/{version}/{file}` (`DefaultRepoBase` =
   `https://github.com/idchrono/id-network` when `--repo-base` is not given) — signed via `UpdateSigning.Sign` over the
   canonical payload, written as compact JSON (the repo's manifest convention) atomically (temp + move). A canonical
   name missing from the directory is skipped with a warning (the release simply does not carry that platform); an
-  empty result is a hard error — there is nothing to publish. `ReleaseManifestToolTests` pins the canonical bytes and
-  the signature verification (`InternalsVisibleTo IdNet.Tests`).
+  empty result is a hard error — there is nothing to publish (since #386 a server-only directory is a valid manifest,
+  an unknown-artifacts-only directory is the hard error). `ReleaseManifestToolTests` pins the canonical bytes (seven
+  artifacts in the golden) and the signature verification (`InternalsVisibleTo IdNet.Tests`).
 
 # The release workflow (`.github/workflows/release.yml`)
 
@@ -150,9 +170,10 @@ profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → setup-
 suites → ONE `./scripts/build.sh --release --version "$TAG" --android --out release` pass (RID auto-detects linux-x64;
 macOS/Windows/Android ride the same pass; `--android` makes the APK mandatory) → the manifest tool signs with
 `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" release/*` (dotglob — `.release-stamp` rides along; a **dev** tag
-adds `--prerelease`). Release assets: the 4 client artifacts + `idnet-server-linux-x64` (+ the original `idnet-server`
-and `.release-stamp`). **Server updates stay manual** — the workflow does not deploy to the VPS
-([deploy and run](../../guides/deploy-run.md#release-via-github-actions-the-official-client-update-feed-spec-378)).
+adds `--prerelease`). Release assets: the 7 canonical artifacts — the 4 desktop/Android clients, the two OpenWrt
+clients and `idnet-server-linux-x64` — (+ the original `idnet-server` and `.release-stamp`). **Server updates stay
+operator-run** — the workflow does not deploy to the VPS; the one-command update is `install/install-server.sh` in
+`INSTALL.md` ([deploy and run](../../guides/deploy-run.md#release-via-github-actions-the-official-client-update-feed-spec-378)).
 
 Pull requests are verified by a separate `.github/workflows/ci.yml` (`pull_request` trigger): the same dotnet + vitest
 gates and ONE `build.sh --release --android` pass over every platform, but **NO manifest signing and NO release
@@ -174,13 +195,35 @@ the public half into `UpdateFeeds.OfficialReleasePublicKeyHex`; the seed goes in
   `nextKey` carrier. Decision: a long-lived key; rotation only through a multi-step migration (ship the `nextKey`-aware
   build first, rotate after adoption).
 
+# GitHub install scripts (spec #386)
+
+The official feed's signed manifest is also the source of the script install surface: the root
+[`INSTALL.md`](../../../INSTALL.md) carries five copyable one-line commands pinned to
+`https://raw.githubusercontent.com/idchrono/id-network/master/install/…`, backed by the self-contained static
+bootstraps under `install/` — `install.sh` (Linux x64/arm64 + macOS Apple Silicon), `install.ps1` (Windows x64,
+elevated PowerShell), `install-server.sh` (Linux server) and `install-openwrt.sh` (OpenWrt arm64/x64, root shell).
+Each script reads `https://github.com/idchrono/id-network/releases/latest/download/manifest.json` — exactly
+`UpdateFeeds.OfficialRoot + "manifest.json"` — selects the latest version entry's artifact for its platform (the
+manifest table now carries the OpenWrt and server platform keys, above), refuses non-https URLs, verifies the
+artifact's SHA-256 and hands over to the binary's own `install-service "$@"` (`$env:IDNET_JOIN` / `--dry-run` on
+Windows; OpenWrt's host checks run before any download or host mutation). Re-running a command updates the install
+in place; because the URL is `releases/latest`, the scripts only see stable (`master`) releases and fail closed with a
+clear no-artifact message on platforms the official release does not carry (linux-arm64, server-linux-arm64).
+The tests are `GithubInstallTests` (docs contract + static script assertions), `scripts/tests/github-install.test.sh`
+(fake-`PATH` runtime harness for the three POSIX scripts, with the `IDNET_INSTALL_TEST_ROOT` fixture seam) and
+`scripts/tests/github-install.test.ps1` (manual PowerShell 7 harness, not wired into CI). Full contract:
+[install and update](install-service.md#github-release-install-scripts-and-installmd-spec-386).
+
 # What stays legacy
 
-- **The server is untouched** — no diff under `src/IdNet.Server`: `PublicDownloadsSource`, `DownloadsState`,
-  `ReleasePublisher` and `/api/downloads*` keep working; the server's `/downloads/` surface and the install bootstraps
-  stay as legacy ([downloads endpoint](downloads-endpoint.md), [install and update](install-service.md)).
-- **Server updates remain manual** from the release's `idnet-server-linux-x64` asset (or the existing
-  `scripts/update-server.sh` flow) — the workflow never deploys to the VPS.
+- **The server backend and routes are untouched** — `PublicDownloadsSource`, `DownloadsState`, `ReleasePublisher`,
+  `/api/downloads*` and the legacy `GET /downloads/install*.sh` routes keep their exact behaviour
+  ([downloads endpoint](downloads-endpoint.md), [install and update](install-service.md)). The only `src/IdNet.Server`
+  changes in spec #386 are on the public `/downloads/` page UI: its install block was removed (`downloads.tsx`, its
+  vitest test, the Storybook composite and the regenerated `downloads.html` bundle) so the page is a release catalog
+  only, and the install commands live in `INSTALL.md`.
+- **Server updates remain operator-run** — from the release's `idnet-server-linux-x64` asset, the `install-server.sh`
+  one-liner in `INSTALL.md`, or the existing `scripts/update-server.sh` flow — the workflow never deploys to the VPS.
 - **Announced sources keep their exact behaviour** — strict announcement binding + the deploy-key signature gate; the
   existing announcement/join tests stay green without edits.
 - **Forks:** the built-in constant points at the `idchrono/id-network` repository — users of a fork who never connect
@@ -188,11 +231,17 @@ the public half into `UpdateFeeds.OfficialReleasePublicKeyHex`; the seed goes in
 
 # Limits & notes
 
-- **linux-arm64 is out of the release** (by decision): such a machine checking the official feed finds no artifact for
-  its platform key → silently up-to-date with the recorded [#301](https://github.com/idchrono/id-network/issues/301)
-  `no-artifact` outcome ("no client build is published for this machine's platform"). Returning the platform is one
-  CI pass + a manifest entry (+ a row in the tool's table), with no client or wire change.
+- **linux-arm64 is out of the release** (by decision; `server-linux-arm64` too): such a machine checking the official
+  feed finds no artifact for its platform key → silently up-to-date with the recorded
+  [#301](https://github.com/idchrono/id-network/issues/301) `no-artifact` outcome ("no client build is published for
+  this machine's platform"). Returning the platform is one CI pass + a manifest entry (+ a row in the tool's table),
+  with no client or wire change; the GitHub install scripts fail closed with a no-artifact message on such hosts.
 - **Self-contained per-release manifest** (no rolling merge across releases, deferred): a release that skips a
   platform leaves that platform's users without an offer until the next release.
+- **Trust anchor of the static scripts is GitHub over HTTPS:** the POSIX/PowerShell scripts verify the artifact's
+  SHA-256 from the manifest but cannot feasibly verify the manifest's Ed25519 signature in portable shell; the same
+  GitHub trust boundary already covers the raw script itself and release hosting. The scripts are pinned to the
+  `master` branch (stable, matching `releases/latest`) — their raw URLs resolve once the scripts land on `master`;
+  every refusal names the releases page (`https://github.com/idchrono/id-network/releases/latest`).
 - **Reversibility:** removing `UpdateFeeds` + the URL precedence returns to server-only updates; the `feedEpoch`
   marker is harmless.

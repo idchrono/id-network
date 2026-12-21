@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: issue-352-fixed-dns-egress
     resource: https://github.com/idchrono/id-network/issues/352
     title: 'Client: fixed DNS egress — always forward through this device''s resolver (system-only chain), retire the DNS page: the adapter-DNS override is installed for every non-exit session (DNS egress is fixed, there is no mode to opt into)'
@@ -201,7 +204,7 @@ idnet-client-win --config 'https://admin.example.com/join/AbC…'       # one-ti
 `--config` (a bare positional works too) is the whole setup — same as Linux/macOS, bootstrap-only included
 ([#205](https://github.com/idchrono/id-network/issues/205)): imported into an empty profile store on first boot; later
 starts skip the re-import and reconnect via the store's desired-state restore. `idnet-client-win.exe install-service
-[--join URL|FILE]` (or the one command from the server's `/downloads/` page) installs it: a **LocalSystem** service
+[--join URL|FILE]` (or the one command from [`INSTALL.md`](../../INSTALL.md)) installs it: a **LocalSystem** service
 (`sc.exe create`, auto-start; LocalSystem is elevated, which Wintun + routing require), binary copied to
 `C:\Program Files\idnet\` — and before anything is copied in, the install dir gets a **protected DACL** (#319):
 SYSTEM and Administrators FullAccess, Users ReadAndExecute, inheritable, inherited ACEs stripped

@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T00:50:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
 sources:
+  - id: spec-386
+    resource: https://github.com/idchrono/id-network/issues/386
+    title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: issue-379
     resource: https://github.com/idchrono/id-network/issues/379
     title: 'Client: a dead control link can stall recovery silently — bound the redial dial (10 s), size the unit''s stop timeout over TeardownGrace, journal redial failures'
@@ -1545,8 +1548,8 @@ the URL-scheme handler, but the scheme handler **spawns a fresh process** — so
 browser link tap routes straight to the running client — with none running it gets the honest exit-2 refusal above,
 never a silent doomed second start.
 
-The client installs itself: `idnet-client-linux install-service [--join URL|FILE]` (or the one command from the
-server's `/downloads/` page) copies the binary to `/usr/local/bin/idnet-client-linux` and writes unit
+The client installs itself: `idnet-client-linux install-service [--join URL|FILE]` (or the one command from
+[`INSTALL.md`](../../INSTALL.md)) copies the binary to `/usr/local/bin/idnet-client-linux` and writes unit
 `idnet-client-linux.service` — `User=root` (TUN + routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the
 binary is the unprivileged alternative for interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful
 teardown), `TimeoutStopSec=30` ([#379](https://github.com/idchrono/id-network/issues/379): over
