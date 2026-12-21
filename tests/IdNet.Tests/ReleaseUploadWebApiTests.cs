@@ -175,6 +175,30 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
         Assert.Empty(Directory.GetFileSystemEntries(_dlDir)); // every rejection happens before any disk touch
     }
 
+    // Spec #387: the OpenWrt x64 publish is gone — the dropped name is now a stray (400, nothing on disk) while the
+    // arm64 artifact still rides the same stage + publish path.
+    [Fact]
+    public async Task The_Dropped_OpenWrt_X64_Name_Is_Rejected_While_Arm64_Still_Stages_And_Publishes()
+    {
+        using var bad = await Put(NewVersion, "idnet-client-openwrt-x64", Content("must never reach disk"));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Empty(Directory.GetFileSystemEntries(_dlDir)); // rejected before any disk touch — no staging dir, no bytes
+
+        var arm = Content("openwrt arm64 bytes");
+        using var put = await Put(NewVersion, "idnet-client-openwrt-arm64", arm);
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        Assert.True(File.Exists(Path.Combine(_dlDir, $".staging-{NewVersion}", "idnet-client-openwrt-arm64"))); // staged
+
+        using var pub = await Publish(NewVersion);
+        Assert.Equal(HttpStatusCode.OK, pub.StatusCode);
+        var d = JsonDocument.Parse(await pub.Content.ReadAsStringAsync()).RootElement;
+        var arts = d.GetProperty("artifacts");
+        Assert.Equal(1, arts.GetArrayLength());
+        Assert.Equal("openwrt-arm64", arts[0].GetProperty("platform").GetString()); // the platform_of mapping, not the file stem
+        Assert.Equal("idnet-client-openwrt-arm64", arts[0].GetProperty("file").GetString());
+        Assert.True(File.Exists(Path.Combine(_dlDir, NewVersion, "idnet-client-openwrt-arm64"))); // published
+    }
+
     // ---- POST publish -----------------------------------------------------------------------
 
     [Fact]

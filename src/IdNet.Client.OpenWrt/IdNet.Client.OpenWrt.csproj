@@ -5,8 +5,8 @@
          device (kmod-tun), the reused NetConfig policy routing plus the LAN-gateway halves (OpenWrtGateway MASQUERADE
          + FORWARD leak guard, OpenWrtDns dnsmasq upstream chain, OpenWrtSystemDns WAN resolver detection) and the
          procd/UCI service lifecycle. Everything else (profiles, engine, web UI, CLI) is shared with the Linux/macOS
-         clients. Published self-contained for linux-musl-arm64 / linux-musl-x64 (OpenWrt 24.10+, powerful
-         aarch64/x86_64 hardware). The same binary doubles as a headless procd service. -->
+         clients. Published self-contained for linux-musl-arm64 (OpenWrt 24.10+, powerful aarch64 hardware). The
+         same binary doubles as a headless procd service. -->
     <AssemblyName>idnet-client-openwrt</AssemblyName>
     <RootNamespace>IdNet.Client.OpenWrt</RootNamespace>
     <!-- Small-host RSS: pin Workstation GC explicitly so env/runtime drift can't switch to Server GC (the Linux

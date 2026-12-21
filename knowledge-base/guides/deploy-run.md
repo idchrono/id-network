@@ -4,11 +4,14 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
 sources:
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt) — build.sh --release also emits the musl idnet-client-openwrt-arm64/-x64 artifacts, and the /downloads/install-openwrt.sh bootstrap installs/updates the router client over https'
+  - id: spec-387
+    resource: https://github.com/idchrono/id-network/issues/387
+    title: 'Drop the OpenWrt x64 release artifact — publish arm64 only (build.sh --release emits idnet-client-openwrt-arm64 only; x86_64 routers are refused by the bootstrap)'
   - id: spec-378
     resource: https://github.com/idchrono/id-network/issues/378
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
@@ -255,9 +258,9 @@ never reads.
   local/CI directory.
 - **One `--release` pass covers the server and one Linux RID's clients**; a second pass
   (`--release -r linux-arm64 --out release`) adds that client and merges `.release-stamp`. macOS/Windows cross-builds
-  ride the first pass as before — and since spec #380 the OpenWrt musl cross-builds (`idnet-client-openwrt-arm64` /
-  `-x64`, `linux-musl-arm64` / `linux-musl-x64`) ride every pass too (`--no-openwrt` skips them), their `openwrt-*`
-  keys joining `.release-stamp`. Reuse markers (server binary + release stamp) now live in `build.sh`, keyed by the
+  ride the first pass as before — and since spec #380 the OpenWrt musl cross-build (`idnet-client-openwrt-arm64`,
+  `linux-musl-arm64`; arm64-only since #387 dropped the x64 build) rides every pass too (`--no-openwrt` skips it),
+  its `openwrt-arm64` key joining `.release-stamp`. Reuse markers (server binary + release stamp) now live in `build.sh`, keyed by the
   clean HEAD commit. The pass also **copies** `idnet-server` to the canonical artifact name for its RID
   (`idnet-server-linux-x64` / `idnet-server-linux-arm64`, spec #234) — a copy, not a rename, so `install-service` still
   finds the plain `idnet-server` in the release dir; the merged `.release-stamp` RID set then carries the `server-*`
@@ -851,7 +854,7 @@ ssh <host> 'curl -fsSL "https://<server>/downloads/install.sh?base=$(python3 -c 
 # or scp a locally built client and run it: sudo ./idnet-client-linux install-service --join <link>
 ```
 
-An OpenWrt router (24.10+, aarch64/x86_64) provisions the same way with its own bootstrap — it checks the release
+An OpenWrt router (24.10+, aarch64 — x86_64 is refused explicitly since #387) provisions the same way with its own bootstrap — it checks the release
 floor, architecture and dependencies, verifies the artifact and installs the procd service
 ([OpenWrt client](../clients/openwrt-client.md), #380):
 

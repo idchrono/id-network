@@ -5,7 +5,7 @@
 #   ... | sh -s -- --join 'https://<server>/join/<token>'   # enrol straight away
 #
 # The server bakes the current release (version, absolute artifact URL, sha256) for every OpenWrt platform it
-# publishes; this script checks the router (OpenWrt 24.10+, powerful aarch64/x86_64, the kernel/tool dependencies),
+# publishes; this script checks the router (OpenWrt 24.10+, powerful aarch64, the kernel/tool dependencies),
 # downloads, verifies and hands over to the client's own `install-service` (which writes the procd init + UCI
 # lifecycle section and starts the service). Re-running it is the supported way to update. Every refusal happens
 # BEFORE any host state changes — never a silent half-install.
@@ -16,15 +16,12 @@ BASE={{BASE}}
 OFFER_OPENWRT_ARM64_VERSION=''
 OFFER_OPENWRT_ARM64_URL=''
 OFFER_OPENWRT_ARM64_SHA256=''
-OFFER_OPENWRT_X64_VERSION=''
-OFFER_OPENWRT_X64_URL=''
-OFFER_OPENWRT_X64_SHA256=''
 
 {{OFFERS}}
 
 # ---- OpenWrt floor: 24.10+ (firewall4/nftables), refused with an actionable message before anything is touched ----
 if [ ! -f /etc/openwrt_release ]; then
-    echo "error: this is not an OpenWrt router (/etc/openwrt_release is missing) — idnet-client-openwrt targets OpenWrt 24.10+ on powerful aarch64/x86_64 hardware only." >&2
+    echo "error: this is not an OpenWrt router (/etc/openwrt_release is missing) — idnet-client-openwrt targets OpenWrt 24.10+ on powerful aarch64 hardware only." >&2
     exit 1
 fi
 
@@ -43,19 +40,21 @@ if [ "$REL_MAJOR" -lt 24 ] || { [ "$REL_MAJOR" -eq 24 ] && [ "$REL_MINOR" -lt 10
     exit 1
 fi
 
-# ---- hardware: powerful aarch64/x86_64 only (no MIPS, no small-flash targets) ------------------------------------
+# ---- hardware: powerful aarch64 only (no x86_64, no MIPS, no small-flash targets) ------------------------------
 case "$(uname -m 2>/dev/null || echo unknown)" in
     aarch64|arm64) PLATFORM='openwrt-arm64' ;;
-    x86_64|amd64) PLATFORM='openwrt-x64' ;;
+    x86_64|amd64)
+        echo "error: this router is x86_64 — x86_64 targets are no longer published, arm64 only. Use an aarch64 router; nothing was installed." >&2
+        exit 1
+        ;;
     *)
-        echo "error: this router's architecture ($(uname -m)) is not supported — idnet-client-openwrt targets powerful aarch64/x86_64 hardware only (>=256 MB RAM, flash/extroot for the ~100 MB install)." >&2
+        echo "error: this router's architecture ($(uname -m)) is not supported — idnet-client-openwrt targets powerful aarch64 hardware only (>=256 MB RAM, flash/extroot for the ~100 MB install)." >&2
         exit 1
         ;;
 esac
 
 case "$PLATFORM" in
     openwrt-arm64) VERSION="$OFFER_OPENWRT_ARM64_VERSION"; URL="$OFFER_OPENWRT_ARM64_URL"; SHA256="$OFFER_OPENWRT_ARM64_SHA256" ;;
-    openwrt-x64) VERSION="$OFFER_OPENWRT_X64_VERSION"; URL="$OFFER_OPENWRT_X64_URL"; SHA256="$OFFER_OPENWRT_X64_SHA256" ;;
 esac
 
 if [ -z "$VERSION" ] || [ -z "$URL" ] || [ -z "$SHA256" ]; then

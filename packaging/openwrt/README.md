@@ -1,7 +1,7 @@
 # OpenWrt packaging (spec #380)
 
 Manual `opkg install ./file.ipk` artifacts — **no opkg feed hosting**. The OpenWrt client rides the
-SAME release pipeline as every other client (`scripts/build.sh` musl RIDs → `ReleasePublisher`
+SAME release pipeline as every other client (`scripts/build.sh` musl RID → `ReleasePublisher`
 whitelist → the one update feed); these ipk recipes are a convenience for operators who prefer
 `opkg` over the `install-openwrt.sh` bootstrap. Nothing here hardcodes a downloads root.
 
@@ -20,9 +20,9 @@ whitelist → the one update feed); these ipk recipes are a convenience for oper
 
 1. Build the musl binary for the target with the repo's release build:
    `scripts/build.sh --release --no-macos --no-windows --no-android` (produces
-   `artifacts/idnet-client-openwrt-arm64` / `-x64`).
+   `artifacts/idnet-client-openwrt-arm64` — aarch64 only).
 2. Drop the matching binary into the package's `src/` (see the Makefile's `Build/Prepare`) and set
-   `PKGARCH` to the target's package arch (`aarch64_generic`, `x86_64`, …).
+   `PKGARCH` to the target's package arch (an aarch64 one, e.g. `aarch64_generic`).
 3. From the OpenWrt SDK/buildroot: `make package/idnet-client-openwrt/compile` (and
    `make package/luci-app-idnet/compile`). The resulting `bin/packages/.../*.ipk` is the artifact.
 

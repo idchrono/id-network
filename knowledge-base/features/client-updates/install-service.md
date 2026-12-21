@@ -4,11 +4,14 @@ title: Client and server install (install-service / uninstall-service, page boot
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server, the `/downloads/install.sh|install.ps1|install-server.sh|install-openwrt.sh` bootstraps (incl. the spec #234 one-command server install/update), the one-command https rule, and the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
 sources:
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt): install-service writes the procd init (/etc/init.d/idnet) + the UCI lifecycle section (/etc/config/idnet), the https-only install-openwrt.sh bootstrap checks the 24.10+ floor/arch/dependencies before the SHA-256-verified install-service handover'
+  - id: spec-387
+    resource: https://github.com/idchrono/id-network/issues/387
+    title: 'Drop the OpenWrt x64 release artifact — publish arm64 only (the bootstrap bakes the openwrt-arm64 offer only and refuses an x86_64 router explicitly; the musl release artifact is idnet-client-openwrt-arm64 only)'
   - id: openwrt-service
     resource: src/IdNet.Client.OpenWrt/OpenWrtService.cs
     title: the pure procd-init + UCI-lifecycle renderers (DOTNET_BUNDLE_EXTRACT_BASE_DIR on flash, the --keep-leak-guard stop hook, the first-boot join option) + the canonical OpenWrt paths
@@ -356,14 +359,15 @@ per-platform offer (version, absolute URL, sha256) baked in. The bootstrap downl
 verified file to `install-service`, so the install logic stays in the binary; a mismatch, unsupported OS, missing offer or non-root run
 aborts before anything executes.
 
-The public page (`downloads.tsx`) renders four copyable commands — Linux (x64/arm64 auto), macOS (Apple Silicon),
-Windows (x64, elevated) and **Linux · server** — built from `location.origin`:
+The public page (`downloads.tsx`) renders five copyable commands — Linux (x64/arm64 auto), macOS (Apple Silicon),
+Windows (x64, elevated), **Linux · server** and **OpenWrt** (root shell) — built from `location.origin`:
 
 ```sh
 curl -fsSL 'https://<server>/downloads/install.sh?base=<url-encoded root>' | sudo sh
 irm 'https://<server>/downloads/install.ps1?base=<url-encoded root>' | iex
 curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh
 curl -fsSL 'https://<server>/downloads/install-server.sh?base=<url-encoded root>' | sudo sh -s -- --web-port 8787 --run-as idnet
+curl -fsSL 'https://<server>/downloads/install-openwrt.sh?base=<url-encoded root>' | sh
 ```
 
 **Commands are shown only when the page is served over https.** Over http the block renders a single hint instead:
@@ -384,17 +388,19 @@ at first start** (0600 in the data dir). The scope is **Linux only** — systemd
 downloads page and a manual `idnet-server install-service` run. The row needs no extra trust story: whoever reaches the
 public page may install a server, and it sits behind the same https gate as the client commands.
 
-**The OpenWrt bootstrap (`install-openwrt.sh`, spec #380)** is the same idiom pointed at `idnet-client-openwrt`, with
-the router's refusals moved BEFORE any host state changes: it bakes the `openwrt-arm64` / `openwrt-x64` offers
-(`InstallerScripts.OpenWrtPlatforms` / `RenderOpenWrt`), refuses a non-OpenWrt host or a release older than **24.10**
-(mature firewall4/nftables) with an actionable upgrade message, refuses any architecture but aarch64/x86_64 (the
-declared hardware floor: ≥256 MB RAM, flash/extroot for the ~100 MB install), and verifies root + `ip-full` (iproute2,
-not busybox `ip`) + `iptables-nft` (the nft backend) + `/dev/net/tun` (kmod-tun) + `ca-bundle` + `libstdcpp6`/`libgcc1`
-(the .NET musl apphost's C++ runtime) — each missing dependency names its `opkg install` remedy. Only then does it
-download, SHA-256-verify and run the binary's own `install-service "$@"` (flags after `sh -s --`, e.g.
-`--join '<link>' --web-host 192.168.1.1`); re-running it is the supported update path. The public page does not render
-an OpenWrt row yet — the command is copied from the [OpenWrt client](../../clients/openwrt-client.md#build-release-distribution)
-doc or [packaging/openwrt/README.md](../../../packaging/openwrt/README.md), which also documents the manual ipk path
+**The OpenWrt bootstrap (`install-openwrt.sh`, spec #380; arm64-only since #387)** is the same idiom pointed at
+`idnet-client-openwrt`, with the router's refusals moved BEFORE any host state changes: it bakes the `openwrt-arm64`
+offer only (`InstallerScripts.OpenWrtPlatforms` / `RenderOpenWrt` — #387 dropped the x64 offer), refuses a non-OpenWrt
+host or a release older than **24.10** (mature firewall4/nftables) with an actionable upgrade message, refuses an
+x86_64 router explicitly ("x86_64 targets are no longer published — arm64 only") and any other architecture but
+aarch64 (the declared hardware floor: ≥256 MB RAM, flash/extroot for the ~100 MB install), and verifies root +
+`ip-full` (iproute2, not busybox `ip`) + `iptables-nft` (the nft backend) + `/dev/net/tun` (kmod-tun) + `ca-bundle` +
+`libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime) — each missing dependency names its `opkg install`
+remedy. Only then does it download, SHA-256-verify and run the binary's own `install-service "$@"` (flags after
+`sh -s --`, e.g. `--join '<link>' --web-host 192.168.1.1`); re-running it is the supported update path. The public
+page renders the OpenWrt row (`OpenWrt · arm64 / x64 · root shell` — the label quotes the UI string as the source
+writes it) piping to plain `sh`, not `sudo sh` — OpenWrt's shell IS root (the script refuses a non-root run);
+[packaging/openwrt/README.md](../../../packaging/openwrt/README.md) also documents the manual ipk path
 (`opkg install ./file.ipk`, no feed hosting).
 
 # Compatibility
@@ -408,8 +414,8 @@ doc or [packaging/openwrt/README.md](../../../packaging/openwrt/README.md), whic
   (`sudo idnet-server restore <archive>.tar.gz`, host-side) replace the deploy script's publishing and restore steps;
   `scripts/build.sh --release` emits the canonical artifact names + `.release-stamp` the command consumes — since spec
   #234 that includes the `idnet-server-linux-x64` / `-linux-arm64` copies (COPIED, so `install-service` still finds the
-  original `idnet-server` in the release dir), and since spec #380 the `idnet-client-openwrt-arm64` / `-x64` musl
-  artifacts (cross-compiled on every pass unless `--no-openwrt`).
+  original `idnet-server` in the release dir), and since spec #380 the `idnet-client-openwrt-arm64` musl
+  artifact (arm64-only since #387; cross-compiled on every pass unless `--no-openwrt`).
 - **Retired (spec #215):** `scripts/install-service-linux.sh`, `install-service-macos.sh`,
   `install-service-windows.ps1`, `deploy-client-node.sh`, `deploy-server.sh` and their build-reuse test. Developers
   install from a local build with `scripts/build.sh` and run the binary directly (no service registration); bulk
