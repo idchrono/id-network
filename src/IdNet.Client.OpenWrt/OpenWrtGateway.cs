@@ -3,6 +3,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Core.Install;
@@ -16,8 +17,13 @@ namespace IdNet.Client.OpenWrt;
 /// blocks LAN→WAN forwarding while a connect desire stands — the desktop kill-switch promise extended to forwarded
 /// traffic. The policy routing itself is reused verbatim from <see cref="NetConfig"/> (table 200, prio 96/99/100 —
 /// forwarded LAN traffic already rides it; <c>ip-full</c> provides the real <c>ip</c>); this class adds only the local
-/// SNAT + guard, via <c>iptables-nft</c> in NAMED idnet chains that coexist with fw4's own table (fw4 flushes only its
-/// own <c>inet fw4</c> table on reload, so idnet's chains and NAT survive — acceptance case proves it).
+/// SNAT + guard, via <c>iptables-nft</c> in NAMED idnet chains that coexist with fw4's own table for SURVIVAL only (fw4
+/// flushes only its own <c>inet fw4</c> table on reload, so idnet's chains and NAT survive) — not for the VERDICT: fw4's
+/// <c>inet fw4 forward</c> is a separate base chain on the same netfilter hook, and an accept ends only its own base
+/// chain, so idnet's tunnel ACCEPT cannot outvote fw4's <c>handle_reject</c> (#406). The TUN is therefore registered with
+/// fw4 the way OpenWrt expects — a persistent UCI zone <c>idnet</c> (<c>device 'idnet+'</c>) plus a <c>lan → idnet</c>
+/// forwarding, ensured at session setup (<see cref="EnsureFirewallZone"/>) and removed only by <c>uninstall-service</c>;
+/// the zone carries no masquerade (IDNETMASQ stays) and opens no LAN→WAN path (the guard's DROP stands).
 /// <para/>
 /// Every command string lives in THIS one ops class (the find-a-way ownership discipline), pure and testable
 /// NetConfig-style (the builders take data and return <see cref="NetCommand"/> lists; no host needed), so a later
@@ -273,7 +279,166 @@ public static class OpenWrtGateway
             ? new("uci", $"delete firewall.@defaults[0].{option}", Quiet: true)
             : new("uci", $"set firewall.@defaults[0].{option}={value}");
 
+    // ---- fw4 zone (the TUN registered with OpenWrt's firewall, #406) ----------------------------------------------
+
+    /// <summary>The fw4 zone idnet owns: matches every <c>idnet*</c> TUN (<c>device 'idnet+'</c>).</summary>
+    public const string FirewallZone = "idnet";
+
+    /// <summary>The named UCI section of the <c>lan → idnet</c> forwarding idnet creates.</summary>
+    public const string FirewallForwardingSection = "idnet_lan";
+
+    /// <summary>The fw4 zone plan (pure, exposed for tests; no execution) from a captured <c>uci show firewall</c>.
+    /// No zone named <c>idnet</c> → create it (<c>device 'idnet+'</c>, <c>input REJECT</c> (the verdict mesh-originated
+    /// packets to the router got with no zone), <c>output ACCEPT</c> for the router's own tunnel traffic,
+    /// <c>forward REJECT</c> against idnet→idnet transit; no <c>masq</c>, no <c>mtu_fix</c>). The LAN zone (the one whose
+    /// <c>network</c> lists <c>lan</c>) with no forwarding from it into <c>idnet</c> → add the <c>idnet_lan</c> forwarding.
+    /// No LAN zone and no forwarding into <c>idnet</c> at all → throws with the <c>uci</c> recipe to add it by hand.
+    /// Anything planned ends with <c>uci commit firewall</c> + an fw4 reload; otherwise the plan is empty, so a reconnect
+    /// commits and reloads nothing. An existing zone or forwarding is never rewritten (operator edits survive), and there
+    /// is no <c>idnet → lan</c> forwarding (#180).</summary>
+    public static IReadOnlyList<NetCommand> FirewallZonePlan(string uciShowFirewall)
+    {
+        var sections = ParseUciShow(uciShowFirewall);
+        var zones = sections.Where(s => s.Type == "zone").ToList();
+        var forwardings = sections.Where(s => s.Type == "forwarding").ToList();
+        var zoneSection = $"firewall.{FirewallZone}";
+        var fwdSection = $"firewall.{FirewallForwardingSection}";
+
+        var plan = new List<NetCommand>();
+        if (!zones.Any(z => z.Values("name").Contains(FirewallZone, StringComparer.Ordinal)))
+        {
+            plan.Add(new("uci", $"set {zoneSection}=zone"));
+            plan.Add(new("uci", $"set {zoneSection}.name={FirewallZone}"));
+            plan.Add(new("uci", $"delete {zoneSection}.device", Quiet: true));
+            plan.Add(new("uci", $"add_list {zoneSection}.device=idnet+"));
+            plan.Add(new("uci", $"set {zoneSection}.input=REJECT"));
+            plan.Add(new("uci", $"set {zoneSection}.output=ACCEPT"));
+            plan.Add(new("uci", $"set {zoneSection}.forward=REJECT"));
+        }
+
+        var lan = zones
+            .Where(z => z.Values("network").Contains("lan", StringComparer.Ordinal))
+            .Select(z => z.Values("name").FirstOrDefault())
+            .FirstOrDefault(n => !string.IsNullOrEmpty(n));
+        if (lan is not null)
+        {
+            if (!forwardings.Any(f => f.Values("src").Contains(lan, StringComparer.Ordinal) && f.Values("dest").Contains(FirewallZone, StringComparer.Ordinal)))
+            {
+                plan.Add(new("uci", $"set {fwdSection}=forwarding"));
+                plan.Add(new("uci", $"set {fwdSection}.src={lan}"));
+                plan.Add(new("uci", $"set {fwdSection}.dest={FirewallZone}"));
+            }
+        }
+        else if (!forwardings.Any(f => f.Values("dest").Contains(FirewallZone, StringComparer.Ordinal)))
+        {
+            throw new InvalidOperationException(
+                $"no fw4 zone lists the network 'lan', so the LAN cannot be forwarded into the tunnel — add the forwarding by hand, then reconnect: " +
+                $"uci set {fwdSection}=forwarding; uci set {fwdSection}.src=<your LAN zone>; uci set {fwdSection}.dest={FirewallZone}; uci commit firewall; /etc/init.d/firewall reload");
+        }
+
+        if (plan.Count > 0)
+        {
+            plan.Add(new("uci", "commit firewall"));
+            plan.Add(new("/etc/init.d/firewall", "reload"));
+        }
+
+        return plan;
+    }
+
+    /// <summary>The fw4 zone removal of <c>uninstall-service</c> (exposed for tests; no execution): both sections deleted
+    /// best effort (absent reads as success), commit, fw4 reload. Disconnect, the procd stop hook and
+    /// <c>cleanup-routing</c> never run it — the zone is configuration, inert while no <c>idnet*</c> device exists.</summary>
+    public static IReadOnlyList<NetCommand> FirewallZoneRemoveCommands() =>
+    [
+        new("uci", $"delete firewall.{FirewallForwardingSection}", Quiet: true),
+        new("uci", $"delete firewall.{FirewallZone}", Quiet: true),
+        new("uci", "commit firewall"),
+        new("/etc/init.d/firewall", "reload"),
+    ];
+
+    private sealed class UciSection
+    {
+        public string? Type { get; set; }
+        public Dictionary<string, List<string>> Options { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyList<string> Values(string option) => Options.TryGetValue(option, out var v) ? v : [];
+    }
+
+    /// <summary>Reads <c>uci show</c> lines (<c>firewall.&lt;section&gt;=&lt;type&gt;</c>,
+    /// <c>firewall.&lt;section&gt;.&lt;option&gt;='a' 'b'</c>; anonymous sections as <c>@zone[N]</c>) into sections in
+    /// order. A value's single-quoted tokens are split on whitespace too, so a list and a space-separated string read
+    /// alike; an unquoted value reads as its whitespace-separated words.</summary>
+    private static List<UciSection> ParseUciShow(string show)
+    {
+        var sections = new List<UciSection>();
+        var byName = new Dictionary<string, UciSection>(StringComparer.Ordinal);
+        foreach (var raw in show.Split('\n'))
+        {
+            var line = raw.Trim();
+            var eq = line.IndexOf('=');
+            if (eq <= 0)
+            {
+                continue;
+            }
+
+            var key = line[..eq].Split('.');
+            if (key.Length is < 2 or > 3)
+            {
+                continue;
+            }
+
+            var value = line[(eq + 1)..];
+            if (!byName.TryGetValue(key[1], out var section))
+            {
+                section = new UciSection();
+                byName[key[1]] = section;
+                sections.Add(section);
+            }
+
+            if (key.Length == 2)
+            {
+                section.Type = value.Trim().Trim('\'');
+            }
+            else
+            {
+                section.Options[key[2]] = UciTokens(value);
+            }
+        }
+
+        return sections;
+    }
+
+    private static List<string> UciTokens(string value)
+    {
+        var quoted = Regex.Matches(value, "'([^']*)'").Select(m => m.Groups[1].Value).ToList();
+        var source = quoted.Count > 0 ? quoted : [value];
+        return [.. source.SelectMany(t => t.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))];
+    }
+
     // ---- production execution -----------------------------------------------------------------------------------
+
+    /// <summary>Ensure the fw4 zone <c>idnet</c> and the <c>lan → idnet</c> forwarding (#406) — run first in session
+    /// setup, before any routing, so a failure throws with nothing to tear down. Captures <c>uci show firewall</c>
+    /// (bounded, #245; a failed capture throws with its stderr) and runs <see cref="FirewallZonePlan"/>: empty once
+    /// the zone and a LAN forwarding stand, so a reconnect neither commits nor reloads fw4.</summary>
+    public static void EnsureFirewallZone()
+    {
+        var show = TryRun("uci", "show firewall");
+        if (show is not { ExitCode: 0 } ok)
+        {
+            var detail = show is not { } failed ? "uci could not run"
+                : string.IsNullOrWhiteSpace(failed.StandardError) ? failed.StandardOutput.Trim() : failed.StandardError.Trim();
+            throw new InvalidOperationException($"`uci show firewall` failed: {detail}");
+        }
+
+        var plan = FirewallZonePlan(ok.StandardOutput);
+        if (plan.Count == 0)
+        {
+            return;
+        }
+
+        NetConfig.RunAll(plan);
+        AppLog.Info("openwrt gateway: registered the tunnel with fw4 (zone 'idnet', device 'idnet+', lan → idnet forwarding)");
+    }
 
     /// <summary>Install the LAN MASQUERADE for a live full tunnel (needs CAP_NET_ADMIN). Throws with the failing
     /// command's stderr — the engine then tears the routing down again. Idempotent over a crashed run.</summary>
@@ -524,8 +689,10 @@ public static class OpenWrtGateway
     }
 
     /// <summary>A check-then-insert jump (the NetConfig idiom): <c>-C</c> probe, <c>-I</c> (position 1) only when absent
-    /// — inserted at the head so the idnet chain evaluates before fw4's own forward rules within the iptables-nft
-    /// table, and a re-run after a crash never duplicates the jump.</summary>
+    /// — inserted at the head, which orders idnet's jump among the iptables-nft rules of that chain only, and a re-run
+    /// after a crash never duplicates the jump. fw4's verdict comes from its own <c>inet fw4</c> base chain on the same
+    /// hook, which no position here can outvote — the fw4 zone (<see cref="EnsureFirewallZone"/>) makes it accept
+    /// LAN→<c>idnet*</c> (#406).</summary>
     private static NetCommand Hook(string tool, string table, string chain, string rule) =>
         new(tool, $"{table}-I {chain} {rule}", Check: $"{table}-C {chain} {rule}");
 
