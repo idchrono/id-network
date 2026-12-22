@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:08:20+05:00 }
 sources:
+  - id: spec-412
+    resource: https://github.com/idchrono/id-network/issues/412
+    title: 'Server: a corrupt backups.json stops startup; an unmounted backup dir loses its index — quarantine, re-index, report the dir unavailable (GET /api/backups gains the additive directoryProblem, PATCH /api/backups/config creates and confirms a new directory, POST /api/backups answers 409 for an unavailable one)'
   - id: spec-409
     resource: https://github.com/idchrono/id-network/issues/409
     title: 'A saved bind address the host cannot bind crash-looped the whole server — PUT /api/settings/bind validates the address on save (400 for a non-local address, the node''s own overlay IP, `::` without IPv6) and a boot that cannot bind falls back to loopback with an Error line and `bindError` on GET /api/settings/bind instead of exit 1'
@@ -771,6 +774,16 @@ its "create now" button disabled on it — and since plan #82 also after a `409`
 *is* running: only a `running:false` payload re-enables the button there; any other failure does). `backups` is newest first and joined with the directory — a file deleted
 out from under the manifest drops out of the list.
 
+`directoryProblem` is **additive** (#412): the operator text when the effective backup dir cannot be used — a
+configured directory that does not exist, or exists without the `.idnet-backup-dir` marker while the index points
+into it (an unmounted disk). Two shapes: `"<dir> does not exist — mount the disk, or save the directory again to
+create it"` and `"<dir> is missing the .idnet-backup-dir marker — the <n> indexed archive(s) are not adopted from
+it: check the disk is mounted and writable, or save the directory again to adopt the dir"`. The field is
+**omitted while the dir is fine** (the serializer's null-ignoring contract; the default
+`<data>/backups` always is), and the Backups page renders the text verbatim as a warn notice above its form. While
+it is set, `backups` is empty — the kept index is not offered, because its downloads would only `404` — and
+`POST /api/backups` refuses with the same text (below).
+
 ### PATCH /api/backups/config — save the settings
 
 Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"? }`.
@@ -786,6 +799,13 @@ left with the downloads dir in #461). A violation → `400` with `'directory' re
 A backup dir **inside** the data dir (such as `<data>/mybackups`)
 stays allowed. Every check runs before anything is applied, so a rejection leaves `backups.json` unchanged. Paths are
 compared as full paths (case-insensitive on Windows); symlinks are not resolved.
+
+Saving a **non-empty** directory also **creates it** and writes the `.idnet-backup-dir` marker (#412) — the one
+path that ever creates a configured backup directory; a directory that cannot be created is rejected the same
+`400` way (`'directory' rejected: …`), before anything is applied. The new directory is available by construction:
+archives already inside it are adopted by the reconcile that follows and listed, rows whose archive is not there
+drop out, and the archives left behind in the previous directory stay where they are (one Info line names the
+count and the directory — they are not listed, downloaded or pruned from here on).
 
 The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
 change up on its next pass. The admin SPA pre-validates the same bounds inline before sending (whole 1..8760 / whole
@@ -803,6 +823,10 @@ the request stays open until the archive is written and recorded.
 A backup dir that breaks the [#315](https://github.com/idchrono/id-network/issues/315) directory rules (see
 `PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it. The run then fails before any archive or `.part` file is written, and the
 route answers `409` with the reason: `backup dir rejected: <reason>` (the same reason texts as the PATCH `400`). The
+same `409` covers a backup dir that is **unavailable** (#412 — a configured dir that does not exist or carries no
+`.idnet-backup-dir` marker, an unmounted disk): the run is refused before any write with
+`backup dir unavailable: <problem>` — the same operator text `GET /api/backups` carries as `directoryProblem`.
+Nothing is written anywhere: the missing directory is not created, no archive and no `.part` lands on disk. The
 failed run is logged at Error (`[backup] backup failed: …`) and the SSE `backup` event reports `failed`. A scheduled
 run fails the same way and also logs `[backup] scheduled run failed: …` at Warn.
 
@@ -1121,7 +1145,7 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source (#315); `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
 | GET /api/server/mesh | `ServerNodeState.Current` (`state`/`overlayIp`/`reason`/`exitNat`) + the mesh host's bound port (`WebServer.MeshPortSnapshot`) + `WebOptions.ServerNodeGatewayApproved` (up && approved → `gateway`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node); #334 adds `gateway` + `exitNat` |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
-| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook left with #461) — `UpdateConfig` throws `ArgumentException` (→ 400), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` (→ 409 on create; any other run failure, `InvalidDataException` from a corrupt interval/keep or an archive write included, stays a 500) |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook left with #461) and the #412 availability gate (`DirectoryProblemLocked` — a configured dir that is missing or carries no `.idnet-backup-dir` marker; GET carries `directoryProblem`, omitted while the dir is fine) — `UpdateConfig` throws `ArgumentException` (→ 400; saving a non-empty dir creates it and writes the marker), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` or `ValidateAvailableLocked` (→ 409 on create; any other run failure, an archive write included, stays a 500 — the old `InvalidDataException` from a corrupt persisted interval/keep is gone: #412 resets it to its default at load with one Warn) |
 | GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run | `ServerUpdateService` (`WebOptions.ServerUpdate`, spec #461): `Snapshot()` / `CheckAsync` (single-flight) / `ApplyAsync` (apply gate → `UpdateHttp.DownloadVerifiedAsync` → `SelfReplace.ReplaceExecutable` → `RequestShutdown`) → `ServerUpdateApplyResult(Status, Snapshot, Error?)` |
 | /api/downloads/{**rest} (any method) | REMOVED (#461) — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback), validated on save (`NetworkInterface.GetAllNetworkInterfaces()` unicast addresses, `Socket.OSSupportsIPv6`, the node's `OverlayIp` — 400 otherwise) and, when the saved non-loopback address cannot be bound, answered on a `127.0.0.1` fallback with `WebOptions.BindFailure` → `bindError` (#409); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |

@@ -167,7 +167,7 @@ The demo sets `IDNET_UI_DEMO=1`; the fixture plugin (`demo/plugin.ts` + `demo/fi
 `/api/*` from deterministic data, and the server demo also serves the public `/join/{token}` page.
 Nothing under `demo/` is ever loaded by a build or the test suite. Server states are switchable —
 `IDNET_UI_DEMO_SECURITY=off|pending|on`, `IDNET_UI_DEMO_DEVICES=none`,
-`IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_SERVERUPDATE=current|available|error|unavailable|updating`;
+`IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_BACKUPS=none|unavailable`, `IDNET_UI_DEMO_SERVERUPDATE=current|available|error|unavailable|updating`;
 client states via `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`.
 
 - **Storybook** — `npm run storybook` (port 6006) is the primitive catalogue: every component has a story, and the page

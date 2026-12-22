@@ -126,11 +126,18 @@ describe("the IDNET_UI_DEMO_* switches reach the mock's states", () => {
         expect(createDemoState({ security: "on" }).security).toEqual({ enabled: true, hasPendingSetup: false });
     });
 
-    it("logs=none empties the console; backups=none empties the archives", () => {
+    it("logs=none empties the console; backups=none empties the archives; backups=unavailable seeds the dir-problem notice (#412)", () => {
         expect(createDemoState({ logs: "none" }).logs).toEqual([]);
         const none = createDemoState({ backups: "none" });
         expect(none.backups.backups).toEqual([]);
         expect(none.backups.config.intervalHours).toBeGreaterThan(0); // the settings still render
+        expect(none.backups.directoryProblem).toBeNull(); // a healthy dir carries no problem (the real server omits nulls)
+        // #412: the unmounted-disk state — no archives offered, and the notice text names the configured dir
+        const unavailable = createDemoState({ backups: "unavailable" });
+        expect(unavailable.backups.backups).toEqual([]);
+        expect(unavailable.backups.directoryProblem).toContain("does not exist");
+        expect(unavailable.backups.directoryProblem).toContain(unavailable.backups.config.directory!);
+        expect(createDemoState().backups.directoryProblem).toBeNull(); // the default full state is healthy too
     });
 });
 

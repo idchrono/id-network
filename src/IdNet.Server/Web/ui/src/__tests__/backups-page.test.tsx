@@ -225,6 +225,29 @@ describe("backups page form", () => {
         expect(intro!.textContent).toContain("sudo idnet-server restore <archive>.tar.gz");
     });
 
+    // Spec #412 — the backup dir unavailable state: GET /api/backups carries directoryProblem (the operator text of a
+    // configured dir that is missing or unmarked — an unmounted disk), and the card shows it as a warn notice above the
+    // form. The healthy payload omits the field entirely (the server's serializer ignores nulls) — no notice then.
+    it("a directoryProblem payload shows the \"backup directory unavailable\" warn notice; the healthy payload shows none", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed
+        expect(document.querySelector("#backups-dir-problem")).toBeNull(); // healthy payload — no notice
+
+        const problem = "D:\\bk\\production does not exist — mount the disk, or save the directory again to create it";
+        srv.set({ config: PAYLOAD_1.config, running: false, backups: [], directoryProblem: problem });
+        FakeEventSource.last!.fire("backup", { status: "completed", fileName: SECOND.fileName }); // the refresh re-reads the payload
+        await settle();
+
+        const notice = document.querySelector("#backups-dir-problem");
+        expect(notice).toBeDefined();
+        expect(notice!.className).toContain("warn");
+        expect(notice!.textContent).toContain("backup directory unavailable");
+        expect(notice!.textContent).toContain(problem); // the server's text rides verbatim into the notice
+        expect(backupsCard().querySelector("#backups-enabled")).not.toBeNull(); // the form still renders above which the notice sits
+    });
+
     // plan #92 — the archives table's sha-256 cell is the kit ShaCell: 16-char prefix shown, one click copies
     // the FULL hash, and the page's toast fires through ShaCell's onCopied hook (the admin reporting idiom —
     // this is the wiring the three duplicated inline cells used to leave untested).

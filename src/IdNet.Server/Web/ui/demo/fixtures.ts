@@ -227,7 +227,7 @@ export interface DemoOptions {
     devices?: "full" | "none";
     security?: "off" | "pending" | "on";
     logs?: "full" | "none";
-    backups?: "full" | "none";
+    backups?: "full" | "none" | "unavailable"; // #412: "unavailable" seeds the dir-problem state — the configured dir is gone (unmounted disk), the Backups page shows the warn notice
     bind?: "clean" | "restart" | "failed"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket; spec #409: "failed" seeds a saved unbindable address with bindError
     trustProxy?: "settings" | "env"; // spec #236: "env" seeds IDNET_WEB_TRUST_PROXY pinning (the card disables its controls)
     serverUpdate?: "current" | "available" | "error" | "unavailable" | "updating"; // spec #461: the Server updates card's state (default "current")
@@ -257,7 +257,7 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
             config: { enabled: true, intervalHours: 24, keep: 14, directory: "D:\\very-long-path\\to\\idnet-server-backups\\production-mesh-controller-frankfurt" },
             running: false,
             backups:
-                opts.backups === "none"
+                opts.backups === "none" || opts.backups === "unavailable"
                     ? []
                     : Array.from({ length: 12 }, (_, i) => ({
                           fileName: `idnet-backup-${new Date(T0 - i * 86400_000).toISOString().slice(0, 10).replace(/-/g, "")}-030000.zip`,
@@ -265,6 +265,13 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
                           sizeBytes: 48_000 + i * 1_337,
                           sha256: hex(32),
                       })),
+            // #412: the wire's directoryProblem — null while the dir is fine (the real server omits nulls; the type
+            // keeps it optional), the operator text for "unavailable": the configured dir is gone (unmounted disk),
+            // worded like BackupService.DirectoryProblemLocked's "does not exist" case.
+            directoryProblem:
+                opts.backups === "unavailable"
+                    ? "D:\\very-long-path\\to\\idnet-server-backups\\production-mesh-controller-frankfurt does not exist — mount the disk, or save the directory again to create it"
+                    : null,
         },
         // spec #334: the embedded node's exit role. Default "on" = the shipped posture once the `server` record is
         // approved in Devices; "pending" is the fresh install (claim advertised, approval outstanding — the card says

@@ -397,7 +397,7 @@ int Serve(string[] a)
         }
 
         ServerLog.Info(bcfg.Enabled
-            ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
+            ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.EffectiveDirectoryPath}  (a full credential dump — managed in the web ui)" // #412: the side-effect-free path — the banner never creates a configured backup dir
             : $"backups  : off   (managed in the web ui)");
 
         // --web-port [PORT] / IDNET_WEB were resolved at the top of Serve.
