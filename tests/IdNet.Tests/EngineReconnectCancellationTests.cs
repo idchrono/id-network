@@ -280,4 +280,56 @@ public sealed class EngineReconnectCancellationTests
         Assert.False(engine.AutoReconnectActive);
         engine.Shutdown(); // leave nothing running for the next test
     }
+
+    [Fact]
+    public async Task Pump_Death_In_The_Stop_Window_Arms_No_Session()
+    {
+        // FU1 (the residual revival path): a pump death landing BETWEEN DisconnectAsync's DisarmReconnectLoop and its
+        // teardown clearing _session — the stop already bumped the epoch, the session is still current, its Cts not yet
+        // cancelled — used to arm a loop carrying the POST-stop epoch: the attempt passed the swap (epoch matched, the
+        // disarm had run before the arm) and installed a fresh session after the user's Disconnect. The test pins
+        // DisconnectAsync inside that window: its "disconnecting…" frame kills the TUN (the pump-death signal) and holds
+        // the thread, the pump watch judges with the stop already recorded, then the stop is released — the engine must
+        // settle Idle with nothing installed: AutoReconnectActive never true, no second TUN, no session.
+        var (fx, engine, platform, _) = await ConnectSessionAsync("recon-pump-death-stop-window");
+        await using var fixture = fx; // stops the mesh server once this test is done
+        platform.BlockTeardownFullTunnel = new ManualResetEventSlim(false); // the stop's teardown parks here once the window closes
+
+        using var hold = new ManualResetEventSlim(false);      // the test releases it once the watch has judged
+        using var tunKilled = new ManualResetEventSlim(false); // the handler's TUN dispose has happened
+        var fired = 0;
+        engine.StateChanged += () =>
+        {
+            if (engine.Status != "disconnecting…" || Interlocked.Exchange(ref fired, 1) != 0) { return; }
+            platform.LastTun!.Dispose(); // the pump dies INSIDE the window — after the epoch bump, before the stop's Cts.Cancel
+            tunKilled.Set();
+            hold.Wait(TimeSpan.FromSeconds(15)); // pin DisconnectAsync between the bump and the cancel — bounded, never wedged
+        };
+
+        try
+        {
+            _ = Task.Run(() => engine.DisconnectAsync()); // the stop runs on a worker thread — the handler below pins it inside the window
+            Assert.True(tunKilled.Wait(TimeSpan.FromSeconds(10)), "the stop's disconnecting frame never fired"); // the device is gone — the pump watch is about to judge
+
+            var armed = true;
+            try { await WaitUntilAsync(() => engine.AutoReconnectActive, 2_000); }
+            catch (TimeoutException) { armed = false; } // the fix refuses the arm — nothing flips, the bounded wait simply elapses
+
+            Assert.False(armed, "a pump death inside the stop window armed a reconnect loop — the session was orphaned by the stop");
+            hold.Set(); // the window closes — the stop walks on to its teardown
+            await WaitUntilAsync(() => platform.Count("teardown-full-tunnel") == 1, 10_000); // the stop's teardown parks on the platform gate
+            platform.BlockTeardownFullTunnel!.Set();
+            await WaitUntilAsync(() => engine.State == TunnelState.Idle && engine.Status == "disconnected" && !engine.AutoReconnectActive, 5_000);
+            Assert.Equal(1, platform.Count("create-tun")); // the original session only — no second session was built after the stop
+            Assert.Null(engine.ProfileLabel); // nothing installed
+            Assert.Equal(TunnelState.Idle, engine.State);
+            Assert.False(engine.AutoReconnectActive);
+        }
+        finally
+        {
+            hold.Set(); // never leave the handler parked if an assertion above failed
+            platform.BlockTeardownFullTunnel!.Set();
+            engine.Shutdown(); // leave nothing running for the next test
+        }
+    }
 }

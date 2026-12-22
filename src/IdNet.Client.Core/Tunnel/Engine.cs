@@ -176,6 +176,9 @@ public sealed class Engine
     // #414: the stop epoch — bumped by every DisconnectAsync/Shutdown() under _gate, before they read _session. Every ConnectCore carries the epoch its caller captured (Connect before its disarm, ArmReconnect together with _reconCts) and the swap refuses a stale one, so a stop that lands while a session is being built (DoH pre-resolve, TUN, node) or while the loop is tearing down/dialing can never install one — and nothing installs after Shutdown().
     private int _stopEpoch; // under _gate
 
+    // #414 (fixer FU1): the _stopEpoch value the CURRENT _session was installed under — written at the swap, next to _session. A pump death landing between DisconnectAsync's disarm and its teardown clearing _session would otherwise arm a loop carrying the POST-stop epoch (ArmReconnect captures whatever _stopEpoch says at arm time) and the attempt installs a session after the stop — the #414 failure mode in that millisecond-wide window. The install epoch makes the orphan visible: ArmReconnect refuses when it differs from _stopEpoch, and every stop tears the session down, so after a bump the current session IS orphaned and the refusal never blocks a legitimate arm.
+    private int _sessionEpoch; // under _gate
+
     /// <summary>A tunnel session's identity + start time — for the stats session record. <see cref="FullTunnel"/> keeps
     /// its historical meaning "not an exit node", so stats semantics never shift under existing rows.</summary>
     public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel);
@@ -1001,6 +1004,7 @@ public sealed class Engine
                 {
                     session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), ConnectTarget = connectTarget, RuleHooks = routeFor is not null, UpdateHandler = updateHandler, Domains = domains, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
+                    _sessionEpoch = _stopEpoch; // #414 FU1: the install epoch next to the session — ArmReconnect refuses a pump death of a session a later stop orphaned (the stop that orphans it always tears it down, so this never blocks a legitimate arm)
                     ExitNat = null; // #181: a new session supersedes the last one's exit-NAT outcome (a full-tunnel session carries none)
                 }
             }
@@ -2126,6 +2130,7 @@ public sealed class Engine
             var cur = _session;
             single = cur?.Params;
             if (single is null) { AppLog.Warn($"reconnect: tunnel died ({reason}) but no active session to re-establish — not arming"); return; }
+            if (_sessionEpoch != _stopEpoch) { AppLog.Warn($"reconnect: tunnel died ({reason}) but a stop landed since this session was installed — not arming"); return; } // #414 FU1: that stop orphaned this session — arming here would carry the post-stop epoch and the attempt would install a session after it (the residual revival path: a pump death between DisconnectAsync's disarm and its teardown clearing _session)
             cts = new CancellationTokenSource(); _reconCts = cts;
             epoch = _stopEpoch; // #414: captured together with the owner token — the swap refuses the attempt once a stop landed since the arm
         }
