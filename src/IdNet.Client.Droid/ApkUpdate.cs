@@ -49,7 +49,7 @@ public static class ApkUpdate
             1 => "install failed",                                                               // STATUS_FAILURE
             2 => "install blocked by the system",                                                // STATUS_FAILURE_BLOCKED
             4 => "the APK is invalid or corrupt",                                                // STATUS_FAILURE_INVALID
-            5 => "conflicts with the installed app — usually a different signing key; uninstall idnet and install the new APK manually", // STATUS_FAILURE_CONFLICT
+            5 => "conflicts with the installed app — usually a different signing key; uninstalling idnet deletes this device's profile, so reinstalling needs a new join link from your server", // STATUS_FAILURE_CONFLICT
             6 => "not enough storage",                                                           // STATUS_FAILURE_STORAGE
             7 => "the APK is incompatible with this device",                                     // STATUS_FAILURE_INCOMPATIBLE
             _ => $"install failed (status {status})",

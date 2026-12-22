@@ -31,6 +31,7 @@ MACOS=on                   # on | off — cross-compile the macOS client (osx-ar
 WINDOWS=on                 # on | off — cross-compile the Windows 10/11 x64 client; needs curl/wget + unzip to fetch wintun.dll
 OPENWRT=on                 # on | off — cross-compile the OpenWrt client (linux-musl-arm64); needs no special toolchain
 RELEASE=false              # --release: canonical artifact names + .release-stamp (the GitHub Release layout)
+SIGN_ANDROID=false         # --sign-android: the APK MUST be release-signed (IDNET_ANDROID_* inputs) and pass the signer check
 
 usage() {
   cat <<'USAGE'
@@ -54,6 +55,17 @@ Usage: scripts/build.sh [options]
   --no-openwrt            Skip the OpenWrt client (idnet-client-openwrt-arm64, linux-musl); built by default.
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
+  --sign-android          Make APK release signing mandatory (release.yml); implies --android, so a missing Android
+                          toolchain is fatal. Refuse to build without every signing input below or with a version
+                          that is no YYYY.MM.DD.HHMM[SS] stamp, and refuse an APK that
+                          `apksigner verify --print-certs` shows debug-signed or signed by a certificate other than
+                          IDNET_ANDROID_CERT_SHA256. Without the flag the APK is release-signed when all three required
+                          inputs are set, else debug-signed (local sideloading only — not for distribution).
+                            IDNET_ANDROID_KEYSTORE       path to the release keystore (PKCS12)
+                            IDNET_ANDROID_KEY_ALIAS      the key's alias in it
+                            IDNET_ANDROID_KEYSTORE_PASS  the keystore password (reaches MSBuild only as env:)
+                            IDNET_ANDROID_KEY_PASS       optional key password (default: the keystore password)
+                            IDNET_ANDROID_CERT_SHA256    optional pinned signer certificate SHA-256 (hex, colons ok)
   --out DIR               Output directory (default ./artifacts).
   --release               Emit the publishable release layout: canonical artifact names (idnet-client-linux-x64 /
                           -linux-arm64 / idnet-client-mac / idnet-client-win.exe, plus the server copies
@@ -80,6 +92,7 @@ while [[ $# -gt 0 ]]; do
     --no-openwrt)        OPENWRT=off; shift ;;
     --android)           ANDROID=on; shift ;;
     --no-android)        ANDROID=off; shift ;;
+    --sign-android)      SIGN_ANDROID=true; shift ;;
     --release)           RELEASE=true; shift ;;
     --out)               OUT="$2"; shift 2 ;;
     --version)             VERSION="$2"; shift 2 ;;
@@ -89,9 +102,71 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$DOTNET" ]] || { echo "error: 'dotnet' not found on PATH (set DOTNET=/path/to/dotnet)" >&2; exit 1; }
+CALLER_PWD="$PWD"   # a relative IDNET_ANDROID_KEYSTORE is the caller's, not the repo root's
 cd "$REPO_ROOT"
 
 VERSION="${VERSION:-${BUILD_VERSION:-$(date +%Y.%m.%d.%H%M%S)}}"
+
+# ---- Android versionCode + release signing inputs (#405) — resolved BEFORE any publish, so a refusal builds nothing ----
+# versionCode: the version stamp read as a mixed-radix number — ((((Y-2024)*12 + (M-1))*31 + (D-1))*24 + H)*60 + Min,
+# seconds dropped. Every digit stays below its radix (M 1-12, D 1-31, H 0-23, Min 0-59), so the code grows with the
+# stamp without calendar arithmetic (no `date`, which differs between GNU and BSD). 2026.12.21.0620 -> 1591580.
+android_version_code() { # $1 = YYYY.MM.DD.HHMM or YYYY.MM.DD.HHMMSS -> versionCode on stdout; return 1 when it is no such stamp
+  local y m d h mi code
+  [[ "$1" =~ ^([0-9]{4})\.([0-9]{2})\.([0-9]{2})\.([0-9]{2})([0-9]{2})([0-9]{2})?$ ]] || return 1
+  y=$((10#${BASH_REMATCH[1]})); m=$((10#${BASH_REMATCH[2]})); d=$((10#${BASH_REMATCH[3]}))
+  h=$((10#${BASH_REMATCH[4]})); mi=$((10#${BASH_REMATCH[5]}))
+  (( y >= 2024 && m >= 1 && m <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59 )) || return 1
+  code=$(( ((((y - 2024) * 12 + (m - 1)) * 31 + (d - 1)) * 24 + h) * 60 + mi ))
+  (( code >= 1 && code <= 2100000000 )) || return 1   # Android's versionCode ceiling is 2,100,000,000
+  echo "$code"
+}
+
+if [[ "$SIGN_ANDROID" == true && "$ANDROID" == off ]]; then
+  echo "error: --sign-android signs the Android APK, but --no-android skips it — drop one of them" >&2; exit 1
+fi
+if [[ "$SIGN_ANDROID" == true ]]; then ANDROID=on; fi   # a mandatory signed APK is a required APK: no silent auto-skip
+
+APK_VERSION_CODE=1
+APK_VERSION_NOTE=""
+if [[ "$ANDROID" != off ]]; then
+  if APK_VERSION_CODE="$(android_version_code "$VERSION")"; then
+    :
+  elif [[ "$SIGN_ANDROID" == true ]]; then
+    echo "error: --sign-android needs a YYYY.MM.DD.HHMM[SS] version stamp for the APK's versionCode, got '$VERSION' — pass --version <stamp>" >&2; exit 1
+  else
+    APK_VERSION_CODE=1
+    APK_VERSION_NOTE="note: version '$VERSION' is no YYYY.MM.DD.HHMM[SS] stamp (or lies outside the versionCode range) — the APK gets versionCode 1, so Android cannot order it against other builds"
+  fi
+fi
+
+# Signing inputs: all three required ones set -> release-signed; none -> debug-signed (refused under --sign-android);
+# some but not all -> refused (a half-configured signer must not silently fall back to the debug key). An empty value
+# counts as unset. The passwords never appear on a command line: MSBuild reads them through its env: form.
+APK_SIGN=false
+if [[ "$ANDROID" != off ]]; then
+  missing=()
+  [[ -n "${IDNET_ANDROID_KEYSTORE:-}" ]]      || missing+=(IDNET_ANDROID_KEYSTORE)
+  [[ -n "${IDNET_ANDROID_KEY_ALIAS:-}" ]]     || missing+=(IDNET_ANDROID_KEY_ALIAS)
+  [[ -n "${IDNET_ANDROID_KEYSTORE_PASS:-}" ]] || missing+=(IDNET_ANDROID_KEYSTORE_PASS)
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    APK_SIGN=true
+  elif [[ "$SIGN_ANDROID" == true || ${#missing[@]} -lt 3 ]]; then
+    echo "error: Android release signing input missing: ${missing[*]} (needs IDNET_ANDROID_KEYSTORE, IDNET_ANDROID_KEY_ALIAS and IDNET_ANDROID_KEYSTORE_PASS; unset all three for a debug-signed local build without --sign-android)" >&2; exit 1
+  fi
+fi
+if [[ "$APK_SIGN" == true ]]; then
+  case "$IDNET_ANDROID_KEYSTORE" in
+    /*) APK_KEYSTORE="$IDNET_ANDROID_KEYSTORE" ;;
+    *)  APK_KEYSTORE="$CALLER_PWD/$IDNET_ANDROID_KEYSTORE" ;;
+  esac
+  if [[ ! -f "$APK_KEYSTORE" || ! -r "$APK_KEYSTORE" ]]; then
+    echo "error: IDNET_ANDROID_KEYSTORE '$IDNET_ANDROID_KEYSTORE' is not a readable file" >&2; exit 1
+  fi
+  export IDNET_ANDROID_KEYSTORE_PASS
+  if [[ -z "${IDNET_ANDROID_KEY_PASS:-}" ]]; then IDNET_ANDROID_KEY_PASS="$IDNET_ANDROID_KEYSTORE_PASS"; fi   # PKCS12 has one password
+  export IDNET_ANDROID_KEY_PASS
+fi
 
 # Auto-detect a Linux RID when self-contained and none was given.
 if [[ -z "$RID" ]]; then
@@ -305,7 +380,7 @@ if [[ "$OPENWRT" == on ]]; then echo "  $OUT/idnet-client-openwrt-arm64        (
 
 # ---- Android APK ---------------------------------------------------------------------
 # Needs: `dotnet workload install android`, JDK 17, an SDK root containing platforms/android-*.
-# Auto mode skips silently (with a note) when any piece is missing; --android makes it fatal.
+# Auto mode skips silently (with a note) when any piece is missing; --android (or --sign-android) makes it fatal.
 find_android_sdk() {
   local cand
   for cand in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Android" "$HOME/Android/Sdk"; do
@@ -320,16 +395,56 @@ if [[ "$ANDROID" != off ]]; then
   if "$DOTNET" workload list 2>/dev/null | grep -q '^android' && sdk="$(find_android_sdk)"; then
     build_apk=true
   elif [[ "$ANDROID" == on ]]; then
-    echo "error: --android requested but toolchain missing (dotnet android workload / SDK with platforms/android-*)." >&2; exit 1
+    echo "error: --android/--sign-android requested but toolchain missing (dotnet android workload / SDK with platforms/android-*)." >&2; exit 1
   else
     echo "note: Android APK skipped — install the 'android' workload + SDK platform to build it."
   fi
 fi
 
+# The newest $sdk/build-tools/<ver>/apksigner (numeric sort per dotted field — `sort -V` is not on every BSD/macOS).
+find_apksigner() { # $1 = SDK root -> apksigner path on stdout; return 1 when none
+  local ver
+  ver="$(for d in "$1"/build-tools/*/; do if [[ -x "${d}apksigner" ]]; then basename "$d"; fi; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+  [[ -n "$ver" ]] || return 1
+  echo "$1/build-tools/$ver/apksigner"
+}
+
+verify_apk_signer() { # $1 = APK -> refuse (exit 1) a debug certificate or one other than IDNET_ANDROID_CERT_SHA256
+  local signer certs want got
+  signer="$(find_apksigner "$sdk")" || { echo "error: no apksigner under $sdk/build-tools/*/ — cannot verify the APK's signer (install build-tools)" >&2; return 1; }
+  certs="$("$signer" verify --print-certs "$1" 2>&1)" || { printf '%s\n' "$certs" >&2; echo "error: apksigner verify rejected $1" >&2; return 1; }
+  if grep -q 'CN=Android Debug' <<<"$certs"; then
+    echo "error: $1 is signed with the Android DEBUG key (CN=Android Debug) although release signing was requested — refusing it" >&2; return 1
+  fi
+  if [[ -n "${IDNET_ANDROID_CERT_SHA256:-}" ]]; then
+    want="$(printf '%s' "$IDNET_ANDROID_CERT_SHA256" | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
+    got="$(sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' <<<"$certs" | head -1 | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
+    if [[ "$got" != "$want" ]]; then
+      echo "error: $1 signer certificate SHA-256 is '${got:-none}', not the pinned IDNET_ANDROID_CERT_SHA256 '$want' — wrong keystore? refusing it" >&2; return 1
+    fi
+  fi
+}
+
 if [[ "$build_apk" == true ]]; then
-  echo "==> publishing $ANDROID_PROJ -> ${OUT}/idnet-client-android.apk (SDK: $sdk)"
-  # Debug-signed output is fine for sideloading; replace the signing key before any distribution.
-  # ApplicationDisplayVersion = the APK's versionName, kept identical to the desktop binary's stamped version.
+  echo "==> publishing $ANDROID_PROJ -> ${OUT}/idnet-client-android.apk (SDK: $sdk, versionCode $APK_VERSION_CODE)"
+  [[ -z "$APK_VERSION_NOTE" ]] || echo "$APK_VERSION_NOTE" >&2
+  # Release signing (#405): every published APK must carry the ONE persistent release key, or Android refuses the next
+  # update in place (STATUS_FAILURE_CONFLICT) — and uninstalling deletes the device's profile. Without the signing
+  # inputs the SDK debug key signs it: fine for local sideloading, never for distribution. The passwords travel as
+  # env:NAME (MSBuild reads the variable itself), which only the apk format supports — hence AndroidPackageFormats=apk.
+  aextra=()
+  if [[ "$APK_SIGN" == true ]]; then
+    echo "    release-signed: key '$IDNET_ANDROID_KEY_ALIAS' from $APK_KEYSTORE"
+    aextra+=(-p:AndroidKeyStore=true \
+             -p:AndroidSigningKeyStore="$APK_KEYSTORE" \
+             -p:AndroidSigningKeyAlias="$IDNET_ANDROID_KEY_ALIAS" \
+             -p:AndroidSigningStorePass=env:IDNET_ANDROID_KEYSTORE_PASS \
+             -p:AndroidSigningKeyPass=env:IDNET_ANDROID_KEY_PASS \
+             -p:AndroidPackageFormats=apk)
+  fi
+  # ApplicationDisplayVersion = the APK's versionName, kept identical to the desktop binary's stamped version;
+  # ApplicationVersion = its versionCode, derived from that stamp (the csproj's 1 is only the IDE default). Version=1.0
+  # stays valid for AssemblyVersion; versionName carries the full stamp.
   # The manifest generator caches aggressively and ignores global property changes, so drop the per-config obj dir first.
   rm -rf "src/IdNet.Client.Droid/obj/$CONFIG"
   "$DOTNET" publish "$ANDROID_PROJ" -c "$CONFIG" --nologo \
@@ -337,12 +452,21 @@ if [[ "$build_apk" == true ]]; then
     -p:InformationalVersion="$VERSION" \
     -p:IncludeSourceRevisionInInformationalVersion=false \
     -p:ApplicationDisplayVersion="$VERSION" \
-    -p:Version=1.0   # Version stays valid for AssemblyVersion; versionName carries the full stamp
+    -p:ApplicationVersion="$APK_VERSION_CODE" \
+    -p:Version=1.0 \
+    ${aextra[@]+"${aextra[@]}"}
   # The bin-root APK is rewritten every build; the publish/ subdir copy can be stale with deterministic timestamps.
   apk="$(find "src/IdNet.Client.Droid/bin/$CONFIG" -name '*-Signed.apk' -not -path '*/publish/*' | head -1)"
   [[ -n "$apk" ]] || { echo "error: APK not found after publish" >&2; exit 1; }
-  cp "$apk" "$OUT/idnet-client-android.apk"
-  echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-client-android.apk"
+  if [[ "$APK_SIGN" == true ]]; then
+    # Checked BEFORE the copy: a refused APK never reaches --out (and an older copy there is removed, not left behind).
+    verify_apk_signer "$apk" || { rm -f "$OUT/idnet-client-android.apk"; exit 1; }
+    cp "$apk" "$OUT/idnet-client-android.apk"
+    echo "Android client (release-signed with '$IDNET_ANDROID_KEY_ALIAS', versionCode $APK_VERSION_CODE; installs update in place): $OUT/idnet-client-android.apk"
+  else
+    cp "$apk" "$OUT/idnet-client-android.apk"
+    echo "Android client (DEBUG-signed, versionCode $APK_VERSION_CODE — not for distribution: sideload locally via adb install -r; a release-signed install refuses it as an update): $OUT/idnet-client-android.apk"
+  fi
 fi
 
 echo "run:   $LINUX_BIN --config FILE ...            (Linux)"
