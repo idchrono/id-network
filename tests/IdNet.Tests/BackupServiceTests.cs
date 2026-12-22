@@ -815,10 +815,12 @@ public class BackupServiceTests
     [Theory]
     [InlineData("""{"enabled":true,"intervalHours":24,"keep":14,"directory":"","entries":null}""")]
     [InlineData("""{"enabled":true,"intervalHours":24,"keep":14,"directory":"","entries":[null]}""")]
+    [InlineData("""{"enabled":true,"intervalHours":24,"keep":14,"directory":"","entries":[{"fileName":null,"createdAtUtc":"2026-12-01T03:00:00Z","sizeBytes":100,"sha256":"aaaa"}]}""")]
     public async Task Degenerate_manifest_entries_drop_cleanly_and_the_service_stays_usable(string manifest)
     {
-        // #412: a hand-edited manifest may carry "entries": null or null elements — the load drops them instead of
-        // crash-looping the boot (AddRange on a null list, a deref of a null element at the first reconcile/adopt).
+        // #412: a hand-edited manifest may carry "entries": null, null elements or a row with a null fileName —
+        // the load drops them instead of crash-looping the boot (AddRange on a null list, a deref of a null
+        // element, a Path.Combine on a null fileName at the first reconcile/adopt).
         using var td = new TempDataDir();
         SeedDataDir(td.Path);
         File.WriteAllText(Path.Combine(td.Path, "backups.json"), manifest);
@@ -986,6 +988,32 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public async Task CreateNow_Records_The_Archive_Once_Even_When_The_Index_Already_Lists_The_Name()
+    {
+        // #412 follow-up (R3-F3): the add site drops an existing same-FileName row first — the state a reconcile
+        // that raced the run leaves behind (a directory re-save mid-run adopted the just-renamed archive before
+        // CreateNow recorded it) must never become a duplicate row: double listing, retention deleting the shared
+        // file under a second row, Delete removing only one. A stale row whose archive the operator deleted, with
+        // the run re-picking the very name, is the same add-site state without racing the private rename→record
+        // window (CreateNow is not hookable from a test subclass).
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var t = new DateTime(2026, 12, 1, 3, 0, 0, DateTimeKind.Utc);
+        var svc = new BackupService(td.Path, clock: () => new DateTimeOffset(t, TimeSpan.Zero));
+        var first = await svc.CreateAsync();
+        Assert.Equal("idnet-backup-2026.12.01-030000.tar.gz", first.FileName);
+
+        File.Delete(Path.Combine(svc.BackupDirectory, first.FileName)); // the operator deleted the archive by hand — the row stays until the next reconcile …
+
+        var second = await svc.CreateAsync(); // … and the fixed clock re-picks the very name the index already lists
+        Assert.Equal(first.FileName, second.FileName);
+        Assert.Equal(first.FileName, Assert.Single(svc.List()).FileName); // recorded exactly once — not the pre-fix double row
+
+        var reloaded = new BackupService(td.Path); // the persisted manifest carries the single row
+        Assert.Equal(first.FileName, Assert.Single(reloaded.List()).FileName);
+    }
+
+    [Fact]
     public void A_configured_dir_that_cannot_be_enumerated_keeps_its_index_and_never_takes_the_load_down()
     {
         if (OperatingSystem.IsWindows())
@@ -1021,5 +1049,27 @@ public class BackupServiceTests
         {
             File.SetUnixFileMode(backupsDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); // restore so the temp dir cleans up
         }
+    }
+
+    [Fact]
+    public async Task Switching_Directory_Logs_The_Archives_That_Stay_Behind_As_Info()
+    {
+        // #412 approach step 5 (the KB's PATCH contract promises it): the archives left behind in the directory
+        // being switched away from are named by ONE Info line — they are not listed, downloaded or pruned from
+        // here on. Same sink as the Warn-asserting tests above, level pinned to Info.
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        using var other = new TempDataDir();
+        var lines = new List<(LogLevel Level, string Message)>();
+        var svc = new BackupService(td.Path, (l, m) => lines.Add((l, m)));
+        await svc.CreateAsync();
+        await svc.CreateAsync(); // two archives in the default dir — what the switch leaves behind
+        var previous = svc.BackupDirectory;
+
+        lines.Clear();
+        svc.UpdateConfig(directory: other.Path);
+
+        Assert.Contains(lines, e => e.Level == LogLevel.Info
+            && e.Message == $"[backup] 2 archive(s) stay behind in {previous} — they are not listed, downloaded or pruned from here on");
     }
 }

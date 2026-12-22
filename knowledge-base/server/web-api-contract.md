@@ -777,8 +777,9 @@ out from under the manifest drops out of the list.
 `directoryProblem` is **additive** (#412): the operator text when the effective backup dir cannot be used — a
 configured directory that does not exist, or exists without the `.idnet-backup-dir` marker while the index points
 into it (an unmounted disk). Two shapes: `"<dir> does not exist — mount the disk, or save the directory again to
-create it"` and `"<dir> holds none of the <n> indexed archives — mount the disk, or save the directory again to
-adopt it"`. The field is **omitted while the dir is fine** (the serializer's null-ignoring contract; the default
+create it"` and `"<dir> is missing the .idnet-backup-dir marker — the <n> indexed archive(s) are not adopted from
+it: check the disk is mounted and writable, or save the directory again to adopt the dir"`. The field is
+**omitted while the dir is fine** (the serializer's null-ignoring contract; the default
 `<data>/backups` always is), and the Backups page renders the text verbatim as a warn notice above its form. While
 it is set, `backups` is empty — the kept index is not offered, because its downloads would only `404` — and
 `POST /api/backups` refuses with the same text (below).

@@ -830,8 +830,9 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
   when the directory is saved, and at load (upgrade rule) for a pre-marker directory that already holds an indexed
   archive or whose index is empty. The service **never creates a configured directory implicitly** (a missing
   directory would otherwise be created on the root filesystem when the backup disk is the one that is not
-  mounted): `DirectoryProblem` returns the operator text (`<dir> does not exist — …` / `<dir> holds none of the
-  <n> indexed archives — mount the disk, or save the directory again to adopt it`), `List()` offers nothing while
+  mounted): `DirectoryProblem` returns the operator text (`<dir> does not exist — …` / `<dir> is missing the
+  .idnet-backup-dir marker — the <n> indexed archive(s) are not adopted from it: check the disk is mounted and
+  writable, or save the directory again to adopt the dir`), `List()` offers nothing while
   it is set — the kept index survives untouched (an unmounted disk's archives drop out of nothing and list again
   once the disk is back; their downloads would only 404 in the meantime) — and a run
   is refused **before any archive or `.part` is written** with `BackupDirectoryRejectedException`

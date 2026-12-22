@@ -184,7 +184,7 @@ public class BackupService
                 var loaded = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(_manifest), Json)
                     ?? throw new JsonException("the document is null");
                 _file = loaded;
-                _entries.AddRange((loaded.Entries ?? []).Where(e => e is not null)); // #412: a hand-edited manifest's "entries": null or null elements drop cleanly instead of crash-looping the boot (AddRange on null, a deref on a null element)
+                _entries.AddRange((loaded.Entries ?? []).Where(e => e is not null && e.FileName is not null)); // #412: a hand-edited manifest's "entries": null, null elements or rows with a null fileName drop cleanly instead of crash-looping the boot (AddRange on null, a deref on a null element, a Path.Combine on a null fileName in the drop loop or the adopt check)
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
@@ -694,6 +694,7 @@ public class BackupService
             var info = new BackupInfo(fileName, created, size, sha);
             lock (_gate)
             {
+                _entries.RemoveAll(e => e.FileName == fileName); // #412: a reconcile that raced this run (a directory re-save mid-run) already adopted the just-renamed archive — the add site drops the same-FileName row first, never a duplicate (double listing; retention would delete the shared file under a second row)
                 _entries.Add(new EntryRow { FileName = fileName, CreatedAtUtc = created, SizeBytes = size, Sha256 = sha });
                 ApplyRetentionLocked();
                 PersistLocked();
