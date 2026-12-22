@@ -5,9 +5,10 @@ name: ci
 # WITHOUT signing a manifest or publishing anything. Releases are cut only by release.yml (a version tag on a commit
 # merged into master/develop); this workflow proves a PR green before it merges and re-verifies develop after each merge.
 #
-# Spec #395: the gates run as parallel jobs and the `verify` aggregator is the one pass/fail signal — the status check
-# to require in a branch ruleset — green only while every gate succeeded. Wall-clock ≈ the slowest gate (the
-# dotnet suite).
+# Spec #395: the gates run as separate jobs and the `verify` aggregator is the one pass/fail signal — the status check
+# to require in a branch ruleset — green only while every gate succeeded. With a single self-hosted runner the Linux
+# gates queue behind each other, so wall-clock is the SUM of those gates, not the slowest one (add a second runner
+# with the `idnet` label to restore parallelism).
 #
 # Runner: the Linux gates run on the repository's self-hosted runner labelled `idnet` ([self-hosted, linux, x64, idnet])
 # instead of GitHub-hosted `ubuntu-latest`. One runner instance serves one job at a time, so those gates queue behind
@@ -145,7 +146,9 @@ jobs:
   verify:
     if: always() # run even when a gate failed/cancelled/skipped — reporting that is the aggregator's whole job
     needs: [dotnet-tests, web-ui-tests, release-build, script-tests, script-tests-windows]
-    runs-on: [self-hosted, linux, x64, idnet]
+    # The aggregator only runs `jq` over the `needs` JSON — it needs no checkout and none of the self-hosted
+    # runner's caches, so it runs on a GitHub-hosted runner instead of queueing for the one `idnet` slot.
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Aggregator — green only when every gate succeeded
