@@ -213,11 +213,6 @@ public sealed class Engine
     /// <see cref="MeshNode.UpdateChanged"/>: null when idle or the server publishes no artifacts. Subscribers must marshal.</summary>
     public event Action<UpdateAnnouncement?>? UpdateChanged;
 
-    /// <summary>A (re)registration carried an update-signing key (hex) different from the one already learned (spec #210),
-    /// forwarded from <see cref="MeshNode.UpdateKeyLearned"/> — the host layer persists it (desktop pins it in the profile).
-    /// A registration carrying no key never fires this: absence is never an un-pin. Subscribers must marshal.</summary>
-    public event Action<string>? UpdateKeyLearned;
-
     /// <summary>The typed outcome of a connect attempt that failed before reaching Connected — registration refused by the
     /// server, register silence past its timeout, socket/DNS errors around dial/write/read or any other unexpected engine fault.
     /// The status line already carries this exact text (it settles on "error: …") — <see cref="Fatal"/> is additive metadata for
@@ -447,9 +442,6 @@ public sealed class Engine
         ? [.. ps.Where(x => x.IsPlain).Select(x => (x.PlainEndpoint!.Address.ToString(), x.PlainEndpoint.Port))]
         : [];
     public string? ServerVersion => _session?.Node.ServerVersion;
-    /// <summary>The update-signing public key (hex) the live session learned from its registration (spec #210) — null when idle or
-    /// when the server carried none; callers must treat null/empty as "no news", never as "un-pin".</summary>
-    public string? UpdateSignPublicHex => _session?.Node.UpdateSignPublicHex;
     /// <summary>The live session's client-artifact announcement (plan client-auto-update): null when idle or the server publishes none.</summary>
     public UpdateAnnouncement? Update => _session?.Node.Update;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
@@ -976,7 +968,6 @@ public sealed class Engine
             node.ControlLinkReconnectAttempt += ForwardControlLinkReconnecting; // #339: the redial ladder's attempt numbers, so a flapping link reaches the UI
             node.ControlLinkReconnectFailed += ForwardControlLinkReconnectFailed; // #379: the attempt FAILURES the journal could not see — an Info line between the loss and the restore
             node.UpdateChanged += updateHandler;
-            node.UpdateKeyLearned += OnNodeUpdateKey; // spec #210: forward a newly learned/rotated update-signing key to the host
 
             Session? session = null;
             lock (_gate)
@@ -989,7 +980,6 @@ public sealed class Engine
                     node.ControlLinkReconnectAttempt -= ForwardControlLinkReconnecting; // #339: same exact-delegate rule as the two above
                     node.ControlLinkReconnectFailed -= ForwardControlLinkReconnectFailed; // #379: same exact-delegate rule
                     node.UpdateChanged -= updateHandler; // plan client-auto-update: same exact-delegate rule as the other handlers
-                    node.UpdateKeyLearned -= OnNodeUpdateKey;
                 }
                 else
                 {
@@ -1198,9 +1188,6 @@ public sealed class Engine
     }
 
     /// <summary>The registration's artifact announcement changed on this node (plan client-auto-update): forward it to the host app. No-op when the node no longer owns a session.</summary>
-    /// <summary>MeshNode.UpdateKeyLearned → <see cref="UpdateKeyLearned"/> (spec #210) — pure forwarder, host layers persist.</summary>
-    private void OnNodeUpdateKey(string key) => UpdateKeyLearned?.Invoke(key);
-
     private void ForwardUpdateAnnouncement(MeshNode node, UpdateAnnouncement? announcement)
     {
         Session? s;
@@ -2352,8 +2339,6 @@ public sealed class Engine
                     {
                         s.Node.UpdateChanged -= uh; // plan client-auto-update: same exact-delegate rule as the DNS policy handler
                     }
-
-                    s.Node.UpdateKeyLearned -= OnNodeUpdateKey; // spec #210: method group — equal delegates, unsubscribes cleanly
                 }
                 catch { /* never subscribed */ }
                 ControlLinkReconnectAttempt = 0; // #339 F1: a session dying with its link down never raises LinkRestored — the attempt number goes with the session, not just with a restore

@@ -3,32 +3,29 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The spec #315 directory rules between the data, downloads and backup dirs (<see cref="DirectoryOverlap"/>):
-/// the boot check names every forbidden overlap and stays silent on the installer's own layout — whose downloads dir
-/// (<c>&lt;parent&gt;/idnet-downloads</c>) shares a string prefix with the data dir (<c>&lt;parent&gt;/idnet</c>) without
-/// being inside it.</summary>
+/// <summary>The spec #315 directory rule between the data and backup dirs (<see cref="DirectoryOverlap"/>): the boot
+/// check names the forbidden overlap and stays silent on the installer's own layout. Spec #461 removed the downloads dir
+/// and its rules with the server's release hosting.</summary>
 public class DirectoryOverlapTests
 {
     // Paths only — the rules compare full paths and never touch the disk.
     private static readonly string Root = Path.Combine(Path.GetTempPath(), "idnet-overlap-fixture");
     private static readonly string Data = Path.Combine(Root, "idnet");
-    private static readonly string Downloads = Path.Combine(Root, "idnet-downloads");
 
     [Fact]
     public void The_Installer_Layout_Is_Disjoint()
     {
-        // default backup dir <data>/backups (inside the data dir is allowed), downloads beside the data dir
-        Assert.Null(DirectoryOverlap.Describe(Data, Downloads, Path.Combine(Data, "backups")));
-        // a backup dir on another disk, and a host that serves no downloads at all
-        Assert.Null(DirectoryOverlap.Describe(Data, Downloads, Path.Combine(Root, "idnet-backups")));
-        Assert.Null(DirectoryOverlap.Describe(Data, null, Path.Combine(Data, "backups")));
+        Assert.Null(DirectoryOverlap.Describe(Data, Path.Combine(Data, "backups")));     // default backup dir <data>/backups (inside the data dir is allowed)
+        Assert.Null(DirectoryOverlap.Describe(Data, Path.Combine(Root, "idnet-backups"))); // a backup dir on another disk
+        Assert.Null(DirectoryOverlap.Describe(Data, null));                               // backups not wired
     }
 
     [Fact]
     public void A_Shared_String_Prefix_Is_Not_Containment_But_A_Trailing_Separator_Is_The_Same_Dir()
     {
-        Assert.False(DirectoryOverlap.IsSameOrAncestor(Data, Downloads)); // "…/idnet" vs "…/idnet-downloads"
-        Assert.False(DirectoryOverlap.Overlaps(Data, Downloads));
+        var sibling = Path.Combine(Root, "idnet-backups");
+        Assert.False(DirectoryOverlap.IsSameOrAncestor(Data, sibling)); // "…/idnet" vs "…/idnet-backups"
+        Assert.False(DirectoryOverlap.Overlaps(Data, sibling));
         Assert.True(DirectoryOverlap.IsSameOrAncestor(Data + Path.DirectorySeparatorChar, Data));
         Assert.True(DirectoryOverlap.IsSameOrAncestor(Root, Path.Combine(Data, "backups")));
         Assert.False(DirectoryOverlap.IsSameOrAncestor(Path.Combine(Data, "backups"), Data));
@@ -41,35 +38,14 @@ public class DirectoryOverlapTests
         Assert.Equal(OperatingSystem.IsWindows(), DirectoryOverlap.IsSameOrAncestor(upper, Path.Combine(Data, "backups")));
     }
 
-    public static TheoryData<string, string?, string?, string> ForbiddenLayouts() => new()
-    {
-        // data, downloads, backup → a fragment the message must carry
-        { Data, Downloads, Data, "is the data dir or one of its parents" },
-        { Data, Downloads, Root, "is the data dir or one of its parents" },
-        { Data, Downloads, Downloads, "overlaps the downloads dir" },
-        { Data, Downloads, Path.Combine(Downloads, "backups"), "overlaps the downloads dir" },
-        { Data, Path.Combine(Root, "idnet-backups", "dl"), Path.Combine(Root, "idnet-backups"), "overlaps the downloads dir" },
-        { Data, Path.Combine(Data, "dl"), Path.Combine(Root, "idnet-backups"), "overlaps the data dir" },
-        { Data, Root, Path.Combine(Data, "backups"), "overlaps the data dir" },
-    };
-
     [Theory]
-    [MemberData(nameof(ForbiddenLayouts))]
-    public void Each_Forbidden_Overlap_Is_Named(string data, string? downloads, string? backup, string fragment)
+    [InlineData(false)] // the data dir itself
+    [InlineData(true)]  // one of its parents
+    public void A_Backup_Dir_Covering_The_Data_Dir_Is_Named(bool parent)
     {
-        var message = DirectoryOverlap.Describe(data, downloads, backup);
+        var message = DirectoryOverlap.Describe(Data, parent ? Root : Data);
         Assert.NotNull(message);
-        Assert.Contains(fragment, message);
-    }
-
-    [Fact]
-    public void Every_Overlap_Of_One_Layout_Is_Reported_Once()
-    {
-        // downloads = the data dir, backups = the data dir too: all three rules break at once
-        var message = DirectoryOverlap.Describe(Data, Data, Data)!;
-        Assert.Equal(3, message.Split("; ").Length);
         Assert.Contains("is the data dir or one of its parents", message);
-        Assert.Contains("overlaps the downloads dir", message);
-        Assert.Contains("overlaps the data dir", message);
+        Assert.Equal(message, DirectoryOverlap.CheckBackupDir(Data, parent ? Root : Data)); // the PATCH/create check and the boot check say the same
     }
 }

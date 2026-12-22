@@ -1,13 +1,13 @@
 // The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
 // every tab with data that gives each table at least one row: (a) every <table> is a card table (`rt`) with explicit ARIA roles —
 // display:block in compact drops native table semantics; (b) every td carries a data-label equal to the header text of its column
-// (rowSpan-aware: the Downloads version cell spans its release's artifact rows; "" for header-less action columns); (c) a button with
+// (rowSpan-aware, should a table ever span rows; "" for header-less action columns); (c) a button with
 // no visible text names itself through a .btn-label or an aria-label. Server tables also sit in a .table-wrap scroller for medium widths.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse } from "../types";
+import type { BackupsResponse, ClientRow, DashboardResponse } from "../types";
 import { renderAuthed, settle } from "./fakeServer";
 
 afterEach(() => {
@@ -25,20 +25,6 @@ const backups: BackupsResponse = {
     config: { enabled: true, intervalHours: 24, keep: 7, directory: "" },
     running: false,
     backups: [{ fileName: "b1.tar.gz", createdAtUtc: "2026-01-01T00:00:00Z", sizeBytes: 1024, sha256: "ab".repeat(32) }],
-};
-const downloads: DownloadsResponse = {
-    enabled: true,
-    dir: "/srv/dl",
-    versions: [
-        {
-            version: "2026.01.01.000000",
-            latest: true,
-            artifacts: [
-                { platform: "win-x64", file: "idnet.exe", sha256: "cd".repeat(32), size: 2048 },
-                { platform: "linux-x64", file: "idnet", sha256: "ef".repeat(32), size: 4096 }, // a second row: its first td sits under the rowSpan'd version cell
-            ],
-        },
-    ],
 };
 // A full dashboard payload (plan sqlite-storage-and-server-dashboard task 10): host block with two history points so
 // sparklines render, plus one named device with an exit sub-line and one unnamed id without — both month columns filled.
@@ -62,7 +48,7 @@ const dashboard: DashboardResponse = {
         ],
     },
 };
-const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/dashboard": dashboard };
+const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/dashboard": dashboard };
 
 /** Each body td paired with its LOGICAL column index — earlier rowSpan/colSpan cells push later cells right, like the browser lays them out. */
 function cellsWithColumns(table: HTMLTableElement): { tr: Element; td: HTMLTableCellElement; col: number }[] {
@@ -147,8 +133,8 @@ describe("responsive conventions", () => {
         const rows = await sweep(() => {});
         // The sweep is only meaningful if the tables had rows to check. Plan #120 merged the tabs: Overview (dashboard +
         // devices) shows the dashboard's no-table host/mesh tiles plus the 2 client + 2 traffic rows = 4; Maintenance
-        // (downloads + backups) shows 2 download rows + 1 backup row = 3; Access and Logs render no tables.
-        expect(rows).toMatchObject({ Overview: 4, Access: 0, Maintenance: 3, Logs: 0 });
+        // (server updates + backups, spec #461) shows the 1 backup row; Access and Logs render no tables.
+        expect(rows).toMatchObject({ Overview: 4, Access: 0, Maintenance: 1, Logs: 0 });
     });
 
     it("aria-current=\"page\" sits on exactly the active .tab-bar .tab and follows a click (plan #60)", async () => {

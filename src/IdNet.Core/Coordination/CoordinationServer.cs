@@ -85,8 +85,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // Registry state. Guarded by _gate for mutations that must be atomic w.r.t. broadcasts.
     private readonly object _gate = new();
     private Action<DeviceEvent>? _registryPresence; // INetworkRegistry.PresenceChanged subscribers (explicit interface event)
-    private readonly Func<UpdateAnnouncement?>? _updateAnnouncement; // published client artifacts for self-update (plan client-auto-update), resolved per registration; null = nothing to announce — Registered.Update is omitted entirely
-    private readonly Func<string?>? _updateSignPublicKey; // spec #210: hex public half of the deployment update-signing key, re-read per registration (a rotation lands on the next join); null = no key — Registered.UpdateSignPublicHex is omitted
 
     public int TcpPort { get; private set; }
     public int UdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -362,18 +360,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// parsing — plan auto-server-address): a client's datagram source is by definition the public endpoint it
     /// dials, which the server's PublicAddress detector consumes. Cheap by design — filtering and dedupe live in
     /// the consumer. null = no observer (tests, the pre-feature wiring).</param>
-    /// <param name="updateAnnouncement">(plan client-auto-update) Resolves the published-artifact announcement stamped
-    /// into every <see cref="Registered.Update"/> reply — version + download BaseUrl + per-platform SHA-256, so clients
-    /// can self-update from this server's public /downloads endpoint. Evaluated at EACH registration (not once at
-    /// startup) and allowed to return null: a host that only learns its public address later starts announcing on the
-    /// next join instead of emitting an unresolvable URL now. null = this server publishes no artifacts — the field is
-    /// omitted and every client behaves exactly as before.</param>
     /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible even when debug lines are filtered out, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
     /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound. Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
     /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
     /// <param name="floodGuard">(plan server-admission-hardening #213) The admission budget for the coordination ports — new connections, handshakes, rekeys, UDP trial decryptions — plus the per-source throttle for the always-on connection log lines. The gates are unconditional (spec #236 deleted the off switch); null = production defaults (home-lab-generous rates). Read once at construction.</param>
-    /// <param name="updateSignPublicKey">(spec #210) Hex Ed25519 public half of the deployment update-signing key, stamped into every <see cref="Registered"/> so clients pin it and verify signed manifests. Evaluated at EACH registration (a rotation between joins lands on the next one); null = this server has no key — the field is omitted and clients fall back to announcement binding only.</param>
-    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null, Func<string?>? updateSignPublicKey = null)
+    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -386,8 +377,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _clientLookup = clientLookup;
         _persistAssignedIp = persistAssignedIp;
         _endpointObserved = endpointObserved;
-        _updateAnnouncement = updateAnnouncement;
-        _updateSignPublicKey = updateSignPublicKey;
         _traffic = traffic; // null = per-node byte tap disabled (see ctor param doc)
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         _flood = new FloodGuard(floodGuard ?? new FloodGuardOptions());
@@ -854,7 +843,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 gated = true;
             }
 
-            var registered = new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Update = _updateAnnouncement?.Invoke(), DataToken = dataToken, GatewayApproved = reg.Gateway ? member.IsGateway : null, UpdateSignPublicHex = _updateSignPublicKey?.Invoke() }; // plan #213: echo the claim -> effective-role verdict exactly when the client claimed the gateway (null omits the field); spec #210: stamp the update-signing public key (null = no key, field omitted)
+            var registered = new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, DataToken = dataToken, GatewayApproved = reg.Gateway ? member.IsGateway : null }; // plan #213: echo the claim -> effective-role verdict exactly when the client claimed the gateway (null omits the field); spec #461: Update / UpdateSignPublicHex are receive-only — this server never stamps them
             session = await incoming.CompleteAsync(ControlFraming.Serialize(registered), established: s =>
             {
                 lock (_gate)

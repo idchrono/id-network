@@ -5,8 +5,8 @@
 #
 # Every case runs in a fresh sandbox: build.sh is copied to a fake repo root and PATH is prepended with a `dotnet`
 # stub whose `publish` writes RID-stamped fake binaries into the -o dir, so the assertions cover the release layout
-# without a real build — the canonical client AND server names, the surviving idnet-server (update-server.sh and
-# install-service keep needing it), the .release-stamp RID set merged across the two Linux passes, and the OpenWrt
+# without a real build — the canonical client AND server names, the surviving idnet-server (install-service keeps
+# needing it), the .release-stamp RID set merged across the two Linux passes, and the OpenWrt
 # client's per-arch rename. Prints PASS/FAIL per check; exits non-zero when any check fails. CI runs it (with every
 # other harness) through scripts/tests/run-all.sh.
 
@@ -76,7 +76,7 @@ check "two passes: linux-x64 pass succeeds" '[ $RC -eq 0 ]'
 run_build "$CASE" --release -r linux-arm64
 check "two passes: linux-arm64 pass succeeds" '[ $RC -eq 0 ]'
 check "two passes: canonical server copies next to the client names" '[ -f "$OUT/idnet-server-linux-x64" ] && [ -f "$OUT/idnet-server-linux-arm64" ] && [ -f "$OUT/idnet-client-linux-x64" ] && [ -f "$OUT/idnet-client-linux-arm64" ]'
-check "two passes: the original idnet-server survives (update-server.sh installs it)" '[ -f "$OUT/idnet-server" ]'
+check "two passes: the original idnet-server survives (install-service installs it)" '[ -f "$OUT/idnet-server" ]'
 check "two passes: each server copy carries ITS pass RID, not the last-pass overwrite" 'grep -q "rid=linux-x64" "$OUT/idnet-server-linux-x64" && grep -q "rid=linux-arm64" "$OUT/idnet-server-linux-arm64"'
 stamp="$(cut -d' ' -f1 "$OUT/.release-stamp")"
 check "two passes: .release-stamp carries the pinned version" '[ "$stamp" = "2026.11.15.000000" ]'

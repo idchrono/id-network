@@ -16,9 +16,8 @@ const DEBRIS: TempReport = {
     totalBytes: 201_351_168,
     totalCount: 4,
     items: [
-        { id: "release-staging", label: "abandoned release uploads", root: "/srv/idnet/downloads", bytes: 188_743_680, count: 1 },
-        { id: "backup-part", label: "crashed backup writes", root: "/srv/idnet/backups", bytes: 12_582_912, count: 1 },
-        { id: "data-tmp", label: "abandoned data writes", root: "/srv/idnet", bytes: 24_576, count: 2 },
+        { id: "backup-part", label: "crashed backup writes", root: "/srv/idnet/backups", bytes: 188_743_680, count: 1 },
+        { id: "data-tmp", label: "abandoned data writes", root: "/srv/idnet", bytes: 12_607_488, count: 3 },
     ],
 };
 const EMPTY: TempReport = { totalBytes: 0, totalCount: 0, items: [] };
@@ -38,9 +37,9 @@ describe("Maintenance temporary-files card (spec #237 S4)", () => {
         await openMaintenance();
         const p = panel();
         expect(p).not.toBeNull();
-        expect(p!.textContent).toContain("abandoned release uploads");
-        expect(p!.textContent).toContain("/srv/idnet/downloads");
-        expect(p!.textContent).toContain("180 MB"); // the staging row's own size
+        expect(p!.textContent).toContain("crashed backup writes");
+        expect(p!.textContent).toContain("/srv/idnet/backups");
+        expect(p!.textContent).toContain("180 MB"); // the crashed backup row's own size
         expect(p!.textContent).toContain("192 MB"); // the "To reclaim" total tile
     });
 

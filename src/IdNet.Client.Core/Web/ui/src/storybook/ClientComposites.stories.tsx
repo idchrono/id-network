@@ -64,20 +64,18 @@ const SLOTS_ROWS = Array.from({ length: 16 }, (_, i) => ({
 // Spec #370: the slot-capable platform patch — the composite's Linux host answers the 15-slot ceiling (Rt.AppSlots 16
 // − the reserved slot 0) with per-app exit nodes on; hosts without the mechanism keep STATE.platform as it is.
 const SLOTS_PLATFORM = { ...STATE.platform, appExitNodes: true, appExitNodeSlots: 15 };
-const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
+const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://github.com/idchrono/id-network/releases/latest/download/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
-const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
-// Issue #271 AC 4: connected, nothing ever announced — the shape UpdateService really answers with (no source ⇒ no check ever ran).
-const NO_SOURCE: UpdateResponse = { state: "up-to-date", autoUpdate: false };
+const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://github.com/idchrono/id-network/releases/latest/download/" };
 // Spec #301: the three outcomes a check records when it finds NO offer — each renders ONE #update-last-check line whose tone says
 // whether the source could not be read (warn) or simply had nothing for this machine (dim). The stamp is relative to render time so
 // the line reads "last check 4 min ago", exactly as the demo's fixtures do.
 const CHECKED_AT = new Date(Date.now() - 4 * 60_000).toISOString();
-const CHECK_SOURCE = "https://mesh-control.example-company-infrastructure.net/downloads/";
+const CHECK_SOURCE = "https://github.com/idchrono/id-network/releases/latest/download/";
 const NOT_NEWER: UpdateResponse = { state: "up-to-date", currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: CHECK_SOURCE, lastCheck: { atUtc: CHECKED_AT, outcome: "not-newer", detail: "2026.10.20-1a2b3c" } };
 const UNREACHABLE: UpdateResponse = { state: "up-to-date", currentVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: CHECK_SOURCE, lastCheck: { atUtc: CHECKED_AT, outcome: "unreachable", detail: "The SSL connection could not be established: certificate verify failed" } };
-const NO_ARTIFACT: UpdateResponse = { state: "up-to-date", currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: CHECK_SOURCE, lastCheck: { atUtc: CHECKED_AT, outcome: "no-artifact", detail: "the selected source publishes no client artifact for osx-arm64" } };
-const ERRORED: UpdateResponse = { state: "error", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false, source: "https://mesh-control.example-company-infrastructure.net/downloads/" };
+const NO_ARTIFACT: UpdateResponse = { state: "up-to-date", currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: CHECK_SOURCE, lastCheck: { atUtc: CHECKED_AT, outcome: "no-artifact", detail: "the official feed publishes no client artifact for osx-arm64" } };
+const ERRORED: UpdateResponse = { state: "error", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false, source: "https://github.com/idchrono/id-network/releases/latest/download/" };
 // Issue #183: the auto-update switch variants — off (the default, pressable), on, and a deploy pin (read-only, effective value shows).
 const AUTO_UPDATE_ON: UpdateResponse = { ...OFFER, autoUpdate: true };
 const AUTO_UPDATE_PINNED: UpdateResponse = { ...OFFER, autoUpdate: true, autoUpdatePinned: true };
@@ -233,7 +231,6 @@ export const UpdatePanelError: Story = { name: "UpdatePanel — error", render: 
 export const UpdatePanelChecking: Story = { name: "UpdatePanel — checking (no snapshot yet)", render: () => <Providers page="connection" update={PENDING}><UpdatePanel /></Providers> };
 // Issue #271 AC 4: no source ever announced — the warn line says the quiet part. And the header flag (Approach 2): the same
 // stale stamp pair the #271 support screenshot carries, in the #ver line exactly as the shell renders it.
-export const UpdatePanelNoSource: Story = { name: "UpdatePanel — no update source (warn)", render: () => <Providers page="connection" update={NO_SOURCE}><UpdatePanel /></Providers> };
 // Spec #301: a check that found nothing, in each tone — dim "nothing newer" / dim "no artifact", warn "could not read the source".
 export const UpdatePanelNotNewer: Story = { name: "UpdatePanel — not newer (dim)", render: () => <Providers page="connection" update={NOT_NEWER}><UpdatePanel /></Providers> };
 export const UpdatePanelUnreachable: Story = { name: "UpdatePanel — source unreachable (warn)", render: () => <Providers page="connection" update={UNREACHABLE}><UpdatePanel /></Providers> };

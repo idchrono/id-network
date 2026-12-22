@@ -2,7 +2,7 @@
 // and the Maintenance page keeps the SSE freshness contract that the old per-tab guards used to hold.
 //   · Overview = host vitals + mesh card + device table + device traffic on ONE page (the #84 split re-merged)
 //   · Access   = two-factor (Security) alone (the before-you-expose step; the proxies left in #291)
-//   · Maintenance = downloads ABOVE backups, and the `backup` / `downloads` SSE frames still refetch while it is open
+//   · Maintenance = server updates ABOVE backups (spec #461), and the `backup` / `server-update` SSE frames refetch while it is open
 // Order is asserted by DOM position, using anchors that survive task 02's title demotion (id / stable h3 text, not h2-vs-h3).
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -52,17 +52,18 @@ describe("merged tabs (plan #120)", () => {
         expect(sec).not.toBeNull(); // 2FA — the step to take before exposing the admin
     });
 
-    it("Maintenance renders downloads above backups and refetches on the backup / downloads SSE frames", async () => {
-        const { fetchMock, view } = await renderAuthed({ "/api/downloads": { releases: [] } });
+    it("Maintenance renders server updates above backups and refetches on the backup / server-update SSE frames", async () => {
+        const { fetchMock, view } = await renderAuthed();
         await openTab("Maintenance");
         const root = view.container;
         const heading = (t: string): Element | null =>
             [...root.querySelectorAll("h2, h3")].find((el) => el.textContent === t) ?? null;
-        const dl = heading("downloads"); // DownloadsPage title (renders in both its on/off branches)
+        const su = heading("Server updates"); // ServerUpdatePanel title
         const bk = heading("backups"); // BackupsPage title
-        expect(dl).not.toBeNull();
+        expect(su).not.toBeNull();
         expect(bk).not.toBeNull();
-        expect(precedes(dl!, bk!)).toBe(true); // downloads above backups
+        expect(heading("downloads")).toBeNull(); // spec #461: no Downloads card
+        expect(precedes(su!, bk!)).toBe(true); // server updates above backups
 
         await settle();
         const beforeBackups = gets(fetchMock, "/api/backups");
@@ -70,9 +71,9 @@ describe("merged tabs (plan #120)", () => {
         await settle();
         expect(gets(fetchMock, "/api/backups")).toBeGreaterThan(beforeBackups); // the backup frame refetches while Maintenance is open
 
-        const beforeDownloads = gets(fetchMock, "/api/downloads");
-        FakeEventSource.last!.fire("downloads", {});
+        const beforeServerUpdate = gets(fetchMock, "/api/server/update");
+        FakeEventSource.last!.fire("server-update", { state: "update-available" });
         await settle();
-        expect(gets(fetchMock, "/api/downloads")).toBeGreaterThan(beforeDownloads); // the downloads frame refetches too
+        expect(gets(fetchMock, "/api/server/update")).toBeGreaterThan(beforeServerUpdate); // the server-update frame refetches the card
     });
 });

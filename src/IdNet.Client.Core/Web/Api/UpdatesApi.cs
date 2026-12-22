@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using IdNet.Client.App;
 using IdNet.Client.Updates;
+using IdNet.Core.Updates;
 
 namespace IdNet.Client.Web.Api;
 
@@ -162,7 +163,6 @@ internal static class UpdatesApi
     internal static object Snapshot(DesktopApp app)
     {
         var u = app.Updates;
-        var source = app.UpdateSettings.Source; // the ONE update source — null (omitted) when no server has ever announced one
         var stagedPath = u.StagedFile;
         var downloading = u.IsDownloading;
         long? stagedBytes = null; // the staged artifact's size while it stands — vanished under us: omitted, the run press answers that case exactly
@@ -174,7 +174,7 @@ internal static class UpdatesApi
         return new
         {
             currentVersion = u.CurrentVersion,
-            latestVersion = u.LatestVersion, // newest stamp in the selected source's manifest — null (omitted) until one was read
+            latestVersion = u.LatestVersion, // newest stamp in the official feed's manifest — null (omitted) until one was read
             state = u.State switch
             {
                 UpdateService.Status.UpdateAvailable => "update-available",
@@ -196,8 +196,7 @@ internal static class UpdatesApi
             // AutoUpdateOverride. Omitted unless a pin stands (ApiJson drops nulls), so the unpinned golden is unchanged and
             // the desktop panel can disable its switch instead of writing a file value the deploy would overrule.
             autoUpdatePinned = app.AutoUpdateOverride is null ? (bool?)null : true,
-            source,                                // the single update source (omitted with none) — the card reads it read-only, plan #53
-            sourceInsecure = source?.StartsWith("http://", StringComparison.Ordinal), // nullable on purpose: only rides with a source; normalized urls carry a lower-case scheme — the card's "not protected by TLS" badge
+            source = UpdateFeeds.OfficialRoot,     // spec #461: the one update source — the official feed (GitHub Releases), shown read-only
             staged = stagedPath is not null,       // spec #237 S1: the card's swap signal — Download until this flips, then Install
             downloading,                           // a fetch is in flight (the button reads "downloading…", Install stays off until staged)
             stagedBytes,                           // the staged artifact's size — only while staged

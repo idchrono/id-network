@@ -34,8 +34,8 @@ function fieldInput(label: string): HTMLInputElement {
 }
 
 const backupsCard = (): HTMLElement => {
-    // spec #236: Maintenance gained the downloads endpoint row's own footer — a document-wide .btns query lands on the
-    // wrong card now, so the helpers below address the backups card by its title, the way the operator reads it.
+    // Maintenance carries more than one card (spec #236, spec #461) — a document-wide .btns query can land on the wrong
+    // card, so the helpers below address the backups card by its title, the way the operator reads it.
     const card = [...document.querySelectorAll<HTMLElement>(".ui-panel")].find((c) => c.querySelector("h3")?.textContent === "backups");
     if (!card) throw new Error("the backups card is not rendered");
     return card;

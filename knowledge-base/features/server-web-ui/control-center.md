@@ -1,11 +1,17 @@
 ---
 type: Feature
 title: Server web UI Control Center
-description: 'The server admin SPA and the two public pages after #155: every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
+description: 'The server admin SPA and its public join page after #155 (the public downloads page left with #461): every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
 sources:
+  - id: spec-461
+    resource: https://github.com/idchrono/id-network/issues/461
+    title: 'GitHub Releases as the only update source — the Maintenance tab trades the downloads panel for the Server updates card (strip: server build · archives), the public /downloads/ page and its demo routes/switches go, IDNET_UI_DEMO_SERVERUPDATE added, Server/Composites renders six surfaces'
+  - id: server-update-panel
+    resource: src/IdNet.Server/Web/ui/src/components/ServerUpdatePanel.tsx
+    title: The Server updates card (spec #461) — state line, last check, check now, Update with a restart confirm, the install-unavailable reason + copyable install command
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -35,10 +41,10 @@ sources:
     title: Access — live state strip, 2FA panel (QR primitive), proxies panel
   - id: maintenance
     resource: src/IdNet.Server/Web/ui/src/components/MaintenancePage.tsx
-    title: Maintenance — release/archive strip, downloads and backups panels
+    title: Maintenance — server build/archives strip, the Server updates card (#461), backups and temporary-files panels
   - id: demo
     resource: src/IdNet.Server/Web/ui/demo/plugin.ts
-    title: dev-only fixture backend — /api/* + the public /join and /downloads routes, IDNET_UI_DEMO_* state switches
+    title: dev-only fixture backend — /api/* + the public /join routes, IDNET_UI_DEMO_* state switches
   - id: kit
     resource: packages/ui/src/index.ts
     title: '@idnet/ui — PageShell, PageHeader, Panel, SummaryStrip/SummaryTile, QrCode, LinkButton, CheckList, Table'
@@ -77,27 +83,23 @@ credential to one click on "Sign in" (a rejected submit keeps the gate visible, 
 | Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy, plus the #334 exit line: `exit node — on (this host NATs the mesh's internet)` / `awaiting gateway approval in Devices` / `degraded: <reason>`) → **server access** `Panel` (#236, below the mesh card: bind-address field with a `restart required` notice, trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
 | Logs | `PageHeader` → one full-width `Panel` holding the kit `LogConsole` with `compactTime`, `showCount` and `toolbarActions={<LogManagement mode="toolbar">}` (one toolbar row: search, level chips, line count, a `Switch` for follow, download, `.gz`, clean 7 d) → a second `Panel` with the log-level control (`GET/PUT /api/logs/level`) outside that row |
 | Access | `PageHeader` → `SummaryStrip` of live states (2FA only; the child reports its loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) |
-| Maintenance | `PageHeader` → `SummaryStrip` (releases · latest · archives · download endpoint) → downloads `Panel` (live enable switch + dir field (#236) first in both states, `#dl-undeleted` warn line above it when the prune reported undeletable paths, upload, versions table, staging leftovers, update source — the separate public-link row was removed by request after the mock approval) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) |
+| Maintenance | `PageHeader` ("this server's own updates, the data-directory archives and the disk's debris") → `SummaryStrip` (`maint-server` **server build** — the running stamp, toned by the update state — · `maint-archives` **archives**) → the **Server updates** card (`ServerUpdatePanel`, spec [#461](https://github.com/idchrono/id-network/issues/461) — [server self-update](server-self-update.md); it replaced the downloads panel) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) → the temporary-files card (#237 S4) |
 
 ## Public pages
 
 - `/join/{token}` — `PageShell width="card" layout="center"` + `Panel` + `Stack`; the app deep link is the `LinkButton`
   primitive (a real `<a>`), the other actions are `Button`/`CopyButton`; the three states (live, expired, unknown) share
   the same card.
-- `/downloads/` — `PageShell width="narrow"` + `PageHeader` + one `Panel` per release (artifact `Table`, `ShaCell`) and a
-  `Disclosure` for the older versions; empty and unreachable states use `EmptyState`/a retry `Button`. Spec #386 made
-  the page a **release catalog only**: the install/update panel, its copyable commands, the https-only hint, the
-  `?demo-https=1` demo escape and the `PublicDownloadsInstall` Storybook story are removed — `downloads-public.test.tsx`
-  guards that no install panel, id or `install*.sh` command text renders in any state (`downloads-install` is gone from
-  the visual-check capture list).
-- Both entries import only the kit stylesheets (`themes.css`, `ui.css`, `responsive.css`); Vite's single-file plugin
-  inlines them, so each page stays one self-contained file.
+- The public `/downloads/` page (a release catalog since #386) was removed with the server's downloads by #461; the
+  join page's not-installed fallback links `INSTALL.md` on GitHub instead.
+- Both entries (the admin SPA and the join page; `ui-build.sh` emits `{index,join}.html`) import only the kit
+  stylesheets (`themes.css`, `ui.css`, `responsive.css`); Vite's single-file plugin inlines them, so each page stays one
+  self-contained file.
 
 ## Demo mode
 
 `npm run dev:demo --workspace @idnet/server-ui` starts Vite with `IDNET_UI_DEMO=1`; `demo/plugin.ts` answers `/api/*`
-from `demo/fixtures.ts` and serves the public routes too (`/join/{token}` + `/status`, `/downloads/` and
-`/downloads/manifest.json`). Sign in with the token `demo` (the server SPA has no `?token=` boot path; the capture
+from `demo/fixtures.ts` and serves the public join routes too (`/join/{token}` + `/status`). Sign in with the token `demo` (the server SPA has no `?token=` boot path; the capture
 script seeds `localStorage`). Fixtures are deterministic (fixed seed, timestamps relative to start) and the mock's state
 matrix is switchable:
 
@@ -105,9 +107,8 @@ matrix is switchable:
 IDNET_UI_DEMO_DEVICES=none      # no device has joined yet
 IDNET_UI_DEMO_SECURITY=pending  # unconfirmed 2FA setup (QR); =on enables it
 IDNET_UI_DEMO_LOGS=none         # empty log file
-IDNET_UI_DEMO_RELEASES=none     # nothing published (admin + public downloads)
 IDNET_UI_DEMO_BACKUPS=none      # no archive
-IDNET_UI_DEMO_PINNED=1          # the pinned update source
+IDNET_UI_DEMO_SERVERUPDATE=available  # Server updates card: current (default) | available | error | unavailable (the pre-#461 idnet unit) | updating
 IDNET_UI_DEMO_EXIT=pending      # built-in exit line: pending (claim advertised, unapproved) | degraded (NAT failed); default on
 ```
 
@@ -117,12 +118,16 @@ or `npm test`).
 
 ## Verification
 
-- `scripts/ui-visual-check-server.mjs` captures the four tabs, the gate, the three join states and the public downloads
-  page at 1440 and 390 from the demo; the captures and mock-vs-implementation sheets are written to
+- `scripts/ui-visual-check-server.mjs` captures the four tabs, the gate and the three join states at 1440 and 390 from
+  the demo (the public downloads capture left with #461); `UI_SERVER_UPDATE_CONFIRM=1`, run against an
+  `IDNET_UI_DEMO_SERVERUPDATE=available` demo, adds `maintenance-server-update-confirm` — the restart confirm the
+  **Update** press opens; the captures and mock-vs-implementation sheets are written to
   `.tmp/docs/design/155-server-control-center/` — task scratch under the ignored `.tmp/`, never committed.
 - `page-style-guard.test.ts` fails if `style.css` returns, if the entry imports a non-kit stylesheet, if a public entry
   gains `<style>`, if a page imports its own CSS, or if a retired legacy class appears in a `className`.
-- `Server/Composites` in Storybook renders the seven surfaces from the same fixtures (`storybook/demoApi.ts`).
+- `Server/Composites` in Storybook renders the six surfaces (Overview, Logs, Access, Maintenance, TokenGate, Join) from
+  the same fixtures (`storybook/demoApi.ts`), plus the Maintenance server-update states (available, error, unavailable,
+  updating); the card's own primitive story is `Server/ServerUpdatePanel`.
 
 # Dependencies
 

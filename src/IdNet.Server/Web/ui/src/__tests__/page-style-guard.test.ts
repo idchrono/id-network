@@ -31,7 +31,7 @@ describe("no page stylesheet (plan #155)", () => {
 
     it("the public entries carry no inline <style>", () => {
         const root = repoRoot();
-        for (const file of ["join.html", "downloads.html"]) {
+        for (const file of ["join.html"]) {
             const html = readFileSync(join(root, APP, file), "utf8");
             expect(html, file).not.toMatch(/<style[\s>]/);
         }
@@ -41,7 +41,7 @@ describe("no page stylesheet (plan #155)", () => {
         const root = repoRoot();
         const files = [
             ...readdirSync(join(root, APP, "src/components")).filter((f) => f.endsWith(".tsx")).map((f) => join(root, APP, "src/components", f)),
-            ...["App.tsx", "join.tsx", "downloads.tsx"].map((f) => join(root, APP, "src", f)),
+            ...["App.tsx", "join.tsx"].map((f) => join(root, APP, "src", f)),
         ];
         for (const file of files) {
             const src = readFileSync(file, "utf8");

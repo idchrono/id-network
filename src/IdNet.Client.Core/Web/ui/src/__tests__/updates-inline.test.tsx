@@ -18,7 +18,7 @@ afterEach(() => {
 
 const VERSION = "2026.10.26-9f8e7d";
 const STAGED_BYTES = 47_312_896; // fmtBytes → "45.1 MB" — what the staged copy line names
-const OFFER = { state: "update-available", version: VERSION, latestVersion: VERSION, source: "https://updates.example", sourceInsecure: false, autoUpdate: false, staged: false, downloading: false };
+const OFFER = { state: "update-available", version: VERSION, latestVersion: VERSION, source: "https://github.com/idchrono/id-network/releases/latest/download/", autoUpdate: false, staged: false, downloading: false };
 const STAGED = { ...OFFER, staged: true, stagedBytes: STAGED_BYTES };
 const CURRENT = { state: "up-to-date", version: VERSION, latestVersion: VERSION, autoUpdate: false, staged: false, downloading: false };
 const ERROR = { state: "error", version: VERSION, latestVersion: VERSION, error: "download failed: sha256 mismatch on 2026.10.26-9f8e7d", autoUpdate: false, staged: false, downloading: false };
@@ -47,7 +47,7 @@ describe("Connection updates panel (plans #144, #183; spec #237 S1 two-step)", (
     expect(page.querySelectorAll("#updates-card #download-update")).toHaveLength(1);
     expect(page.querySelector("#updates-card #download-update")!.textContent).toBe("Download");
     expect(page.querySelector("#updates-card #run-update")).toBeNull(); // #237 S1: Install never appears before something is downloaded
-    expect(page.textContent).toContain("Announced by the server; verified before restarting."); // the un-staged copy line
+    expect(page.textContent).toContain("Published on GitHub Releases; verified before restarting."); // the un-staged copy line
     expect(page.textContent).toContain("download and install new versions without asking"); // the auto sentence names both halves now
     expect(page.querySelectorAll("#updates-card #check-update")).toHaveLength(1);
     expect(document.querySelector('[role="dialog"]')).toBeNull();

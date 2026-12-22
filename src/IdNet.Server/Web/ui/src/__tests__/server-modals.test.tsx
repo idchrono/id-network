@@ -2,7 +2,7 @@
 // a `.btns` container (the kit class rides the component), the actions right-aligned, the PRIMARY button
 // LAST (the kit's `order` rule pins the error left, so the DOM assertion is the order itself), the error
 // line a `.btns .error` sibling when the form has one. Renders every footer the pages own: the security
-// enable/setup footers, the backups settings row, both downloads cards, the add-device
+// enable/setup footers, the backups settings row, the add-device
 // modal and the rename card.
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -29,14 +29,11 @@ function expectPrimaryLast(label: string, of?: Element) {
 
 const byText = (text: string): HTMLButtonElement | undefined =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
-const hasText = (text: string): HTMLButtonElement | undefined =>
-  [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => (b.textContent ?? "").includes(text));
 
 async function boot() {
   return renderAuthed({
     "/api/security/status": { enabled: false, hasPendingSetup: false },
     "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] },
-    "/api/downloads": { enabled: true, dir: "/var/lib/idnet/downloads", versions: [] },
     "/api/clients": {
       clients: [{ clientId: "c-joined", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "100.64.0.2", lastSeenUtc: "2026-01-15T11:59:00.000Z" }],
     },
@@ -66,7 +63,7 @@ describe("server footers are the shared ModalFooter contract (plan #125 C5)", ()
     expect(setupBar.querySelector("#security-cancel")!.compareDocumentPosition(document.querySelector("#security-confirm")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("backups settings and both downloads cards keep their primaries last with the error inside the row", async () => {
+  it("backups settings keep their primary last with the error inside the row", async () => {
     await boot();
     await openTab("Maintenance");
     const bkBtn = byText("create now");
@@ -76,12 +73,6 @@ describe("server footers are the shared ModalFooter contract (plan #125 C5)", ()
     expect(bkBar.querySelectorAll("button")[0].textContent, "save settings reads first").toBe("save settings");
     expect(bkBar.querySelector(".error"), "the backups error line is a footer sibling").not.toBeNull();
 
-    if (!document.querySelector("#dl-source-error")) throw new Error("no #dl-source-error; sections: " + [...document.querySelectorAll("[id^='dl-']")].map((e) => e.id).join(",") + " | btns: " + document.querySelectorAll(".btns").length);
-    const dlBar = document.querySelector("#dl-source-error")!.closest(".btns")!;
-    expectPrimaryLast("downloads source footer", dlBar);
-    // the publish footer: upload & publish primary is the bar's last control
-    const pubBar = hasText("upload & publish")!.closest(".btns")!;
-    expectPrimaryLast("downloads publish footer", pubBar);
   });
 
   it("the add-device and rename cards close with OK after cancel", async () => {

@@ -13,7 +13,7 @@ afterEach(() => {
 
 describe("NavBar's compact ☰ menu in the server App", () => {
     it("sits in the header, lists the tabs, switches the active tab and offers change token in its footer", async () => {
-        const { view } = await renderAuthed({ "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] } }); // Maintenance (backups + downloads) is the tab it opens
+        const { view } = await renderAuthed({ "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] } }); // Maintenance (server updates + backups) is the tab it opens
         const root = view.container;
         const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement; // found in <header> — the menu form is portaled into the portal target (plan #60)
         expect(t).not.toBeNull();

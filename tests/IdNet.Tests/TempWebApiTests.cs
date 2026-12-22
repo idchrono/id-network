@@ -204,14 +204,14 @@ public class TempWebApiTests
             Http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
         }
 
-        /// <summary>Lands an offer the production way (plan #53, the UpdateArtifactSweepTests discipline): signed manifest
-        /// through the fetcher seam, the base URL as the update source; returns once the offer stands.</summary>
+        /// <summary>Lands an offer the production way (spec #461, the UpdateArtifactSweepTests discipline): signed manifest
+        /// through the fetcher seam, the base URL standing in for the official feed root; returns once the offer stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
-            App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex;
+            App.Updates.SourceProvider = () => baseUrl; // spec #461: a loopback stand-in for the official feed root (internal seam)
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
                 ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
-            App.UpdateSettings.SetSource(baseUrl);
+            await App.Updates.CheckAsync(); // direct: the app's own start-of-life check of the real root may still be in flight (its result is dropped — the source moved)
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }
 

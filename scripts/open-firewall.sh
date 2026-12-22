@@ -13,7 +13,7 @@
 # (FORWARD is already DROP with idnet/Docker jumps). firewalld: the same allow-set as permanent rules
 # (the public zone is already default-deny), then --reload. Neither: print what to open, exit 0.
 # Re-runs are idempotent (ufw/firewalld skip duplicate rules). Runs as root, else prefixes sudo.
-# Client downloads are served under the web port's /downloads/ (mesh TUN or a trusted proxy), so there
+# The server hosts no client downloads (clients install and update from GitHub Releases, #461), so there
 # is no downloads-port rule; an old caller's --dl [PORT] is accepted and ignored with a note.
 
 set -eu
@@ -37,7 +37,7 @@ Default-deny host firewall for an idnet server (ufw, else firewalld, else a manu
 Options:
   --tcp PORT            idnet control TCP port (required)
   --udp PORT            idnet data UDP port (required)
-  --dl [PORT]           ignored (old option): client downloads are served on the web port's /downloads/
+  --dl [PORT]           ignored (old option): the server hosts no client downloads (GitHub Releases)
   --web-port PORT       admin web UI port the trusted proxies reach (default 8787)
   --trust-proxy IP|CIDR allow this reverse proxy to the web port (repeatable), e.g. a dockerized
                         Nginx Proxy Manager subnet whose traffic is DNATed to the loopback admin
@@ -64,7 +64,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --tcp)         [ $# -ge 2 ] || die_usage "--tcp needs a value"; TCP_PORT="$2"; shift 2 ;;
     --udp)         [ $# -ge 2 ] || die_usage "--udp needs a value"; UDP_PORT="$2"; shift 2 ;;
-    --dl)          echo "note: --dl is ignored — client downloads are served on the web port's /downloads/, no separate port is opened." >&2
+    --dl)          echo "note: --dl is ignored — the server hosts no client downloads (they come from GitHub Releases), no separate port is opened." >&2
                    case "${2:-}" in ''|*[!0-9]*) shift ;; *) shift 2 ;; esac ;;
     --web-port)    [ $# -ge 2 ] || die_usage "--web-port needs a value"; WEB_PORT="$2"; shift 2 ;;
     --ssh-port)    [ $# -ge 2 ] || die_usage "--ssh-port needs a value"; SSH_PORT="$2"; shift 2 ;;

@@ -36,8 +36,18 @@ const PUBLIC = [
     ["join", "/join/demo-link-live", false],
     ["join-expired", "/join/demo-link-expired", false],
     ["join-unknown", "/join/demo-link-unknown", false],
-    ["downloads", "/downloads/", false],
 ];
+// Spec #461: UI_SERVER_UPDATE_CONFIRM=1 (against an IDNET_UI_DEMO_SERVERUPDATE=available demo) also shoots the Server
+// updates card's restart confirm — the dialog the Update press opens before anything is installed.
+const serverUpdateConfirm = process.env.UI_SERVER_UPDATE_CONFIRM === "1";
+const SERVER_UPDATE_CONFIRM = `(async () => {
+    const btn = document.querySelector("#run-server-update");
+    if (!btn) return false;
+    btn.scrollIntoView();
+    btn.click();
+    await new Promise((r) => setTimeout(r, 500));
+    return document.querySelector("#confirm-ok") !== null;
+})()`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -166,6 +176,9 @@ await withChrome(async (send) => {
         for (const [name, tab] of TABS) {
             await capture(send, sessionId, { name, url: `${base}/`, size, seed: true, tab });
         }
+        if (serverUpdateConfirm) {
+            await capture(send, sessionId, { name: "maintenance-server-update-confirm", url: `${base}/`, size, seed: true, tab: "Maintenance", script: SERVER_UPDATE_CONFIRM, viewport: true });
+        }
         if (onlyTabs) continue; // a UI_TABS pass shoots only its tabs — the rotate/public extras describe the default demo state, not this pass
         // #197: the destructive replacement flow — the confirm, then the link card it lands on (demo route).
         await capture(send, sessionId, { name: "devices-rotate-confirm", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_OPEN, viewport: true });
@@ -179,4 +192,4 @@ await withChrome(async (send) => {
     }
 });
 
-console.log(`wrote ${(TABS.length + (onlyTabs ? 0 : PUBLIC.length + 4)) * SIZES.length} captures to ${out}`);
+console.log(`wrote ${(TABS.length + (serverUpdateConfirm ? 1 : 0) + (onlyTabs ? 0 : PUBLIC.length + 4)) * SIZES.length} captures to ${out}`);

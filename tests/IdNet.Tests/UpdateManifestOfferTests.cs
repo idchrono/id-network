@@ -38,7 +38,7 @@ public class UpdateManifestOfferTests
     {
         var manifest = Manifest(Newer, Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64"), Artifact("android", "idnet-client-android.apk")));
 
-        // camelCase keys pinned exactly — byte-compatibility with what the publish path / ReleasePublisher writes is the whole point of sharing this type.
+        // camelCase keys pinned exactly — byte-compatibility with what the release workflow (tools/IdNet.ReleaseManifest) writes is the whole point of sharing this type.
         var expected = "{\"latest\":\"" + Newer + "\",\"versions\":[{\"version\":\"" + Newer + "\",\"artifacts\":[" +
             $"{{\"platform\":\"linux-x64\",\"file\":\"idnet-client-linux-x64\",\"sha256\":\"{HashFor("idnet-client-linux-x64")}\",\"size\":7}}," +
             $"{{\"platform\":\"android\",\"file\":\"idnet-client-android.apk\",\"sha256\":\"{HashFor("idnet-client-android.apk")}\",\"size\":7}}]}}]}}";
@@ -345,8 +345,8 @@ public class UpdateManifestOfferTests
         Assert.Null(UpdateOffers.VerifyOffer(signed, offer, BaseUrl, "linux-x64", null, TestManifests.PinnedHex)); // signed with the pinned key → offer
         Assert.Contains("carries no update signature", UpdateOffers.VerifyOffer(manifest, offer, BaseUrl, "linux-x64", null, TestManifests.PinnedHex)); // unsigned → named signature failure
         Assert.Contains("does not verify", UpdateOffers.VerifyOffer(UpdateSigning.Sign(manifest, Convert.FromHexString(new string('f', 64))), offer, BaseUrl, "linux-x64", null, TestManifests.PinnedHex)); // foreign key → named
-        // Layer 3 — no announcement, no pin: fail closed pointing at the connection (a valid signature proves nothing without a trusted key).
-        Assert.Contains("connect to your server once", UpdateOffers.VerifyOffer(signed, offer, BaseUrl, "linux-x64", null, null));
+        // Layer 3 — no announcement, no key: fail closed naming the missing release key (a valid signature proves nothing without a trusted key).
+        Assert.Contains("no release key is built into this build", UpdateOffers.VerifyOffer(signed, offer, BaseUrl, "linux-x64", null, null));
     }
 
     // ---- spec #278: the bounded manifest read + the artifact Size riding the offer -------------------------------

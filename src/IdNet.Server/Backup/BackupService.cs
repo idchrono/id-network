@@ -14,8 +14,8 @@ namespace IdNet.Server.Backup;
 /// the data dir, e.g. a bigger disk).</summary>
 public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, string Directory);
 
-/// <summary>Spec #315: a run refused because the effective backup dir breaks the directory rules (it overlaps the data
-/// or downloads dir). The only failure <c>POST /api/backups</c> maps to 409 — every other failure, an
+/// <summary>Spec #315: a run refused because the effective backup dir breaks the directory rules (it is the data dir
+/// or one of its parents). The only failure <c>POST /api/backups</c> maps to 409 — every other failure, an
 /// <see cref="InvalidDataException"/> from a corrupt backups.json value or an archive write included, keeps surfacing as
 /// a server error. (<see cref="InvalidDataException"/> is sealed, so this is its own type; every service-side catch is a
 /// catch-all, so the run fails, logs and reports exactly as before.)</summary>
@@ -190,7 +190,7 @@ public class BackupService
     }
 
     /// <summary>The effective backup directory as a full path — like <see cref="BackupDirectory"/> but side-effect-free
-    /// (never creates it): the downloads runtime's overlap check reads it per request (spec #315).</summary>
+    /// (never creates it): the boot overlap check reads it (spec #315).</summary>
     public string EffectiveDirectoryPath
     {
         get
@@ -201,10 +201,6 @@ public class BackupService
             }
         }
     }
-
-    /// <summary>The live downloads dir (spec #315) — Program.cs sets <c>() =&gt; dlRuntime?.Dir</c>; null (or a null
-    /// answer) means no downloads dir is served, so no backup-vs-downloads rule applies. Read outside <c>_gate</c>.</summary>
-    public Func<string?>? DownloadsDirectory { get; set; }
 
     /// <summary>This service's crashed-backup debris class for the shared temporary-files scanner (spec #237 S4):
     /// <c>*.part</c> siblings in the EFFECTIVE directory, named from this class's own <see cref="PartSuffix"/> — the
@@ -233,7 +229,7 @@ public class BackupService
 
     /// <summary>Partial config update: nulls keep the current values. Throws ArgumentException out of range
     /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty, and — spec #315 — the
-    /// resulting dir may not be the data dir or one of its parents, nor overlap the downloads dir) — the API maps it
+    /// resulting dir may not be the data dir or one of its parents) — the API maps it
     /// to 400. Every check runs before anything is applied, so a rejection leaves backups.json unchanged.</summary>
     public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null)
     {
@@ -255,7 +251,7 @@ public class BackupService
         if (directory is not null)
         {
             var wanted = directory.Trim().Length == 0 ? DefaultDirectoryPath() : Path.GetFullPath(directory.Trim());
-            if (DirectoryOverlap.CheckBackupDir(_dataDir, wanted, DownloadsDirectory?.Invoke()) is { } overlap)
+            if (DirectoryOverlap.CheckBackupDir(_dataDir, wanted) is { } overlap)
             {
                 throw new ArgumentException($"'directory' rejected: {overlap}");
             }
@@ -441,13 +437,12 @@ public class BackupService
         return d;
     }
 
-    /// <summary>The run-time half of the spec #315 directory rules: a bad dir persisted before the API checked it (or a
-    /// downloads dir moved onto it since) fails the run with <see cref="BackupDirectoryRejectedException"/> — <c>POST /api/backups</c>
-    /// answers 409 with the message — before any archive or <c>.part</c> file is written. Called only from
-    /// <see cref="CreateNow"/>; <paramref name="downloadsDir"/> is read by the caller outside <c>_gate</c>.</summary>
-    private void ValidateDirectoryLocked(string? downloadsDir)
+    /// <summary>The run-time half of the spec #315 directory rules: a bad dir persisted before the API checked it fails the
+    /// run with <see cref="BackupDirectoryRejectedException"/> — <c>POST /api/backups</c> answers 409 with the message — before
+    /// any archive or <c>.part</c> file is written. Called only from <see cref="CreateNow"/>.</summary>
+    private void ValidateDirectoryLocked()
     {
-        if (DirectoryOverlap.CheckBackupDir(_dataDir, EffectiveDirectoryPathLocked(), downloadsDir) is { } overlap)
+        if (DirectoryOverlap.CheckBackupDir(_dataDir, EffectiveDirectoryPathLocked()) is { } overlap)
         {
             throw new BackupDirectoryRejectedException($"backup dir rejected: {overlap}");
         }
@@ -489,11 +484,10 @@ public class BackupService
     private BackupInfo CreateNow()
     {
         string dir, fileName;
-        var downloadsDir = DownloadsDirectory?.Invoke(); // a foreign lock — read before taking ours
         lock (_gate)
         {
             ValidateConfigLocked();
-            ValidateDirectoryLocked(downloadsDir);
+            ValidateDirectoryLocked();
             dir = EffectiveDirectoryLocked();
             fileName = UniqueNameLocked(_clock().UtcDateTime);
         }

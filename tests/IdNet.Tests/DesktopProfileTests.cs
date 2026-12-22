@@ -349,8 +349,7 @@ public class DesktopProfileTests
                 var imported = app.ImportConfig(v1);
                 Assert.Equal("office-pc", imported.Name);
                 Assert.DoesNotContain("downloadsUrl", File.ReadAllText(profiles)); // ignored on read…
-                Assert.DoesNotContain("DownloadsUrl", File.ReadAllText(profiles)); // …and not persisted either — the Profile record has no such field any more
-                Assert.Null(app.UpdateSettings.Source);                            // and it seeds no update source
+                Assert.DoesNotContain("DownloadsUrl", File.ReadAllText(profiles)); // …and not persisted either — the Profile record has no such field any more (and since spec #461 there is no update source to seed)
             }
             finally { app.Dispose(); }
         }

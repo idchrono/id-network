@@ -65,6 +65,10 @@ public sealed record ServiceDescriptor
     /// <summary>Render <c>ProtectHome=true</c>.</summary>
     public bool ProtectHome { get; init; }
 
+    /// <summary>Optional <c>ReadWritePaths=</c> (spec #461: the root server unit's one write exception under
+    /// <c>ProtectSystem=full</c> — the binary's directory); rendered only when set, so every other unit is unchanged.</summary>
+    public string? ReadWritePaths { get; init; }
+
     /// <summary>Optional <c>KillSignal=</c> (the clients and the server shut down gracefully on SIGINT).</summary>
     public string? KillSignal { get; init; }
 

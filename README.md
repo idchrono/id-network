@@ -69,7 +69,7 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | project | role |
 |---|---|
 | `src/IdNet.Core` | protocol, crypto, the `MeshNode` engine, coordination server, DNS, OS networking (TUN, routing, NAT, DNS redirection) |
-| `src/IdNet.Server` | **`idnet-server`** — coordination + relay, embedded web admin UI, embedded mesh node as the built-in internet exit (effective once approved in Devices), dashboard, backups, release downloads (Linux, systemd) |
+| `src/IdNet.Server` | **`idnet-server`** — coordination + relay, embedded web admin UI, embedded mesh node as the built-in internet exit (effective once approved in Devices), dashboard, backups, self-update from GitHub Releases (Linux, systemd) |
 | `src/IdNet.Storage` | SQLite persistence for logs and metrics (server and desktop clients) |
 | `src/IdNet.Client.Core` | the OS-neutral client: profiles, tunnel `Engine`, traffic rules, CLI, local web UI; every OS difference sits behind `IClientPlatform` |
 | `src/IdNet.Client.Linux` | **`idnet-client-linux`** — `/dev/net/tun`, `ip` policy routing, iptables, per-app routing (cgroup v2), exit-node role |
@@ -101,35 +101,23 @@ dotnet test  IdNet.slnx -c Release
 
 ### 2. Deploy the server
 
-Any Linux host reachable from the internet works — a small VPS is the usual choice. One command builds the release,
-copies it over and lets the server binary update itself and publish the client artifacts:
+Any Linux host reachable from the internet works — a small VPS is the usual choice. Install the latest stable release
+with [INSTALL.md](INSTALL.md)'s server one-liner (installer flags pass through after `sh -s --`):
 
 ```bash
-./scripts/update-server.sh root@vps                 # build → copy → install-service → publish-release
-./scripts/update-server.sh root@vps --rids "linux-x64 linux-arm64"   # publish both Linux client arches too
-./scripts/update-server.sh root@vps --force --web-port 8787 --trust-proxy 172.31.99.0/24
-```
-
-The wrapper is a thin transport: it runs `scripts/build.sh --release`, rsyncs the release to `/opt/idnet`, then runs
-`idnet-server install-service` (in-place update — the data directory, unit and token env file survive) and
-`idnet-server publish-release`, keeping a rollback copy at `/opt/idnet/idnet-server.prev`. It carries no unit or
-manifest logic; the old monolithic deploy scripts stay retired. The same steps by hand:
-
-```bash
-./scripts/build.sh --release --out release          # server + desktop clients under their canonical names
-ssh root@vps mkdir -p /opt/idnet
-scp -r release/. root@vps:/opt/idnet/               # the server binary + the client release directory
-ssh root@vps 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
-ssh root@vps 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet --dl-dir /var/lib/idnet-downloads'
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
 # optional default-deny host firewall (run open-firewall.sh on the target over ssh stdin):
 ssh root@vps 'sudo sh -s' < scripts/open-firewall.sh
 ```
 
-`publish-release` writes where the service serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the
-installed unit, so a run from the staging directory cannot land in a side folder; pass the flag explicitly when the
-unit is not on this host. `--release` builds one Linux RID per run; a second `--release -r linux-arm64` pass into the
-same directory adds that client (the `.release-stamp` merges both). Re-running `install-service` updates the binary in place and keeps the data
-directory, the unit and the token env file.
+The service runs as root, confined by its unit (only `CAP_NET_ADMIN`, `NoNewPrivileges`, `ProtectSystem=full` with the
+binary's directory as the one writable system path). New releases install from the admin web UI's **Server updates**
+card on the Maintenance tab — one confirmed press downloads, verifies and swaps the binary, and systemd restarts it;
+clients update from GitHub Releases by themselves. A server installed before that runs as `idnet`: re-run the one-liner
+once with `sudo sh -s -- --force` plus the flags it was installed with. A local build deploys by hand —
+`./scripts/build.sh --release --out release`, copy `release/idnet-server` to the host and run
+`sudo ./idnet-server install-service --force` there; re-running `install-service` updates the binary in place and keeps
+the data directory, the unit and the token env file.
 
 Open **TCP and UDP 7443** (control and data) in your cloud provider's firewall. The admin UI listens on
 `127.0.0.1:8787` by default (the bind is a Web UI setting since [#236](https://github.com/idchrono/id-network/issues/236)) — reach it over SSH:
@@ -176,21 +164,21 @@ npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort   # �
 ```
 
 The demo sets `IDNET_UI_DEMO=1`; the fixture plugin (`demo/plugin.ts` + `demo/fixtures.ts` in each workspace) answers
-`/api/*` from deterministic data, and the server demo also serves the public `/join/{token}` and `/downloads/` pages.
+`/api/*` from deterministic data, and the server demo also serves the public `/join/{token}` page.
 Nothing under `demo/` is ever loaded by a build or the test suite. Server states are switchable —
 `IDNET_UI_DEMO_SECURITY=off|pending|on`, `IDNET_UI_DEMO_DEVICES=none`,
-`IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_RELEASES=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_PINNED=1`;
+`IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_SERVERUPDATE=current|available|error|unavailable|updating`;
 client states via `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`.
 
 - **Storybook** — `npm run storybook` (port 6006) is the primitive catalogue: every component has a story, and the page
-  composites live in each app's `storybook/` folder (`Server/Composites` renders the seven server surfaces from the same
+  composites live in each app's `storybook/` folder (`Server/Composites` renders the six server surfaces from the same
   fixtures).
 - **Visual check** — `node scripts/ui-visual-check.mjs` (client) and `node scripts/ui-visual-check-server.mjs` (server)
   capture the screens at 1440 and 390 from the running demo into `.tmp/docs/design/146-control-center/` and
   `.tmp/docs/design/155-server-control-center/` — task scratch under the ignored `.tmp/`, never committed.
 - **Bundles** — `scripts/ui-build.sh` regenerates the committed single-file pages
-  (`src/IdNet.Server/Web/static/{index,join,downloads}.html` and the client's `static/index.html`); it deletes
-  `src/IdNet.Server/Web/static/favicon.ico`, so restore that file from git afterwards.
+  (`src/IdNet.Server/Web/static/{index,join}.html` and the client's `static/index.html`); it keeps
+  `src/IdNet.Server/Web/static/favicon.ico` in place itself.
 - **Tests** — `npm run test --workspace @idnet/client-ui` and `npm run test --workspace @idnet/server-ui`.
 
 The UI rules the project holds to: every interface is composed of Storybook primitives, a primitive that does not match

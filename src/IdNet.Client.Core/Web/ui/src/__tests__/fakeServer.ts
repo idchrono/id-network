@@ -12,7 +12,7 @@
 // GET /api/logs/archive?<filters> streams those matches as rendered text typed application/gzip; GET /api/logs/download?<filters> (plan #42)
 // streams the same rendered text typed text/plain, like StatsLogApi's plain sibling.
 // Since plan single-update-source (#53) the update routes are plain table rows: GET /api/update answers its seeded row read-only (the snapshot carries the ONE
-// announced source as source / sourceInsecure — no source-editing routes exist anymore; the desktop host answers the old ones with 405).
+// source — the official feed root since spec #461 — as source; no source-editing routes exist anymore; the desktop host answers the old ones with 405).
 // #351 (single profile per device): profiles come only from an import and the store holds ONE — GET /api/profiles answers a
 // list of at most one entry with its id as activeId; POST /api/profiles is gone (the desktop host's 405) and so are the
 // rename (PUT) and delete (DELETE) routes — both answer the host's unknown-route 405. An empty profile list is

@@ -255,7 +255,6 @@ public class DesktopWebApiTests : IAsyncLifetime
         const string newer = "2099.12.31.235959"; // strictly newer than any real stamp (cf. UpdateServiceTests)
         _app.Updates.RidProvider = () => "linux-x64"; // internal test seam: pin this machine's RID so the offer deterministically lands…
         _app.Updates.SourceProvider = () => "http://203.0.113.7:8789/downloads/"; // …from this source (seams only — this app's update-settings.json is never written)
-        _app.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex;           // #210: the gate — the shared test key vouches for the manifest
         _app.Updates.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(newer, ("linux-x64", "idnet-client-linux-x64", "aabbccdd")));
 
         await _app.Updates.CheckAsync(); // offer lands → the stream must carry it…

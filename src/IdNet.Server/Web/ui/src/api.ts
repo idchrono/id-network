@@ -1,4 +1,4 @@
-import type { DownloadsSource } from "./types";
+import type { ServerUpdateResponse } from "./types";
 
 // The three source tokens the /api/settings area reports (spec #236 task 02) — same vocabulary the server uses:
 // env (the boot-time hard override) > settings (persisted in <data>/settings.json, written from this ui) > default.
@@ -125,16 +125,8 @@ export const confirmTotp = (api: ApiFn, code: string): Promise<{ enabled: boolea
 export const disableTotp = (api: ApiFn, code: string): Promise<{ enabled: boolean }> =>
     api<{ enabled: boolean }>("/api/security/totp/disable", { method: "POST", body: JSON.stringify({ code }) });
 
-// GET /api/downloads/source — the public update source announced to clients (plan #38).
-export const getDownloadsSource = (api: ApiFn): Promise<DownloadsSource> => api<DownloadsSource>("/api/downloads/source");
-
-// PUT /api/downloads/source — null clears back to the http://{ip}:{dl}/downloads/ default; the server normalizes the value
-// and answers the GET body (errors throw with its {error} text: 400 invalid URL, 409 pinned by the server option).
-export const putDownloadsSource = (api: ApiFn, publicUrl: string | null): Promise<DownloadsSource> =>
-    api<DownloadsSource>("/api/downloads/source", { method: "PUT", body: JSON.stringify({ publicUrl }) });
-
 // ---- server settings (spec #236 task 02) -------------------------------------------------------------------------
-// The three /api/settings cards plus the live downloads endpoint switch. Every bad write answers 400 with the server's
+// The three /api/settings cards. Every bad write answers 400 with the server's
 // own `bad '<field>' — …` / validation text, which api() throws verbatim — the cards show it inline, unedited.
 
 export interface BindSettings {
@@ -177,13 +169,15 @@ export const getPublicIp = (api: ApiFn): Promise<PublicIpSettings> => api<Public
 export const putPublicIp = (api: ApiFn, ip: string | null): Promise<PublicIpSettings> =>
     api<PublicIpSettings>("/api/settings/public-ip", { method: "PUT", body: JSON.stringify({ ip }) });
 
-export interface DownloadsConfig {
-    enabled: boolean; // the LIVE switch (PUT applies without a restart); the IDNET_DL env stays a boot-time override
-    dir: string; // absolute artifacts dir; "" while the default sibling of the data dir is in use
-}
+// ---- the server's own update (spec #461) ---------------------------------------------------------------------------
 
-// GET /api/downloads/config — the endpoint switch + dir. 503 ("downloads are not wired on this server") on hosts
-// without the runtime; PUT {enabled?, dir?} applies live and answers {enabled, dir}.
-export const getDownloadsConfig = (api: ApiFn): Promise<DownloadsConfig> => api<DownloadsConfig>("/api/downloads/config");
-export const putDownloadsConfig = (api: ApiFn, body: { enabled?: boolean; dir?: string }): Promise<DownloadsConfig> =>
-    api<DownloadsConfig>("/api/downloads/config", { method: "PUT", body: JSON.stringify(body) });
+// GET /api/server/update — the Server updates card's snapshot (the running build, what the official feed publishes, the
+// state, the last check's #301 outcome, and whether this process can install an update itself).
+export const getServerUpdate = (api: ApiFn): Promise<ServerUpdateResponse> => api<ServerUpdateResponse>("/api/server/update");
+
+// POST /api/server/update/check — one check of the official feed now (joining one already running); answers the fresh snapshot.
+export const checkServerUpdate = (api: ApiFn): Promise<ServerUpdateResponse> => api<ServerUpdateResponse>("/api/server/update/check", { method: "POST" });
+
+// POST /api/server/update/run — download, verify and install the offer, then restart: 202 with the `updating` snapshot;
+// 409 {error} with no offer, a run in flight or no install capability; 502 {error} when the download or the replace failed.
+export const runServerUpdate = (api: ApiFn): Promise<ServerUpdateResponse> => api<ServerUpdateResponse>("/api/server/update/run", { method: "POST" });

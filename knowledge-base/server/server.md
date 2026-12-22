@@ -1,11 +1,17 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics and data-dir backups.'
+description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads since #461).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
 sources:
+  - id: spec-461
+    resource: https://github.com/idchrono/id-network/issues/461
+    title: 'GitHub Releases as the only update source — the server stops hosting client downloads (routes, catalog, publish-release, the public update source, the update announcement and its signing key removed; retired flags/env/settings keys accepted and ignored with a Warn) and updates itself from the Maintenance page'
+  - id: server-update-service
+    resource: src/IdNet.Server/Updates/ServerUpdateService.cs
+    title: The server's own self-update (spec #461) — check of the official feed for server-linux-x64/arm64, the apply gate, verified download, SelfReplace and the ordered shutdown into systemd's restart
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -18,7 +24,7 @@ sources:
     title: 'Server safety — no public address from client traffic (sources pin | http | none, one startup Warn), public artifacts only when the catalog lists them, directory rules between the data/downloads/backup dirs (API 400, create 409, boot Warn), the embedded server node cannot be revoked'
   - id: directory-overlap
     resource: src/IdNet.Server/Maintenance/DirectoryOverlap.cs
-    title: DirectoryOverlap — IsSameOrAncestor / Overlaps / CheckBackupDir / CheckDownloadsDir / Describe (the #315 directory rules)
+    title: DirectoryOverlap — IsSameOrAncestor / Overlaps / CheckBackupDir / Describe(dataDir, backupDir) (the #315 directory rules; only the backup-vs-data rule remains since #461)
   - id: public-address
     resource: src/IdNet.Server/Net/PublicAddress.cs
     title: PublicAddress — pin > http echo > none; StartRefreshLoop(ct, warn) logs one startup Warn when the first pass finds nothing (#315)
@@ -97,18 +103,9 @@ sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
-  - id: public-downloads-source
-    resource: src/IdNet.Server/Web/PublicDownloadsSource.cs
-    title: PublicDownloadsSource — the announced BaseUrl (pin > settings.json publicDownloadsUrl > mesh root http://{overlayIp}:{web}/downloads/ > none), loopback-host rejection, TrySetStored, MeshRootChanged / Changed → PushUpdate
   - id: plan-downloads-on-web-port
     resource: https://github.com/idchrono/id-network/issues/40
     title: Client updates 404 behind Nginx Proxy Manager
-  - id: public-downloads-endpoints
-    resource: src/IdNet.Server/Web/PublicDownloadsEndpoints.cs
-    title: /downloads/* routes on the web host (loopback + mesh listener), unauthenticated, traversal guards
-  - id: downloads-endpoints
-    resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
-    title: GET/PUT /api/downloads/source (401 / 503 downloads off / 409 pinned / 400 invalid or loopback host)
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -249,11 +246,11 @@ inspecting them; the exit role, when approved, runs in the embedded node, not in
 [node-agent.md](../core/node-agent.md) for the client side of the switch.
 
 **CLI (slimmed by [#236](https://github.com/idchrono/id-network/issues/236)).** `idnet-server` takes exactly the values that must exist before the process can start:
-`--tcp PORT` · `--udp PORT` · `--data DIR` · `--web-port [PORT]` (bare = 8787) · `--log-level LEVEL` (default **warn**) · `--public-url URL` · `--web-totp-reset` · `-h/--help` · `-v/--version`,
-plus the `install-service` / `publish-release` / `restore` / `uninstall-service` subcommands. Every surviving `IDNET_*` env var stays a boot-time hard override over the
+`--tcp PORT` · `--udp PORT` · `--data DIR` · `--web-port [PORT]` (bare = 8787) · `--log-level LEVEL` (default **warn**) · `--web-totp-reset` · `-h/--help` · `-v/--version`,
+plus the `install-service` / `restore` / `uninstall-service` subcommands (`publish-release` was removed by [#461](https://github.com/idchrono/id-network/issues/461): it now answers `unknown command 'publish-release' (clients are added through the web ui, not the CLI)`, exit 2). Every surviving `IDNET_*` env var stays a boot-time hard override over the
 persisted setting (installer units depend on them). Gone (unknown first arg → exit 2 + usage): the networks-path flag (the store is always `<data>/networks.json`), the web-bind
 flag/env, the public-IP flag, the trust-proxy flag, the flood-guard switch, the downloads enable/dir flags, the built-in TLS deploy pins (`--tls-domain` / `--tls-email` / `--tls-ca-staging`, env `IDNET_TLS_*` — removed with the subsystem in [#252](https://github.com/idchrono/id-network/issues/252)), and the admin-token flag (the code resolves env `IDNET_WEB_TOKEN` >
-0600 `<data>/web-token` file > generated — argv is never a token source); renamed: `--web` → `--web-port`, `--public-downloads-url` → `--public-url` (env `IDNET_PUBLIC_URL`).
+0600 `<data>/web-token` file > generated — argv is never a token source); renamed: `--web` → `--web-port`. **Retired but tolerated (#461):** `--public-url URL` (its value consumed) and the env vars `IDNET_DL`, `IDNET_DL_DIR`, `IDNET_PUBLIC_URL`, `IDNET_DL_PORT` are accepted and ignored with one startup Warn each — "`<name>` is ignored: the server no longer hosts client downloads — clients update from GitHub Releases (remove it from the unit, or re-run install-service --force)" — so an older unit keeps starting instead of crash-looping. `Program.cs` also runs `SelfReplace.CleanupLeftovers(Environment.ProcessPath)` first thing, deleting a `<binary>.new` a crashed [self-update](../features/server-web-ui/server-self-update.md) left behind.
 Everything else moved into Web UI settings persisted in `<data>/settings.json` — see below.
 
 - **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
@@ -261,11 +258,11 @@ Everything else moved into Web UI settings persisted in `<data>/settings.json` �
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
 - **Loop resilience** ([#243](https://github.com/idchrono/id-network/issues/243)): the three fire-and-forget loops — the TCP `AcceptLoopAsync`, the UDP `UdpLoopAsync` and the presence reaper `PresenceReaperAsync` — end only on cancel/dispose (the `MeshNode.UdpReceiveLoopAsync` pattern). A transient fault (a socket error, a throwing host callback, a throwing event subscriber on one member's eviction) earns ONE throttled always-on Warn keyed `loop|accept` / `loop|udp-receive` / `loop|udp-body[|<node-id-8>]` / `loop|reaper[|<node-id-8>]` (the #213 per-key throttle with the suppressed-count fold-in); the accept and UDP-receive loops then back off 100 ms and go on, and the reaper guards each member's eviction individually, so one fault skips that member and the sweep continues. The same spec installs the process-global **`task:`** channel: `UnobservedTaskLogging` (`src/IdNet.Core/Logging/UnobservedTaskLogging.cs`) subscribes ONCE at startup — server `Program.cs` (→ `ServerLog`) and client `ClientHost.RunAsync` (→ `AppLog`) — turning every faulted fire-and-forget task into exactly one `task: unobserved task fault — <type>: <message>` Warn before `SetObserved()`, instead of letting it vanish on the finalizer thread.
 - **Web admin** (optional, `--web-port [PORT]`, env `IDNET_WEB=1` + `IDNET_WEB_PORT`): Kestrel serving the SPA, REST + SSE and the token/2FA gate. The **bind address is a Web UI setting** (#236): the primary listener binds `127.0.0.1` unless the `webHost` key in `<data>/settings.json` (written by the bind section of the overview **server access** panel, `GET/PUT /api/settings/bind`) names another IP literal; a Kestrel listener cannot rebind, so a saved value applies at the **next start** and the card reports `restartRequired`; a garbage value reads as unset (one Warn, loopback stands). Leaving loopback logs one startup Warn: the UI is plain HTTP, so put TLS in front (trust-proxy setting below). The server node's overlay IP is the second listener, and a wildcard primary bind covers it (no second socket — `WebServer.MainCovers`).
-- **Public downloads** (optional, no port of its own since [#40](https://github.com/idchrono/id-network/issues/40)): `/downloads/` (index), `/downloads/manifest.json` and `/downloads/{version}/{file}` are routes of the **web host** (`PublicDownloadsEndpoints`, mapped by `WebServer.MapRoutes`), so they answer on the primary host (`127.0.0.1:<web>` by default, or the Web UI bind address — and through a reverse proxy in front of it) and on the mesh listener `http://<overlayIp>:<web>/downloads/`. They are the server's ONE unauthenticated HTTP surface: no token, and the 2FA session gate covers only `/api/*`. Switch: **live** — env `IDNET_DL=1` is the boot hard-override, else the `downloadsEnabled` key in `<data>/settings.json`, edited without a restart on the Downloads card (`GET/PUT /api/downloads/config`). It **needs the web host**: enabled (env or settings) with the web ui off logs one warning (`downloads are on (IDNET_DL or settings.json) — but /downloads is served on the web port …`) and runs with downloads off (a unit must not restart-loop). While off the routes stay mapped and answer `404` — enabling is a per-request gate flip, never a re-map. A port value from older units — env `IDNET_DL_PORT` — is accepted and ignored with one warning (`IDNET_DL_PORT is ignored: /downloads is served on the web port`); nothing binds a separate port any more, and the old `--dl` / `--dl-dir` flags are gone (dir: env `IDNET_DL_DIR` > settings `downloadsDir` > sibling `idnet-downloads` of the data dir; the dir may not overlap the data dir or the backup dir — see [Directory rules](#directory-rules-315)). They serve client artifacts published from the admin UI through the `/api/downloads` write routes. `/downloads/{version}/{file}` serves **only published artifacts** ([#315](https://github.com/idchrono/id-network/issues/315)): the `(version, file)` pair must be listed in the catalog (the live `DownloadsState.Current`, else a fresh `DownloadsCatalog.LoadQuiet` of the served dir — silent, no Warn per anonymous request — so an external publish is public before the file watcher reloads). `.staging-<version>/` uploads, any other subfolder of the dir and unlisted files answer `404` even when the file exists. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsRuntime.Changed` (publish / delete-latest fallback / enable / disable / dir switch) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared, or the mesh listener bound / rebound / stopped) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the public address no longer feeds the announcement. The Downloads card in the admin UI reads the catalog and IS the publish/rollback surface. Startup line: `downloads : http://127.0.0.1:<web>/downloads/   dir: …`. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+- **No public downloads (since [#461](https://github.com/idchrono/id-network/issues/461)).** The server hosted client artifacts at `/downloads/*` on the web host (an index, `manifest.json`, `/{version}/{file}`) with an admin publish/rollback surface and announced that root to clients as their update source; spec #461 removed all of it — the routes, the catalog, `publish-release`, the public update source, the `Registered.Update` announcement and the per-deployment update-signing key. Clients update from the [official update feed](../features/client-updates/official-update-feed.md) (GitHub Releases) only. Every `/downloads/*` path now falls through to the static catch-all and answers `404`, and `/api/downloads/{**rest}` answers `404 "not found"` through an explicit map. The server updates **itself** from the same feed: the Maintenance page's **Server updates** card ([server self-update](../features/server-web-ui/server-self-update.md)).
 
 ### Settings persisted by the Web UI (`settings.json`, #236)
 
-`<data>/settings.json` (`SettingsStore`, shared with the desktop clients — one versioned JSON doc, atomic 0600 saves, a corrupt file moved aside to `settings.json.corrupt` rather than bricking boot) carries the settings the Web UI edits; the server's other state keeps its own files (`clients.json`, `security.json`, `backups.json`, `web-token`). Keys: `logLevel`, `publicDownloadsUrl`, plus the five #236 additions `webHost` (bind, **restart-applied**), `publicIpPin`, `trustProxy[]`, `downloadsEnabled`, `downloadsDir` (all **live**). Precedence is uniform: **env hard-override > settings > default** — an `IDNET_*` env var set at boot freezes its setting for the process (PUT may still persist; the card names the env source), while a UI write takes effect immediately where the mechanism allows and survives restarts where it doesn't. API: [web-api-contract](web-api-contract.md#get--put-apisettingsbind--admin-bind-address-236).
+`<data>/settings.json` (`SettingsStore`, shared with the desktop clients — one versioned JSON doc, atomic 0600 saves, a corrupt file moved aside to `settings.json.corrupt` rather than bricking boot) carries the settings the Web UI edits; the server's other state keeps its own files (`clients.json`, `security.json`, `backups.json`, `web-token`). Keys: `logLevel`, plus the #236 additions `webHost` (bind, **restart-applied**), `publicIpPin`, `trustProxy[]` (all **live**). The retired downloads keys `downloadsEnabled`, `downloadsDir` and `publicDownloadsUrl` (`SettingsStore.RetiredServerKeys`, #461) are `Forget()`-ed at boot, so the next save drops them from the file. Precedence is uniform: **env hard-override > settings > default** — an `IDNET_*` env var set at boot freezes its setting for the process (PUT may still persist; the card names the env source), while a UI write takes effect immediately where the mechanism allows and survives restarts where it doesn't. API: [web-api-contract](web-api-contract.md#get--put-apisettingsbind--admin-bind-address-236).
 
 **Public address (`publicIpPin`).** `PublicAddress` (`src/IdNet.Server/Net/PublicAddress.cs`) holds the WAN address
 stamped into new client configs. It has two sources: the pin (env `IDNET_PUBLIC_IP` > `publicIpPin`), then an IP-echo
@@ -280,28 +277,23 @@ Later passes stay silent. A server without egress internet needs the pin. API:
 
 ### Directory rules (#315)
 
-The server works with three dirs: the data dir, the downloads dir (`downloadsDir`, default
-`<parent-of-data>/idnet-downloads`) and the backup dir (`backups.json` `directory`, default `<data>/backups`).
-`DirectoryOverlap` (`src/IdNet.Server/Maintenance/DirectoryOverlap.cs`) enforces the rules between them:
+The server works with two dirs: the data dir and the backup dir (`backups.json` `directory`, default
+`<data>/backups`). `DirectoryOverlap` (`src/IdNet.Server/Maintenance/DirectoryOverlap.cs`) enforces the one rule
+between them — the downloads-dir rules left with the downloads dir in [#461](https://github.com/idchrono/id-network/issues/461):
 
 | Rule | Why |
 |---|---|
 | The backup dir may not be the data dir or one of its parents. | The archive walk skips the backup dir, so every archive would be empty. |
-| The backup dir may not overlap the downloads dir (be it, sit inside it, or contain it). | Archives (a full credential dump) would sit under the public `/downloads` route, or the release artifacts would be archived. |
-| The downloads dir may not overlap the data dir. | Artifacts would be archived into every backup, or data would sit under the public route. |
 
 A backup dir **inside** the data dir stays allowed (the default `<data>/backups` is one). Paths are compared as full
 paths with a trailing separator — case-insensitive on Windows, case-sensitive elsewhere; symlinks are not resolved.
 
-- **API.** `PATCH /api/backups/config` answers `400` for a `directory` that breaks a rule, and
-  `PUT /api/downloads/config` answers `400` for such a `dir`. Nothing is saved or switched
+- **API.** `PATCH /api/backups/config` answers `400` for a `directory` that breaks the rule. Nothing is saved
   ([contract](web-api-contract.md#patch-apibackupsconfig--save-the-settings)).
-- **A value already persisted** (saved before these checks, or a downloads dir moved onto the backup dir since) does not
-  stop the boot. `Program.cs` logs one Warn `[config] directory overlap: <reasons>` (one reason per broken rule, joined
-  with `; `), and a path that cannot be checked at all logs `[config] directory overlap check skipped: …` instead.
-  Every backup run then fails before it writes anything (`POST /api/backups` → `409`
-  `backup dir rejected: <reason>`; a scheduled run logs the failure), and the catalog check above keeps the public
-  route closed to anything but published artifacts.
+- **A value already persisted** (saved before this check) does not stop the boot. `Program.cs` logs one Warn
+  `[config] directory overlap: <reason>` (`DirectoryOverlap.Describe(dataDir, backupDir)`), and a path that cannot be
+  checked at all logs `[config] directory overlap check skipped: …` instead. Every backup run then fails before it
+  writes anything (`POST /api/backups` → `409` `backup dir rejected: <reason>`; a scheduled run logs the failure).
 
 ### Server admission hardening (`FloodGuard`, #213)
 
@@ -318,23 +310,22 @@ The five families of always-on log lines about **unauthenticated** connections (
 
 **Always on** since [#236](https://github.com/idchrono/id-network/issues/236) — the old `on|off` switch (and `FloodGuardOptions.Enabled`) are gone; the gate is constructed unconditionally in `CoordinationServer`. The rates live in `FloodGuardOptions` (constructor seam `CoordinationServer(…, floodGuard:)`); refusal counters (`AcceptRefused`, `HandshakeRefused`, `RekeyRefused`, `UdpTrialGuarded`) sit on the internal `Flood` test seam. Defaults are home-lab-generous — a router reboot reconnecting a whole family must fit; pin exact numbers with soak evidence before shipping tighter ones. Source: `src/IdNet.Core/Coordination/FloodGuard.cs`.
 
-### Public update source
+### Public update source (retired, #461)
 
-The `BaseUrl` of that announcement — the downloads root every connected client stores as its ONE update source and reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` whenever the web host runs (the live enable flag is what silences it — `GET/PUT /api/downloads/source` answers 503 and announcements drop while downloads are off). Effective value, re-read per registration and per push:
-
-| precedence | where it comes from |
-|---|---|
-| 1. pin | `--public-url URL` / env `IDNET_PUBLIC_URL` (the flag wins; a blank env value = unset). Validated before the data dir is touched: a missing value, anything but an absolute http(s) URL without user info, query or fragment, or a loopback host (`localhost`, `127.0.0.0/8`, `::1`) → exit 2 + usage. Given while downloads are off → one Warn, ignored |
-| 2. stored | the admin Web UI value (Downloads page → **update source for clients**, `PUT /api/downloads/source`), stored normalized in `<data>/settings.json` (the shared `SettingsStore`) under the key **`publicDownloadsUrl`**; survives restarts; a loopback host is refused (400); a hand-edited invalid or loopback value reads as unset |
-| 3. mesh root | `http://{overlayIp}:{web}/downloads/` (`WebServer.MeshUrl`) while the web host's mesh listener is bound — reachable by connected clients only |
-| 4. none | the embedded server node is not up → no announcement |
-
-Pin and stored value are normalized like the client's source URLs (lower-cased scheme + authority, default port dropped, trailing `/`); the loopback refusal is server-only — "use this page's address" over an `ssh -L` tunnel would otherwise announce the admin's own machine. A write of the stored key raises `PublicDownloadsSource.Changed`, one of the `PushUpdate` triggers, and so does every mesh listener bind / rebind / stop (`WebServer.MeshListenerChanged` → `PublicDownloadsSource.MeshRootChanged`, skipped during shutdown), so live members get `update-notify` with the new `BaseUrl` without a restart (and move their server entry in place). Off-mesh updates need a pin or a stored public source; the mesh root works only while clients are connected. The startup banner names the origin: `updates    : announcing v… from <root>  (pinned by --public-url | set in the web ui | mesh address)`, or `updates    : v… ready, announced once the server node is up …` while no root resolves. API: [web-api-contract](web-api-contract.md#get--put-apidownloadssource--public-update-source); operator how-to (save the standard proxy host's `https://<domain>/downloads/`): [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
+Until spec [#461](https://github.com/idchrono/id-network/issues/461) the server announced a downloads root to every
+connected client as its update source (`PublicDownloadsSource`: `--public-url` pin > the stored `publicDownloadsUrl` >
+the mesh root `http://{overlayIp}:{web}/downloads/`) in `Registered.Update`, pushed changes as `update-notify`, and
+stamped its update-signing public key into join configs and registrations. All of that is gone: `CoordinationServer`
+never sets `Registered.Update` or `Registered.UpdateSignPublicHex` and never sends `update-notify` (the frames stay in
+the protocol, receive-only — [wire protocol](../core/wire-protocol.md)), and the startup banner prints no `updates`
+or `downloads` line. The retired inputs are tolerated (see the CLI paragraph above). How an existing deployment moves
+over — the last publish through the old server, the one-time `install-server.sh --force`, the leftovers to delete —
+is in [deploy-run](../guides/deploy-run.md#moving-to-github-only-updates-spec-461).
 
 ## Web UI (generated single-file pages)
 
-The admin SPA (`/`), the join page and the downloads index are **React 19 + TypeScript + Vite single-file builds** —
-sources in `src/IdNet.Server/Web/ui/`, generated trio committed into `src/IdNet.Server/Web/static/{index,join,downloads}.html`
+The admin SPA (`/`) and the join page are **React 19 + TypeScript + Vite single-file builds** —
+sources in `src/IdNet.Server/Web/ui/`, the generated pair committed into `src/IdNet.Server/Web/static/{index,join}.html`
 (JS+CSS inlined by `vite-plugin-singlefile`) and embedded flat via `EmbeddedUi`; the dir also carries a static
 `favicon.ico` (plan #83) — the flat catch-all serves it at `/favicon.ico` (`image/x-icon` by extension), so browser
 tabs show an icon instead of a silent 404 on every open. Since
@@ -345,14 +336,12 @@ Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 
 themes. C# no longer substitutes templates:
 the join route serves its bytes verbatim for **any** token — dead links included, the page itself probes
 `GET /join/<token>/status` (non-consuming) and renders the reason instead of the old bare 404 (plan #81; the route
-404s only when join links are not wired) — the page reads its token client-side from `location.pathname`, and the
-downloads index is a static shell that renders live `/downloads/manifest.json` in the
-browser; a fetch failure there reads "server unreachable — check your connection." with a **retry**, never the
-"nothing published yet" empty state (a network blip is not an empty catalog). **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — the two `Web/ui`
+404s only when join links are not wired) — the page reads its token client-side from `location.pathname` (the public downloads index that used to be the
+third page was removed by #461). **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — the two `Web/ui`
 apps and `packages/ui` are npm workspaces of the root `package.json` (single root `package-lock.json`; the per-app
 lockfiles are gone), so the script runs one `npm ci` at the repo root plus `npm run build --workspace
 @idnet/server-ui|@idnet/client-ui`; dotnet builds never invoke Node, so commit the regenerated files together with any
-`Web/ui` change or binaries keep shipping the old UI. Known quirk: the committed `join.html`/`downloads.html` carry
+`Web/ui` change or binaries keep shipping the old UI. Known quirk: the committed `join.html` carries
 stray double-CR bytes — a Linux rebuild shows a 1-line-per-file CR-only diff there; expected, don't "fix".
 
 **Theme.** The token set lives in `packages/ui/src/themes.css` (`@idnet/ui`, the one home shared with the client SPA
@@ -373,10 +362,8 @@ live there too. The entry imports `themes.css` → `ui.css` → `responsive.css`
 its own component-local sheet in through the components), and `style.css` is **page layout only** — since #66 there is
 no `button.wide` and no `.card .field` twin, and the surviving same-selector rules are the documented host
 margins/gaps (`.sparkline`, `.row-actions button`). Plan [#125](https://github.com/idchrono/id-network/issues/125) added the width scale next to `--w-card`: `--w-field: 560px` caps a stacked form, and the inline-control clamp pair `--w-control-min: 220px` … `--w-control: 340px` bounds inline selects — together with the admin SPA riding the **layout-grid contract** (kit `RowsGrid`/`GridToolbar`/`ModalFooter`, the shared `td.row-actions` track, `--s1…--s6` as the only spacing rhythm, the raw-px rhythm sweep with an empty allow-list in `src/IdNet.Server/Web/ui/src/__tests__/layout-grid-sweep.test.tsx`; the full contract is written once in [desktop-client](../clients/desktop-client.md)). The join-link QR stays a literal white square in both themes
-so phones can scan it. The join and downloads pages import `themes.css` from their `.tsx` entries (#66 P7), so their
-inline sheets keep layout with **no palette** and both pages follow the OS into light; the public downloads index stays
-free of the kit components — no `ui.css`, no `table.rt` compact contract, its table keeping the roomy public-page shape
-(the standing AC6 exclusion in `packages/ui/README.md`), while the join page uses only the kit atoms it needs
+so phones can scan it. The join page imports `themes.css` from its `.tsx` entry (#66 P7), so its
+inline sheet keeps layout with **no palette** and follows the OS into light; it uses only the kit atoms it needs
 (`CopyButton`, `MonoBlock`, `Text`) and no app stylesheet.
 
 **Honest states (plan [#81](https://github.com/idchrono/id-network/issues/81)).** The SPA is built to say when it is
@@ -421,9 +408,8 @@ disabled (a backup *is* running) until a `running:false` payload lands, and the 
 command** (`sudo idnet-server restore <archive>.tar.gz` on the host). The
 2FA section's (Access page) open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
 cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
-status GET offers **Retry**. The enabled downloads section (Maintenance page) carries no separate public-link row any more (it was removed by request after #155) — the update-source section is the only surface (the pinned
-or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`) — since #114 (decision 3 of
-#104) the downloads section's single copyable render of that URL: the update-source section itself shows no effective-URL line. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
+status GET offers **Retry**. (The Maintenance page's downloads section of that era — its update-source copy row —
+was removed with the feature by #461.) And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
 restored — the one override of the Overview landing (see [Dashboard](#dashboard-traffic--host-metrics)).
 
 **Device tools and mesh tiles (plan [#83](https://github.com/idchrono/id-network/issues/83)).** The dashboard now
@@ -461,14 +447,10 @@ cards): the first page is 20 rows, under the table `#clients-page` reads **showi
 button that grows it by another page, and the line disappears once nothing is hidden; the slice runs AFTER filter +
 sort, so a search narrowing below the page always shows its match. On card widths (`< 840`, the kit's `.wide`
 conversion) each card's action buttons sit in a fixed 3-column grid (`#clients td.row-actions`), so every card with
-the same action set gets the same height and the buttons keep their slots. The **public pages** help the visitor too: the `/downloads/` index leads with the
-**latest** release — older ones sit behind a closed **older versions (N)** toggle (plan #84) — marks the
-artifact row matching the visitor's platform with a "your device" chip (client-side `navigator` detection; anything
-it cannot pin down shows **no** chip — no mark beats a wrong mark), and since spec
-[#386](https://github.com/idchrono/id-network/issues/386) is a **release catalog only**: the install/update block, its
-copyable commands, the https-only hint and the older `#downloads-install-note` line are gone — install commands live
-in [`INSTALL.md`](../../INSTALL.md) and the static GitHub Release scripts under `install/` ([install and update](../features/client-updates/install-service.md#github-release-install-scripts-and-installmd-spec-386)).
-The live join page offers **`/downloads/` as the not-installed fallback** —
+the same action set gets the same height and the buttons keep their slots. The **public join page** helps the visitor too (the public `/downloads/` index it once shared that role with was
+removed by #461 — install commands live in [`INSTALL.md`](../../INSTALL.md) and the static GitHub Release scripts under
+`install/`, [install and update](../features/client-updates/install-service.md#github-release-install-scripts-and-installmd-spec-386)):
+the live join page offers **`INSTALL.md` on GitHub as the not-installed fallback** (`#get-app`, opened in a new tab) —
 "Don't have the idnet app on this device yet? Download it". Host-side, the startup banner gained the tunnel line
 `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)` under the `web ui` line while the bind is loopback
 (`<host>` is a literal the operator replaces); with a non-loopback bind (the Web UI bind setting, #236) the banner prints the exposure Warn instead, and
@@ -488,27 +470,17 @@ the 5 s polling cadence back to the Dashboard whenever the Overview page mounts;
 the Overview landing answers "where am I in the mesh" with the full card (its admin URL + copy button), while the
 `#dash-mesh` tile keeps only the state word and the disabled reason — the overlay address is stated exactly once, and
 the card's own reminder line reads only "full admin on the mesh — sign in with the same token as loopback." (its old internet-exit half is now the dedicated exit line above it, [#334](https://github.com/idchrono/id-network/issues/334)). Tab order is now
-frequency-of-use: **Dashboard, Devices, Logs, Security, Downloads, Backups** (`TABS`, both forms). The
-**Downloads** tab reordered the same way — intro + shareable link, then **upload release** first, the versions catalog,
-and the set-once **update source for clients** last (the empty-catalog line reads "pick a staged release folder
-*above*" and — plan [#103](https://github.com/idchrono/id-network/issues/103) — repeats no artifacts dir, the intro owns
-that mention; the section's explanatory paragraph opens with the manifest.json fact, not a restatement of the heading) — and the update-source section now carries **one hint per meaning**: it opens with the effective URL, and
-while nothing is set and the mesh default itself is cleartext, the mesh-reach caveat and the plain-http warning merge
-into a single warn line naming the consequence ("clients could install binaries an attacker swapped on the way"); the
-dim mesh-default hint shows only when that default is *not* cleartext, so the two never stack. **Backups** saves a partial PATCH: the
+frequency-of-use: **Dashboard, Devices, Logs, Security, Downloads, Backups** (`TABS`, both forms; the Downloads tab
+and its later Maintenance section were removed by #461). **Backups** saves a partial PATCH: the
 body carries **only the fields that differ** from the loaded snapshot (the server's partial body keeps the rest), and
 an unchanged form toasts **nothing to save** without a round trip; plan #103 says the full credential-dump warning **once**
-— the tab's intro paragraph owns it, the "create now" and "download" tooltips name only their action. On the **public `/downloads/` page** the latest
-release leads and older ones collapse behind a closed **older versions (N)** `<details>`; each sha256 cell shows the
-admin table's **16-char prefix** with the full hash as the cell `title` plus a **copy** button whose own label flips to
-"copied" — the page stays dependency-light (no toast, no app stylesheet), and the deliberate call was noise over a 1:1 port.
-Plan [#92](https://github.com/idchrono/id-network/issues/92) deduped the admin pages further and gave all three sha cells
+— the tab's intro paragraph owns it, the "create now" and "download" tooltips name only their action.
+Plan [#92](https://github.com/idchrono/id-network/issues/92) deduped the admin pages further and gave the sha cells
 one implementation — the kit **`ShaCell`** (`packages/ui/src/components/ShaCell.tsx`: 16-char mono prefix + `copy the full
-sha-256`, the whole 64-char hash reaching the clipboard through kit `copyText` and never rendered as text): the **Downloads**
-and **Backups** tables pass `onCopied` so the page toasts **sha-256 copied** only after the write actually landed, the public
-page passes nothing and the button flips itself; on phones the public index now gets its own block — below 600 px the release
-`<table>` becomes `display: block; overflow-x: auto` and the `white-space: nowrap` fights on `th` / `.num` / `.sha` come off,
-so the table scrolls **inside itself** and never forces the document wider than the viewport. One word per
+sha-256`, the whole 64-char hash reaching the clipboard through kit `copyText` and never rendered as text): the
+**Backups** table passes `onCopied` so the page toasts **sha-256 copied** only after the write actually landed (without
+`onCopied` the button flips its own label to "copied"; the Downloads table and the public index that also used it are
+gone with #461). One word per
 concept: **`ui/src/glossary.ts`** pins `ADMIN_TOKEN_TERM` — the gate subtitle + placeholder, the 401 gate copy and the
 Security page all name the credential the **admin token**; the file's exception list keeps the server's own masked
 `admin code` log/banner wording deliberately out of the sweep ([web-admin-public-exposure](../guides/web-admin-public-exposure.md)),
@@ -522,10 +494,10 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
 - **compact (<600 px)**: the `.tab-bar` strip (since #60 one kit `NavBar` renders both forms — `components/NavBar.tsx`
   is a thin wrapper that still exports `TABS`), `<h1>` and the token
   button give way to the same `NavBar`'s compact ☰ form (`menu` + `menuInto` portal into the `<header>`, items = the
-  exported `TABS`: **Overview, Logs, Access, Maintenance** (plan [#120](https://github.com/idchrono/id-network/issues/120) folded the seven destinations into four task-oriented pages — Overview = Dashboard + Devices, Access = two-factor, Maintenance = downloads then backups then the temporary-files card (#237 S4), Logs unchanged — so every capability stays one click away; the old frequency-of-use order within a page is kept); footer = **change token**) in a sticky header; every table
-  (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, emitted by the
+  exported `TABS`: **Overview, Logs, Access, Maintenance** (plan [#120](https://github.com/idchrono/id-network/issues/120) folded the seven destinations into four task-oriented pages — Overview = Dashboard + Devices, Access = two-factor, Maintenance = the Server updates card ([#461](https://github.com/idchrono/id-network/issues/461)) then backups then the temporary-files card (#237 S4), Logs unchanged — so every capability stays one click away; the old frequency-of-use order within a page is kept); footer = **change token**) in a sticky header; every table
+  (clients, backups) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, emitted by the
   kit `Table`/`Td` family (#66 P4, no app file writes those attributes), icon buttons with
-  a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
+  a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx`;
   the kit `Modal` becomes a full-screen sheet with a sticky `ModalFooter` action bar (its bodies are kit components now, so
   the old "flatten the inner `.card`" rule is gone with #66 P5); toasts go full width.
 - **medium (600–1199 px)**: tables stay tables with tighter padding and scroll inside their `.table-wrap`; `main` is a
@@ -536,7 +508,7 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
   `src/__tests__/responsive-conventions.test.tsx`, physical check the demo fixture at 601/768/900 px.
 - **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts — from the shared layer alone, which since
   plan #92 also covers every `details > summary` (the revoked / older-releases disclosures included) and the plain
-  `a[download]` / `a.ghost` anchors (the Downloads rows, the Backups "download" link); the server's
+  `a[download]` / `a.ghost` anchors (the Backups "download" link); the server's
   id-specific half of that zone (the old `#logs-level` block) was dropped per #66 AC4, the select rendering off
   `ui.css`'s element-level rules.
 - **wide (≥1200 px)**: unchanged.
@@ -544,9 +516,9 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
 `npm run dev:demo` in `Web/ui` serves the admin SPA from fixtures for layout work (deps install once at the repo
 root — `npm ci`, the app is an npm workspace; open `http://localhost:5173/`, token
 `demo`; `demo/plugin.ts`, loaded only when `demo/dev.mjs` sets `IDNET_UI_DEMO=1`, so builds and tests never include it;
-artifact uploads and backup archives answer stub payloads). #114 added the missing `GET /api/downloads/source` fixture
-— the announced mesh root, or the pinned variant (`publicUrl` ≠ the pin) under `IDNET_UI_DEMO_PINNED=1` — so the
-downloads update-source section (Maintenance page) renders for layout work and its pinned state is demoable. #106 added the two fixtures that kept the 2FA section (Access page) and
+backup archives answer stub payloads; the #114 downloads-source fixture and its `IDNET_UI_DEMO_PINNED` switch left with
+the feature in #461, and `IDNET_UI_DEMO_SERVERUPDATE=current|available|error|unavailable|updating` demos the Server
+updates card — [control center](../features/server-web-ui/control-center.md)). #106 added the two fixtures that kept the 2FA section (Access page) and
 the join page un-auditable: `/api/security/*` answers the real `SecurityStatus` + TOTP setup/confirm/disable shapes
 (the 2FA section walks disabled → pending → enabled → disabled; codes are not checked, setup while enabled mirrors the real
 409), and the PUBLIC `GET /join/{token}` (serves the dev join bundle in place of the token URL — the browser keeps
@@ -717,10 +689,9 @@ hosts remain supported exits alongside the built-in one.
 - **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the node's overlay
   IP (`WebServer.StartMeshListener`; the primary host keeps its own bind, and a wildcard primary bind covers this
   endpoint instead of opening a second socket) — any peer can open the admin UI at
-  **`http://<server-ip>:8787`** ([mesh-access](../guides/mesh-access.md)) — and, with downloads on, the public
-  `/downloads/*` routes whose root `http://<server-ip>:8787/downloads/` is the default announced update source
-  ([public update source](#public-update-source)); every bind / rebind / stop raises `WebServer.MeshListenerChanged`,
-  which re-announces it. An overlay-IP reassignment rebinds it (see
+  **`http://<server-ip>:8787`** ([mesh-access](../guides/mesh-access.md)); every bind / rebind / stop raises
+  `WebServer.MeshListenerChanged` (before #461 that re-announced the mesh downloads root — [retired](#public-update-source-retired-461)).
+  An overlay-IP reassignment rebinds it (see
   IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin).
 - **Host shape + exit NAT.** `ServerNodeIface` (`src/IdNet.Server/Net/ServerNodeIface.cs`) applies the address +
   overlay-subnet route only — never a default route or DNS (`FullTunnel: false`). The forwarding half lives one step
@@ -846,7 +817,7 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
   success; `running` in the config response is true while a snapshot is in flight (the UI keeps its button off —
   and since plan #82 a 409 "a backup is already running" from **Create now** keeps it off too, cleared only by the
   next `running:false` payload; any other failure re-enables the button).
-- **Temporary-file reclamation (#237 S4 — wired):** that crashed-write `<name>.part` and its cousins — abandoned release-upload `.staging-*` dirs, data/downloads-dir atomic-write `*.tmp` siblings — are the debris classes [#237](https://github.com/idchrono/id-network/issues/237) reclaims through `GET /api/temp` / `POST /api/temp/clean` ([contract](web-api-contract.md)): `Maintenance/TempFilesService` composes the four sources with their owners' declarations (unregistered staging via `ReleasePublisher`'s live set, `.part` via `BackupService`, the two `*.tmp` classes) over the shared `IdNet.Core.Maintenance.TempFiles` scanner, and the Maintenance page's **Temporary files** card (kit `TempFilesPanel`, loaded on open and after a clean, never polled) shows and cleans the inventory. The scanner already shipped client-side: the Diagnostics → Storage inventory, delete-on-install and the 1 h `idnet-update-*` start sweep, alongside the manual update's two-step Download → Install ([client self-update](../features/client-updates/client-self-update.md)).
+- **Temporary-file reclamation (#237 S4 — wired):** that crashed-write `<name>.part` and the data dir's abandoned atomic-write `*.tmp` siblings are the debris classes [#237](https://github.com/idchrono/id-network/issues/237) reclaims through `GET /api/temp` / `POST /api/temp/clean` ([contract](web-api-contract.md)): `Maintenance/TempFilesService(dataDir, backups)` composes the two sources with their owners' declarations (`backup-part` via `BackupService`, `data-tmp` with a 5-minute stale floor; the release-staging and downloads-dir `*.tmp` classes left with the downloads catalog in #461) over the shared `IdNet.Core.Maintenance.TempFiles` scanner, and the Maintenance page's **Temporary files** card (kit `TempFilesPanel`, loaded on open and after a clean, never polled) shows and cleans the inventory. The scanner already shipped client-side: the Diagnostics → Storage inventory, delete-on-install and the 1 h `idnet-update-*` start sweep, alongside the manual update's two-step Download → Install ([client self-update](../features/client-updates/client-self-update.md)).
 - The `Completed` event (result + optional error) drives the web UI's SSE toast; the UI refetches
   `GET /api/backups` after.
 

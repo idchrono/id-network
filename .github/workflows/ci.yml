@@ -102,8 +102,7 @@ jobs:
         run: ./scripts/build.sh --release --android --out release
 
   # The hermetic bash harnesses of the release and install scripts — the build.sh --release layout, the GitHub Release
-  # install bootstraps, the server-rendered bootstraps, update-server.sh, open-firewall.sh: fakes on PATH, no network,
-  # no root, seconds in total.
+  # install bootstraps, open-firewall.sh: fakes on PATH, no network, no root, seconds in total.
   script-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10

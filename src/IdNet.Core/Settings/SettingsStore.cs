@@ -38,13 +38,10 @@ public sealed class SettingsStore
     /// env <c>IDNET_WEB_TRUST_PROXY</c> hard-overrides for the process while set.</summary>
     public const string TrustProxyKey = "trustProxy";
 
-    /// <summary>The downloads on/off switch (spec #236, formerly env-only <c>IDNET_DL</c>): a bool, toggled live through
-    /// <c>PUT /api/downloads/config</c>; env <c>IDNET_DL</c> hard-overrides at boot when set.</summary>
-    public const string DownloadsEnabledKey = "downloadsEnabled";
-
-    /// <summary>The downloads artifacts dir (spec #236, formerly <c>--dl-dir</c>/<c>IDNET_DL_DIR</c>): a path string;
-    /// changing it reloads the catalog live. Env <c>IDNET_DL_DIR</c> wins at boot; absent = the sibling of the data dir.</summary>
-    public const string DownloadsDirKey = "downloadsDir";
+    /// <summary>The server keys retired by spec #461 with the server's release hosting: the downloads switch, the downloads
+    /// dir and the public update source. The server <see cref="Forget"/>s them at boot, so they are ignored and dropped on the
+    /// next save (the round-trip-unknown-keys rule would otherwise keep them forever).</summary>
+    public static readonly IReadOnlyList<string> RetiredServerKeys = ["downloadsEnabled", "downloadsDir", "publicDownloadsUrl"];
 
     // Indented + trailing newline on disk — the same human-readable style as networks.json and the backup manifest. Keys inside
     // "settings" are written exactly as stored (no naming policy): they are data, not DTO properties.
@@ -148,6 +145,18 @@ public sealed class SettingsStore
         }
 
         Changed?.Invoke(key);
+    }
+
+    /// <summary>Drops one key from memory WITHOUT writing the file (spec #461's retired keys): the value is gone for every
+    /// reader at once and disappears from disk with the next <see cref="Set{T}"/> — a key nobody sets again never costs a
+    /// write at boot. True when the key was present. No <see cref="Changed"/> event: nothing was set.</summary>
+    public bool Forget(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        lock (_gate)
+        {
+            return _settings.Remove(key);
+        }
     }
 
     /// <summary>The realtime log level (plan task 03), stored under <see cref="LogLevelKey"/> as the token string. Reads through

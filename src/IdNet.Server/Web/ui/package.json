@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "dev:demo": "node demo/dev.mjs",
-    "build": "tsc && vite build --mode index && vite build --mode join && vite build --mode downloads",
+    "build": "tsc && vite build --mode index && vite build --mode join",
     "preview": "vite preview",
     "test": "vitest run"
   },

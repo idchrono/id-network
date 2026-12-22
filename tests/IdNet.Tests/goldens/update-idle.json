@@ -12,6 +12,7 @@
       "detail": "no usable manifest at https://github.com/idchrono/id-network/releases/latest/download/manifest.json"
     },
     "autoUpdate": false,
+    "source": "https://github.com/idchrono/id-network/releases/latest/download/",
     "staged": false,
     "downloading": false
   }

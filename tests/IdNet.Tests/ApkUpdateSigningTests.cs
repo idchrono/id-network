@@ -55,20 +55,20 @@ public class ApkUpdateSigningTests
         var signed = TestManifests.SignedJson(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha));
         var foreignPin = UpdateSigning.PublicHex(Convert.FromHexString(new string('f', 64))); // a valid key from another server's seed
 
-        Assert.Contains("does not verify against this client's pinned update key", Gate(signed, null, foreignPin), StringComparison.Ordinal);
+        Assert.Contains("does not verify against the built-in release key", Gate(signed, null, foreignPin), StringComparison.Ordinal);
 
         var i = signed.IndexOf("\"signature\":\"", StringComparison.Ordinal) + "\"signature\":\"".Length + 5; // flip one hex digit of the signature itself
         var corrupt = signed.Substring(0, i) + (signed[i] == 'a' ? 'b' : 'a') + signed.Substring(i + 1);
-        Assert.Contains("does not verify against this client's pinned update key", Gate(corrupt, null, TestManifests.PinnedHex), StringComparison.Ordinal);
+        Assert.Contains("does not verify against the built-in release key", Gate(corrupt, null, TestManifests.PinnedHex), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void No_Pin_And_No_Announcement_Fails_Closed_Naming_Connecting_First()
+    public void No_Release_Key_Fails_Closed_Naming_The_Missing_Key()
     {
         var signed = TestManifests.SignedJson(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha)); // even a signed document proves nothing without a key to check it against
         var rejection = Gate(signed, null, null);
         Assert.NotNull(rejection);
-        Assert.Contains("connect to your server once", rejection, StringComparison.Ordinal);
+        Assert.Contains("no release key is built into this build", rejection, StringComparison.Ordinal);
         Assert.Contains("nothing was downloaded", rejection, StringComparison.Ordinal);
     }
 

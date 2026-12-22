@@ -93,7 +93,7 @@ jobs:
           npm run test --workspace @idnet/server-ui
 
       # The Linux half of ci.yml's script gates: build.sh --release layout, the install bootstraps this release feeds,
-      # update-server.sh, open-firewall.sh. (The install.ps1 harness needs a Windows runner — it gates PRs in ci.yml.)
+      # open-firewall.sh. (The install.ps1 harness needs a Windows runner — it gates PRs in ci.yml.)
       - name: Script harnesses (scripts/tests/*.test.sh)
         run: bash scripts/tests/run-all.sh
 
@@ -110,8 +110,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # release/* leaves dotfiles out on purpose: GitHub renames an asset whose name starts with '.', so the
-          # build's .release-stamp (the input of the operator-side `idnet-server publish-release <dir>`) used to land
-          # as a meaningless 'default.release-stamp'. The tag is the version; manifest.json lists the platforms.
+          # build's .release-stamp (a local build's version record) used to land as a meaningless
+          # 'default.release-stamp'. The tag is the version; manifest.json lists the platforms.
           if [ "${{ steps.channel.outputs.prerelease }}" = "true" ]; then
             echo "publishing '$GITHUB_REF_NAME' as a DEV release (prerelease — kept out of releases/latest, the stable feed)"
             gh release create "$GITHUB_REF_NAME" --prerelease --latest=false release/*

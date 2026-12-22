@@ -4,7 +4,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The SERVER's Usage text + CLI surface after the spec #236 slim-down: the usage block documents exactly the kept
-/// options (<c>--tcp --udp --data --log-level --web-port --public-url --web-totp-reset</c> plus the IDNET_* boot env), and every
+/// options (<c>--tcp --udp --data --log-level --web-port --web-totp-reset</c> plus the IDNET_* boot env; spec #461 names <c>--public-url</c> only as retired), and every
 /// removed option (<c>--networks --web-host --public-ip --web-trust-proxy --flood-guard --dl --dl-dir --web-token
 /// --public-downloads-url</c>) is an unknown first-arg option: exit 2 + the usage on stderr, no compatibility shim. The const is
 /// file-local to Program.cs, so the binary's real -h entry point (prints Usage to stdout, exit 0) is the production path under
@@ -25,12 +25,14 @@ public sealed class ServerUsageTextTests
         Assert.Contains("--data DIR", stdout);
         Assert.Contains("--log-level LEVEL", stdout);
         Assert.Contains("--web-port [PORT]", stdout); // the rename shipped (was --web)
-        Assert.Contains("--public-url URL", stdout); // the rename shipped (was --public-downloads-url)
+        Assert.Contains("retired --public-url URL flag", stdout); // spec #461: named only as retired (accepted, ignored, warned)
+        Assert.Contains("update from GitHub Releases", stdout);
         Assert.Contains("--web-totp-reset", stdout);
         Assert.Contains("<data>/web-token", stdout); // the persisted generated code an operator can actually read
         Assert.Contains("default warn", stdout); // the log-level default after the slim-down
 
         // …and the env overrides that replaced the removed flags.
+        // (spec #461: IDNET_DL, IDNET_DL_DIR and IDNET_PUBLIC_URL stay named — as the retired, ignored env.)
         foreach (var env in new[] { "IDNET_TCP_PORT", "IDNET_UDP_PORT", "IDNET_DATA_DIR", "IDNET_WEB (0/1)", "IDNET_WEB_PORT", "IDNET_WEB_TOKEN", "IDNET_WEB_TRUST_PROXY", "IDNET_PUBLIC_IP", "IDNET_LOG_LEVEL", "IDNET_DL", "IDNET_DL_DIR", "IDNET_PUBLIC_URL" })
         {
             Assert.Contains(env, stdout);

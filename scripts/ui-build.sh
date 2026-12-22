@@ -2,8 +2,8 @@
 # Regenerate BOTH web UI single-file bundles (React + Vite sources -> committed static files):
 #   src/IdNet.Client.Core/Web/ui -> src/IdNet.Client.Core/Web/static/index.html (one self-contained file,
 #     embedded into every client binary by the csproj's Web/static/** EmbeddedResource glob)
-#   src/IdNet.Server/Web/ui      -> src/IdNet.Server/Web/static/{index,join,downloads}.html (three
-#     self-contained files — admin SPA, join page, downloads index — served/embedded flat by the server)
+#   src/IdNet.Server/Web/ui      -> src/IdNet.Server/Web/static/{index,join}.html (two
+#     self-contained files — admin SPA, join page — served/embedded flat by the server)
 # Needs Node.js 20+ with npm; dotnet builds (scripts/build.sh) never need Node — they embed/serve the
 # already-generated files. The two Web/ui apps are npm workspaces of the root package.json, so
 # dependencies install ONCE at the repo root from the single root package-lock.json. Run this after
@@ -35,4 +35,4 @@ for WORKSPACE in @idnet/client-ui @idnet/server-ui; do
   npm run build --workspace "$WORKSPACE"
 done
 
-echo "done: src/IdNet.Client.Core/Web/static/index.html and src/IdNet.Server/Web/static/{index,join,downloads}.html regenerated — commit them together with your Web/ui changes."
+echo "done: src/IdNet.Client.Core/Web/static/index.html and src/IdNet.Server/Web/static/{index,join}.html regenerated — commit them together with your Web/ui changes."

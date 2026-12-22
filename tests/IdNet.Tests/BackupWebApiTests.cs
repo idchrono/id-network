@@ -139,16 +139,13 @@ public class BackupWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Patch_Config_Refuses_A_Directory_Overlapping_The_Data_Or_Downloads_Dir()
+    public async Task Patch_Config_Refuses_A_Directory_Overlapping_The_Data_Dir()
     {
-        // spec #315: the Backups card's directory field, wired the way Program.cs wires it (the live downloads dir)
-        var dlRoot = Path.Combine(Path.GetTempPath(), $"idnet-backupweb-dl-{Guid.NewGuid():N}");
-        var downloads = Path.Combine(dlRoot, "idnet-downloads");
-        _svc.DownloadsDirectory = () => downloads;
+        // spec #315: the Backups card's directory field (spec #461: the downloads-dir rule is gone with the downloads dir)
         var manifest = Path.Combine(_dataDir, "backups.json");
         var before = File.ReadAllBytes(manifest);
 
-        foreach (var bad in new[] { _dataDir, Path.GetDirectoryName(_dataDir)!, downloads, Path.Combine(downloads, "backups"), dlRoot })
+        foreach (var bad in new[] { _dataDir, Path.GetDirectoryName(_dataDir)! })
         {
             var err = await Assert400Async(JsonSerializer.Serialize(new { directory = bad, keep = 3 }));
             Assert.Contains("'directory' rejected", err);

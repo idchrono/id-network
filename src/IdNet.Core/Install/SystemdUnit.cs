@@ -52,6 +52,11 @@ public static class SystemdUnit
             sb.Append("ProtectHome=true\n");
         }
 
+        if (d.ReadWritePaths is { Length: > 0 } writable)
+        {
+            sb.Append("ReadWritePaths=").Append(writable).Append('\n');
+        }
+
         if (d.AmbientCapabilities is { Length: > 0 } caps)
         {
             sb.Append("AmbientCapabilities=").Append(caps).Append('\n');

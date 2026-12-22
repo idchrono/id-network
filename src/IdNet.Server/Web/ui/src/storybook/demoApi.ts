@@ -1,20 +1,20 @@
 // Storybook-only demo API (plan #155): the real page components render against the same fixtures the dev demo serves,
 // so a story shows the shipped composition instead of a second hand-built mock. Installed per story, removed on unmount.
-// Spec #236 task 04: the /api/settings/* and /api/downloads/config routes answer live (PUTs mutate the state like the
-// dev plugin does), and DemoApiOptions.demo passes the fixture state switches, so composite stories can show the
-// env-pinned trust list, the restart-required bind and the downloads-off card without a server.
+// Spec #236 task 04: the /api/settings/* routes answer live (PUTs mutate the state like the dev plugin does), and
+// DemoApiOptions.demo passes the fixture state switches, so composite stories can show the env-pinned trust list, the
+// restart-required bind and (spec #461) every Server updates card state without a server.
 import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, type DemoOptions, type DemoState } from "../../demo/fixtures";
 
 export interface DemoApiOptions {
     join?: "live" | "expired" | "unknown";
-    demo?: DemoOptions; // the IDNET_UI_DEMO_* matrix — incl. spec #334's exit: on | pending | degraded
+    demo?: DemoOptions; // the IDNET_UI_DEMO_* matrix — incl. spec #334's exit: on | pending | degraded and spec #461's serverUpdate
 }
 
 // Same coarse validators the dev plugin and the vitest fake run — see demo/plugin.ts.
 const isV4 = (v: string): boolean => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(v) && v.split(".").every((p) => Number(p) <= 255);
 const isIpLiteral = (v: string): boolean => isV4(v) || v.includes(":");
 
-// One /api/settings/*|/api/downloads* mutation; every branch mirrors the real endpoint's wording (demo/plugin.ts is the
+// One /api/settings/* mutation; every branch mirrors the real endpoint's wording (demo/plugin.ts is the
 // full reference — story composites only exercise the happy paths, but the copy stays identical).
 async function mutate(s: DemoState, p: string, init: RequestInit | undefined): Promise<Response | null> {
     const err = (status: number, error: string): Response =>
@@ -52,17 +52,6 @@ async function mutate(s: DemoState, p: string, init: RequestInit | undefined): P
         }
         return ok(s.publicIp);
     }
-    if (p === "/api/downloads/config") {
-        if (!body || (body.enabled === undefined && body.dir === undefined)) return err(400, 'a JSON body with "enabled" (bool) and/or "dir" (string) is required');
-        if (body.enabled !== undefined && typeof body.enabled !== "boolean") return err(400, "bad 'enabled' — expected true|false");
-        if (body.dir !== undefined && (typeof body.dir !== "string" || body.dir.trim() === "")) return err(400, "bad 'dir' — expected a non-empty path string");
-        s.downloads = {
-            ...s.downloads,
-            enabled: typeof body.enabled === "boolean" ? body.enabled : s.downloads.enabled,
-            dir: typeof body.dir === "string" ? body.dir.trim() : s.downloads.dir,
-        };
-        return ok({ enabled: s.downloads.enabled, dir: s.downloads.dir });
-    }
     return null;
 }
 
@@ -79,18 +68,11 @@ export function installDemoApi(opts: DemoApiOptions = {}): () => void {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), "http://storybook.local");
         const p = url.pathname;
-        const bodyOf = (): Record<string, unknown> => {
-            try {
-                return JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-            } catch {
-                return {};
-            }
-        };
         if (init?.method === "PUT") {
             const res = await mutate(s, p, init);
             if (res) return res;
         }
-        if (p === "/api/auth/status") return json({ totpRequired: false, version: "2026.11.12-story", uptimeSeconds: 536_400 });
+        if (p === "/api/auth/status") return json({ totpRequired: false, version: s.version, uptimeSeconds: 536_400 });
         if (p === "/api/clients") return json({ clients: s.clients });
         if (p === "/api/dashboard") return json(dashboardFor(s, url.searchParams));
         if (p === "/api/server/mesh") return json(s.mesh);
@@ -101,27 +83,13 @@ export function installDemoApi(opts: DemoApiOptions = {}): () => void {
         if (p === "/api/settings/trust-proxy") return json(s.trustProxy);
         if (p === "/api/settings/public-ip") return json(s.publicIp);
         if (p === "/api/security/status") return json(s.security);
-        if (p === "/api/downloads") return json(s.downloads.enabled ? s.downloads : { ...s.downloads, versions: [], staging: [] });
-        if (p === "/api/downloads/config") return json({ enabled: s.downloads.enabled, dir: s.downloads.dir });
-        if (p === "/api/downloads/source")
-            return s.downloads.enabled
-                ? json(s.downloadsSource)
-                : new Response(JSON.stringify({ error: "downloads are disabled on this server" }), { status: 503, headers: { "Content-Type": "application/json" } }); // the server-verbatim 503 body (DownloadsEndpoints.cs)
         if (p === "/api/backups") return json(s.backups);
-        if (p === "/api/downloads/source") {
-            if (init?.method === "PUT") {
-                const raw = String(bodyOf().publicUrl ?? "").trim();
-                if (s.downloadsSource.pinned) return httpError(409, "the public update source is pinned by --public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL");
-                const u = raw ? (raw.endsWith("/") ? raw : raw + "/") : null;
-                s.downloadsSource = { publicUrl: u, effectiveBaseUrl: u ?? "http://10.77.0.1:8787/downloads/", pinned: false };
-            }
-            return json(s.downloadsSource);
-        }
+        // spec #461: the Server updates card — check answers the seeded snapshot; a story press of Update answers the gate's
+        // 409 wording (stories show states, they never walk a restart: the dev demo does that).
+        if (p === "/api/server/update") return json(s.serverUpdate);
+        if (p === "/api/server/update/check") return json(s.serverUpdate);
+        if (p === "/api/server/update/run") return httpError(409, s.serverUpdate.canInstall ? "an update is already being applied" : (s.serverUpdate.installUnavailable ?? "no server update available"));
         // public pages
-        if (p === "/downloads/manifest.json") {
-            const latest = s.downloads.versions.find((v) => v.latest)?.version ?? null;
-            return json({ latest, versions: s.downloads.versions.map((v) => ({ version: v.version, artifacts: v.artifacts })) });
-        }
         if (p === "/status") {
             const live = opts.join !== "expired" && opts.join !== "unknown";
             return json({ live, reason: live ? null : opts.join === "expired" ? "expired" : "unknown" });

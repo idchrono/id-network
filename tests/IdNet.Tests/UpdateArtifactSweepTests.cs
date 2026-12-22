@@ -180,14 +180,14 @@ public class UpdateArtifactSweepTests
 
         public DesktopApp App { get; }
 
-        /// <summary>Lands an offer the production way (plan #53): the base URL becomes the update source and its signed
+        /// <summary>Lands an offer the production way (spec #461): the base URL stands in for the official feed root and its signed
         /// manifest (answered through the fetcher seam) lists <see cref="Newer"/> with the given sha; returns once the offer stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
-            App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex;
+            App.Updates.SourceProvider = () => baseUrl; // spec #461: a loopback stand-in for the official feed root (internal seam)
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
                 ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
-            App.UpdateSettings.SetSource(baseUrl);
+            await App.Updates.CheckAsync(); // direct: the app's own start-of-life check of the real root may still be in flight (its result is dropped — the source moved)
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }
 

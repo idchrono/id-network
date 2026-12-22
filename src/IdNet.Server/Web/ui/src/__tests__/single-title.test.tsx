@@ -30,14 +30,15 @@ describe("single-title on merged pages (plan #120)", () => {
         expect(h2Texts(root)).not.toContain("two-factor authentication"); // section titles are not page-level
     });
 
-    it("Maintenance: the page title is the first <h2>; downloads and backups are <h3> section titles", async () => {
+    it("Maintenance: the page title is the first <h2>; server updates and backups are <h3> section titles", async () => {
         const { view } = await renderAuthed();
         await openTab("Maintenance");
         const root = view.container;
         expect(root.querySelector("h2")?.textContent).toBe("maintenance");
-        expect(hasH3(root, "downloads")).toBe(true);
+        expect(hasH3(root, "Server updates")).toBe(true);
         expect(hasH3(root, "backups")).toBe(true);
-        expect(h2Texts(root)).not.toContain("downloads");
+        expect(hasH3(root, "downloads")).toBe(false); // spec #461: the Downloads card is gone
+        expect(h2Texts(root)).not.toContain("Server updates");
         expect(h2Texts(root)).not.toContain("backups");
     });
 
