@@ -171,6 +171,7 @@ public class WinNetConfigTests
     [InlineData(typeof(WinTun))]
     [InlineData(typeof(WinDnsOverride))] // safe to pin since plan windows-exit-rules-dns-observation task 03: the dead SetCurrentAddressEntries import (absent from Win11 24H2+ iphlpapi) is gone — only documented exports remain
     [InlineData(typeof(ServiceRuntime))] // plan windows-client-real-service: the SCM trio (StartServiceCtrlDispatcherW / RegisterServiceCtrlHandlerExW / SetServiceStatus)
+    [InlineData(typeof(WinNetworkMonitor))] // #407: NotifyRouteChange2 / CancelMibChangeNotify2 (the old NotifyRouteChangeCancel import was never an export)
     public void Every_System_PInvoke_Resolves_To_A_Real_Export(Type owner)
     {
         if (!OperatingSystem.IsWindows())

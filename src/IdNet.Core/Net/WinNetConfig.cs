@@ -460,6 +460,15 @@ public static class WinNetConfig
         return best is { } row ? new Egress(row.NextHop.Address() ?? IPAddress.Any, NetLuid.FromUlong(row.InterfaceLuid), row.InterfaceIndex) : null;
     }
 
+    /// <summary>The route-change filter of the Windows network watch (#407): does this <c>NotifyRouteChange2</c> callback row
+    /// (a <c>PMIB_IPFORWARD_ROW2</c>) describe a change of a DEFAULT route? A null row carries no data and signals (a
+    /// change we cannot rule out); otherwise only a <c>/0</c> does. A handover always adds, removes or re-metrics a
+    /// <c>0.0.0.0/0</c> — the row <see cref="DefaultRouteEgress"/> reads — while idnet never writes one on Windows (its
+    /// /1 halves, /32 escape and /32 host routes are filtered out), so its own route writes cannot re-trigger the watch.
+    /// Public because its caller lives in IdNet.Client.Windows while <see cref="MibIpForwardRow2"/> is internal here.</summary>
+    public static bool IsDefaultRouteChange(IntPtr row) =>
+        row == IntPtr.Zero || Marshal.PtrToStructure<MibIpForwardRow2>(row).DestinationPrefix.PrefixLength == 0;
+
     /// <summary>NETIO_STATUS success is ERROR_SUCCESS(0); anything else IS the Win32 error code.</summary>
     private static void Check(uint status, string what)
     {
