@@ -214,12 +214,22 @@ another self-hosted runner added later). One runner instance serves one job at a
 each other instead of running in parallel; `script-tests-windows` stays on GitHub-hosted `windows-latest` and
 `release.yml` stays on `ubuntu-latest` (it is the job that carries the `IDNET_RELEASE_SIGN_KEY` signing secret). Since
 the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
-only after the maintainer approves it, never automatically on the host. `web-ui-tests` pins `NPM_CONFIG_CACHE` to the
-runner-owned `/home/idchrono/actions-runner/.npm-cache`: `setup-node` keys its npm cache by the cache directory's
-absolute path, so the GitHub-hosted cache (under `/home/runner`) never restores on the self-hosted host — and the
-host's `~/.npm` is the developer's multi-gigabyte cache, which the post step uploaded whole on the first run (a 2.5 GB
-upload that stalled the queued gates; the run was cancelled). With the dedicated cache dir `setup-node` saves and
-restores the repo's ~50 MB cache on this host, and the developer's `~/.npm` stays out of CI. The repository ruleset (`develop` +
+only after the maintainer approves it, never automatically on the host. **Caches on the self-hosted runner are the
+host's persistent directories, not the GitHub Actions cache**, so a run costs almost no dependency traffic: `dotnet-tests`
+has no `actions/cache` step for NuGet — `~/.nuget/packages` persists across jobs and `dotnet test` restores from the
+local global-packages folder, whereas the GitHub cache used to download its ~135 MB archive into that same folder on
+every run (and upload a fresh one whenever the key changed). `web-ui-tests` pins
+`NPM_CONFIG_CACHE=/home/idchrono/actions-runner/.npm-cache` and does **not** use `setup-node`'s `cache: npm`: the
+GitHub cache would fetch (and re-upload on a miss) a ~50 MB archive per run, while the local cache dir — populated by
+the job's first `npm ci`, never the developer's multi-gigabyte `~/.npm` — already holds every package, and
+`npm ci --prefer-offline --no-audit --no-fund` installs from it without registry or audit round-trips (a package
+missing from the cache is still fetched). History: before the cache dir was pinned, `setup-node` keyed this host's
+cache by `/home/idchrono/.npm` (the cache version hashes the absolute cache path, so the GitHub-hosted cache under
+`/home/runner` never restored) and its post step tried to upload that whole 6.6 GB cache (2.5 GB compressed, which
+stalled the queued gates; the run was cancelled). Both android-workload steps run `dotnet workload list` first and
+call `dotnet workload install android` only when the workload is missing: the persistent SDK in `~/.dotnet` already
+carries it, and a bare install queries the workload feed for updates on every run. The only GitHub cache users left
+are `release.yml` on GitHub-hosted runners; the node cache entries the self-hosted runs created were deleted. The repository ruleset (`develop` +
 `master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
 workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
 PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every
