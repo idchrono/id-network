@@ -490,7 +490,7 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups,
+                var webOptions = new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
                     ServerNode: serverNode?.State, Security: security, TrustProxy: trustState, Settings: settings,
@@ -508,18 +508,38 @@ int Serve(string[] a)
                     Temp: new IdNet.Server.Maintenance.TempFilesService(dataDir, backups),
                     // The Server updates card (spec #461): GET/POST /api/server/update* + the server-update SSE record.
                     ServerUpdate: serverUpdate)
-                { Host = webBind }); // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
-                web.Start();
+                { Host = webBind }; // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
+                web = new IdNet.Server.Web.WebServer(webOptions);
+                var effectiveBind = webBind;
+                try
+                {
+                    web.Start();
+                }
+                catch (Exception ex) when (!IsLoopbackBind(webBind)) // spec #409: a saved non-loopback address this host cannot bind (a typo, a moved DHCP lease, :: without IPv6) must not crash-loop the whole server
+                {
+                    var reason = BindExceptionReason(ex);
+                    try { web.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* the failed host must not leak */ }
+                    effectiveBind = IPAddress.Loopback;
+                    web = new IdNet.Server.Web.WebServer(webOptions with
+                    {
+                        Host = IPAddress.Loopback,
+                        BindFailure = new IdNet.Server.Web.WebBindFailure(webBind, reason),
+                    });
+                    web.Start(); // a failure of the loopback fallback itself stays fatal (the outer catch exits 1)
+                    var bindLabel = webBind.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{webBind}]" : webBind.ToString();
+                    ServerLog.Error($"web bind: cannot listen on {bindLabel}:{wp} ({reason}) — serving the admin ui on 127.0.0.1; fix or clear the bind address on the server access card, then restart");
+                }
+
                 serverUpdate?.Start(cts.Token); // spec #461: one check now that the web host is up, then every ~6 h — never stacking
 
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
-                if (IsLoopbackBind(webBind))
+                if (IsLoopbackBind(effectiveBind))
                 {
                     ServerLog.Info($"            (remote access: ssh -L {wp}:127.0.0.1:{wp} <host>  then open http://127.0.0.1:{wp})"); // '<host>' is a literal the operator replaces — the loopback bind makes the tunnel the outside path
                 }
                 else
                 {
-                    var bindScope = IsWildcardBind(webBind) ? "all interfaces" : webBind.ToString();
+                    var bindScope = IsWildcardBind(effectiveBind) ? "all interfaces" : effectiveBind.ToString();
                     ServerLog.Warn($"web bind: the admin ui is reachable beyond loopback (bound to {bindScope}) over plain HTTP — the admin code and any TOTP code travel unencrypted; put TLS in front (IDNET_WEB_TRUST_PROXY) and keep 2FA + a strong admin code on");
                 }
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -599,6 +619,21 @@ int Serve(string[] a)
 
 // ---- shared helpers ----------------------------------------------------------------
 static string Short(string nodeIdHex) => nodeIdHex.Length >= 8 ? nodeIdHex[..8] : nodeIdHex;
+
+// The reason a primary web bind failed: the first socket error on the exception chain (the platform's own
+// "Cannot assign requested address" / "The requested address is not valid in its context."), else Kestrel's message.
+static string BindExceptionReason(Exception ex)
+{
+    for (var e = ex; e is not null; e = e.InnerException)
+    {
+        if (e is SocketException && !string.IsNullOrWhiteSpace(e.Message))
+        {
+            return e.Message;
+        }
+    }
+
+    return ex.Message;
+}
 
 // Display label: prefer the device hostname, fall back to a short node id when unknown.
 static string Name(string? hostname, string nodeIdHex) => !string.IsNullOrEmpty(hostname) ? hostname : Short(nodeIdHex);

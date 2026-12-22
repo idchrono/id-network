@@ -1,11 +1,17 @@
 ---
 type: Guide
 title: Deploy and run
-description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
+description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
 sources:
+  - id: spec-405
+    resource: https://github.com/idchrono/id-network/issues/405
+    title: 'Release APKs are debug-signed with a new key per build, so no Android install can update in place — one persistent release keystore (IDNET_ANDROID_KEYSTORE_B64 / IDNET_ANDROID_KEYSTORE_PASS secrets, the pinned certificate SHA-256 committed in release.yml), build.sh --sign-android + the post-publish signer check, versionCode from the version stamp, the one-time uninstall of debug-signed installs'
+  - id: spec-409
+    resource: https://github.com/idchrono/id-network/issues/409
+    title: 'A saved bind address the host cannot bind crash-looped the whole server — PUT /api/settings/bind refuses an address this host does not carry (and the node''s own overlay IP, and :: without IPv6) when it is saved, and a boot that cannot bind the saved address falls back to loopback with one Error line instead of exiting 1'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — publish-release, update-server.sh and the server downloads gone; the server runs as root by default and updates itself from the Maintenance page; the ordered 3-step rollout, the leftovers to delete, the public-repository requirement'
@@ -35,7 +41,7 @@ sources:
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
     title: The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing
@@ -129,7 +135,7 @@ sources:
     title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, in on idnetE* — no downloads port since #40, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
   - id: build-script
     resource: scripts/build.sh
-    title: --release emits the canonical client AND server artifact names + .release-stamp; the git-keyed reuse markers live here now (spec #215, server names spec #234)
+    title: --release emits the canonical client AND server artifact names + .release-stamp; the git-keyed reuse markers live here now (spec #215, server names spec #234); the APK's release signing from IDNET_ANDROID_* inputs, --sign-android + the apksigner signer check and the versionCode derived from the version stamp (spec #405)
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -172,6 +178,14 @@ secret.
 # pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
 
+The APK a local build produces is signed with this machine's **SDK debug key** — fine for sideloading onto your own
+test device, never for distribution: it cannot update a phone that runs a release APK, nor can a release update it
+([APK signing](#apk-release-signing-spec-405)). `build.sh` release-signs the APK instead when all three signing inputs
+are set (`IDNET_ANDROID_KEYSTORE`, `IDNET_ANDROID_KEY_ALIAS`, `IDNET_ANDROID_KEYSTORE_PASS`; some but not all is
+refused before anything is published), and `--sign-android` makes that mandatory — the release workflow's mode. Every
+APK build passes a versionCode derived from the version stamp (`-p:ApplicationVersion`); a version that is no
+`YYYY.MM.DD.HHMM[SS]` stamp (`--version dev`) gets versionCode 1 with a note, and is refused under `--sign-android`.
+
 ## Release via GitHub Actions (the official client update feed, spec #378)
 
 Pushing a version tag builds every release platform in ONE pass and publishes a GitHub Release whose signed
@@ -191,7 +205,31 @@ job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, 
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`; the server-rendered bootstrap and
 `update-server.sh` harnesses were deleted with their subjects in #461)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
-fails on any gate result other than success; a new gate only joins its `needs`). The repository ruleset (`develop` +
+fails on any gate result other than success; a new gate only joins its `needs`). The five Linux gates (including
+`verify`) run on the repository's **self-hosted runner** `ubuntu-dev` through `runs-on: [self-hosted, linux, x64, idnet]`
+— the runner is registered at repository level, installed as the systemd service
+`actions.runner.idchrono-id-network.ubuntu-dev.service`, and carries the labels `self-hosted`, `Linux`, `X64`,
+`ubuntu-2604`, `docker`, `idnet` (workflows target the `idnet` label so the tasks only land on this host, never on
+another self-hosted runner added later). One runner instance serves one job at a time, so those gates queue behind
+each other instead of running in parallel; `script-tests-windows` stays on GitHub-hosted `windows-latest` and
+`release.yml` stays on `ubuntu-latest` (it is the job that carries the `IDNET_RELEASE_SIGN_KEY` signing secret). Since
+the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
+only after the maintainer approves it, never automatically on the host. **Caches on the self-hosted runner are the
+host's persistent directories, not the GitHub Actions cache**, so a run costs almost no dependency traffic: `dotnet-tests`
+has no `actions/cache` step for NuGet — `~/.nuget/packages` persists across jobs and `dotnet test` restores from the
+local global-packages folder, whereas the GitHub cache used to download its ~135 MB archive into that same folder on
+every run (and upload a fresh one whenever the key changed). `web-ui-tests` pins
+`NPM_CONFIG_CACHE=/home/idchrono/actions-runner/.npm-cache` and does **not** use `setup-node`'s `cache: npm`: the
+GitHub cache would fetch (and re-upload on a miss) a ~50 MB archive per run, while the local cache dir — populated by
+the job's first `npm ci`, never the developer's multi-gigabyte `~/.npm` — already holds every package, and
+`npm ci --prefer-offline --no-audit --no-fund` installs from it without registry or audit round-trips (a package
+missing from the cache is still fetched). History: before the cache dir was pinned, `setup-node` keyed this host's
+cache by `/home/idchrono/.npm` (the cache version hashes the absolute cache path, so the GitHub-hosted cache under
+`/home/runner` never restored) and its post step tried to upload that whole 6.6 GB cache (2.5 GB compressed, which
+stalled the queued gates; the run was cancelled). Both android-workload steps run `dotnet workload list` first and
+call `dotnet workload install android` only when the workload is missing: the persistent SDK in `~/.dotnet` already
+carries it, and a bare install queries the workload feed for updates on every run. The only GitHub cache users left
+are `release.yml` on GitHub-hosted runners; the node cache entries the self-hosted runs created were deleted. The repository ruleset (`develop` +
 `master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
 workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
 PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every
@@ -212,6 +250,36 @@ Prerequisite: the repository must be **public** — private-repo release assets 
 and since #461 there is no fallback source: a private repository leaves every client and the server with no update
 path (an operator action outside the implementation).
 
+**One-time APK release keystore mint (operator, spec [#405](https://github.com/idchrono/id-network/issues/405)).**
+Every published APK is signed with ONE persistent release key, so installed phones update in place (Android refuses an
+update signed by any other key). Mint it once, beside the manifest key:
+
+```bash
+keytool -genkeypair -v -keystore idnet-release.p12 -storetype PKCS12 -alias idnet-release \
+        -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=idnet release"
+base64 -w0 idnet-release.p12                                  # -> the secret IDNET_ANDROID_KEYSTORE_B64
+keytool -list -v -keystore idnet-release.p12 -alias idnet-release   # -> the certificate's SHA256: line
+```
+
+1. Store the base64 text as the GitHub Actions secret **`IDNET_ANDROID_KEYSTORE_B64`** and the keystore password as
+   **`IDNET_ANDROID_KEYSTORE_PASS`** (PKCS12 has one password; the key alias is fixed in the workflow as
+   `idnet-release`).
+2. Keep `idnet-release.p12` and its password in the **offline backup next to the manifest seed**. A lost keystore
+   forces the one-time uninstall below on every phone again; a leaked one lets someone sign APKs that install over
+   users' builds — the in-app updater still installs only what a manifest signed by the release key offers (the
+   [#210 trust gate](../features/client-updates/client-self-update.md#trust-model-one-origin-the-official-feeds-manifest)),
+   so the APK key alone cannot push an update.
+3. **Commit the certificate's SHA-256** as `IDNET_ANDROID_CERT_SHA256` in `.github/workflows/release.yml` (the build
+   step's `env:`; public, colons and upper case accepted). The workflow ships it empty and **fails closed** until it is
+   committed (`::error::IDNET_ANDROID_CERT_SHA256 in .github/workflows/release.yml is empty …`) — no APK is published
+   whose signer nothing pins.
+
+Until the secrets exist a release run stops at the keystore step (`::error::the secret IDNET_ANDROID_KEYSTORE_B64 … is
+not set`) and publishes nothing. The workflow reads the digest from the **tagged commit**, so the first release-signed
+release is a tag on a commit that already carries it: a re-run on the same tag recovers a missing secret, but a tag
+whose commit has the empty digest stays red — tag a newer commit. `ci.yml` stays secret-free: its `release-build`
+gate builds a debug-signed APK.
+
 Per release:
 
 ```bash
@@ -228,9 +296,14 @@ git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 `develop` → `master` release PR makes every `develop` commit an ancestor of `master` — and the sync PR the reverse —
 so the old `merge-base --is-ancestor` check published a `develop` tag, or a re-run of one, as stable) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
-runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → ONE
-`./scripts/build.sh --release --version "$TAG" --android --out release` pass (the 6 canonical
-release artifacts: 4 desktop/Android clients, the OpenWrt arm64 client, `idnet-server-linux-x64`) →
+runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → the APK release
+keystore is decoded from `IDNET_ANDROID_KEYSTORE_B64` into `$RUNNER_TEMP/idnet-release.p12` under `umask 077` (an
+unset secret or an empty result → `::error::`, the run fails) → ONE
+`./scripts/build.sh --release --version "$TAG" --android --sign-android --out release` pass (the 6 canonical
+release artifacts: 4 desktop/Android clients, the OpenWrt arm64 client, `idnet-server-linux-x64`; the signing inputs
+come from the step's `env:` — `IDNET_ANDROID_KEY_ALIAS: idnet-release`, the password from `IDNET_ANDROID_KEYSTORE_PASS`,
+the pinned `IDNET_ANDROID_CERT_SHA256`, empty → the step fails before building) → the keystore file is deleted
+(`if: always()`) →
 `tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
 absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" --latest release/*` (a **dev** tag
 gets `--prerelease --latest=false` instead) — the release carries the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
@@ -247,6 +320,34 @@ release key is long-lived — a clean rotation needs a future `nextKey`-aware bu
 `signature` field), so rotation is a multi-step migration. The signed manifest is also what the GitHub install scripts
 read: the root `INSTALL.md` and `install/install*.sh|ps1` (spec #386) download the latest release's artifact for the
 host, verify its SHA-256 and run its `install-service` ([install and update](../features/client-updates/install-service.md#github-release-install-scripts-and-installmd-spec-386)).
+
+### APK release signing (spec #405)
+
+- **What `--sign-android` guarantees.** `build.sh` refuses, before any `dotnet publish`, a missing signing input
+  (naming it), a keystore path that is no readable file, or a version that is no `YYYY.MM.DD.HHMM[SS]` stamp. The
+  passwords reach MSBuild only in its `env:NAME` form (`-p:AndroidSigningStorePass=env:IDNET_ANDROID_KEYSTORE_PASS`,
+  `-p:AndroidSigningKeyPass=env:IDNET_ANDROID_KEY_PASS` — the key password defaults to the keystore password), never
+  on a command line or in the log; that form supports only the `apk` package format, hence
+  `-p:AndroidPackageFormats=apk`. After the publish the newest `$sdk/build-tools/*/apksigner verify --print-certs`
+  checks the APK: a `CN=Android Debug` signer, or a `Signer #1 certificate SHA-256 digest` other than
+  `IDNET_ANDROID_CERT_SHA256`, is refused and leaves no `idnet-client-android.apk` in `--out`.
+- **versionCode.** The version stamp read as a mixed-radix number, seconds dropped:
+  `((((Y−2024)×12 + (M−1))×31 + (D−1))×24 + H)×60 + Min` — `2026.12.21.0620` → `1591580`. Every digit stays below its
+  radix, so the code grows with the stamp (across a year end too) without calendar arithmetic; Android can now order
+  builds. Results outside 1…2,100,000,000 are refused. The csproj's `ApplicationVersion` `1` is only the IDE default.
+- **Self-built APKs conflict with release installs.** An APK built on any machine without the release keystore — the
+  SDK debug key, or any other key — carries a different signer: Android refuses it as an update of a release-signed
+  install (`STATUS_FAILURE_CONFLICT`, shown on the app's Updates page as "conflicts with the installed app — usually a
+  different signing key; uninstalling idnet deletes this device's profile, so reinstalling needs a new join link from
+  your server"), and a later release refuses to update it in turn. Phones must therefore install **the release's own
+  APK** (`idnet-client-android.apk` from the [latest release](https://github.com/idchrono/id-network/releases/latest));
+  self-built APKs are for test devices only ([Android test device](android-test-device.md)).
+- **One-time switch from debug-signed releases.** Every release before the first release-key-signed one
+  (`2026.12.21.0620` and `2026.12.21.1958`) was debug-signed with a key minted per run, so a phone running one of
+  them must **uninstall idnet once** before installing a release-key-signed APK. Uninstalling deletes the device's
+  profile and node key (`android:allowBackup="false"`), so issue a new join link from the web UI and delete the old
+  device there ([`INSTALL.md`](../../INSTALL.md) carries the same note). Later releases update in place from the
+  app's **Updates** page.
 
 ## 1. Install the clients
 
@@ -345,7 +446,13 @@ supported alternative or addition
 - The web UI **binds the host's loopback by default** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
   (deliberately never public by default). Moving the bind off loopback is a **Web UI setting** since
   [#236](https://github.com/idchrono/id-network/issues/236) (the `server access` card bind section writes `webHost` into
-  `<data>/settings.json`; it applies on the NEXT `systemctl restart idnet-server` — there is no bind flag or env) —
+  `<data>/settings.json`; it applies on the NEXT `systemctl restart idnet-server` — there is no bind flag or env — and
+  refuses on save any address this host does not carry, the embedded node's own overlay IP and `::` without IPv6, so a
+  typo or a vanished LAN address cannot be saved in the first place, [#409](https://github.com/idchrono/id-network/issues/409));
+  if a saved non-loopback address stops binding anyway (a moved DHCP lease, a removed interface) the next start does **not** exit 1:
+  it logs one Error `web bind: cannot listen on <ip>:<port> (<reason>) — serving the admin ui on 127.0.0.1; …`, serves on
+  loopback instead and the card shows the `bind failed` notice with the reason until a new address is saved and the
+  server restarted —
   plain HTTP, so front it with TLS and keep 2FA on, and remember a
   default-deny `--firewall` still keeps the port closed unless you allow it. Since plan
   [#83](https://github.com/idchrono/id-network/issues/83) the startup banner itself spells the recipe under the

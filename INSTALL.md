@@ -29,6 +29,12 @@ irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install
 
 Android: download and install the APK from the [latest stable release](https://github.com/idchrono/id-network/releases/latest).
 
+**One-time Android switch to the release key.** An idnet APK from a debug-signed release — every release before the
+first one signed with the persistent release key (`2026.12.21.0620` and `2026.12.21.1958` today) — or any self-built APK
+carries a different signing key, so Android refuses to update it with a release-key-signed APK: uninstall idnet once
+before installing that. Uninstalling deletes the device's profile and node key, so get a new join link from your server's
+web UI and delete the old device there. Later releases update in place from the app's **Updates** page.
+
 ## Linux server (x64)
 
 ```sh

@@ -97,8 +97,47 @@ jobs:
       - name: Script harnesses (scripts/tests/*.test.sh)
         run: bash scripts/tests/run-all.sh
 
+      # Spec #405: every published APK is signed with the ONE persistent release key, so installed phones update in place
+      # (a new key per run made Android refuse every update, and uninstalling deletes the device's profile). The
+      # keystore lives only in the IDNET_ANDROID_KEYSTORE_B64 secret (base64 of the PKCS12 file) — minted once by the
+      # operator, see knowledge-base/guides/deploy-run.md. Without it the release fails here and publishes nothing.
+      - name: Decode the APK release keystore (IDNET_ANDROID_KEYSTORE_B64 secret)
+        env:
+          IDNET_ANDROID_KEYSTORE_B64: ${{ secrets.IDNET_ANDROID_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${IDNET_ANDROID_KEYSTORE_B64:-}" ]; then
+            echo "::error::the secret IDNET_ANDROID_KEYSTORE_B64 (base64 of the APK release keystore) is not set — a release APK must be signed with the persistent release key; mint it once and store it as described in knowledge-base/guides/deploy-run.md, then re-run this workflow"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$IDNET_ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/idnet-release.p12"
+          if [ ! -s "$RUNNER_TEMP/idnet-release.p12" ]; then
+            echo "::error::the secret IDNET_ANDROID_KEYSTORE_B64 decoded to an empty keystore"
+            exit 1
+          fi
+
+      # --sign-android makes signing mandatory: build.sh refuses a missing input, then refuses an APK that apksigner shows
+      # debug-signed or signed by any certificate but the pinned one. The passwords reach MSBuild only as env: names.
+      # IDNET_ANDROID_CERT_SHA256 is PUBLIC — the release certificate's SHA-256 (`keytool -list -v -keystore
+      # idnet-release.p12 -alias idnet-release`), committed here once the keystore is minted; until then the release
+      # fails closed below rather than publish an APK whose signer nothing pins.
       - name: Build the release artifacts (one pass, every platform)
-        run: ./scripts/build.sh --release --version "$GITHUB_REF_NAME" --android --out release
+        env:
+          IDNET_ANDROID_KEYSTORE: ${{ runner.temp }}/idnet-release.p12
+          IDNET_ANDROID_KEY_ALIAS: idnet-release
+          IDNET_ANDROID_KEYSTORE_PASS: ${{ secrets.IDNET_ANDROID_KEYSTORE_PASS }}
+          IDNET_ANDROID_CERT_SHA256: ''
+        run: |
+          if [ -z "$IDNET_ANDROID_CERT_SHA256" ]; then
+            echo "::error::IDNET_ANDROID_CERT_SHA256 in .github/workflows/release.yml is empty — commit the release certificate's SHA-256 (keytool -list -v -keystore idnet-release.p12 -alias idnet-release) so the APK's signer is pinned"
+            exit 1
+          fi
+          ./scripts/build.sh --release --version "$GITHUB_REF_NAME" --android --sign-android --out release
+
+      - name: Delete the APK release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/idnet-release.p12"
 
       - name: Sign the official-feed manifest.json (IDNET_RELEASE_SIGN_KEY secret)
         env:
