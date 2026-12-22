@@ -205,14 +205,16 @@ job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, 
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`; the server-rendered bootstrap and
 `update-server.sh` harnesses were deleted with their subjects in #461)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
-fails on any gate result other than success; a new gate only joins its `needs`). The five Linux gates (including
-`verify`) run on the repository's **self-hosted runner** `ubuntu-dev` through `runs-on: [self-hosted, linux, x64, idnet]`
+fails on any gate result other than success; a new gate only joins its `needs`). The four Linux test/build gates
+(`dotnet-tests`, `web-ui-tests`, `release-build`, `script-tests`) run on the repository's **self-hosted runner**
+`ubuntu-dev` through `runs-on: [self-hosted, linux, x64, idnet]`
 — the runner is registered at repository level, installed as the systemd service
 `actions.runner.idchrono-id-network.ubuntu-dev.service`, and carries the labels `self-hosted`, `Linux`, `X64`,
 `ubuntu-2604`, `docker`, `idnet` (workflows target the `idnet` label so the tasks only land on this host, never on
 another self-hosted runner added later). One runner instance serves one job at a time, so those gates queue behind
-each other instead of running in parallel; `script-tests-windows` stays on GitHub-hosted `windows-latest` and
-`release.yml` stays on `ubuntu-latest` (it is the job that carries the `IDNET_RELEASE_SIGN_KEY` signing secret). Since
+each other instead of running in parallel; `script-tests-windows` and the `verify` aggregator (a pure `jq` pass over
+`toJSON(needs)` — no checkout and none of the host's caches) stay on GitHub-hosted runners, and `release.yml` stays
+on `ubuntu-latest` (it is the job that carries the `IDNET_RELEASE_SIGN_KEY` signing secret). Since
 the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
 only after the maintainer approves it, never automatically on the host. **Caches on the self-hosted runner are the
 host's persistent directories, not the GitHub Actions cache**, so a run costs almost no dependency traffic: `dotnet-tests`
@@ -237,7 +239,7 @@ merge until the ruleset names the new check.
 The .NET SDK comes from the root `global.json` (10.0.100, `rollForward: latestFeature`), which `setup-dotnet` installs
 and the CLI honours — without it the runner's newest preinstalled SDK (11.x) silently built everything. Every job has
 a `timeout-minutes` ceiling; the `concurrency` group cancels superseded PR runs and never a `develop` run.
-Wall-clock ≈ the slowest gate (~6 min, the dotnet suite).
+Wall-clock is the sum of the self-hosted gates (the dotnet suite dominates, ~6 min), not the slowest of parallel jobs.
 The workflow does not deploy to the VPS: a running server finds the release itself (its ~6 h check, or **check now**
 on the Maintenance page's **Server updates** card) and installs it on the admin's press
 ([server self-update](../features/server-web-ui/server-self-update.md)); a host that cannot self-update is updated
