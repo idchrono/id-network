@@ -81,6 +81,12 @@ export const MaintenanceTempNone: Story = {
     name: "Maintenance · clean machine (no debris)",
     render: () => <AdminSurface demo={{ temp: "none" }}><MaintenancePage /></AdminSurface>,
 };
+// Spec #412 — the backup dir unavailable state: the configured dir is gone (unmounted disk), so the Backups card
+// carries the warn notice above its form while the server keeps the index and refuses writes.
+export const MaintenanceBackupsUnavailable: Story = {
+    name: "Maintenance · backup directory unavailable",
+    render: () => <AdminSurface demo={{ backups: "unavailable" }}><MaintenancePage /></AdminSurface>,
+};
 // Spec #334 — the built-in exit role on the dashboard's Mesh access card. The default story is the approved, NAT-installed
 // "on" state; these two are the fresh install (claim advertised, `server` record unapproved) and the approved-but-broken
 // NAT setup whose reason the card folds in.

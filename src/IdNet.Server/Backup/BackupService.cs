@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -14,11 +15,12 @@ namespace IdNet.Server.Backup;
 /// the data dir, e.g. a bigger disk).</summary>
 public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, string Directory);
 
-/// <summary>Spec #315: a run refused because the effective backup dir breaks the directory rules (it is the data dir
-/// or one of its parents). The only failure <c>POST /api/backups</c> maps to 409 — every other failure, an
-/// <see cref="InvalidDataException"/> from a corrupt backups.json value or an archive write included, keeps surfacing as
-/// a server error. (<see cref="InvalidDataException"/> is sealed, so this is its own type; every service-side catch is a
-/// catch-all, so the run fails, logs and reports exactly as before.)</summary>
+/// <summary>Spec #315 / #412: a run refused because the effective backup dir cannot be used — it either breaks the
+/// directory rules (it is the data dir or one of its parents, #315) or is unavailable (a configured dir that does not
+/// exist or carries no <c>.idnet-backup-dir</c> marker, #412). The only failures <c>POST /api/backups</c>
+/// maps to 409 — every other failure, an <see cref="InvalidDataException"/> from a corrupt backups.json value or an
+/// archive write included, keeps surfacing as a server error. (<see cref="InvalidDataException"/> is sealed, so this is
+/// its own type; every service-side catch is a catch-all, so the run fails, logs and reports exactly as before.)</summary>
 public sealed class BackupDirectoryRejectedException(string message) : Exception(message);
 
 /// <summary>One backup archive (the backups.json manifest row and the web UI table row).</summary>
@@ -46,7 +48,11 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// admin up with 2FA OFF (re-enroll via the UI or --web-totp-reset) and empty logs/metrics. The stores
 /// persist atomically (tmp+rename), so a snapshot is always a set of complete files. The manifest
 /// (backups.json) is reconciled against the
-/// directory at load — a manually deleted file drops out of the list.
+/// directory at load — a manually deleted file drops out of the list, and an archive that exists but is not indexed
+/// (a restore of an older manifest) is adopted (#412). A manifest that cannot be read is quarantined to
+/// backups.json.corrupt and the service runs on defaults with the archives re-indexed, and a configured backup dir
+/// that is missing or unmarked (an unmounted disk) keeps its index but refuses writes until it is back (#412) —
+/// neither ever takes the server down.
 ///
 /// A backup is a FULL CREDENTIAL DUMP: archives are 0600 on the target and the download endpoint is
 /// Bearer-gated + no-store.</summary>
@@ -58,6 +64,10 @@ public class BackupService
     public const int MaxKeep = 100;
     public const string DefaultFileNamePrefix = "idnet-backup-";
     private const string ManifestName = "backups.json";
+    private const string CorruptManifestSuffix = ".corrupt"; // the SettingsStore quarantine pattern (#412): an unreadable manifest is moved here, never destroyed
+    private const string DirMarkerName = ".idnet-backup-dir"; // #412: a configured backup dir is only usable when it carries this marker — an unmounted mount point does not, and the service never creates a configured dir implicitly
+    private const int DefaultIntervalHours = 24; // the reset value when a persisted intervalHours is out of range (#412)
+    private const int DefaultKeep = 14; // the reset value when a persisted keep is out of range (#412)
     private const string SecurityJsonName = "security.json"; // holds the TOTP secret — never archived
     private const string TlsDirName = "tls"; // the removed built-in TLS feature's leftover keys (ACME account key + cert key) — never archived
     private const string BundleExtractDirName = "bundle-extract"; // single-file payload cache (DOTNET_BUNDLE_EXTRACT_BASE_DIR) — regenerable, never a credential, never worth archive bytes (#248)
@@ -165,19 +175,45 @@ public class BackupService
         Directory.CreateDirectory(_dataDir);
         if (File.Exists(_manifest))
         {
-            _file = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(_manifest), Json) ?? new StoredFile();
-            ValidateConfigLocked();
-            _entries.AddRange(_file.Entries);
-            ReconcileLocked(); // a manually deleted archive drops out of the list
-            PersistLocked();   // the reconciled manifest is the canonical one from now on
+            // #412: an unreadable manifest never takes the server down — quarantine the bytes (the SettingsStore
+            // pattern), run on defaults, and let the reconcile below re-index whatever the default dir holds.
+            bool quarantined = false;
+            string reason = "";
+            try
+            {
+                var loaded = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(_manifest), Json)
+                    ?? throw new JsonException("the document is null");
+                _file = loaded;
+                _entries.AddRange((loaded.Entries ?? []).Where(e => e is not null && e.FileName is not null)); // #412: a hand-edited manifest's "entries": null, null elements or rows with a null fileName drop cleanly instead of crash-looping the boot (AddRange on null, a deref on a null element, a Path.Combine on a null fileName in the drop loop or the adopt check)
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                TryPreserveCorruptManifest();
+                _file = new StoredFile();
+                _entries.Clear();
+                quarantined = true;
+                reason = ex.Message;
+            }
+
+            NormalizeConfigLocked(); // an out-of-range intervalHours/keep resets to its default with a Warn — never a startup failure (#412)
+            AdoptDirectoryLocked();  // the upgrade marker rule for a configured dir that predates the marker (#412)
+            var reIndexed = ReconcileLocked(); // available → drop missing rows + adopt unlisted archives; unavailable → rows kept + one Warn (#412)
+            if (quarantined)
+            {
+                Log(LogLevel.Warn, $"backups.json was unreadable ({reason}) — moved aside to {ManifestName}{CorruptManifestSuffix}; defaults in effect, {reIndexed} archive(s) re-indexed; save the backup directory again if it was not the default");
+            }
+
+            TryPersistOnLoad(); // best effort: a manifest that cannot be written warns — it never bricks startup (#412)
         }
         else
         {
-            PersistLocked();   // a fresh install gets the default config (enabled, 24 h, keep 14) on disk
+            TryPersistOnLoad(); // a fresh install gets the default config (enabled, 24 h, keep 14) on disk
         }
     }
 
-    /// <summary>The effective backup directory: the configured one, or <c>&lt;data&gt;/backups</c>.</summary>
+    /// <summary>The effective backup directory: the configured one, or <c>&lt;data&gt;/backups</c>. Only the DEFAULT
+    /// directory is created on demand — a configured directory that is missing is reported through
+    /// <see cref="DirectoryProblem"/>, never silently recreated (#412).</summary>
     public string BackupDirectory
     {
         get
@@ -185,6 +221,22 @@ public class BackupService
             lock (_gate)
             {
                 return EffectiveDirectoryLocked();
+            }
+        }
+    }
+
+    /// <summary>The operator text when the effective backup dir cannot be used (#412): a configured directory that
+    /// does not exist, or exists without the <c>.idnet-backup-dir</c> marker while the index points into it (an
+    /// unmounted disk). Null while the dir is fine — the default <c>&lt;data&gt;/backups</c> always is. The Backups
+    /// page renders it as a warn notice; a backup run refuses with <see cref="BackupDirectoryRejectedException"/>
+    /// carrying the same text (the API's 409). Read-only here — the index is kept while the dir is unavailable.</summary>
+    public string? DirectoryProblem
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return DirectoryProblemLocked();
             }
         }
     }
@@ -207,9 +259,10 @@ public class BackupService
     /// scanner duplicates no names. A creation streams continuously, so its <c>.part</c> mtime follows the bytes and a
     /// 10-minute window can never interrupt one; a crashed creator's survivor is same-day reclaimable instead of waiting
     /// for a retention pass that a disabled schedule never runs. Live through a settings directory switch: the source
-    /// is read per pass.</summary>
+    /// is read per pass. The root is the side-effect-free effective path (#412) — an unavailable directory simply
+    /// contributes no debris rows, it is never created by the scan.</summary>
     public TempFilesSource BackupPartTempFiles => TempFilesSource.TopLevelFiles(
-        "backup-part", "crashed backup writes", BackupDirectory, "*" + PartSuffix, TimeSpan.FromMinutes(10));
+        "backup-part", "crashed backup writes", EffectiveDirectoryPath, "*" + PartSuffix, TimeSpan.FromMinutes(10));
 
     public BackupConfig Config
     {
@@ -230,7 +283,10 @@ public class BackupService
     /// <summary>Partial config update: nulls keep the current values. Throws ArgumentException out of range
     /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty, and — spec #315 — the
     /// resulting dir may not be the data dir or one of its parents) — the API maps it
-    /// to 400. Every check runs before anything is applied, so a rejection leaves backups.json unchanged.</summary>
+    /// to 400. Every check runs before anything is applied, so a rejection leaves backups.json unchanged. Saving a
+    /// NON-EMPTY directory CREATES it and writes the <c>.idnet-backup-dir</c> marker (#412) — the one path that ever
+    /// creates a configured dir; a dir that cannot be created is rejected the same 400 way, and archives already in
+    /// the new dir are adopted by the reconcile that follows.</summary>
     public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null)
     {
         if (intervalHours is int i && i is < MinIntervalHours or > MaxIntervalHours)
@@ -248,9 +304,11 @@ public class BackupService
             throw new ArgumentException("'directory' must be an absolute path (or empty for the data-dir default)");
         }
 
+        string? newDir = null;
         if (directory is not null)
         {
-            var wanted = directory.Trim().Length == 0 ? DefaultDirectoryPath() : Path.GetFullPath(directory.Trim());
+            newDir = directory.Trim();
+            var wanted = newDir.Length == 0 ? DefaultDirectoryPath() : Path.GetFullPath(newDir);
             if (DirectoryOverlap.CheckBackupDir(_dataDir, wanted) is { } overlap)
             {
                 throw new ArgumentException($"'directory' rejected: {overlap}");
@@ -259,6 +317,18 @@ public class BackupService
 
         lock (_gate)
         {
+            var previous = EffectiveDirectoryPathLocked(); // the dir being left behind — the "stay behind" log names it (#412)
+
+            if (newDir is { Length: > 0 })
+            {
+                // #412: saving the directory creates it — the failure path is a plain 400, before anything is applied.
+                try { Directory.CreateDirectory(Path.GetFullPath(newDir)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    throw new ArgumentException($"'directory' rejected: {ex.Message}");
+                }
+            }
+
             if (enabled is bool e)
             {
                 _file.Enabled = e;
@@ -274,9 +344,22 @@ public class BackupService
                 _file.Keep = kp;
             }
 
-            if (directory is not null)
+            if (newDir is not null)
             {
-                _file.Directory = directory.Trim();
+                _file.Directory = newDir;
+                if (newDir.Length > 0)
+                {
+                    WriteMarkerLocked(Path.GetFullPath(newDir));
+                }
+
+                // The new dir is available by construction: archives already in it are adopted, rows whose archive is
+                // not there drop out (the archives stay where they are — the Info line below names them).
+                ReconcileLocked();
+                var left = CountArchivesIn(previous);
+                if (left > 0 && !string.Equals(previous, EffectiveDirectoryPathLocked(), StringComparison.Ordinal))
+                {
+                    Log(LogLevel.Info, $"{left} archive(s) stay behind in {previous} — they are not listed, downloaded or pruned from here on");
+                }
             }
 
             _file.Entries = [.. _entries];
@@ -327,11 +410,18 @@ public class BackupService
     /// <see cref="CreateAsync"/> for its whole duration, which is what the 409 path observes).</summary>
     protected virtual Task<BackupInfo> CreateCoreAsync(CancellationToken ct) => Task.Run(() => CreateNow(), ct);
 
-    /// <summary>The directory scan joined with the manifest (files gone from disk are not listed).</summary>
+    /// <summary>The directory scan joined with the manifest (files gone from disk are not listed). While the
+    /// effective dir is unavailable (#412) the kept index is not offered — its downloads would only 404 — and the
+    /// <see cref="DirectoryProblem"/> notice carries the reason.</summary>
     public IReadOnlyList<BackupInfo> List()
     {
         lock (_gate)
         {
+            if (DirectoryProblemLocked() is not null)
+            {
+                return [];
+            }
+
             var dir = EffectiveDirectoryLocked();
             return _entries.Where(e => File.Exists(Path.Combine(dir, e.FileName)))
                            .OrderByDescending(e => e.CreatedAtUtc)
@@ -351,7 +441,7 @@ public class BackupService
         lock (_gate)
         {
             var e = _entries.FirstOrDefault(x => x.FileName == fileName);
-            return e is not null && File.Exists(Path.Combine(EffectiveDirectoryLocked(), fileName)) ? e.Info : null;
+            return e is not null && File.Exists(Path.Combine(EffectiveDirectoryPathLocked(), fileName)) ? e.Info : null;
         }
     }
 
@@ -373,7 +463,7 @@ public class BackupService
 
             var e = _entries[i];
             _entries.RemoveAt(i);
-            var path = Path.Combine(EffectiveDirectoryLocked(), fileName);
+            var path = Path.Combine(EffectiveDirectoryPathLocked(), fileName);
             try { File.Delete(path); } catch { /* already gone; the manifest row is what matters */ }
             PersistLocked();
             return true;
@@ -430,11 +520,81 @@ public class BackupService
     private string EffectiveDirectoryPathLocked() =>
         string.IsNullOrEmpty(_file.Directory) ? DefaultDirectoryPath() : Path.GetFullPath(_file.Directory);
 
+    /// <summary>Creates ONLY the default <c>&lt;data&gt;/backups</c> on demand (#412) — a configured directory that
+    /// is missing is an availability problem, not something the service silently recreates (on the root filesystem,
+    /// when the backup disk is the one that is not mounted).</summary>
     private string EffectiveDirectoryLocked()
     {
         var d = EffectiveDirectoryPathLocked();
-        Directory.CreateDirectory(d);
+        if (string.IsNullOrEmpty(_file.Directory))
+        {
+            Directory.CreateDirectory(d);
+        }
+
         return d;
+    }
+
+    /// <summary>#412: null while the effective backup dir is usable; otherwise the operator text of what is wrong and
+    /// what to do. The default <c>&lt;data&gt;/backups</c> is always available. A configured dir is available when it
+    /// exists AND carries the <see cref="DirMarkerName"/> marker (written when the directory is saved, and at load for
+    /// a pre-marker dir that already holds an indexed archive or an empty index — see <see cref="AdoptDirectoryLocked"/>).
+    /// An unmounted mount point carries neither the archives nor the marker, so it reads unavailable and the kept index
+    /// survives until the disk is back.</summary>
+    private string? DirectoryProblemLocked()
+    {
+        if (string.IsNullOrEmpty(_file.Directory))
+        {
+            return null;
+        }
+
+        var dir = EffectiveDirectoryPathLocked();
+        if (!Directory.Exists(dir))
+        {
+            return $"{dir} does not exist — mount the disk, or save the directory again to create it";
+        }
+
+        if (!File.Exists(Path.Combine(dir, DirMarkerName)) && _entries.Count > 0)
+        {
+            return $"{dir} is missing the {DirMarkerName} marker — the {_entries.Count} indexed archive(s) are not adopted from it: check the disk is mounted and writable, or save the directory again to adopt the dir";
+        }
+
+        return null;
+    }
+
+    /// <summary>#412 upgrade rule: a configured dir without the marker is adopted as the service's own — the marker is
+    /// written — when it already holds an indexed archive (the real disk, pre-marker) or the index is empty (nothing
+    /// to lose on a stale mount point). A dir that exists without the marker AND without any indexed archive stays
+    /// unavailable: <see cref="DirectoryProblemLocked"/> says so, and the operator re-saves the directory to adopt it.</summary>
+    private void AdoptDirectoryLocked()
+    {
+        if (string.IsNullOrEmpty(_file.Directory))
+        {
+            return;
+        }
+
+        var dir = EffectiveDirectoryPathLocked();
+        if (!Directory.Exists(dir) || File.Exists(Path.Combine(dir, DirMarkerName)))
+        {
+            return;
+        }
+
+        if (_entries.Count == 0 || _entries.Any(e => File.Exists(Path.Combine(dir, e.FileName))))
+        {
+            WriteMarkerLocked(dir); // best effort: a marker that cannot be written leaves the dir unadopted — the notice guides the operator
+        }
+    }
+
+    private void WriteMarkerLocked(string dir)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, DirMarkerName),
+                $"Marks this directory as an idnet backup dir. The server refuses to write backups while it is missing (#412).\n");
+        }
+        catch (Exception ex)
+        {
+            Log(LogLevel.Warn, $"could not write the {DirMarkerName} marker in {dir}: {ex.Message} — the dir stays unadopted until the marker exists: it reads unavailable while the index is non-empty, and stays usable but unmarked while the index is empty");
+        }
     }
 
     /// <summary>The run-time half of the spec #315 directory rules: a bad dir persisted before the API checked it fails the
@@ -448,6 +608,17 @@ public class BackupService
         }
     }
 
+    /// <summary>#412: the run-time availability gate — a configured dir that is missing or unmarked (an unmounted
+    /// disk) refuses the run with <see cref="BackupDirectoryRejectedException"/> before any write, so the existing
+    /// 409 mapping (<c>POST /api/backups</c>) and the scheduler's Warn + #278 backoff carry it unchanged.</summary>
+    private void ValidateAvailableLocked()
+    {
+        if (DirectoryProblemLocked() is { } problem)
+        {
+            throw new BackupDirectoryRejectedException($"backup dir unavailable: {problem}");
+        }
+    }
+
     private void ValidateConfigLocked()
     {
         if (_file.IntervalHours is < MinIntervalHours or > MaxIntervalHours)
@@ -458,6 +629,25 @@ public class BackupService
         if (_file.Keep is < MinKeep or > MaxKeep)
         {
             throw new InvalidDataException($"backups file: keep {_file.Keep} out of range {MinKeep}..{MaxKeep}");
+        }
+    }
+
+    /// <summary>The load-tolerant half of the config bounds (#412): an out-of-range intervalHours/keep resets to its
+    /// default with one Warn each, instead of the old InvalidDataException that took the server down at every boot.
+    /// The throwing <see cref="ValidateConfigLocked"/> stays on the run paths (CreateNow, the scheduler), where the
+    /// live config is in range by construction.</summary>
+    private void NormalizeConfigLocked()
+    {
+        if (_file.IntervalHours is < MinIntervalHours or > MaxIntervalHours)
+        {
+            Log(LogLevel.Warn, $"backups file: intervalHours {_file.IntervalHours} out of range {MinIntervalHours}..{MaxIntervalHours} — default {DefaultIntervalHours} in effect");
+            _file.IntervalHours = DefaultIntervalHours;
+        }
+
+        if (_file.Keep is < MinKeep or > MaxKeep)
+        {
+            Log(LogLevel.Warn, $"backups file: keep {_file.Keep} out of range {MinKeep}..{MaxKeep} — default {DefaultKeep} in effect");
+            _file.Keep = DefaultKeep;
         }
     }
 
@@ -488,6 +678,7 @@ public class BackupService
         {
             ValidateConfigLocked();
             ValidateDirectoryLocked();
+            ValidateAvailableLocked(); // #412: an unavailable dir refuses the run BEFORE any archive or .part is written
             dir = EffectiveDirectoryLocked();
             fileName = UniqueNameLocked(_clock().UtcDateTime);
         }
@@ -503,6 +694,7 @@ public class BackupService
             var info = new BackupInfo(fileName, created, size, sha);
             lock (_gate)
             {
+                _entries.RemoveAll(e => e.FileName == fileName); // #412: a reconcile that raced this run (a directory re-save mid-run) already adopted the just-renamed archive — the add site drops the same-FileName row first, never a duplicate (double listing; retention would delete the shared file under a second row)
                 _entries.Add(new EntryRow { FileName = fileName, CreatedAtUtc = created, SizeBytes = size, Sha256 = sha });
                 ApplyRetentionLocked();
                 PersistLocked();
@@ -611,8 +803,22 @@ public class BackupService
         }
     }
 
-    private void ReconcileLocked()
+    /// <summary>Reconcile the index against the effective dir (#412): runs ONLY while the dir is available — drop
+    /// rows whose archive is missing (today's rule), then adopt regular files named
+    /// <c>idnet-backup-yyyy.MM.dd-HHmmss.tar.gz</c> that the index lacks (a restore of an older backups.json), with
+    /// their REAL size and streamed SHA-256 and the UTC stamp read from the name. Unavailable → rows untouched and
+    /// one Warn: an unmounted disk's archives drop out of nothing, and the index survives to be listed again once the
+    /// disk is back. An enumeration that fails anyway (a marked dir without read permission, a disk failing
+    /// mid-enumeration) warns once and skips adoption — the rows are kept either way, so neither the load nor a
+    /// settings save ever throws it. Returns the number of archives adopted.</summary>
+    private int ReconcileLocked()
     {
+        if (DirectoryProblemLocked() is { } problem)
+        {
+            Log(LogLevel.Warn, $"backup dir unavailable: {problem} — the index is kept as-is and backups are refused until it is back");
+            return 0;
+        }
+
         var dir = EffectiveDirectoryLocked();
         for (int i = _entries.Count - 1; i >= 0; i--)
         {
@@ -620,6 +826,110 @@ public class BackupService
             {
                 _entries.RemoveAt(i);
             }
+        }
+
+        var indexed = new HashSet<string>(_entries.Select(e => e.FileName), StringComparer.Ordinal);
+        var adopted = 0;
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz"))
+            {
+                var name = Path.GetFileName(path);
+                if (indexed.Contains(name) || !TryArchiveStamp(name, out var createdUtc))
+                {
+                    continue; // indexed already, or a name that is not an archive stamp — leave it alone
+                }
+
+                try
+                {
+                    var fi = new FileInfo(path);
+                    _entries.Add(new EntryRow { FileName = name, CreatedAtUtc = createdUtc, SizeBytes = fi.Length, Sha256 = StreamedSha256(path) });
+                    adopted++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log(LogLevel.Warn, $"could not index the unlisted archive {name}: {ex.Message} — it stays unlisted until it is readable");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log(LogLevel.Warn, $"could not enumerate {dir} for unlisted archives: {ex.Message} — adoption is skipped, the index is kept as-is");
+        }
+
+        if (adopted > 0)
+        {
+            Log(LogLevel.Info, $"adopted {adopted} unlisted archive(s) from {dir}");
+        }
+
+        return adopted;
+    }
+
+    /// <summary>#412: the archive name's UTC stamp — <c>idnet-backup-yyyy.MM.dd-HHmmss.tar.gz</c> — or false when the
+    /// name is not a finished archive (a <c>.part</c> survivor, a stray file). The stamp is UTC because every name the
+    /// service writes is (<c>UniqueNameLocked</c> stamps <c>_clock().UtcDateTime</c>).</summary>
+    private static bool TryArchiveStamp(string fileName, out DateTime createdUtc)
+    {
+        createdUtc = default;
+        if (!fileName.StartsWith(DefaultFileNamePrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var rest = fileName[DefaultFileNamePrefix.Length..];
+        if (!rest.EndsWith(".tar.gz", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // AdjustToUniversal|AssumeUniversal: the stamp is UTC by construction, and the pair keeps the result Kind=Utc
+        // at the parsed wall time — AssumeUniversal alone would hand back the LOCAL time of that instant.
+        return DateTime.TryParseExact(rest[..^".tar.gz".Length], "yyyy.MM.dd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out createdUtc);
+    }
+
+    private static string StreamedSha256(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
+    }
+
+    /// <summary>The archive count left in a directory that is no longer the effective one (#412) — the Info line names
+    /// them; the archives stay where they are (moving them between dirs is out of scope). A dir that cannot be read
+    /// counts zero — the count is a courtesy, never a failure.</summary>
+    private static int CountArchivesIn(string dir)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz").Count();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>#412: move an unreadable manifest aside (the SettingsStore pattern) — best effort, overwriting a stale
+    /// .corrupt from an earlier boot, so forensics survive and the next save can never overwrite the evidence.</summary>
+    private void TryPreserveCorruptManifest()
+    {
+        try
+        {
+            File.Move(_manifest, _manifest + CorruptManifestSuffix, overwrite: true);
+        }
+        catch (Exception) { /* unwritable directory or vanished file — defaults stand either way */ }
+    }
+
+    /// <summary>#412: the load-time manifest rewrite is best effort — a disk problem here warns and the in-memory
+    /// config stands until the next save; it never bricks startup.</summary>
+    private void TryPersistOnLoad()
+    {
+        try
+        {
+            PersistLocked();
+        }
+        catch (Exception ex)
+        {
+            Log(LogLevel.Warn, $"could not write {ManifestName}: {ex.Message} — the in-memory config stands until the next save");
         }
     }
 

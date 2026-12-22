@@ -4,8 +4,14 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads since #461).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:08:20+05:00 }
 sources:
+  - id: spec-412
+    resource: https://github.com/idchrono/id-network/issues/412
+    title: 'Server: a corrupt backups.json stops startup; an unmounted backup dir loses its index — quarantine, re-index, report the dir unavailable (backups.json.corrupt quarantine + re-index on load, out-of-range interval/keep reset to defaults, .idnet-backup-dir marker gating a configured dir, index kept + writes refused while unavailable, GET /api/backups directoryProblem)'
+  - id: spec-411
+    resource: https://github.com/idchrono/id-network/issues/411
+    title: 'Server: an unopenable idnet.db crash-loops the server in ServerLog.Initialize — degrade to ring-only logging with one Warn'
   - id: spec-409
     resource: https://github.com/idchrono/id-network/issues/409
     title: 'A saved bind address the host cannot bind crash-looped the whole server — PUT /api/settings/bind validates the address on save (only loopback, 0.0.0.0, :: with IPv6 or an address this host carries, never the node''s own overlay IP) and a boot that cannot bind falls back to loopback with one Error line and `bindError` instead of exiting'
@@ -536,7 +542,13 @@ returns **201** with the real `…/join/{token}` joinLink format minting a fresh
 `GET /api/logs`) and persists them through the shared `ILogStore` seam into **`<data>/idnet.db`** — a SQLite database
 in WAL mode (`SqliteLogStore`, table `logs`; 7-day retention pruned at open and each UTC day rollover; no daily size
 cap). The same file also holds `traffic_monthly` and `host_samples` (own store instances per table; see
-[Dashboard](#dashboard-traffic--host-metrics)). Info and above still mirror to stdout (journald); debug never leaves
+[Dashboard](#dashboard-traffic--host-metrics)). An open failure there is **never fatal**
+([#411](https://github.com/idchrono/id-network/issues/411)): `ServerLog.Initialize` is total — a corrupted
+`idnet.db`, root ownership left by a manual `sudo` run, a lock held by a stray process or a full disk while the WAL
+is set up leaves the run in the pre-attach posture (no writer, `Store` null, journald + the 500-entry ring only,
+which `GET /api/logs` already serves) with exactly one Warn naming the file and the cause, and the run continues;
+nothing is repaired or quarantined (the same file holds the two tables above, so the operator decides), and a restart
+after the file is fixed re-attaches the store. Info and above still mirror to stdout (journald); debug never leaves
 for the journal. Level precedence: `--log-level LEVEL` > env `IDNET_LOG_LEVEL` > `<data>/settings.json` (`"logLevel"`)
 > built-in default **`warn`** (the server ships quiet since [#236](https://github.com/idchrono/id-network/issues/236) — debug is opt-in; the client binaries keep `debug` via `AppLog.ClientDefaultLevel`); flag/env are hard overrides for the boot, an invalid value exits 2 before the data dir is
 touched. The level is **realtime**: `GET/PUT /api/logs/level` moves the switch without a restart and persists via
@@ -814,8 +826,30 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
 - Settings persist to `<data>/backups.json` before the response; a scheduler loop creates a snapshot every
   `IntervalHours` while enabled (re-reading the config every 60 s while disabled) and prunes to the newest `Keep`.
 - The **manifest** (`backups.json`) rows carry `fileName` / `createdAtUtc` / `sizeBytes` / `sha256` and are
-  **reconciled against the directory on load** — an archive deleted out-of-band (or a dir restored from an older
-  backup) is reflected, not trusted blindly. Archives are newest-first in the listing.
+  **reconciled against the directory on load** — an archive deleted out-of-band drops out of the list, and an
+  archive that exists but is not indexed (a restore of an older manifest) is **adopted** with its real size and a
+  streamed SHA-256, the UTC stamp read from its name, and counted by retention (#412). A manifest that cannot be
+  read is **quarantined** to `backups.json.corrupt` (the `SettingsStore` pattern — best effort, overwriting a stale
+  `.corrupt`), the service runs on **defaults** with the archives re-indexed and one Warn naming the quarantine —
+  it never takes the server down — and an out-of-range `intervalHours`/`keep` resets to its default with one Warn
+  each instead of the old load-time `InvalidDataException` (#412); the load-time rewrite is best effort too.
+  Archives are newest-first in the listing.
+- **Directory availability (#412).** The default `<data>/backups` is always available and still created on demand;
+  a **configured** directory is available only when it exists AND carries the `.idnet-backup-dir` marker — written
+  when the directory is saved, and at load (upgrade rule) for a pre-marker directory that already holds an indexed
+  archive or whose index is empty. The service **never creates a configured directory implicitly** (a missing
+  directory would otherwise be created on the root filesystem when the backup disk is the one that is not
+  mounted): `DirectoryProblem` returns the operator text (`<dir> does not exist — …` / `<dir> is missing the
+  .idnet-backup-dir marker — the <n> indexed archive(s) are not adopted from it: check the disk is mounted and
+  writable, or save the directory again to adopt the dir`), `List()` offers nothing while
+  it is set — the kept index survives untouched (an unmounted disk's archives drop out of nothing and list again
+  once the disk is back; their downloads would only 404 in the meantime) — and a run
+  is refused **before any archive or `.part` is written** with `BackupDirectoryRejectedException`
+  (`backup dir unavailable: <problem>` — the 409 text of `POST /api/backups`, carried by the scheduler's Warn +
+  #278 backoff unchanged). Saving the directory is the one path that creates it (a dir that cannot be created is a
+  plain 400) and adopts the archives already inside; the archives left behind in the previous directory stay where
+  they are, named by one Info line. The startup banner, the download route and the `backup-part` temp-files source
+  read the side-effect-free `EffectiveDirectoryPath` — none of them creates the directory.
 - A write in progress goes to `<name>.part` (never looks like a finished archive) and is renamed into place on
   success; `running` in the config response is true while a snapshot is in flight (the UI keeps its button off —
   and since plan #82 a 409 "a backup is already running" from **Create now** keeps it off too, cleared only by the

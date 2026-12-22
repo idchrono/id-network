@@ -276,8 +276,15 @@ make_android_sandbox() { # make_sandbox + the fake SDK + a keystore file (its by
   mkdir -p "$W/sdk/platforms/android-36" "$W/sdk/build-tools/36.0.0"
   cat > "$W/sdk/build-tools/36.0.0/apksigner" <<STUB
 #!/bin/sh
-# Fake apksigner: \`verify --print-certs <apk>\` prints the signer FAKE_CERT names — release (default) or debug.
+# Fake apksigner: \`verify --print-certs <apk>\` prints the signer FAKE_CERT names — release (default), debug, or
+# v3release: build-tools 37.0.0's spelling ("V3.0 Signer:" lines, no Verifies/Number-of-signers block).
 echo "fake apksigner \$*" >> "\${FAKE_LOG:-/dev/null}"
+if [ "\${FAKE_CERT:-release}" = v3release ]; then
+  echo "V3.0 Signer: certificate DN: CN=idnet release"
+  echo "V3.0 Signer: certificate SHA-256 digest: $RELEASE_SHA"
+  echo "V3.0 Signer: certificate SHA-1 digest: 0123456789abcdef0123456789abcdef01234567"
+  exit 0
+fi
 if [ "\${FAKE_CERT:-release}" = debug ]; then
   echo "Signer #1 certificate DN: CN=Android Debug, O=Android, C=US"
   echo "Signer #1 certificate SHA-256 digest: 6bb0dff90c1e2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3bdea771af"
@@ -384,6 +391,16 @@ printf 'stale apk from an earlier run\n' > "$W/out/idnet-client-android.apk"
 : > "$W/log"
 run_android "$CASE" --android --sign-android --version 2026.12.21.0620
 check "A4 signer: a SHA-256 other than the pin is refused and leaves no APK in --out (an older one removed)" '[ $RC -ne 0 ] && grep -q "$RELEASE_SHA" "$W/stderr" && grep -q "$OTHER_SHA" "$W/stderr" && [ ! -e "$W/out/idnet-client-android.apk" ]'
+
+# ---- A4b: build-tools 37.0.0 spells the signer lines "V3.0 Signer:" and omits the Verifies block — the pin check ----
+# reads the digest by its label tail, so a release-signed APK passes on the new apksigner too (the runner image's
+# newest build-tools wins find_apksigner, and the old "Signer #1"-anchored parse refused a correctly signed APK).
+make_android_sandbox
+W="$WORK/case$CASE"
+signing_env "$W"
+ANDROID_ENV+=(FAKE_CERT=v3release)
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A4b v3.0-format signer: the build succeeds and the APK lands in --out" '[ $RC -eq 0 ] && [ -f "$W/out/idnet-client-android.apk" ] && grep -q "release-signed" "$W/stdout"'
 
 # ---- A5: no signing inputs (the PR release-build job, local builds) -> a debug-signed APK that says so --------------
 make_android_sandbox

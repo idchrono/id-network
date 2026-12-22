@@ -160,6 +160,89 @@ public class BackupWebApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_unavailable_directory_is_reported_and_create_answers_409()
+    {
+        // #412: a configured dir that is gone (an unmounted disk) — GET still answers 200 with the problem text
+        // naming the dir, POST refuses with the same text as a 409, and nothing is written anywhere: the dir is not
+        // created, the default dir is not created, no archive and no .part lands on disk.
+        var missing = Path.Combine(Path.GetTempPath(), $"idnet-bkweb-missing-{Guid.NewGuid():N}");
+        File.WriteAllText(Path.Combine(_dataDir, "backups.json"),
+            $$"""{"enabled":true,"intervalHours":24,"keep":14,"directory":{{JsonSerializer.Serialize(missing)}},"entries":[{"fileName":"idnet-backup-2026.12.01-030000.tar.gz","createdAtUtc":"2026-12-01T03:00:00Z","sizeBytes":10,"sha256":"aa"}]}""");
+        var svc = new BackupService(_dataDir);
+        var web = new WebServer(new WebOptions(0, Token, _registry, _clients, Backups: svc));
+        web.Start();
+        using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
+        try
+        {
+            using var get = await http.SendAsync(Req(HttpMethod.Get, "/api/backups"));
+            Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+            var d = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+            var problem = d.GetProperty("directoryProblem").GetString();
+            Assert.NotNull(problem);
+            Assert.Contains(missing, problem); // the text names the directory
+            Assert.Contains("does not exist", problem);
+            Assert.False(Directory.Exists(missing)); // the load and the GET created nothing
+
+            using var post = await http.SendAsync(Req(HttpMethod.Post, "/api/backups"));
+            Assert.Equal(HttpStatusCode.Conflict, post.StatusCode);
+            var err = JsonDocument.Parse(await post.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString();
+            Assert.Contains("backup dir unavailable", err);
+            Assert.Contains(missing, err!); // the same text rides the 409
+            Assert.False(Directory.Exists(missing));
+            Assert.False(Directory.Exists(Path.Combine(_dataDir, "backups")), "the default dir is not created either");
+            Assert.Empty(Directory.EnumerateFiles(_dataDir, "*.tar.gz*", SearchOption.AllDirectories)); // no archive, no .part
+        }
+        finally { await web.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Saving_a_new_directory_creates_and_confirms_it()
+    {
+        // #412: PATCH with a missing dir CREATES it (the one path that does) and writes the marker; archives already
+        // inside a saved dir are adopted and listed, and the healthy GET carries no directoryProblem.
+        var target = Path.Combine(Path.GetTempPath(), $"idnet-bkweb-target-{Guid.NewGuid():N}");
+        try
+        {
+            using var res = await _http.SendAsync(Req(HttpMethod.Patch, "/api/backups/config", JsonSerializer.Serialize(new { directory = target })));
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var cfg = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("config");
+            Assert.Equal(target, cfg.GetProperty("directory").GetString());
+            Assert.True(Directory.Exists(target), "the saved dir was created");
+            Assert.True(File.Exists(Path.Combine(target, ".idnet-backup-dir")), "the saved dir carries the marker");
+
+            // an archive already in <target> is listed after the next save of the same dir (the reconcile adopts it)
+            File.WriteAllText(Path.Combine(target, "idnet-backup-2026.12.03-030000.tar.gz"), "adopted-bytes");
+            using var res2 = await _http.SendAsync(Req(HttpMethod.Patch, "/api/backups/config", JsonSerializer.Serialize(new { directory = target })));
+            Assert.Equal(HttpStatusCode.OK, res2.StatusCode);
+
+            var d = await GetJsonAsync("/api/backups");
+            var rows = d.GetProperty("backups").EnumerateArray().Select(r => r.GetProperty("fileName").GetString()!).ToArray();
+            Assert.Equal(["idnet-backup-2026.12.03-030000.tar.gz"], rows);
+            Assert.False(d.TryGetProperty("directoryProblem", out _), "a healthy dir omits the field (the null-ignoring serializer)");
+
+            // a dir that is IMPOSSIBLE to create (under a regular file) is a plain 400 — and nothing was applied
+            var blocker = Path.Combine(Path.GetTempPath(), $"idnet-bkweb-blocker-{Guid.NewGuid():N}");
+            File.WriteAllText(blocker, "not a directory");
+            try
+            {
+                using var bad = await _http.SendAsync(Req(HttpMethod.Patch, "/api/backups/config", JsonSerializer.Serialize(new { directory = Path.Combine(blocker, "sub") })));
+                Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+                var errBad = JsonDocument.Parse(await bad.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString();
+                Assert.Contains("'directory' rejected", errBad);
+
+                using var after = await _http.SendAsync(Req(HttpMethod.Get, "/api/backups"));
+                var cfgAfter = JsonDocument.Parse(await after.Content.ReadAsStringAsync()).RootElement.GetProperty("config");
+                Assert.Equal(target, cfgAfter.GetProperty("directory").GetString()); // the refusal left the saved dir in place
+            }
+            finally { try { File.Delete(blocker); } catch { } }
+        }
+        finally
+        {
+            try { Directory.Delete(target, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task Post_With_A_Persisted_Data_Dir_As_Backup_Dir_Is_409_And_The_Sse_Event_Reports_Failed()
     {
         // spec #315: a backups.json saved before the rules existed — the server boots, the run is refused

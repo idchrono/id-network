@@ -409,18 +409,49 @@ find_apksigner() { # $1 = SDK root -> apksigner path on stdout; return 1 when no
   echo "$1/build-tools/$ver/apksigner"
 }
 
+dump_signer_diagnostics() { # $1 = refused APK, $2 = apksigner path, $3 = its verify output — a bare 'none' digest is undebuggable from CI logs without what the check actually saw
+  local apk="$1" signer="$2" certs="$3" unaligned
+  echo "--- signer diagnostics (refused APK: $apk, $(wc -c <"$apk") bytes) ---" >&2
+  echo "apksigner: $signer ($("$signer" --version 2>&1 | head -1 || echo 'version check failed'))" >&2
+  echo "java: $(java -version 2>&1 | head -1 || echo 'java not on PATH')" >&2
+  echo "build-tools candidates under $sdk:" >&2
+  ls -d "$sdk"/build-tools/*/ >&2 || echo "  (none)" >&2
+  echo "apksigner verify --print-certs output:" >&2
+  printf '%s\n' "$certs" >&2
+  echo "APK files next to the refused one:" >&2
+  ls -la "$(dirname "$apk")"/*.apk >&2 || true
+  if command -v unzip >/dev/null 2>&1; then
+    echo "signature entries in $apk:" >&2
+    unzip -l "$apk" 2>/dev/null | grep -iE 'META-INF|AndroidManifest' | head -15 >&2 || echo "  (not a readable zip)" >&2
+  fi
+  unaligned="${apk%-Signed.apk}-Signed-Unaligned.apk"
+  if [[ "$unaligned" != "$apk" && -f "$unaligned" ]]; then
+    echo "pre-zipalign sibling $unaligned ($(wc -c <"$unaligned") bytes), its verify output:" >&2
+    "$signer" verify --print-certs "$unaligned" 2>&1 | head -10 >&2 || true
+  fi
+}
+
 verify_apk_signer() { # $1 = APK -> refuse (exit 1) a debug certificate or one other than IDNET_ANDROID_CERT_SHA256
   local signer certs want got
   signer="$(find_apksigner "$sdk")" || { echo "error: no apksigner under $sdk/build-tools/*/ — cannot verify the APK's signer (install build-tools)" >&2; return 1; }
   certs="$("$signer" verify --print-certs "$1" 2>&1)" || { printf '%s\n' "$certs" >&2; echo "error: apksigner verify rejected $1" >&2; return 1; }
   if grep -q 'CN=Android Debug' <<<"$certs"; then
-    echo "error: $1 is signed with the Android DEBUG key (CN=Android Debug) although release signing was requested — refusing it" >&2; return 1
+    echo "error: $1 is signed with the Android DEBUG key (CN=Android Debug) although release signing was requested — refusing it" >&2
+    dump_signer_diagnostics "$1" "$signer" "$certs"
+    return 1
   fi
   if [[ -n "${IDNET_ANDROID_CERT_SHA256:-}" ]]; then
     want="$(printf '%s' "$IDNET_ANDROID_CERT_SHA256" | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
-    got="$(sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' <<<"$certs" | head -1 | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
+    # Not anchored on the "Signer #1" prefix: apksigner's own label for the line changed with build-tools 37
+    # ("V3.0 Signer: certificate SHA-256 digest:" there, "Signer #1 certificate SHA-256 digest:" before), and a
+    # correctly release-signed APK was refused as 'none' on a runner whose newest build-tools won the pick above.
+    # The digest is what is pinned, so match the label's tail instead. "public key SHA-256 digest" stays out: it
+    # names no certificate, and head -1 takes the signer's own line when both appear.
+    got="$(sed -n 's/^.*certificate SHA-256 digest: *//p' <<<"$certs" | head -1 | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
     if [[ "$got" != "$want" ]]; then
-      echo "error: $1 signer certificate SHA-256 is '${got:-none}', not the pinned IDNET_ANDROID_CERT_SHA256 '$want' — wrong keystore? refusing it" >&2; return 1
+      echo "error: $1 signer certificate SHA-256 is '${got:-none}', not the pinned IDNET_ANDROID_CERT_SHA256 '$want' — wrong keystore? refusing it" >&2
+      dump_signer_diagnostics "$1" "$signer" "$certs"
+      return 1
     fi
   fi
 }
