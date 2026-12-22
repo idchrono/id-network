@@ -442,7 +442,12 @@ verify_apk_signer() { # $1 = APK -> refuse (exit 1) a debug certificate or one o
   fi
   if [[ -n "${IDNET_ANDROID_CERT_SHA256:-}" ]]; then
     want="$(printf '%s' "$IDNET_ANDROID_CERT_SHA256" | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
-    got="$(sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' <<<"$certs" | head -1 | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
+    # Not anchored on the "Signer #1" prefix: apksigner's own label for the line changed with build-tools 37
+    # ("V3.0 Signer: certificate SHA-256 digest:" there, "Signer #1 certificate SHA-256 digest:" before), and a
+    # correctly release-signed APK was refused as 'none' on a runner whose newest build-tools won the pick above.
+    # The digest is what is pinned, so match the label's tail instead. "public key SHA-256 digest" stays out: it
+    # names no certificate, and head -1 takes the signer's own line when both appear.
+    got="$(sed -n 's/^.*certificate SHA-256 digest: *//p' <<<"$certs" | head -1 | tr -d ': \t\r\n' | tr '[:upper:]' '[:lower:]')"
     if [[ "$got" != "$want" ]]; then
       echo "error: $1 signer certificate SHA-256 is '${got:-none}', not the pinned IDNET_ANDROID_CERT_SHA256 '$want' — wrong keystore? refusing it" >&2
       dump_signer_diagnostics "$1" "$signer" "$certs"
