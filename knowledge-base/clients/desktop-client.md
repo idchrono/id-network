@@ -4,11 +4,14 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:58:16+05:00 }
 sources:
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — Profile.UpdateSignPublicHex removed (an older profiles.json key is ignored and dropped on the next save); update-settings.json keeps only autoUpdate + feedEpoch'
+  - id: spec-414
+    resource: https://github.com/idchrono/id-network/issues/414
+    title: 'Client: auto-reconnect revives the tunnel after Disconnect or Shutdown — the session swap honours every stop, a stopped loop settles idle'
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -1307,7 +1310,9 @@ Counted (`TrafficStats`, raised by `MeshNode`):
 A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine` now supervises every session:
 
 - **Detection** — each session's TUN pump is exposed as `MeshNode.TunPump`;
-  `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation.
+  `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation — but a session a stop
+  orphaned never re-arms the loop: `ArmReconnect`'s arm-time install-epoch check refuses it, so nothing is
+  armed after the stop (see "The swap honours every stop" below).
 - **Re-establishment** (`ReconnectAsync`) — captures the dying session's immutable params first, tears it down
   (stats record end reason "tunnel lost"), then reconnects with the same profile: status
   `reconnecting… (attempt N/10)`, up to `MeshNode.MaxReconnectAttempts` attempts at `MeshNode.ReconnectBackoff`
@@ -1321,6 +1326,31 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
   mint fresh 10-attempt windows forever.
 - **User intent wins** — `DisconnectAsync`, `Shutdown` and any new user-initiated `Connect` cancel the loop first;
   no reconnect attempt survives an intentional disconnect.
+- **The swap honours every stop** (#414) — the disarm alone used to be only a promise: a Disconnect or a service stop
+  landing while the loop was tearing the dead session down or dialing found no session and returned, and the loop then
+  built a brand-new session that reached Connected with nothing left to stop it — the #241 debris class coming back
+  (the full-tunnel default route and the DNS redirect re-installed after "Disconnect & restore internet", or the
+  process exiting while they install). `Engine` now records every stop where the session swap can see it: a **stop
+  epoch** (`_stopEpoch`, under `_gate`) bumped by `DisconnectAsync` and `Shutdown()` before they read `_session`;
+  every `ConnectCore` build carries the epoch its caller captured (`Connect` before its disarm, `ArmReconnect`
+  together with the loop's `CancellationTokenSource`), and the swap refuses a stale epoch, a reconnect attempt whose
+  token is no longer `_reconCts`, or anything after `Shutdown()` — through the loser path that disposes everything the
+  attempt built, error "connect superseded — a disconnect or shutdown came first". A user Connect parked in the
+  platform's `CreateTun` when a Disconnect lands comes back superseded too; two quick Connect presses keep today's
+  outcome (the first swap wins, the second gets "already connected or connecting") — only a Disconnect or Shutdown
+  bumps the epoch. The epoch guards the arm side too: the swap records the install epoch (`_sessionEpoch`, under
+  `_gate`) next to `_session`, and `ArmReconnect` refuses to arm when it no longer matches `_stopEpoch` — a
+  session a stop orphaned (a pump death landing between `DisconnectAsync`'s disarm and its teardown clearing
+  `_session`) never re-arms the loop, since a loop armed there would carry the post-stop epoch, pass the swap and
+  install a session after the stop. Every stop tears the session it orphans down, so the refusal never blocks a
+  legitimate arm.
+- **A stopped engine settles Idle** (#414) — `ReconnectAsync` re-checks its token between the teardown and the connect
+  (a stop landed mid-teardown builds nothing), and its `finally` settles a stopped engine to Idle / "disconnected"
+  with one frame — whether or not it still owned the loop slot — so a Disconnect during the backoff never leaves the
+  UI on "reconnecting… (attempt n/10)". The same one frame can flicker transiently Idle when a user Connect supersedes
+  the loop during backoff — the disarmed loop settles before the user's build installs its session milliseconds later
+  — harmless by design. A `DisconnectAsync` that finds no session and no teardown in flight settles
+  Idle the same way, still exactly one frame (#349). Covered by `EngineReconnectCancellationTests`.
 
 Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), and overlay-IP
 reassignment (a server restart resets its allocator) still uses the interface-reconfigure path inside `PumpAsync`.
@@ -1382,6 +1412,10 @@ rules, a surviving Windows block).
 - **Ride-over the in-flight teardown** — the teardown owner clears `_session` *before* the kernel removals, so a stop racing a
   `DisconnectAsync` can find the session gone while the route/DNS removal is mid-list; the engine tracks the owner's signal as
   `_teardownInFlight` and a no-session `Shutdown()` rides it — the exit never walks out mid-teardown.
+- **Nothing installs after the stop** (#414) — `Shutdown()` bumps the stop epoch (see [In-session auto-reconnect](#in-session-auto-reconnect))
+  before it reads `_session`, so a connect build still resolving — or the armed loop's next attempt — is refused at the session swap
+  ("connect superseded — a disconnect or shutdown came first") and the stopped loop settles the engine to Idle from its `finally`:
+  nothing installs behind the process exit, #241's debris class closed at the swap.
 
 Covered by `ShutdownTeardownCompletionTests` (gated recording platform proves the signal against the real teardown order, plus the
 parked-wedge cap behavior and the ride-over, no root); the live Ctrl+C / SCM host checks are deployment-time verification per the issue.

@@ -173,6 +173,12 @@ public sealed class Engine
     private CancellationTokenSource? _reconCts; // non-null while ReconnectAsync runs (under _gate) — doubles as the idempotent "loop armed" flag
     private int _reconAttempts;                 // failures in the current sequence: reset when a session reaches Connected, and on arm for each fresh failure sequence
 
+    // #414: the stop epoch — bumped by every DisconnectAsync/Shutdown() under _gate, before they read _session. Every ConnectCore carries the epoch its caller captured (Connect before its disarm, ArmReconnect together with _reconCts) and the swap refuses a stale one, so a stop that lands while a session is being built (DoH pre-resolve, TUN, node) or while the loop is tearing down/dialing can never install one — and nothing installs after Shutdown().
+    private int _stopEpoch; // under _gate
+
+    // #414 (fixer FU1): the _stopEpoch value the CURRENT _session was installed under — written at the swap, next to _session. A pump death landing between DisconnectAsync's disarm and its teardown clearing _session would otherwise arm a loop carrying the POST-stop epoch (ArmReconnect captures whatever _stopEpoch says at arm time) and the attempt installs a session after the stop — the #414 failure mode in that millisecond-wide window. The install epoch makes the orphan visible: ArmReconnect refuses when it differs from _stopEpoch, and every stop tears the session down, so after a bump the current session IS orphaned and the refusal never blocks a legitimate arm.
+    private int _sessionEpoch; // under _gate
+
     /// <summary>A tunnel session's identity + start time — for the stats session record. <see cref="FullTunnel"/> keeps
     /// its historical meaning "not an exit node", so stats semantics never shift under existing rows.</summary>
     public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel);
@@ -712,9 +718,17 @@ public sealed class Engine
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
     /// (state Connecting — it flips to Connected on its own once the server hands out the overlay IP). All fallible
     /// work (DNS, keys, TUN) happens OUTSIDE the state lock; the lock only swaps the session. A user Connect supersedes an armed auto-reconnect loop.</summary>
-    public string? Connect(ConnectParams p) { DisarmReconnectLoop("user connect"); return ConnectCore(p); }
+    public string? Connect(ConnectParams p)
+    {
+        int epoch;
+        lock (_gate) { epoch = _stopEpoch; } // #414: captured BEFORE the disarm — a Disconnect/Shutdown landing from here on supersedes this build at the swap; a stop that landed earlier leaves this connect the later intent
+        DisarmReconnectLoop("user connect");
+        return ConnectCore(p, epoch, null); // user connect: no loop owner — only the epoch guards the swap
+    }
 
-    private string? ConnectCore(ConnectParams p)
+    /// <param name="stopEpoch">#414: the stop epoch this build's caller captured — the swap refuses it once a Disconnect/Shutdown bumped <c>_stopEpoch</c> while the build was resolving.</param>
+    /// <param name="reconnectOwner">#414: the armed loop's <c>_reconCts</c> when this is a reconnect attempt — the swap refuses it once the loop was disarmed or replaced, so a stopped loop never installs its session.</param>
+    private string? ConnectCore(ConnectParams p, int stopEpoch, CancellationTokenSource? reconnectOwner)
     {
         // Platform refusals come before anything is installed: a role this OS cannot do is a 409 with a reason, never a half-up tunnel.
         if (p.ExitNode && _platform.ExitNodeUnsupported is { } noExit)
@@ -970,9 +984,14 @@ public sealed class Engine
             node.UpdateChanged += updateHandler;
 
             Session? session = null;
+            bool superseded;
             lock (_gate)
             {
-                if (_session is not null)
+                // #414: a stop that landed while this connect was being built (pre-resolve, TUN, node) — the epoch
+                // DisconnectAsync/Shutdown bumped — or an armed loop this attempt no longer owns refuses the swap:
+                // the loser path below disposes everything this attempt built, so nothing installs after the stop.
+                superseded = _shutdownStarted || stopEpoch != _stopEpoch || (reconnectOwner is not null && !ReferenceEquals(_reconCts, reconnectOwner));
+                if (superseded || _session is not null)
                 {
                     node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
                     node.LinkLost -= ForwardLinkLost;
@@ -985,6 +1004,7 @@ public sealed class Engine
                 {
                     session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), ConnectTarget = connectTarget, RuleHooks = routeFor is not null, UpdateHandler = updateHandler, Domains = domains, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
+                    _sessionEpoch = _stopEpoch; // #414 FU1: the install epoch next to the session — ArmReconnect refuses a pump death of a session a later stop orphaned (the stop that orphans it always tears it down, so this never blocks a legitimate arm)
                     ExitNat = null; // #181: a new session supersedes the last one's exit-NAT outcome (a full-tunnel session carries none)
                 }
             }
@@ -995,7 +1015,7 @@ public sealed class Engine
                 try { node.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
                 tun.Dispose();
                 try { domains.Dispose(); } catch { /* best effort — the losing side of a connect race */ } // its observation map never becomes live
-                return "already connected or connecting — disconnect first";
+                return superseded ? "connect superseded — a disconnect or shutdown came first" : "already connected or connecting — disconnect first";
             }
             ControlLinkReconnectAttempt = 0; // #339 F1: the scalar describes THIS session's link — LinkRestored never fires for a session torn down while its link is down, so a new session installs it at zero rather than inheriting the last outage's number
             State = TunnelState.Connecting;
@@ -1067,7 +1087,18 @@ public sealed class Engine
     {
         DisarmReconnectLoop("user disconnect"); // no reconnect loop survives an intentional disconnect — silent, no further attempts
         Session? session;
-        lock (_gate) { session = _session; }
+        lock (_gate)
+        {
+            _stopEpoch++; // #414: record the stop where the session swap can see it — a ConnectCore build still resolving is refused there, and so is any armed loop's next attempt
+            session = _session;
+            if (session is null && _teardownInFlight is null)
+            {
+                // #414: nothing owns the state for this stop — no session and no teardown in flight (an in-flight owner writes Idle itself at its end) — so settle HERE instead of leaving a stopped engine on its last frame
+                State = TunnelState.Idle;
+                Status = "disconnected";
+            }
+        }
+
         if (session is null)
         {
             FireStateChanged(); // spec #349: an explicit disconnect with no live session STILL delivers the frame — the UI follows state via SSE, and this silent return left the hero frozen on a stale state
@@ -1111,6 +1142,7 @@ public sealed class Engine
                 return; // idempotent: the first call owns the teardown AND the completion signal — never a second teardown task
             }
 
+            _stopEpoch++; // #414: record the stop — a ConnectCore build still resolving (or the loop's own attempt) is refused at the swap, so nothing installs after the process exit
             _shutdownStarted = true;
             session = _session;
             if (session is null)
@@ -2087,7 +2119,7 @@ public sealed class Engine
     /// <summary>Arms the bounded re-establishment loop. Captures the dying session's immutable ConnectParams under _gate before any teardown; each attempt tears down what remains and reconnects from scratch.</summary>
     private void ArmReconnect(string reason)
     {
-        ConnectParams? single = null; CancellationTokenSource cts;
+        ConnectParams? single = null; CancellationTokenSource cts; int epoch;
         lock (_gate)
         {
             if (_reconCts is not null)
@@ -2098,16 +2130,18 @@ public sealed class Engine
             var cur = _session;
             single = cur?.Params;
             if (single is null) { AppLog.Warn($"reconnect: tunnel died ({reason}) but no active session to re-establish — not arming"); return; }
+            if (_sessionEpoch != _stopEpoch) { AppLog.Warn($"reconnect: tunnel died ({reason}) but a stop landed since this session was installed — not arming"); return; } // #414 FU1: that stop orphaned this session — arming here would carry the post-stop epoch and the attempt would install a session after it (the residual revival path: a pump death between DisconnectAsync's disarm and its teardown clearing _session)
             cts = new CancellationTokenSource(); _reconCts = cts;
+            epoch = _stopEpoch; // #414: captured together with the owner token — the swap refuses the attempt once a stop landed since the arm
         }
         _reconAttempts = 0; // one budget per failure sequence (reset only by a Connected state that held, or on arm for the next sequence)
         AppLog.Warn($"tunnel lost mid-session ({reason}) — auto-reconnecting (up to {MeshNode.MaxReconnectAttempts} attempts)");
         State = TunnelState.Connecting; Status = "reconnecting…"; FireStateChanged();
-        _ = Task.Run(() => ReconnectAsync(cts, single));
+        _ = Task.Run(() => ReconnectAsync(cts, single, epoch));
     }
 
-    /// <summary>The bounded re-establishment loop: tear down what remains of the dead session (stats end reason "tunnel lost" keeps stats.json honest), reconnect with the captured params, and wait for it to actually reach Connected — Connect() returns as soon as the pump exists, so a registration failure only surfaces 15 s later inside PumpAsync. Exhaustion → Idle + visible error; cancellation (user intent) → silent exit.</summary>
-    private async Task ReconnectAsync(CancellationTokenSource cts, ConnectParams single)
+    /// <summary>The bounded re-establishment loop: tear down what remains of the dead session (stats end reason "tunnel lost" keeps stats.json honest), reconnect with the captured params, and wait for it to actually reach Connected — Connect() returns as soon as the pump exists, so a registration failure only surfaces 15 s later inside PumpAsync. Exhaustion → Idle + visible error; cancellation (user intent) → silent exit, and a stopped engine settles to Idle.</summary>
+    private async Task ReconnectAsync(CancellationTokenSource cts, ConnectParams single, int stopEpoch)
     {
         var ct = cts.Token;
         try
@@ -2115,12 +2149,13 @@ public sealed class Engine
             while (!ct.IsCancellationRequested && _reconAttempts < MeshNode.MaxReconnectAttempts)
             {
                 await TeardownCurrentAsync("tunnel lost").ConfigureAwait(false); // clean slate (no-op when already down — a failed attempt's own FailAsync tears it down)
+                if (ct.IsCancellationRequested) { return; } // #414: a stop landed while the teardown ran — build nothing; the finally settles the stopped engine
 
                 State = TunnelState.Connecting;
                 Status = $"reconnecting… (attempt {_reconAttempts + 1}/{MeshNode.MaxReconnectAttempts})";
                 FireStateChanged();
 
-                string? err = ConnectCore(single);
+                string? err = ConnectCore(single, stopEpoch, cts); // #414: the swap refuses this attempt once a stop superseded the epoch or disarmed/replaced the loop
                 if (err is not null) { AppLog.Warn($"reconnect attempt {_reconAttempts + 1} failed: {err}"); _reconAttempts++; }
                 else if (!await AwaitSessionSettledAsync(ct).ConfigureAwait(false)) { AppLog.Warn($"reconnect attempt {_reconAttempts + 1} did not reach a connected session (registration failure or teardown)"); _reconAttempts++; }
                 else if (CurrentTunDead()) { AppLog.Warn($"reconnect attempt {_reconAttempts + 1} reached Connected but its TUN pump is already dead — retrying"); _reconAttempts++; }
@@ -2148,10 +2183,28 @@ public sealed class Engine
         }
         finally
         {
-            bool ownedIt; lock (_gate) { ownedIt = ReferenceEquals(_reconCts, cts); if (ownedIt) { _reconCts = null; } } // a superseding user connect already took the slot out from under us
-            if (ownedIt)
+            bool ownedIt; bool settleIdle = false;
+            lock (_gate)
             {
-                FireStateChanged(); // plan startup-connect-self-heal: loop end is itself news for host layers — on budget exhaustion they take over HERE. The earlier Idle transition fired while AutoReconnectActive was still set, so their wake-up stood down then and must be woken again now that it has cleared; a superseded exit fires nothing new
+                ownedIt = ReferenceEquals(_reconCts, cts);
+                if (ownedIt)
+                {
+                    _reconCts = null;
+                }
+                else if (ct.IsCancellationRequested && _session is null && _teardownInFlight is null)
+                {
+                    // #414: the loop ended by a stop (disarmed by Disconnect/Shutdown/a user connect) and nothing else
+                    // owns the state now — settle Idle HERE, whether or not it still owned the slot: a stopped loop must
+                    // never leave the UI on "reconnecting… (attempt n/10)".
+                    State = TunnelState.Idle;
+                    Status = "disconnected";
+                    settleIdle = true;
+                }
+            }
+
+            if (ownedIt || settleIdle)
+            {
+                FireStateChanged(); // plan startup-connect-self-heal: loop end is itself news for host layers — on budget exhaustion they take over HERE. The earlier Idle transition fired while AutoReconnectActive was still set, so their wake-up stood down then and must be woken again now that it has cleared; a superseded exit fires nothing new — except the #414 settle above, which is exactly the news a stopped engine needs
             }
         }
     }
