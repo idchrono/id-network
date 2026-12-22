@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: The supported public-HTTPS path — Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed built-in TLS (#233).
 tags: [deployment, security, reverse-proxy, nginx, docker, firewall, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
 sources:
+  - id: spec-409
+    resource: https://github.com/idchrono/id-network/issues/409
+    title: 'A saved bind address the host cannot bind crash-looped the whole server — the bind card refuses an address this host does not carry (and the node''s own overlay IP, and :: without IPv6) on save, and a boot that cannot bind the saved address falls back to loopback with one Error line and a `bind failed` notice instead of exiting'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — the server serves no /downloads/ any more and announces no update source; a proxy needs nothing for client updates'
@@ -83,7 +86,11 @@ sources:
 # Purpose
 
 The server's admin UI/API binds **`127.0.0.1:<web-port>` by default** (default `8787`, flag/env
-`--web-port [PORT]` / `IDNET_WEB_PORT`; the only way to move the bind is the **bind address field of the overview "server access" card** — the `webHost` setting applied on restart (#236, `src/IdNet.Server/Program.cs`)
+`--web-port [PORT]` / `IDNET_WEB_PORT`; the only way to move the bind is the **bind address field of the overview "server access" card** — the `webHost` setting applied on restart (#236, `src/IdNet.Server/Program.cs`),
+which over loopback and `0.0.0.0` accepts only `::` on an IPv6 host or an address this server carries, never the
+embedded node's own overlay IP — anything else is refused with `400` and the store is left as it was (#409); a saved
+non-loopback address that stops binding at boot falls back to `127.0.0.1` with one Error line and a `bind failed` notice on the
+card, so a proxy in front of loopback keeps working instead of the server exiting)
 and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the one supported shape of
 publishing it to the internet over **HTTPS**: **Nginx Proxy Manager (NPM)** in front of the loopback endpoint —
 whether NPM runs on the host's network namespace or in a Docker bridge container — and what plan

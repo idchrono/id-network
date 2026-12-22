@@ -30,7 +30,7 @@ export interface DemoState {
     version: string; // GET /api/auth/status's build stamp — an install flips it to the offered build once the "restart" is over
     mesh: MeshStatus;
     address: ServerAddress;
-    bind: BindSettings; // GET/PUT /api/settings/bind — the restart-required variant under IDNET_UI_DEMO_BIND=restart
+    bind: BindSettings; // GET/PUT /api/settings/bind — the restart-required variant under IDNET_UI_DEMO_BIND=restart, bindError under =failed
     trustProxy: TrustProxySettings; // GET/PUT /api/settings/trust-proxy — env-pinned under IDNET_UI_DEMO_TRUST=env
     publicIp: PublicIpSettings; // GET/PUT /api/settings/public-ip — PUT mutates it live and swaps s.address
     logs: LogEntryRow[];
@@ -228,7 +228,7 @@ export interface DemoOptions {
     security?: "off" | "pending" | "on";
     logs?: "full" | "none";
     backups?: "full" | "none";
-    bind?: "clean" | "restart"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket
+    bind?: "clean" | "restart" | "failed"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket; spec #409: "failed" seeds a saved unbindable address with bindError
     trustProxy?: "settings" | "env"; // spec #236: "env" seeds IDNET_WEB_TRUST_PROXY pinning (the card disables its controls)
     serverUpdate?: "current" | "available" | "error" | "unavailable" | "updating"; // spec #461: the Server updates card's state (default "current")
     temp?: "full" | "none"; // spec #237 S4: "none" starts the clean machine — the Maintenance temp card has nothing to clean
@@ -278,11 +278,14 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
         address: { ...DEMO_AUTO_ADDRESS }, // the effective public address; PUT /api/settings/public-ip swaps it live
         // spec #236 task 04: the server-access card's three sections. Defaults: loopback bind already in effect, a
         // settings-saved trust list, no pin. IDNET_UI_DEMO_BIND=restart seeds the "0.0.0.0 saved, still on 127.0.0.1"
-        // state; IDNET_UI_DEMO_TRUST=env seeds the IDNET_WEB_TRUST_PROXY pin whose list the card cannot edit.
+        // state; =failed seeds a saved address this host could not bind, loopback serving and bindError set (spec #409);
+        // IDNET_UI_DEMO_TRUST=env seeds the IDNET_WEB_TRUST_PROXY pin whose list the card cannot edit.
         bind:
             opts.bind === "restart"
                 ? { host: "0.0.0.0", effectiveHost: "127.0.0.1", restartRequired: true }
-                : { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
+                : opts.bind === "failed"
+                  ? { host: "192.0.2.1", effectiveHost: "127.0.0.1", restartRequired: true, bindError: "Cannot assign requested address" }
+                  : { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
         trustProxy:
             opts.trustProxy === "env"
                 ? { entries: ["172.17.0.0/16", "172.18.0.1"], source: "env" }

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -81,6 +82,30 @@ internal static class SettingsEndpoints
                 if (!IPAddress.TryParse(raw!.Trim(), out var ip))
                 {
                     return ApiResults.Err(ctx, "bad 'host' — expected an IP literal (e.g. \"0.0.0.0\", \"192.168.1.5\", \"::\")", StatusCodes.Status400BadRequest);
+                }
+
+                if (!ip.Equals(IPAddress.Any))
+                {
+                    if (ip.Equals(IPAddress.IPv6Any))
+                    {
+                        if (!Socket.OSSupportsIPv6)
+                        {
+                            return ApiResults.Err(ctx, "bad 'host' — :: cannot be bound on this server (IPv6 is not available)", StatusCodes.Status400BadRequest);
+                        }
+                    }
+                    else if (!IPAddress.IsLoopback(ip))
+                    {
+                        if (o.ServerNode?.Current.OverlayIp is { } overlay && overlay.Equals(ip))
+                        {
+                            return ApiResults.Err(ctx, $"bad 'host' — {ip} is this server's mesh address, which the mesh listener already serves; use 0.0.0.0 to cover it from the primary listener, or keep loopback", StatusCodes.Status400BadRequest);
+                        }
+
+                        var localAddresses = InterfaceAddresses();
+                        if (!localAddresses.Any(a => a.Equals(ip)))
+                        {
+                            return ApiResults.Err(ctx, $"bad 'host' — {ip} is not an address of this server (it has: {string.Join(", ", localAddresses.Select(a => a.ToString()))})", StatusCodes.Status400BadRequest);
+                        }
+                    }
                 }
 
                 normalized = ip.ToString(); // canonical form — the next boot parses the same bytes verbatim
@@ -210,19 +235,41 @@ internal static class SettingsEndpoints
     // ---- views ---------------------------------------------------------------------------------------------
 
     /// <summary>The bind card: <c>host</c> = what the next start will bind (the saved value, else the running one),
-    /// <c>effectiveHost</c> = the socket that answers today, <c>restartRequired</c> = the two disagree. A garbage saved
-    /// value (hand-edit) reads as unset — the exact precedence the boot resolver applies.</summary>
+    /// <c>effectiveHost</c> = the socket that answers today, <c>restartRequired</c> = the two disagree, and
+    /// <c>bindError</c> = why the saved value could not be bound this boot (omitted unless it IS this boot's failed
+    /// value). A garbage saved value (hand-edit) reads as unset — the exact precedence the boot resolver applies.</summary>
     private static object BindView(WebOptions o)
     {
         var saved = o.Settings?.Get<string?>(SettingsStore.WebHostKey, null);
         var parsed = !string.IsNullOrWhiteSpace(saved) && IPAddress.TryParse(saved!.Trim(), out var ip) ? ip : null;
         var effective = o.Host.ToString();
+        var bindError = parsed is not null && o.BindFailure is { } failure && parsed.Equals(failure.Host) ? failure.Reason : null;
         return new
         {
             host = parsed?.ToString() ?? effective,
             effectiveHost = effective,
             restartRequired = parsed is not null && !parsed.Equals(o.Host),
+            bindError,
         };
+    }
+
+    /// <summary>Every unicast address currently carried by this host's network interfaces, in interface order and
+    /// without duplicates — the list the bind card's save validation accepts beyond wildcard and loopback.</summary>
+    private static List<IPAddress> InterfaceAddresses()
+    {
+        var addresses = new List<IPAddress>();
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+            {
+                if (!addresses.Any(a => a.Equals(unicast.Address)))
+                {
+                    addresses.Add(unicast.Address);
+                }
+            }
+        }
+
+        return addresses;
     }
 
     /// <summary>The trust-proxy card: entries + source with the precedence env &gt; settings &gt; default — env read LIVE
