@@ -438,7 +438,7 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(0, dry);
         var plan = dryOut.ToString();
         Assert.Contains($"+ chown root:root '{external}'", plan, StringComparison.Ordinal); // the plan names the steps
-        Assert.Contains($"+ chown root:root '{archive}'", plan, StringComparison.Ordinal);
+        Assert.Contains($"+ chown -h root:root '{archive}'", plan, StringComparison.Ordinal);
         Assert.DoesNotContain($"chown -R root:root '{external}'", plan, StringComparison.Ordinal);
         Assert.DoesNotContain(unrelated, plan, StringComparison.Ordinal);
         Assert.DoesNotContain("nested", plan, StringComparison.Ordinal);
@@ -452,7 +452,37 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(3, chowns.Count);
         Assert.Equal(["-R", "root:root", dataDir], chowns[0]);
         Assert.Equal(["root:root", external], chowns[1]); // the dir itself, not recursive
-        Assert.Equal(["root:root", archive], chowns[2]);  // the archive directly in it; notes.txt and nested/ untouched
+        Assert.Equal(["-h", "root:root", archive], chowns[2]);  // the archive directly in it; notes.txt and nested/ untouched
+    }
+
+    [Fact]
+    public async Task Root_install_never_re_owns_a_symlinked_archive_in_the_external_backup_dir()
+    {
+        // Spec #461: the old `idnet` user could write the external backup dir, so a link named like an archive must not make
+        // the root installer re-own its target. Symlinks need privileges on Windows: the Linux CI run covers it.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var dataDir = Path.Combine(_dir, "data");
+        var external = Path.Combine(_dir, "external-backups");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(external);
+        var target = Path.Combine(_dir, "victim.conf");
+        File.WriteAllText(target, "not a backup");
+        var link = Path.Combine(external, "idnet-backup-2026.01.03-000000.tar.gz");
+        File.CreateSymbolicLink(link, target);
+        var archive = Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz");
+        File.WriteAllText(archive, "archive");
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "directory": {{System.Text.Json.JsonSerializer.Serialize(external)}} }""");
+
+        Assert.Equal([archive], ServerInstallService.BackupArchivesIn(external));
+
+        var runner = new RecordingRunner();
+        Assert.Equal(0, await Service(runner).InstallAsync(Options(), new StringWriter(), new StringWriter()));
+        Assert.DoesNotContain(runner.Calls, c => c.File == "chown" && c.Args.Contains(link));
+        Assert.Contains(runner.Calls, c => c.File == "chown" && c.Args.SequenceEqual(["-h", "root:root", archive]));
     }
 
     [Fact]

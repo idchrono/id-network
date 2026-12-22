@@ -148,8 +148,9 @@ data dir must be root-owned: a root install runs `chown -R root:root <data>` —
 unit, which migrates a host that was installed as `idnet`. A backup dir configured **outside** the data dir (the
 `directory` in `<data>/backups.json`, read the way `BackupService` resolves it) is re-owned too when it exists — the
 old account created it, and root could not write archives there — but never recursively, since it is an operator-chosen
-dir: a non-recursive `chown root:root` of the dir itself and of each `idnet-backup-*.tar.gz` archive directly in it,
-nothing else. A backup dir that overlaps the data dir is skipped — one inside it is covered by the data-dir chown, one
+dir: a non-recursive `chown root:root` of the dir itself and a `chown -h root:root` of each `idnet-backup-*.tar.gz`
+archive directly in it, nothing else. A symlink named like an archive is never re-owned: the old account could write
+that dir, so a planted link must not hand root's chown another target. A backup dir that overlaps the data dir is skipped — one inside it is covered by the data-dir chown, one
 that contains it (e.g. `/var/lib` for `/var/lib/idnet`) or a filesystem root is never re-owned. The dry-run prints
 exactly those steps, or a note when the dir contains the data dir or `backups.json` cannot be read (then it is skipped). No `idnet` user is created for root; an existing one is
 left in place.

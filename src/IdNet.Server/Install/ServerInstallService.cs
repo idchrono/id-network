@@ -305,7 +305,7 @@ public sealed class ServerInstallService
                     stdout.WriteLine($"+ chown root:root '{backupDir}' (the configured backup dir outside the data dir, if it exists — not recursive)");
                     foreach (var archive in BackupArchivesIn(backupDir))
                     {
-                        stdout.WriteLine($"+ chown root:root '{archive}'");
+                        stdout.WriteLine($"+ chown -h root:root '{archive}'");
                     }
                 }
                 else if (backupNote is not null)
@@ -611,12 +611,15 @@ public sealed class ServerInstallService
             // CAP_DAC_OVERRIDE could not write its archives there, so it is re-owned too, but never recursively (it is an
             // operator-chosen dir): the dir itself and the backup archives directly in it, nothing else. One that does not
             // exist yet is created root-owned by the server itself; an unreadable config or a dir overlapping the data
-            // dir is skipped (the data dir is what matters).
+            // dir is skipped (the data dir is what matters). The archives go through `chown -h` and a symlinked one is never
+            // listed: the old service user could write this dir, so a planted idnet-backup-*.tar.gz link must not make the
+            // root installer re-own whatever it points at.
             if (ExternalBackupDirectory(o.DataDir, out _) is { } backupDir && Directory.Exists(backupDir))
             {
-                foreach (var path in BackupArchivesIn(backupDir).Prepend(backupDir))
+                var steps = BackupArchivesIn(backupDir).Select(a => (string[])["-h", "root:root", a]).Prepend(["root:root", backupDir]);
+                foreach (var args in steps)
                 {
-                    var backupChown = Run("chown", ["root:root", path]);
+                    var backupChown = Run("chown", args);
                     if (backupChown is not null)
                     {
                         throw new InvalidOperationException(backupChown);
@@ -703,7 +706,8 @@ public sealed class ServerInstallService
 
     /// <summary>Spec #461: the backup archives directly in <paramref name="backupDir"/> (<c>idnet-backup-*.tar.gz</c>, not
     /// recursive, ordinal order) — the only files of an operator-chosen external backup dir the root migration re-owns.
-    /// None when the dir does not exist or cannot be listed.</summary>
+    /// A symbolic link is never listed (the dir was writable by the old service user). None when the dir does not exist
+    /// or cannot be listed.</summary>
     internal static IReadOnlyList<string> BackupArchivesIn(string backupDir)
     {
         try
@@ -713,7 +717,9 @@ public sealed class ServerInstallService
                 return [];
             }
 
-            var archives = Directory.GetFiles(backupDir, $"{BackupService.DefaultFileNamePrefix}*.tar.gz", SearchOption.TopDirectoryOnly);
+            var archives = Directory.GetFiles(backupDir, $"{BackupService.DefaultFileNamePrefix}*.tar.gz", SearchOption.TopDirectoryOnly)
+                .Where(a => new FileInfo(a).LinkTarget is null)
+                .ToArray();
             Array.Sort(archives, StringComparer.Ordinal);
             return archives;
         }

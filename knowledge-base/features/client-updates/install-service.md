@@ -315,7 +315,9 @@ can rename a new binary over the running one; the unprivileged unit could not wr
 set carries no `CAP_DAC_OVERRIDE`, root must **own** its state — hence the chown, which migrates a host that ran as
 `idnet` before; a backup dir configured outside the data dir (`directory` in `<data>/backups.json`) is re-owned
 `root:root` as well when it exists, never recursively — the dir itself and the `idnet-backup-*.tar.gz` archives directly
-in it, each by a non-recursive `chown` (the dry-run prints `+ chown root:root '<dir>' …` and one line per archive). A
+in it, each by a non-recursive `chown` (the dry-run prints `+ chown root:root '<dir>' …` and one `+ chown -h …` line per
+archive). The archives are re-owned with `chown -h` and a symlink named like an archive is never listed: the old
+service user could write that dir, so a planted link must not make the root installer re-own its target. A
 backup dir that overlaps the data dir is skipped: one inside it is covered by the data-dir chown, one that contains it
 or a filesystem root is never re-owned (the dry-run prints a note, as it does when the config cannot be read). Since [#334](https://github.com/idchrono/id-network/issues/334) it also persists `net.ipv4.ip_forward=1` in its OWN `/etc/sysctl.d/90-idnet-server.conf` (0644, exact content, written only when it differs so a re-run is a no-op) and applies the runtime value best-effort before the restart — the built-in exit's forwarding must survive reboots, and the file is deliberately not the client's `/etc/sysctl.d/90-idnet.conf`, whose uninstall removes it. `bundle-extract/` is a regenerable single-file payload cache, not state: the runtime
 re-extracts it on the next start, so `BackupService` excludes it from every data-dir archive
