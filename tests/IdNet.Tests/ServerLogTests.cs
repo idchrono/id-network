@@ -143,6 +143,52 @@ public class ServerLogTests : IDisposable
     }
 
     [Fact]
+    public void Initialize_over_an_unopenable_store_degrades_to_ring_only_and_warns()
+    {
+        // Spec #411: a store that cannot open must never take the process down (systemd would restart into the same failure
+        // forever) — Initialize is total: it leaves the pre-Initialize posture (no writer, Store null, mirror + ring) and
+        // emits ONE Warn naming the file and the cause. Fails on f4a65376, where the SqliteLogStore ctor threw out of here.
+        var root = TempRoot("unopenable");
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, "idnet.db"), new string('x', 4096)); // non-zero non-SQLite bytes: SQLite answers "file is not a database" at the WAL pragma.
+
+            var mark = Guid.NewGuid().ToString("N")[..8];
+            var capture = new StringWriter();
+            var originalOut = Console.Out;
+            try
+            {
+                Console.SetOut(capture);
+                ServerLog.Initialize(root); // must return without throwing — the whole point of this test.
+                ServerLog.Warn($"after-degrade-{mark}"); // logging continues: a following Warn still reaches ring + stdout mirror.
+            }
+            finally
+            {
+                Console.SetOut(originalOut);
+            }
+
+            Assert.Null(ServerLog.Store); // pre-Initialize posture: /api/logs answers ring-only, never touching storage.
+
+            var ring = ServerLog.Recent();
+            var degraded = ring.Where(e => e.Message.Contains("idnet.db", StringComparison.Ordinal)).ToList();
+            var warn = Assert.Single(degraded); // exactly one Warn — no crash, no retry storm.
+            Assert.Equal(LogLevel.Warn, warn.Level);
+            Assert.Contains("could not be opened", warn.Message, StringComparison.Ordinal);
+            Assert.Contains("file is not a database", warn.Message, StringComparison.Ordinal); // the cause is named, not just swallowed.
+
+            var mirrored = capture.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(l => l.Contains(mark, StringComparison.Ordinal)).ToList();
+            Assert.Equal([$"after-degrade-{mark}"], mirrored); // the mirror keeps working after the degraded attach…
+            Assert.Contains(ring, e => e.Message == $"after-degrade-{mark}" && e.Level == LogLevel.Warn); // …and so does the ring.
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Debug_And_Info_Stay_Out_Of_Stdout_Ring_And_Store_At_The_Warn_Default_Level()
     {
         // Spec #236 ships the server quiet: the default is warn, so the console minimum is max(info, warn) = warn AND debug/info

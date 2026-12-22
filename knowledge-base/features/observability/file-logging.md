@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-22T17:01:18Z }
 sources:
+  - id: spec-411
+    resource: https://github.com/idchrono/id-network/issues/411
+    title: 'Server: an unopenable idnet.db crash-loops the server in ServerLog.Initialize — degrade to ring-only logging with one Warn'
   - id: spec-334
     resource: https://github.com/idchrono/id-network/issues/334
     title: 'Server: restore the always-on embedded exit node — the `[server-node] nat on` Info line (and the non-fatal Error/Warn on a failed or non-Linux setup) joins the server log vocabulary'
@@ -341,7 +344,17 @@ reads back via logcat; the old native `LogActivity` panel is deleted.
 * `Initialize(dataDir)` opens the shared `SqliteLogStore` at `<data>/idnet.db` — the SAME file the traffic and host
   sample stores use (each with its own connection; WAL makes that safe). The startup banner therefore lands in the
   database too — including the admin-code line, which since plan admin-public-exposure-hardening carries only the mask
-  (first 4 chars + `…`).
+  (first 4 chars + `…`). `Initialize` is **total** ([#411](https://github.com/idchrono/id-network/issues/411)): a
+  store that cannot be opened — a corrupted file, root ownership left by a manual `sudo` run, a lock held by a stray
+  process, a full disk while the WAL is set up — never throws out of here (a throw escaped `Program`'s top level and
+  systemd's `Restart=always` would restart into the same failure forever): the logger stays in the pre-`Initialize`
+  posture — no writer, `Store` null, stdout mirror + 500-entry ring only, which `/api/logs` already serves — and
+  exactly ONE Warn names the file and the cause (`log store unavailable — <data>/idnet.db could not be opened
+  (<reason>); this run logs to the journal and the in-memory ring only`); a following `ServerLog.Warn` still reaches
+  the ring and the mirror. The run continues; nothing is repaired, quarantined or re-created here (the same file
+  holds `traffic_monthly`/`host_samples`, so only the operator decides), and a restart after the file is fixed
+  re-attaches the store. Same posture as the desktop clients above and the guarded `MetricsStore`/`HostSampleStore`
+  opens in `Program.cs` ("a store that cannot open must never take coordination down").
 * Level seeding: `SettingsStore.Open(<data>/settings.json)` then `StartupLogLevel.Resolve(flag, env, settings)` runs
   before anything logs; `MinimumLevel` delegates to the `LoggingLevelSwitch`; `LevelSource` (`flag|env|settings|default`)
   is what `GET /api/logs/level` reports. There is no separate verbose switch: diagnostics follow the level.

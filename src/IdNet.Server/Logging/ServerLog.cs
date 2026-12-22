@@ -86,14 +86,35 @@ public static class ServerLog
     internal static ILogStore? Store => Volatile.Read(ref _store);
 
     /// <summary>Attaches the shared SQLite log store at `<dataDir>/idnet.db`. Called ONCE by Program right after the data dir resolves,
-    /// before anything logs through it; a re-attach (the test seam) flushes-and-replaces any previous writer.</summary>
+    /// before anything logs through it; a re-attach (the test seam) flushes-and-replaces any previous writer. TOTAL (#411): a store that
+    /// cannot be opened — corrupted file, foreign ownership, a lock held by a stray process, a full disk — never throws out of here
+    /// (a crash would systemd-restart into the same failure forever): the logger stays in the pre-Initialize posture (no writer,
+    /// <see cref="Store"/> null, mirror + ring only, which /api/logs already serves) and one Warn names the file and the cause. A
+    /// restart after the file is fixed re-attaches; nothing is repaired or quarantined here — the same file holds
+    /// traffic_monthly/host_samples, so only the operator decides.</summary>
     internal static void Initialize(string dataDir)
     {
-        var store = new SqliteLogStore(Path.Combine(dataDir, "idnet.db")); // creates file + schema on open; retention prune runs there.
+        var path = Path.Combine(dataDir, "idnet.db"); // creates file + schema on open; retention prune runs there.
+        SqliteLogStore store;
+        try
+        {
+            store = new SqliteLogStore(path);
+        }
+        catch (Exception ex)
+        {
+            // Same posture as the guarded MetricsStore/HostSampleStore opens in Program: drop any previous writer (the re-attach
+            // seam), stay ring-only, and tell the operator exactly what failed — the run continues either way.
+            var previous = Interlocked.Exchange(ref _writer, null);
+            Volatile.Write(ref _store, null);
+            try { previous?.Dispose(); } catch { /* flush-on-drop is best effort */ }
+            Warn($"log store unavailable — {path} could not be opened ({ex.Message}); this run logs to the journal and the in-memory ring only");
+            return;
+        }
+
         var writer = IdNetLogging.CreateStoreLog(store, LevelSwitch);
-        var previous = Interlocked.Exchange(ref _writer, writer);
+        var last = Interlocked.Exchange(ref _writer, writer);
         Volatile.Write(ref _store, store);
-        try { previous?.Dispose(); } catch { /* flush-on-replace is best effort */ }
+        try { last?.Dispose(); } catch { /* flush-on-replace is best effort */ }
     }
 
     /// <summary>Best-effort shutdown flush: drains everything queued into the store and checkpoints the WAL (per-commit writes already

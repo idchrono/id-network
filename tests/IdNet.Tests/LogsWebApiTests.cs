@@ -220,6 +220,29 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.False(File.Exists(Path.Combine(_dataDir, "idnet.db"))); // answering from the ring created no DB file at all.
     }
 
+    [Fact]
+    public async Task Logs_answer_from_the_ring_when_the_store_failed_to_open()
+    {
+        // Spec #411: the degraded state ServerLogTests pins — Initialize over a non-SQLite idnet.db no longer throws, it stays
+        // ring-only — and the endpoint answers the ring exactly like it does on a ring-only host. Fails on f4a65376, where the
+        // setup's Initialize threw "file is not a database" out of the test.
+        File.WriteAllText(Path.Combine(_dataDir, "idnet.db"), new string('x', 4096)); // non-zero non-SQLite bytes: the store cannot open.
+        ServerLog.Initialize(_dataDir); // degrades to ring-only instead of throwing.
+
+        Assert.Null(ServerLog.Store); // ring-only posture: the endpoint must never touch storage below.
+
+        var mark = Guid.NewGuid().ToString("N")[..8];
+        ServerLog.Warn($"ring-only-after-degrade-{mark}"); // a live line the endpoint must serve alongside the degraded Warn.
+
+        using var doc = await GetAsync("/api/logs"); // 200 from the ring alone — no storage IO.
+        var messages = Messages(doc);
+        Assert.Contains(messages, m => m.Contains("idnet.db", StringComparison.Ordinal) && m.Contains("could not be opened", StringComparison.Ordinal)); // the degradation Warn itself is served…
+        Assert.Contains(messages, m => m == $"ring-only-after-degrade-{mark}"); // …together with the following ring entry.
+
+        using var filtered = await GetAsync($"/api/logs?level=warn&q={Uri.EscapeDataString($"ring-only-after-degrade-{mark}")}");
+        Assert.Equal([$"ring-only-after-degrade-{mark}"], Messages(filtered)); // filtered mode reads the ring the same way.
+    }
+
     // ---- filters: window / level floor / substring --------------------------------------------------------
 
     private static DateTime On(DateTime day, int h, int mi = 0, int s = 0, int ms = 0) =>
