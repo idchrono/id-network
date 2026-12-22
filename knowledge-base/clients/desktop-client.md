@@ -1310,7 +1310,9 @@ Counted (`TrafficStats`, raised by `MeshNode`):
 A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine` now supervises every session:
 
 - **Detection** — each session's TUN pump is exposed as `MeshNode.TunPump`;
-  `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation.
+  `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation — but a session a stop
+  orphaned never re-arms the loop: `ArmReconnect`'s arm-time install-epoch check refuses it, so nothing is
+  armed after the stop (see "The swap honours every stop" below).
 - **Re-establishment** (`ReconnectAsync`) — captures the dying session's immutable params first, tears it down
   (stats record end reason "tunnel lost"), then reconnects with the same profile: status
   `reconnecting… (attempt N/10)`, up to `MeshNode.MaxReconnectAttempts` attempts at `MeshNode.ReconnectBackoff`
@@ -1336,7 +1338,12 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
   attempt built, error "connect superseded — a disconnect or shutdown came first". A user Connect parked in the
   platform's `CreateTun` when a Disconnect lands comes back superseded too; two quick Connect presses keep today's
   outcome (the first swap wins, the second gets "already connected or connecting") — only a Disconnect or Shutdown
-  bumps the epoch.
+  bumps the epoch. The epoch guards the arm side too: the swap records the install epoch (`_sessionEpoch`, under
+  `_gate`) next to `_session`, and `ArmReconnect` refuses to arm when it no longer matches `_stopEpoch` — a
+  session a stop orphaned (a pump death landing between `DisconnectAsync`'s disarm and its teardown clearing
+  `_session`) never re-arms the loop, since a loop armed there would carry the post-stop epoch, pass the swap and
+  install a session after the stop. Every stop tears the session it orphans down, so the refusal never blocks a
+  legitimate arm.
 - **A stopped engine settles Idle** (#414) — `ReconnectAsync` re-checks its token between the teardown and the connect
   (a stop landed mid-teardown builds nothing), and its `finally` settles a stopped engine to Idle / "disconnected"
   with one frame — whether or not it still owned the loop slot — so a Disconnect during the backoff never leaves the
