@@ -14,6 +14,10 @@ name: ci
 # each other (the Windows gate on `windows-latest` still runs alongside them). release.yml stays on `ubuntu-latest`:
 # it is the job that holds the release signing secret.
 #
+# Caches on the self-hosted runner are the host's own persistent directories, not the GitHub Actions cache: NuGet
+# restores from ~/.nuget/packages, npm from the runner-owned NPM_CONFIG_CACHE — no ~135 MB NuGet / ~50 MB npm cache
+# archive crosses the network per run (the only GitHub cache users left are release.yml on GitHub-hosted runners).
+#
 # The .NET SDK comes from global.json (setup-dotnet reads it, and the dotnet CLI honours it): without that pin the
 # runner's newest preinstalled SDK (11.x) silently built everything, not the 10.0 SDK the repository is developed on.
 on:
@@ -50,27 +54,24 @@ jobs:
       # Required even though the suite never builds the APK: IdNet.Tests project-references IdNet.Client.Core, which
       # multi-targets net10.0 and net10.0-android, and this job sets no RuntimeIdentifier, so both TFMs sit in the
       # restore graph and restore fails NETSDK1147 without the workload (#395 dropped it once and the gate went red).
+      # Installed only when missing: a bare `dotnet workload install` queries the workload feed for updates on every
+      # run, and on the self-hosted runner the SDK (~/.dotnet) keeps the workload between runs.
       - name: Android workload (the test restore graph walks Client.Core's android TFM)
-        run: dotnet workload install android
+        run: dotnet workload list | grep -qiE '^[[:space:]]*android[[:space:]]' || dotnet workload install android
 
-      # Restored packages: the key covers the SDK pin, the solution and every project/props/targets file; restore-keys
-      # keeps a partial hit when just one of them changes.
-      - uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('global.json', 'IdNet.slnx', '**/*.csproj', '**/*.props', '**/*.targets') }}
-          restore-keys: nuget-${{ runner.os }}-
-
+      # No actions/cache for NuGet here: on the self-hosted runner ~/.nuget/packages persists across jobs, so the
+      # suite restores from the local global-packages folder. The GitHub cache would only download its ~135 MB
+      # archive into that same folder on every run (pure traffic) and upload a fresh archive whenever the key changes.
       - name: dotnet test suite
         run: dotnet test tests/IdNet.Tests -c Release
 
   web-ui-tests:
     runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 15
-    # setup-node's npm cache is keyed by the cache directory's absolute path, so the GitHub-hosted cache (~/.npm under
-    # /home/runner) never restores on this host — and here ~/.npm is the developer's multi-gigabyte cache, which the
-    # post step then tries to upload whole. Keep CI's npm cache in a runner-owned directory: setup-node saves and
-    # restores the repo's ~50 MB cache there, and the developer's ~/.npm stays out of CI.
+    # npm's own cache lives in a runner-owned, persistent directory, not in the developer's ~/.npm (multi-gigabyte on
+    # this host), and the job deliberately does not set setup-node's `cache: npm`: that would download (and re-upload
+    # on a miss) a ~50 MB archive through the GitHub Actions cache on every run, while the local cache below already
+    # holds every package — `npm ci --prefer-offline` installs straight from it.
     env:
       NPM_CONFIG_CACHE: /home/idchrono/actions-runner/.npm-cache
     steps:
@@ -79,11 +80,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24' # the development baseline; Node 20 reached end of life in April 2026
-          cache: npm
 
       - name: Web UI suites (client + server, concurrently)
         run: |
-          npm ci
+          # --prefer-offline takes every package from the persistent NPM_CONFIG_CACHE above (a package missing from
+          # the cache is still fetched); --no-audit/--no-fund drop the advisory round-trip to the registry.
+          npm ci --prefer-offline --no-audit --no-fund
           # Both suites at once — the job must stay shorter than the two suites run sequentially. A failing
           # suite must not kill the healthy sibling: capture each exit code separately, then fail the step
           # only if either suite ended non-zero.
@@ -106,8 +108,10 @@ jobs:
         with:
           global-json-file: global.json
 
+      # Installed only when missing — same reason as dotnet-tests: no workload-feed round-trip when the persistent
+      # self-hosted SDK already carries the workload.
       - name: Android workload (the APK rides the release)
-        run: dotnet workload install android
+        run: dotnet workload list | grep -qiE '^[[:space:]]*android[[:space:]]' || dotnet workload install android
 
       - name: Verification build (one pass, every release platform — no signing, no publishing)
         run: ./scripts/build.sh --release --android --out release
