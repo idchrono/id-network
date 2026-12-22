@@ -75,6 +75,19 @@ describe("server access card — bind address", () => {
         expect(document.querySelector("#bind-restart")?.textContent).toContain("restart required");
         expect(document.querySelector<HTMLInputElement>("#bind-input")?.value).toBe("0.0.0.0"); // the SAVED value seeds the field
     });
+
+    it("a seeded bindError shows #bind-failed naming the saved address, reason and serving address, hiding #bind-restart (spec #409)", async () => {
+        await boot({
+            "/api/settings/bind": { host: "192.0.2.1", effectiveHost: "127.0.0.1", restartRequired: true, bindError: "Cannot assign requested address" },
+        });
+        const notice = document.querySelector("#bind-failed");
+        expect(notice).not.toBeNull();
+        expect(notice?.textContent).toContain("192.0.2.1");
+        expect(notice?.textContent).toContain("Cannot assign requested address");
+        expect(notice?.textContent).toContain("127.0.0.1");
+        expect(document.querySelector("#bind-restart")).toBeNull();
+        expect(document.querySelector<HTMLInputElement>("#bind-input")?.value).toBe("192.0.2.1");
+    });
 });
 
 describe("server access card — trusted proxies", () => {

@@ -284,6 +284,143 @@ public class OpenWrtGatewayTests
         Assert.True(OpenWrtGateway.OffloadRestoreCommands(new OpenWrtGateway.OffloadSnapshot("1", null))[1].Quiet);
     }
 
+    // ---- fw4 zone (#406) -------------------------------------------------------------------------------------------
+
+    /// <summary>The <c>uci show firewall</c> of a fresh OpenWrt 24.10 image: zones <c>lan</c>/<c>wan</c>, forwarding
+    /// <c>lan → wan</c>, the stock rules — nothing registers <c>idnet*</c>.</summary>
+    private const string StockFw4UciShow = """
+        firewall.@defaults[0]=defaults
+        firewall.@defaults[0].syn_flood='1'
+        firewall.@defaults[0].input='REJECT'
+        firewall.@defaults[0].output='ACCEPT'
+        firewall.@defaults[0].forward='REJECT'
+        firewall.@zone[0]=zone
+        firewall.@zone[0].name='lan'
+        firewall.@zone[0].network='lan'
+        firewall.@zone[0].input='ACCEPT'
+        firewall.@zone[0].output='ACCEPT'
+        firewall.@zone[0].forward='ACCEPT'
+        firewall.@zone[1]=zone
+        firewall.@zone[1].name='wan'
+        firewall.@zone[1].network='wan' 'wan6'
+        firewall.@zone[1].input='REJECT'
+        firewall.@zone[1].output='ACCEPT'
+        firewall.@zone[1].forward='REJECT'
+        firewall.@zone[1].masq='1'
+        firewall.@zone[1].mtu_fix='1'
+        firewall.@forwarding[0]=forwarding
+        firewall.@forwarding[0].src='lan'
+        firewall.@forwarding[0].dest='wan'
+        firewall.@rule[0]=rule
+        firewall.@rule[0].name='Allow-DHCP-Renew'
+        firewall.@rule[0].src='wan'
+        firewall.@rule[0].proto='udp'
+        firewall.@rule[0].dest_port='68'
+        firewall.@rule[0].target='ACCEPT'
+        firewall.@rule[0].family='ipv4'
+        firewall.@rule[1]=rule
+        firewall.@rule[1].name='Allow-Ping'
+        firewall.@rule[1].src='wan'
+        firewall.@rule[1].proto='icmp'
+        firewall.@rule[1].icmp_type='echo-request'
+        firewall.@rule[1].family='ipv4'
+        firewall.@rule[1].target='ACCEPT'
+        """;
+
+    [Fact]
+    public void Firewall_Zone_Plan_On_Stock_Fw4_Creates_The_Idnet_Zone_And_The_Lan_Forwarding()
+    {
+        var plan = OpenWrtGateway.FirewallZonePlan(StockFw4UciShow);
+
+        Assert.Equal(new[]
+        {
+            "uci set firewall.idnet=zone",
+            "uci set firewall.idnet.name=idnet",
+            "uci delete firewall.idnet.device",
+            "uci add_list firewall.idnet.device=idnet+",
+            "uci set firewall.idnet.input=REJECT",
+            "uci set firewall.idnet.output=ACCEPT",
+            "uci set firewall.idnet.forward=REJECT",
+            "uci set firewall.idnet_lan=forwarding",
+            "uci set firewall.idnet_lan.src=lan",
+            "uci set firewall.idnet_lan.dest=idnet",
+            "uci commit firewall",
+            "/etc/init.d/firewall reload",
+        }, Render(plan));
+        Assert.True(plan[2].Quiet); // a fresh section has no device list to clear
+        Assert.Single(plan, c => c.Quiet);
+        // No masquerade (IDNETMASQ stays), no mtu_fix, no idnet → lan forwarding (#180).
+        Assert.DoesNotContain(Render(plan), c => c.Contains("masq", StringComparison.Ordinal) || c.Contains("mtu_fix", StringComparison.Ordinal) || c.Contains("src=idnet", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Firewall_Zone_Plan_Is_Empty_When_The_Zone_And_A_Lan_Forwarding_Stand()
+    {
+        // The operator renamed the forwarding, tightened the zone and added a guest forwarding — all kept.
+        var show = StockFw4UciShow + """
+
+            firewall.idnet=zone
+            firewall.idnet.name='idnet'
+            firewall.idnet.device='idnet+'
+            firewall.idnet.input='DROP'
+            firewall.idnet.output='ACCEPT'
+            firewall.idnet.forward='REJECT'
+            firewall.@forwarding[1]=forwarding
+            firewall.@forwarding[1].src='lan'
+            firewall.@forwarding[1].dest='idnet'
+            firewall.@forwarding[2]=forwarding
+            firewall.@forwarding[2].src='guest'
+            firewall.@forwarding[2].dest='idnet'
+            """;
+
+        Assert.Empty(OpenWrtGateway.FirewallZonePlan(show)); // no commit, no reload on reconnect
+
+        // The zone alone (no LAN forwarding yet) plans only the forwarding — the zone is never rewritten.
+        var zoneOnly = StockFw4UciShow + "\nfirewall.idnet=zone\nfirewall.idnet.name='idnet'\nfirewall.idnet.device='idnet+'\n";
+        Assert.Equal(new[]
+        {
+            "uci set firewall.idnet_lan=forwarding",
+            "uci set firewall.idnet_lan.src=lan",
+            "uci set firewall.idnet_lan.dest=idnet",
+            "uci commit firewall",
+            "/etc/init.d/firewall reload",
+        }, Render(OpenWrtGateway.FirewallZonePlan(zoneOnly)));
+    }
+
+    [Fact]
+    public void Firewall_Zone_Plan_Without_A_Lan_Zone_Throws_With_The_Uci_Recipe()
+    {
+        var show = StockFw4UciShow.Replace("firewall.@zone[0].network='lan'", "firewall.@zone[0].network='home'", StringComparison.Ordinal);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => OpenWrtGateway.FirewallZonePlan(show));
+
+        Assert.Contains("uci set firewall.idnet_lan=forwarding", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("uci set firewall.idnet_lan.src=<your LAN zone>", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("uci set firewall.idnet_lan.dest=idnet", ex.Message, StringComparison.Ordinal);
+
+        // A forwarding into idnet the operator added by hand (any source zone) satisfies it: only the zone is planned.
+        var withForwarding = show + "\nfirewall.@forwarding[1]=forwarding\nfirewall.@forwarding[1].src='home'\nfirewall.@forwarding[1].dest='idnet'\n";
+        var plan = Render(OpenWrtGateway.FirewallZonePlan(withForwarding));
+        Assert.Equal("uci set firewall.idnet=zone", plan[0]);
+        Assert.DoesNotContain(plan, c => c.Contains("idnet_lan", StringComparison.Ordinal));
+        Assert.Equal(new[] { "uci commit firewall", "/etc/init.d/firewall reload" }, plan[^2..]);
+    }
+
+    [Fact]
+    public void Firewall_Zone_Remove_Deletes_Both_Sections_Commits_And_Reloads_Fw4()
+    {
+        var cmds = OpenWrtGateway.FirewallZoneRemoveCommands();
+
+        Assert.Equal(new[]
+        {
+            "uci delete firewall.idnet_lan",
+            "uci delete firewall.idnet",
+            "uci commit firewall",
+            "/etc/init.d/firewall reload",
+        }, Render(cmds));
+        Assert.True(cmds[0].Quiet && cmds[1].Quiet); // absent sections read as success
+    }
+
     // ---- leftovers probe ------------------------------------------------------------------------------------------
 
     [Fact]

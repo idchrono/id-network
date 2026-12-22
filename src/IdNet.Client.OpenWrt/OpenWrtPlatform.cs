@@ -32,6 +32,9 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
 
     public string Name => "OpenWrt";
 
+    /// <summary>The fw4 zone step that opens session setup (a seam so a test can pin that it runs before any routing).</summary>
+    internal Action EnsureFirewallZoneAction { get; set; } = OpenWrtGateway.EnsureFirewallZone;
+
     /// <summary>procd adopts the service process (PPID 1) — the start-time routing drain keys on this once the one-time
     /// <c>--config</c> bootstrap is scrubbed. A manual start from a shell has the shell as its parent, so it never
     /// drains a live service's state.</summary>
@@ -50,11 +53,14 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
 
     public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
 
-    /// <summary>The reused TUN base (catch-all at prio 100) plus the LAN MASQUERADE. A killed run can leave the
-    /// prio-100 slot holding more than the idempotent teardown converges, so the catch-all re-add can die with
-    /// <c>File exists</c> — drain idnet's own routing leftovers once and retry (the Linux platform's posture).</summary>
+    /// <summary>The fw4 zone first (#406 — fw4 rejects LAN→tunnel forwarding without it; a failure throws before any
+    /// routing, nothing to tear down), then the reused TUN base (catch-all at prio 100) plus the LAN MASQUERADE. A
+    /// killed run can leave the prio-100 slot holding more than the idempotent teardown converges, so the catch-all
+    /// re-add can die with <c>File exists</c> — drain idnet's own routing leftovers once and retry (the Linux
+    /// platform's posture).</summary>
     public void SetupFullTunnel(TunnelRouting r)
     {
+        EnsureFirewallZoneAction();
         _localSubnets = r.LocalSubnets;
         try
         {
@@ -89,10 +95,12 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
     // through DNS observation); the FORWARD guard's carve-out jump lets the DIRECT allows pass.
     public string? LocalExitUnsupported => null;
 
-    /// <summary>The LOCAL base (no catch-all) plus the LAN MASQUERADE for the into-tunnel /32s; remembers the CIDRs for
-    /// a later live switch to full tunnel.</summary>
+    /// <summary>The fw4 zone first (#406 — LAN flows a row sends into the tunnel need it too), then the LOCAL base (no
+    /// catch-all) plus the LAN MASQUERADE for the into-tunnel /32s; remembers the CIDRs for a later live switch to full
+    /// tunnel.</summary>
     public void SetupLocalExitBase(TunnelRouting r)
     {
+        EnsureFirewallZoneAction();
         _localSubnets = r.LocalSubnets;
         NetConfig.SetupLocalExitBase(r.Interface);
         OpenWrtGateway.Install(r.Interface, OpenWrtGateway.LanCidrs(r));
@@ -476,6 +484,7 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
             {
                 $"+ {initPath} stop && {initPath} disable",
                 "+ cleanup-routing + FORWARD-guard removal + dnsmasq restore (drain the host state, then lift the standing block — #319)",
+                $"+ uci delete firewall.{OpenWrtGateway.FirewallForwardingSection} firewall.{OpenWrtGateway.FirewallZone} + fw4 reload (the idnet zone)",
                 $"+ rm -f {initPath} {uciPath}",
                 $"+ rm -f {target}",
                 o.PurgeData ? $"+ rm -rf {StateDirectory}" : $"+ keep {StateDirectory} (pass --purge-data to delete it)",
@@ -495,6 +504,7 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
             RunServiceTool(initPath, ["disable"], bestEffort: true);
             (RoutingDrain ?? DrainUninstallRouting)();
             lines.Add("drained the routing/DNS state and removed the FORWARD leak guard.");
+            lines.Add(RemoveFirewallZone());
             TryDelete(initPath);
             TryDelete(uciPath);
             TryDelete(target);
@@ -515,6 +525,26 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
         {
             return Task.FromResult(ServiceInstallResult.Fail($"uninstall failed: {ex.Message}"));
         }
+    }
+
+    /// <summary>#406: delete the fw4 zone <c>idnet</c> and its <c>lan → idnet</c> forwarding, commit, reload fw4 — through
+    /// the recordable <see cref="RunServiceTool"/> seam, best effort (an absent section reads as success). A failed
+    /// commit or reload is named with the manual recipe, never reported as removed.</summary>
+    private string RemoveFirewallZone()
+    {
+        string? failure = null;
+        foreach (var c in OpenWrtGateway.FirewallZoneRemoveCommands())
+        {
+            var error = RunServiceTool(c.Tool, ProcessRunner.SplitArguments(c.Arguments), bestEffort: true);
+            if (error is not null && !c.Quiet)
+            {
+                failure ??= error;
+            }
+        }
+
+        return failure is null
+            ? $"removed the fw4 zone '{OpenWrtGateway.FirewallZone}'."
+            : $"could not remove the fw4 zone '{OpenWrtGateway.FirewallZone}' ({failure}) — remove it by hand: uci delete firewall.{OpenWrtGateway.FirewallForwardingSection}; uci delete firewall.{OpenWrtGateway.FirewallZone}; uci commit firewall; /etc/init.d/firewall reload";
     }
 
     /// <summary>#277: remove the one-time first-boot <c>join</c> option from UCI once its token is consumed by the first

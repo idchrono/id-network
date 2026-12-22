@@ -1,3 +1,4 @@
+using System.Net;
 using IdNet.Client;
 using IdNet.Client.OpenWrt;
 using IdNet.Client.Platform;
@@ -247,6 +248,81 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.False(File.Exists(platform.InitScriptPath));
         Assert.False(File.Exists(platform.UciConfigPath));
         Assert.False(File.Exists(Target(prefix)));
+    }
+
+    [Fact]
+    public async Task Uninstall_Removes_The_Fw4_Zone_And_Reloads_The_Firewall()
+    {
+        var runner = new RecordingRunner();
+        var platform = Platform(runner);
+        var prefix = Prefix();
+        var drainedAt = -1;
+        platform.RoutingDrain = () => drainedAt = runner.Calls.Count;
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.True(drainedAt >= 0);
+        var after = runner.Calls.Skip(drainedAt).Select(c => $"{c.File} {string.Join(' ', c.Args)}").ToList();
+        Assert.Equal(new[]
+        {
+            "uci delete firewall.idnet_lan",
+            "uci delete firewall.idnet",
+            "uci commit firewall",
+            "/etc/init.d/firewall reload",
+        }, after); // after the drain, in that order
+        Assert.Contains(result.Lines, l => l.Contains("removed the fw4 zone 'idnet'", StringComparison.Ordinal));
+
+        // --dry-run lists the step and runs nothing.
+        var dryRunner = new RecordingRunner();
+        var dry = await Platform(dryRunner).UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix, DryRun = true }, CancellationToken.None);
+        Assert.True(dry.Ok, dry.Error);
+        Assert.Contains(dry.Lines, l => l.Contains("uci delete firewall.idnet_lan firewall.idnet + fw4 reload", StringComparison.Ordinal));
+        Assert.Empty(dryRunner.Calls);
+    }
+
+    [Theory]
+    [InlineData("uci commit firewall")]
+    [InlineData("/etc/init.d/firewall reload")]
+    public async Task Uninstall_Failed_Fw4_Zone_Commit_Or_Reload_Is_Reported_With_The_Manual_Recipe(string failingCommand)
+    {
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => $"{file} {string.Join(' ', args)}" == failingCommand
+                ? new ProcessResult(1, "", "commit boom")
+                : new ProcessResult(0, "", ""),
+        };
+        var platform = Platform(runner);
+        var prefix = Prefix();
+        var drained = false;
+        platform.RoutingDrain = () => drained = true;
+
+        var result = await platform.UninstallServiceAsync(new ServiceUninstallOptions { Prefix = prefix }, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.True(drained);
+        Assert.DoesNotContain(result.Lines, l => l.Contains("removed the fw4 zone", StringComparison.Ordinal));
+        Assert.Contains(result.Lines, l =>
+            l.Contains("could not remove the fw4 zone 'idnet'", StringComparison.Ordinal)
+            && l.Contains("commit boom", StringComparison.Ordinal)
+            && l.Contains("remove it by hand: uci delete firewall.idnet_lan; uci delete firewall.idnet; uci commit firewall; /etc/init.d/firewall reload", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Setup_Full_Tunnel_And_Local_Exit_Base_Run_The_Firewall_Zone_Step_First()
+    {
+        var routing = new TunnelRouting("idnet0", IPAddress.Parse("203.0.113.7"), IPAddress.Parse("10.0.0.1"), ["192.168.1.0/24"]);
+        var sentinel = new InvalidOperationException("failed before any routing");
+        Action<OpenWrtPlatform>[] setups = [p => p.SetupFullTunnel(routing), p => p.SetupLocalExitBase(routing)];
+
+        foreach (var setup in setups)
+        {
+            var platform = new OpenWrtPlatform { EnsureFirewallZoneAction = () => throw sentinel };
+
+            var ex = Assert.Throws<InvalidOperationException>(() => setup(platform));
+
+            Assert.Same(sentinel, ex); // the zone step throws before any routing starts
+        }
     }
 
     [Fact]

@@ -4,11 +4,14 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T15:00:00+05:00 }
+generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
 sources:
   - id: spec-405
     resource: https://github.com/idchrono/id-network/issues/405
     title: 'Release APKs are debug-signed with a new key per build, so no Android install can update in place — one persistent release keystore (IDNET_ANDROID_KEYSTORE_B64 / IDNET_ANDROID_KEYSTORE_PASS secrets, the pinned certificate SHA-256 committed in release.yml), build.sh --sign-android + the post-publish signer check, versionCode from the version stamp, the one-time uninstall of debug-signed installs'
+  - id: spec-409
+    resource: https://github.com/idchrono/id-network/issues/409
+    title: 'A saved bind address the host cannot bind crash-looped the whole server — PUT /api/settings/bind refuses an address this host does not carry (and the node''s own overlay IP, and :: without IPv6) when it is saved, and a boot that cannot bind the saved address falls back to loopback with one Error line instead of exiting 1'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — publish-release, update-server.sh and the server downloads gone; the server runs as root by default and updates itself from the Maintenance page; the ordered 3-step rollout, the leftovers to delete, the public-repository requirement'
@@ -419,7 +422,13 @@ supported alternative or addition
 - The web UI **binds the host's loopback by default** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
   (deliberately never public by default). Moving the bind off loopback is a **Web UI setting** since
   [#236](https://github.com/idchrono/id-network/issues/236) (the `server access` card bind section writes `webHost` into
-  `<data>/settings.json`; it applies on the NEXT `systemctl restart idnet-server` — there is no bind flag or env) —
+  `<data>/settings.json`; it applies on the NEXT `systemctl restart idnet-server` — there is no bind flag or env — and
+  refuses on save any address this host does not carry, the embedded node's own overlay IP and `::` without IPv6, so a
+  typo or a vanished LAN address cannot be saved in the first place, [#409](https://github.com/idchrono/id-network/issues/409));
+  if a saved non-loopback address stops binding anyway (a moved DHCP lease, a removed interface) the next start does **not** exit 1:
+  it logs one Error `web bind: cannot listen on <ip>:<port> (<reason>) — serving the admin ui on 127.0.0.1; …`, serves on
+  loopback instead and the card shows the `bind failed` notice with the reason until a new address is saved and the
+  server restarted —
   plain HTTP, so front it with TLS and keep 2FA on, and remember a
   default-deny `--firewall` still keeps the port closed unless you allow it. Since plan
   [#83](https://github.com/idchrono/id-network/issues/83) the startup banner itself spells the recipe under the

@@ -2,7 +2,7 @@
 // so a story shows the shipped composition instead of a second hand-built mock. Installed per story, removed on unmount.
 // Spec #236 task 04: the /api/settings/* routes answer live (PUTs mutate the state like the dev plugin does), and
 // DemoApiOptions.demo passes the fixture state switches, so composite stories can show the env-pinned trust list, the
-// restart-required bind and (spec #461) every Server updates card state without a server.
+// restart-required or bind-failed bind (spec #409) and (spec #461) every Server updates card state without a server.
 import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, type DemoOptions, type DemoState } from "../../demo/fixtures";
 
 export interface DemoApiOptions {
