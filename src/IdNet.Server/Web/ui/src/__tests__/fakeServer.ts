@@ -150,6 +150,7 @@ function parseTrustEntry(e: string): string | null {
 interface SettingsState {
     bindSaved: string | null; // the saved value; null while the running socket answers for both
     bindEffective: string; // GET host = saved ?? effective; restartRequired = the two disagree
+    bindError: string | null; // why the saved value could not be bound this boot (omitted unless set)
     trustEnv: string[] | null; // IDNET_WEB_TRUST_PROXY seed — wins in every view while set
     trustStored: string[] | null; // the settings-persisted list; PUT moves it even while env pins
     pin: string | null; // the live public-IP pin
@@ -159,7 +160,12 @@ interface SettingsState {
 }
 
 function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
-    const bindView = () => ({ host: s.bindSaved ?? s.bindEffective, effectiveHost: s.bindEffective, restartRequired: s.bindSaved !== null && s.bindSaved !== s.bindEffective });
+    const bindView = () => ({
+        host: s.bindSaved ?? s.bindEffective,
+        effectiveHost: s.bindEffective,
+        restartRequired: s.bindSaved !== null && s.bindSaved !== s.bindEffective,
+        ...(s.bindError !== null ? { bindError: s.bindError } : {}),
+    });
     const trustView = () =>
         s.trustEnv !== null
             ? { entries: s.trustEnv, source: "env" }
@@ -188,6 +194,7 @@ function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
         else if (!isIpLiteral(raw))
             return jsonErr(400, 'bad \'host\' — expected an IP literal (e.g. "0.0.0.0", "192.168.1.5", "::")');
         else s.bindSaved = raw;
+        s.bindError = null;
         return { status: 204, ok: true, statusText: "No Content", json: async () => null }; // a running Kestrel cannot rebind — nothing live to echo
     }
     if (p === "/api/settings/trust-proxy") {
@@ -381,11 +388,12 @@ export function stubServer(
     const logLevel = { level: lvlSeed.level ?? "info", source: lvlSeed.source ?? "default" };
     // Live settings state (spec #236), seeded from the override rows above. The bind row's restartRequired says whether a
     // saved value is in play; a plain {host} row seeds the SAVED value so the card renders that state.
-    const bindSeed = (table["/api/settings/bind"] ?? {}) as { host?: string; effectiveHost?: string; restartRequired?: boolean };
+    const bindSeed = (table["/api/settings/bind"] ?? {}) as { host?: string; effectiveHost?: string; restartRequired?: boolean; bindError?: string };
     const bindEffective = bindSeed.effectiveHost ?? "127.0.0.1";
     const settings: SettingsState = {
         bindSaved: bindSeed.restartRequired === true ? (bindSeed.host ?? bindEffective) : null,
         bindEffective,
+        bindError: bindSeed.bindError ?? null,
         trustEnv: null,
         trustStored: null,
         pin: null,

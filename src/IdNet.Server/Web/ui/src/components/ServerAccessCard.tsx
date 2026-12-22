@@ -83,10 +83,16 @@ function BindSection() {
             <p id="bind-effective">
                 running on <Text tone="mono">{data.effectiveHost}</Text>
             </p>
-            {data.restartRequired && (
-                <InlineNotice id="bind-restart" tone="warn" title="restart required">
-                    {`the saved ${data.host} is served after the next start — this process keeps listening on ${data.effectiveHost} until then (a running web host cannot rebind).`}
+            {data.bindError ? (
+                <InlineNotice id="bind-failed" tone="err" title="bind failed">
+                    {`could not listen on the saved ${data.host}: ${data.bindError} — serving on ${data.effectiveHost} instead. Fix or clear the bind address on this card, then restart.`}
                 </InlineNotice>
+            ) : (
+                data.restartRequired && (
+                    <InlineNotice id="bind-restart" tone="warn" title="restart required">
+                        {`the saved ${data.host} is served after the next start — this process keeps listening on ${data.effectiveHost} until then (a running web host cannot rebind).`}
+                    </InlineNotice>
+                )
             )}
             <Field label="bind address (IP literal)">
                 <Input

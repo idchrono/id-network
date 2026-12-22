@@ -61,7 +61,16 @@ public sealed record WebOptions(int Port, string Token, INetworkRegistry Registr
     /// <c>restartRequired</c> until the next start. Tests leave it loopback, which keeps every existing test on the
     /// safe, unprivileged bind.</summary>
     public IPAddress Host { get; init; } = IPAddress.Loopback;
+
+    /// <summary>The saved address that failed to bind at boot and made the primary listener fall back to loopback
+    /// (spec #409); null when this boot bound its configured address normally.</summary>
+    public WebBindFailure? BindFailure { get; init; }
 }
+
+/// <summary>Why this boot's primary listener could not bind the saved address and fell back to loopback (spec #409):
+/// the address that failed and the reason reported by Kestrel. <see cref="SettingsEndpoints"/> echoes the reason as
+/// <c>bindError</c> on GET /api/settings/bind while the saved value still parses to <see cref="Host"/>.</summary>
+public sealed record WebBindFailure(IPAddress Host, string Reason);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
