@@ -127,7 +127,7 @@ jobs:
           IDNET_ANDROID_KEYSTORE: ${{ runner.temp }}/idnet-release.p12
           IDNET_ANDROID_KEY_ALIAS: idnet-release
           IDNET_ANDROID_KEYSTORE_PASS: ${{ secrets.IDNET_ANDROID_KEYSTORE_PASS }}
-          IDNET_ANDROID_CERT_SHA256: ''
+          IDNET_ANDROID_CERT_SHA256: '08:94:A1:13:46:16:57:AC:6F:D8:05:CA:1A:08:BC:29:43:F0:96:D6:14:08:77:1C:B7:80:FA:43:BC:70:A1:D4'
         run: |
           if [ -z "$IDNET_ANDROID_CERT_SHA256" ]; then
             echo "::error::IDNET_ANDROID_CERT_SHA256 in .github/workflows/release.yml is empty — commit the release certificate's SHA-256 (keytool -list -v -keystore idnet-release.p12 -alias idnet-release) so the APK's signer is pinned"
