@@ -10,9 +10,9 @@ using IdNet.Core.Updates;
 namespace IdNet.Tests;
 
 /// <summary>Client self-update (plan client-auto-update, task 08): the UpdateService verified download pipeline against a local
-/// HttpListener fixture on an ephemeral port (offers seeded the production way — a check of the selected source's manifest, plan
-/// #38), StateChanged discipline, and the MeshNode-side plumbing of the registration announcement — property + change event only
-/// on actual content change.</summary>
+/// HttpListener fixture on an ephemeral port (offers seeded the production way — a check of the feed's signed manifest, with the
+/// internal SourceProvider seam standing in for the official root), StateChanged discipline, and the MeshNode-side tolerance of an
+/// old server's <c>update-notify</c> pushes (spec #461: parsed, surfaced on the node, acted on by no client consumer).</summary>
 public class UpdateServiceTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
@@ -33,53 +33,8 @@ public class UpdateServiceTests
     private static async Task SeedOfferAsync(UpdateService svc, string sourceRoot, string sha256, string version = Newer)
     {
         svc.SourceProvider = () => sourceRoot;
-        svc.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifest must vouch — the signature layer with the shared test key
         svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(version, ("linux-x64", UpdateService.FileNameForRid("linux-x64"), sha256)));
         await svc.CheckAsync();
-    }
-
-    // ---- the #210 strict-binding gate on a connected source (AC1) ---------------------------------------------------
-
-    [Fact]
-    public async Task Announcement_Vouching_For_The_Source_Rejects_A_Version_It_Does_Not_Speak_Of()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
-        svc.OnAnnouncement(MakeAnnouncement("2098.01.01.000000", ("linux-x64", "aa"))); // the server's word (authenticated channel) names another release for this root…
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))); // …than the manifest now offers — #38 kept silent here, #210 rejects
-
-        await svc.CheckAsync();
-
-        Assert.Equal(UpdateService.Status.Error, svc.State); // strict binding: contradiction is an Error, never silence
-        Assert.Null(svc.Update);                             // no offer, nothing staged, nothing downloadable
-        Assert.Contains("announced v2098.01.01.000000", svc.Error);
-    }
-
-    [Fact]
-    public async Task Announcement_Vouching_For_The_Source_Rejects_A_Hash_It_Does_Not_Carry()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "deadbeef"))); // same version, different artifact hash for this RID — a swapped artifact under the same stamp
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
-
-        await svc.CheckAsync();
-
-        Assert.Equal(UpdateService.Status.Error, svc.State);
-        Assert.Null(svc.Update);
-        Assert.Contains("sha256 mismatch between the manifest at", svc.Error); // the #38 rejection wording survives unchanged for this arm…
-        Assert.Contains("(deadbeef)", svc.Error);                              // …naming the announced hash the manifest contradicts
-    }
-
-    [Fact]
-    public async Task Announcement_Vouching_For_The_Source_And_Agreeing_Lands_The_Offer_As_Usual()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" }; // no pin, no signature: the announcement alone vouches
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
-
-        await svc.CheckAsync();
-
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // the connected happy path keeps working untouched
-        Assert.Equal("aa", svc.Update!.Sha256);
     }
 
     // ---- RID → artifact contract (shared with the deploy layout — task 04 / scripts/build.sh) -------------------
@@ -129,10 +84,9 @@ public class UpdateServiceTests
     public async Task The_Landed_Offer_Carries_The_Manifest_Artifact_Size()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));
         var manifest = TestManifests.Build(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"));
         manifest.Versions[0].Artifacts[0] = manifest.Versions[0].Artifacts[0] with { Size = 9_876_543 };
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(manifest.ToJson());
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(manifest));
 
         await svc.CheckAsync();
 
@@ -154,8 +108,7 @@ public class UpdateServiceTests
             var manifest = TestManifests.Build(Newer, ("linux-x64", file, Sha(payload)));
             manifest.Versions[0].Artifacts[0] = manifest.Versions[0].Artifacts[0] with { Size = 7 };
             svc.SourceProvider = () => server.BaseUrl;
-            svc.PinnedKeyProvider = () => TestManifests.PinnedHex;
-            svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(manifest)); // signed — the pinned-key layer must vouch for this source (no announcement in play)
+            svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(manifest)); // signed — the release key is the only vouch
             await svc.CheckAsync();
             Assert.Equal(7, svc.Update!.Size);
 
@@ -342,49 +295,20 @@ public class UpdateServiceTests
         && a.Artifacts.Count == b.Artifacts.Count && b.Artifacts.All(kv => a.Artifacts.TryGetValue(kv.Key, out var v) && v == kv.Value);
 
     [Fact]
-    public async Task MeshNode_Exposes_The_Update_Announcement_From_Registration()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(updateAnnouncement: () => Announcement); // the server stamps it into every registration (tasks 05/07)
-
-        var (tun, _) = LoopbackTun.CreatePair();
-        await using var node = fx.Node(tun);
-        var seen = new List<UpdateAnnouncement?>();
-        node.UpdateChanged += a => { lock (seen) { seen.Add(a); } };
-        await node.StartAsync(cts.Token);
-
-        // The registration seeds the announcement — null -> value IS a change, so the event fires once.
-        await ControlClient.WaitUntilAsync(() => SameAnnouncement(node.Update, Announcement), cts.Token);
-        Assert.True(SameAnnouncement(node.Update, Announcement));
-        lock (seen)
-        {
-            Assert.Single(seen);
-            Assert.True(SameAnnouncement(seen[0], Announcement));
-        }
-
-        // A re-registration repeats the same announcement — content-equal, so no second event fires.
-        var restored = new TaskCompletionSource<ControlLinkRestored>(TaskCreationOptions.RunContinuationsAsynchronously);
-        node.LinkRestored += r => _ = restored.TrySetResult(r);
-        node.ForceReconnect(); // drop the control socket — the supervisor re-registers (the announcement is applied again, same content)
-        await restored.Task.WaitAsync(cts.Token);
-        await Task.Delay(200, cts.Token); // quiet window: a no-op must not fire an event
-
-        lock (seen) { Assert.Single(seen); }
-    }
-
-    [Fact]
     public async Task MeshNode_Applies_UpdateNotify_Pushes_With_Change_Only_Events()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(updateAnnouncement: () => Announcement); // seed the registration like a downloads-on server (plan update-push-on-publish)
+        await using var fx = MeshServerFixture.Create(); // spec #461: the server announces nothing — the pushes below play an OLD server's frames
 
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun);
         var seen = new List<UpdateAnnouncement?>();
         node.UpdateChanged += a => { lock (seen) { seen.Add(a); } };
         await node.StartAsync(cts.Token);
+        await ControlClient.WaitUntilAsync(() => node.OverlayIp is not null, cts.Token);
 
-        // The registration seeds the announcement — one event.
+        // A first push seeds the announcement — one event.
+        fx.Server.SendToAll(new UpdateNotify { Announcement = Announcement });
         await ControlClient.WaitUntilAsync(() => SameAnnouncement(node.Update, Announcement), cts.Token);
         lock (seen) { Assert.Single(seen); }
 
@@ -414,7 +338,7 @@ public class UpdateServiceTests
     public async Task MeshNode_Without_Announcements_Stays_Null_And_Silent()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(); // no updateAnnouncement wired — the pre-feature / downloads-off deployment
+        await using var fx = MeshServerFixture.Create(); // spec #461: a new server never announces updates
 
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun);
@@ -431,7 +355,7 @@ public class UpdateServiceTests
     // ---- StateChanged (plan update-push-on-publish task 03): fires exactly on real snapshot transitions --------------
 
     [Fact]
-    public async Task StateChanged_Fires_On_Offer_Landing_Reset_And_On_Each_Check_But_Not_On_Announcements()
+    public async Task StateChanged_Fires_On_Offer_Landing_Reset_And_On_Each_Check()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
         int fired = 0; // subscribe BEFORE acting — the event is raised synchronously on the calling thread, outside _gate (subscribers push SSE frames from it)
@@ -446,10 +370,7 @@ public class UpdateServiceTests
         Assert.Equal(2, fired);                                               // …so only the fresh check stamp moved: one frame per check (spec #301)
         Assert.Equal("aa", svc.Update!.Sha256);
 
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "bb"))); // an announcement is recorded only (plan #38) — never a transition
-        Assert.Equal(2, fired);
-
-        svc.Reset();                                                      // the selected source changed — clearing the offer AND the recorded outcome is a real transition…
+        svc.Reset();                                                      // clearing the offer AND the recorded outcome is a real transition…
         Assert.Equal(3, fired);
         Assert.Null(svc.Update);
         Assert.Null(svc.LatestVersion);

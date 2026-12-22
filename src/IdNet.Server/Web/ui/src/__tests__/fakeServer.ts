@@ -117,64 +117,16 @@ function answerSecurity(state: SecurityState, p: string, init?: RequestInit) {
 }
 
 
-// ---- /api/downloads/source (plan #38 task 09) -------------------------------------------------------------------
-// A mirror of DownloadsEndpoints' source routes over a live state seeded from overrides["/api/downloads/source"]: PUT
-// 409s while pinned, clears on null/blank back to DL_DEFAULT_BASE (the server's mesh root http://{overlayIp}:{web}/downloads/),
-// 400s anything but an absolute http(s) URL without user info/query/fragment, and otherwise stores it normalized
-// (lower-case scheme/host — URL does that — plus a trailing /). Error strings are the server's own wording.
-export const DL_DEFAULT_BASE = "http://100.64.0.1:8787/downloads/";
-
-interface DownloadsSourceState {
-    publicUrl: string | null;
-    pinnedUrl: string | null; // set → pinned, and it is what clients get
-}
-
-function normalizeSource(raw: string): string | null {
-    let u: URL;
-    try {
-        u = new URL(raw.trim());
-    } catch {
-        return null;
-    }
-    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname || u.username || u.password || u.search || u.hash) return null;
-    return `${u.protocol}//${u.host}${u.pathname.endsWith("/") ? u.pathname : u.pathname + "/"}`;
-}
-
-function answerDownloadsSource(state: DownloadsSourceState, init?: RequestInit) {
-    const view = () => ({
-        ...(state.publicUrl && { publicUrl: state.publicUrl }),
-        effectiveBaseUrl: state.pinnedUrl ?? state.publicUrl ?? DL_DEFAULT_BASE,
-        pinned: state.pinnedUrl !== null,
-    });
-    if (init?.method !== "PUT") return jsonOk(view());
-    if (state.pinnedUrl !== null) return jsonErr(409, "the public update source is pinned by --public-url / IDNET_PUBLIC_URL");
-    let body: unknown;
-    try {
-        body = JSON.parse(String(init.body));
-    } catch {
-        return jsonErr(400, "invalid JSON body");
-    }
-    const v = (body as { publicUrl?: unknown } | null)?.publicUrl;
-    if (typeof body !== "object" || body === null || !("publicUrl" in body) || (v !== null && typeof v !== "string"))
-        return jsonErr(400, 'a JSON body { "publicUrl": string | null } is required');
-    if (v === null || v.trim() === "") {
-        state.publicUrl = null;
-        return jsonOk(view());
-    }
-    const normalized = normalizeSource(v);
-    if (!normalized)
-        return jsonErr(400, `publicUrl '${v}' is not an absolute http(s) URL without user info, query or fragment (e.g. https://vpn.example.com/downloads/)`);
-    state.publicUrl = normalized;
-    return jsonOk(view());
-}
+// Spec #461: the Server updates card's default snapshot — up to date and installable, like a root unit under systemd.
+export const SERVER_UPDATE_CURRENT = { currentVersion: "2026.11.12.0930", latestVersion: "2026.11.12.0930", state: "up-to-date", canInstall: true };
 
 let totpRequiredMode = false; // live value served by GET /api/auth/status; reset by stubServer, flipped via the setter
 export const setTotpRequired = (on: boolean): void => {
     totpRequiredMode = on;
 };
 
-// ---- /api/settings/* + /api/downloads/config (spec #236 task 02) -----------------------------------------------
-// Live mirrors of SettingsEndpoints/DownloadsEndpoints for the settings cards: each state is seeded from its override
+// ---- /api/settings/* (spec #236 task 02) ---------------------------------------------------------------------------
+// Live mirrors of SettingsEndpoints for the settings cards: each state is seeded from its override
 // row and mutated by PUT exactly like the routes — the validation wordings below are copied from the endpoint so tests
 // assert the UI surfaces them verbatim.
 
@@ -198,6 +150,7 @@ function parseTrustEntry(e: string): string | null {
 interface SettingsState {
     bindSaved: string | null; // the saved value; null while the running socket answers for both
     bindEffective: string; // GET host = saved ?? effective; restartRequired = the two disagree
+    bindError: string | null; // why the saved value could not be bound this boot (omitted unless set)
     trustEnv: string[] | null; // IDNET_WEB_TRUST_PROXY seed — wins in every view while set
     trustStored: string[] | null; // the settings-persisted list; PUT moves it even while env pins
     pin: string | null; // the live public-IP pin
@@ -207,7 +160,12 @@ interface SettingsState {
 }
 
 function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
-    const bindView = () => ({ host: s.bindSaved ?? s.bindEffective, effectiveHost: s.bindEffective, restartRequired: s.bindSaved !== null && s.bindSaved !== s.bindEffective });
+    const bindView = () => ({
+        host: s.bindSaved ?? s.bindEffective,
+        effectiveHost: s.bindEffective,
+        restartRequired: s.bindSaved !== null && s.bindSaved !== s.bindEffective,
+        ...(s.bindError !== null ? { bindError: s.bindError } : {}),
+    });
     const trustView = () =>
         s.trustEnv !== null
             ? { entries: s.trustEnv, source: "env" }
@@ -236,6 +194,7 @@ function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
         else if (!isIpLiteral(raw))
             return jsonErr(400, 'bad \'host\' — expected an IP literal (e.g. "0.0.0.0", "192.168.1.5", "::")');
         else s.bindSaved = raw;
+        s.bindError = null;
         return { status: 204, ok: true, statusText: "No Content", json: async () => null }; // a running Kestrel cannot rebind — nothing live to echo
     }
     if (p === "/api/settings/trust-proxy") {
@@ -279,29 +238,6 @@ function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
         return jsonOk(pinView());
     }
     return null;
-}
-
-interface DlConfigState {
-    enabled: boolean;
-    dir: string;
-}
-
-function answerDlConfig(state: DlConfigState, init?: RequestInit) {
-    if (init?.method !== "PUT") return jsonOk({ enabled: state.enabled, dir: state.dir });
-    let body: unknown;
-    try {
-        body = JSON.parse(String(init.body));
-    } catch {
-        return jsonErr(400, "invalid JSON body");
-    }
-    const b = body as { enabled?: unknown; dir?: unknown } | null;
-    if (typeof body !== "object" || body === null || (b!.enabled === undefined && b!.dir === undefined))
-        return jsonErr(400, 'a JSON body with "enabled" (bool) and/or "dir" (string) is required');
-    if (b!.enabled !== undefined && typeof b!.enabled !== "boolean") return jsonErr(400, "bad 'enabled' — expected true|false");
-    if (b!.dir !== undefined && (typeof b!.dir !== "string" || b!.dir.trim() === "")) return jsonErr(400, "bad 'dir' — expected a non-empty path string");
-    state.enabled = typeof b!.enabled === "boolean" ? b!.enabled : state.enabled;
-    state.dir = typeof b!.dir === "string" ? b!.dir.trim() : state.dir;
-    return jsonOk({ enabled: state.enabled, dir: state.dir });
 }
 
 // Plan #81 task 11 knobs (reset by every stubServer):
@@ -421,8 +357,8 @@ export function stubServer(
     history.replaceState(null, "", "/"); // no #/logs?… hash left over from a previous test — LogConsole restores from it at mount
     // The dashboard row is defaulted since plan sqlite-storage-and-server-dashboard task 10 made DashboardPage the
     // landing tab — every renderAuthed mounts and polls it; overrides replace it wholesale like every other entry.
-    // Plan #120 merged the tabs (Overview = dashboard + devices, Access = security, Maintenance = downloads +
-    // backups), so a tab now mounts its sibling page too: the backups row is the real contract's empty shape
+    // Plan #120 merged the tabs (Overview = dashboard + devices, Access = security, Maintenance = server updates +
+    // backups since spec #461), so a tab now mounts its sibling page too: the backups row is the real contract's empty shape
     // (mirroring the dashboard/clients defaults above) so an unseeded sibling renders its empty state instead of
     // throwing on a bare {}. Any test that seeds these overrides them wholesale.
     const table: Record<string, unknown> = {
@@ -430,8 +366,9 @@ export function stubServer(
         "/api/dashboard": DASHBOARD_EMPTY,
         "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] },
         "/api/temp": { totalBytes: 0, totalCount: 0, items: [] }, // spec #237 S4: the Maintenance temp card defaults empty (a seeded row overrides wholesale; POST /api/temp/clean below zeros it live)
+        "/api/server/update": SERVER_UPDATE_CURRENT, // spec #461: the Server updates card defaults to an up-to-date, installable server (seed a row to change it)
         // spec #236 settings-card defaults: a loopback bind with no saved diff, nothing trusted, no pin, nothing
-        // detected, and a wired downloads runtime that is on. Tests override any row wholesale; the live mirrors below
+        // detected. Tests override any row wholesale; the live mirrors below
         // seed from the FINAL table, so an override feeds the PUT-mutated state like the real endpoints do.
         "/api/settings/bind": { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
         "/api/settings/trust-proxy": { entries: [], source: "default" },
@@ -449,19 +386,14 @@ export function stubServer(
     // deleted range (bounds omitted when nothing matched — the API's WhenWritingNull contract).
     const lvlSeed = (table["/api/logs/level"] ?? {}) as { level?: string; source?: string };
     const logLevel = { level: lvlSeed.level ?? "info", source: lvlSeed.source ?? "default" };
-    // Live public update source (plan #38): seeded from that override row — pinned seeds pin its effectiveBaseUrl.
-    const srcSeed = (table["/api/downloads/source"] ?? {}) as { publicUrl?: string | null; effectiveBaseUrl?: string | null; pinned?: boolean };
-    const dlSource: DownloadsSourceState = {
-        publicUrl: srcSeed.publicUrl ?? null,
-        pinnedUrl: srcSeed.pinned ? (srcSeed.effectiveBaseUrl ?? null) : null,
-    };
     // Live settings state (spec #236), seeded from the override rows above. The bind row's restartRequired says whether a
     // saved value is in play; a plain {host} row seeds the SAVED value so the card renders that state.
-    const bindSeed = (table["/api/settings/bind"] ?? {}) as { host?: string; effectiveHost?: string; restartRequired?: boolean };
+    const bindSeed = (table["/api/settings/bind"] ?? {}) as { host?: string; effectiveHost?: string; restartRequired?: boolean; bindError?: string };
     const bindEffective = bindSeed.effectiveHost ?? "127.0.0.1";
     const settings: SettingsState = {
         bindSaved: bindSeed.restartRequired === true ? (bindSeed.host ?? bindEffective) : null,
         bindEffective,
+        bindError: bindSeed.bindError ?? null,
         trustEnv: null,
         trustStored: null,
         pin: null,
@@ -485,15 +417,6 @@ export function stubServer(
         settings.address = { ...auto };
         settings.autoAddress = auto.source === "pin" ? { host: null, source: "none" } : { ...auto };
     }
-    // Live downloads endpoint switch, seeded from its row or from the seeded catalog row's enabled/dir; GET
-    // /api/downloads then answers from BOTH (a disabled runtime answers an empty card regardless of what the dir holds,
-    // and a PUT toggle shows up in the catalog without a reseed — exactly how the real runtime couples them).
-    const dlRow = table["/api/downloads"] as { enabled?: boolean; dir?: string; versions?: unknown[]; staging?: unknown[] } | undefined;
-    const dlCfgSeed = (table["/api/downloads/config"] ?? {}) as { enabled?: boolean; dir?: string };
-    const dlCfg: DlConfigState = {
-        enabled: dlCfgSeed.enabled ?? dlRow?.enabled ?? true,
-        dir: dlCfgSeed.dir ?? dlRow?.dir ?? "/var/lib/idnet/downloads",
-    };
     const fetchMock = vi.fn(async (path: string | URL, _init?: RequestInit) => {
         const p = String(path);
         // Plan #81 task 11 — mirror of the central session gate (AuthEndpoints.UseSessionGate): while 2FA is on, every
@@ -508,32 +431,8 @@ export function stubServer(
             return jsonErr(500, "auth status unavailable"); // a probe failure — the client must not read it as totpRequired:false
         }
         if (p.startsWith("/api/security/")) return answerSecurity(security, p, _init);
-        // The update-source route belongs to the download runtime: while the endpoint is off it is not mounted at all —
-        // the live config state owns that gate too, spec #236 (the card re-reads it after every endpoint PUT).
-        if (p === "/api/downloads/source")
-            return dlCfg.enabled
-                ? answerDownloadsSource(dlSource, _init)
-                : jsonErr(503, "downloads are disabled on this server"); // the server-verbatim 503 body (DownloadsEndpoints.cs)
         if (p === "/api/settings/bind" || p === "/api/settings/trust-proxy" || p === "/api/settings/public-ip" || p === "/api/server/address")
             return answerSettings(settings, p, _init)!;
-        if (p === "/api/downloads/config") {
-            // A numeric override row is the "runtime not wired" knob: the route then answers 503 like a bare test host.
-            if (typeof table["/api/downloads/config"] === "number")
-                return jsonErr(Number(table["/api/downloads/config"]), "downloads are not wired on this server");
-            return answerDlConfig(dlCfg, _init);
-        }
-        if (p === "/api/downloads" && dlRow && typeof dlRow === "object") {
-            // The catalog answers through the live switch: a disabled runtime answers an empty card regardless of what
-            // the dir holds, so a PUT toggle shows up here without a reseed — like DownloadsRuntime does.
-            return jsonOk({
-                ...dlRow,
-                enabled: dlCfg.enabled,
-                dir: dlCfg.dir,
-                versions: dlCfg.enabled ? dlRow.versions ?? [] : [],
-                staging: dlCfg.enabled ? dlRow.staging ?? [] : [],
-            });
-        }
-        if (p === "/api/downloads/source") return answerDownloadsSource(dlSource, _init);
         if (p === "/api/logs/level") {
             if (_init?.method === "PUT") {
                 let want = "";

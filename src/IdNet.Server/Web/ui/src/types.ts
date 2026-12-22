@@ -93,49 +93,14 @@ export interface BackupsResponse {
     config: BackupConfig;
     running: boolean; // true while a snapshot is in flight — "create now" stays disabled on it (app.js:483)
     backups: BackupEntry[];
+    // #412: operator text when the backup dir is unavailable (a configured dir that is missing or unmarked — an
+    // unmounted disk). Omitted while the dir is fine (the server's null-ignoring serializer); the page renders it
+    // as a warn notice and POST /api/backups answers 409 with the same text.
+    directoryProblem?: string | null;
 }
 
 export interface CreateBackupResult {
     backup: BackupEntry;
-}
-
-// GET /api/downloads — catalog read; POST /api/downloads/publish answers with the published release's row shape.
-export interface ArtifactRow {
-    platform: string;
-    file: string;
-    sha256: string;
-    size: number;
-}
-
-export interface DownloadVersion {
-    version: string;
-    latest?: boolean | null; // marks the offered release (null-omitted)
-    artifacts: ArtifactRow[];
-}
-
-// One entry of the GET /api/downloads `staging` array (plan #83 item 7): the bytes an interrupted upload left in a
-// <dl-dir>/.staging-* dir. `version` is the dir name minus the prefix — a release stamp when the upload was for one,
-// the raw suffix otherwise; `sizeBytes` the recursive sum of the dir.
-export interface StagingEntry {
-    version: string;
-    sizeBytes: number;
-}
-
-export interface DownloadsResponse {
-    enabled: boolean;
-    dir: string;
-    versions: DownloadVersion[];
-    staging?: StagingEntry[]; // additive field (plan #83 item 7): always present in answers since then, empty when nothing is left — optional here keeps older answers valid too
-    undeleted?: string[]; // spec #236 task 02: paths a best-effort delete (prune/rollback) could not remove — manual cleanup, reported whenever non-empty
-}
-
-// GET / PUT /api/downloads/source (plan #38) — the downloads root the server announces to clients as their update source.
-// publicUrl is the stored value (still reported while pinned), effectiveBaseUrl what clients actually get (pin > stored >
-// http://{ip}:{dl}/downloads/); both are omitted when absent. 503 while downloads are off, 409 on PUT while pinned.
-export interface DownloadsSource {
-    publicUrl?: string | null;
-    effectiveBaseUrl?: string | null;
-    pinned: boolean;
 }
 
 // GET /api/logs (plan file-logging-incident-analysis task 04) — chronological entries; `tsUtc` is the canonical
@@ -204,19 +169,11 @@ export interface DashboardResponse {
     };
 }
 
-// PUT /api/downloads/artifact/{version}/{name} echoes integrity data — app.js resolves it but never reads fields.
-export interface StagedArtifactResult {
-    version: string;
-    name: string;
-    sha256: string;
-    size: number;
-}
-
 // GET /api/temp + POST /api/temp/clean (spec #237 S4) — the Maintenance temporary-files card. The wire is the client's
 // S3 shape byte-for-byte (one kit panel renders both hosts' inventory): one row per debris class with matches; the
 // clean answers what went and what refused.
 export interface TempItem {
-    id: string; // the debris class id (release-staging, backup-part, data-tmp, downloads-tmp) — stable, from the source owner
+    id: string; // the debris class id (backup-part, data-tmp) — stable, from the source owner
     label: string;
     root: string; // the folder the class lives in — the card shows what a clean would walk
     bytes: number; // total of the class's stale entries (recursive for directory classes)
@@ -238,4 +195,20 @@ export interface TempCleanResult {
     freedBytes: number;
     removed: number;
     failed: TempFailure[];
+}
+
+// GET /api/server/update (spec #461) — the Server updates card. The same #301 outcome model as the client's Updates card:
+// `lastCheck` says why a check found no offer; `canInstall` false carries the first failing condition in
+// `installUnavailable` (not root, not started by systemd, an unwritable binary dir). Optional fields are omitted while null.
+export type ServerUpdateState = "up-to-date" | "update-available" | "updating" | "error";
+
+export interface ServerUpdateResponse {
+    currentVersion: string; // the running build stamp
+    latestVersion?: string | null; // the newest stamp the official feed publishes
+    state: ServerUpdateState;
+    version?: string | null; // the offered build — rides only while an offer stands
+    error?: string | null; // the rejection / failed install, verbatim
+    lastCheck?: { atUtc: string; outcome: "ok" | "unreachable" | "no-artifact" | "not-newer" | "rejected"; detail?: string | null } | null;
+    canInstall: boolean;
+    installUnavailable?: string | null;
 }

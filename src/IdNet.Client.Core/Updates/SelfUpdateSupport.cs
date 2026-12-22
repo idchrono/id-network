@@ -1,5 +1,6 @@
 using System.IO;
 using IdNet.Core.Maintenance;
+using IdNet.Core.Updates;
 
 namespace IdNet.Client.Updates;
 
@@ -35,20 +36,8 @@ public static class SelfInstall
     public static string[] OwnArguments() => Environment.GetCommandLineArgs().Skip(1).ToArray();
 
     /// <summary>Delete leftovers from a crashed previous update attempt at startup: `<exe>.new` (Linux/macOS write-new + rename) and/or `<exe>.old` (Windows rename-aside), plan client-auto-update. Best effort — absence is the normal case and must stay quiet; each binary calls it early, before anything else that could fail.</summary>
-    public static void CleanupLeftovers(string? executablePath = null)
-    {
-        var exe = executablePath ?? CurrentExecutablePath();
-        if (exe is null)
-        {
-            return; // exotic host without a resolvable exe — nothing to clean, and startup must not fail on it
-        }
-
-        string[] leftovers = [exe + ".new", exe + ".old"]; // a crashed attempt leaves at most one of these behind — deleting both covers every platform's pattern
-        foreach (var leftover in leftovers)
-        {
-            try { File.Delete(leftover); } catch { /* best effort: absence is the normal case */ }
-        }
-    }
+    public static void CleanupLeftovers(string? executablePath = null) =>
+        SelfReplace.CleanupLeftovers(executablePath ?? CurrentExecutablePath()); // spec #461: the one implementation in IdNet.Core, shared with the server
 
     /// <summary>Start sweep (spec #237 S2): reclaim the OS-temp artifacts of abandoned update downloads — the file a killed
     /// or crashed run leaves behind, and the one whose delete raced a successful install's restart. It is the shared
@@ -89,7 +78,10 @@ public static class SelfInstall
         return new TempFilesSource("exe-leftovers", "crashed-update binaries", root, [name + ".new", name + ".old"], Directories: false, StaleAfter: UpdateService.ArtifactStaleAfter);
     }
 
-    /// <summary>The Unix half of an in-place self-update (plan client-auto-update): copy the verified artifact next to the install path as `<target>.new`, give it 0755 and rename it over — atomic on one filesystem, so a crash never leaves a half-written binary at the install path. Returns null on success or a human-readable actionable error when the install path cannot be written (a non-root install must get an error, not a crash).</summary>
+    /// <summary>Where every client error text sends the user for a manual download.</summary>
+    private const string ManualFallback = "the latest release at https://github.com/idchrono/id-network/releases/latest";
+
+    /// <summary>The Unix half of an in-place self-update (plan client-auto-update): copy the verified artifact next to the install path as `<target>.new`, give it 0755 and rename it over — atomic on one filesystem, so a crash never leaves a half-written binary at the install path. Returns null on success or a human-readable actionable error when the install path cannot be written (a non-root install must get an error, not a crash). Spec #461: the replace itself is <see cref="SelfReplace.ReplaceExecutable"/> in IdNet.Core, shared with the server.</summary>
     public static string? ReplaceExecutable(string stagedFile, string target)
     {
         var unsupported = UnsupportedReason; // Android: refuse cleanly instead of attempting rename-over-an-APK-less path (plan android-web-ui-parity task 01)
@@ -98,33 +90,9 @@ public static class SelfInstall
             return unsupported;
         }
 
-        if (!File.Exists(stagedFile))
-        {
-            return $"the staged update artifact '{stagedFile}' is missing — download it again, or fetch it manually from your idnet server's /downloads page";
-        }
-
-        var stagedNew = target + ".new"; // a leftover from a crashed attempt is overwritten here and cleaned up at every start (CleanupLeftovers)
-        try
-        {
-            File.Copy(stagedFile, stagedNew, overwrite: true);
-            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) { File.SetUnixFileMode(stagedNew, Executable0755); } // the installer's mode — a non-executable update would be worse than none (SetUnixFileMode is Unix-only)
-            File.Move(stagedNew, target, overwrite: true); // rename(2): atomic replace of the running binary (the OS allows renaming an executing file)
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            try { File.Delete(stagedNew); } catch { /* best effort */ } // a failed attempt leaves no partial artifact behind
-            return CannotWriteError(target, ex);
-        }
-
-        return null;
+        return SelfReplace.ReplaceExecutable(stagedFile, target, ManualFallback);
     }
 
     /// <summary>The actionable error every platform returns when it cannot write the install path (plan client-auto-update): names what is missing and points at the manual fallback — never an exception crash.</summary>
-    public static string CannotWriteError(string target, Exception ex) =>
-        $"cannot write {target}: {(ex is UnauthorizedAccessException ? "the install path is not writable by this user" : ex.Message)} — run as root (or an administrator) and retry, or download manually from your idnet server's /downloads page";
-
-    private static readonly UnixFileMode Executable0755 =
-        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-        UnixFileMode.OtherRead | UnixFileMode.OtherExecute; // 0rwx-0r-x-0r-x — the mode scripts/install-service-*.{sh,ps1} install the binary with
+    public static string CannotWriteError(string target, Exception ex) => SelfReplace.CannotWriteError(target, ex, ManualFallback);
 }

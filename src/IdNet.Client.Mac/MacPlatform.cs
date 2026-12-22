@@ -904,7 +904,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         var target = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (target is null || !File.Exists(target))
         {
-            return Task.FromResult<string?>("cannot determine this process's executable path — install the update manually from your idnet server's /downloads page");
+            return Task.FromResult<string?>("cannot determine this process's executable path — install the update manually from the latest release at https://github.com/idchrono/id-network/releases/latest");
         }
 
         var replaceError = SelfInstall.ReplaceExecutable(stagedFile, target); // write-new + chmod 0755 + rename-over (atomic) at the install path
@@ -1046,7 +1046,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (source is null || !File.Exists(source))
         {
-            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads"));
+            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from the latest release at https://github.com/idchrono/id-network/releases/latest"));
         }
 
         if (o.DryRun)

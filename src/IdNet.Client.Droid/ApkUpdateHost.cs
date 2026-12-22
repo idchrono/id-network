@@ -1,12 +1,13 @@
 using Android.Content;
 using IdNet.Client.App;
 using IdNet.Client.Web.Api;
+using IdNet.Core.Updates;
 
 namespace IdNet.Client.Droid;
 
 /// <summary>The Android <see cref="IClientUpdateHost"/> (plan android-web-ui-parity task 09): the standard updates contract served
 /// from the APK update flow instead of desktop's download + self-replace pipeline. GET mirrors <c>UpdateFlow</c>'s state in the exact
-/// wire shape UpdatesCard renders (offer = the announcement's "android" artifact, error = last download/install failure); POST run
+/// wire shape UpdatesCard renders (offer = the official manifest's "android" artifact, error = last download/install failure); POST run
 /// stages the verified APK (waiting out a pre-download still in flight, retrying a failed one) and hands it to the system package
 /// installer — the user confirms in the OS dialog, the process dies on replace, and desired-state restoration handles the restart.
 /// Desktop registers nothing and keeps its byte-identical pipeline.</summary>
@@ -18,7 +19,6 @@ public sealed class ApkUpdateHost : IClientUpdateHost
     public object GetSnapshot(DesktopApp app)
     {
         var s = UpdateFlow.Current();
-        var source = app.UpdateSettings.Source; // the single announcement-fed update source (plan #53) — same projection as desktop's UpdatesApi.Snapshot
         return new
         {
             currentVersion = app.Updates.CurrentVersion,   // same build stamp desktop reports (ApkUpdate compares offers against it)
@@ -28,8 +28,7 @@ public sealed class ApkUpdateHost : IClientUpdateHost
             url = s.Offer?.Url,
             error = s.Error,                               // includes install-session failures reported through ReportInstall
             autoUpdate = app.IsAutoUpdateEnabled,          // the file/CLI/env precedence is shared; on Android "auto" means pre-download + persistent prompt
-            source,                                        // the single update source (omitted with none) — same projection as desktop's UpdatesApi.Snapshot (plan #53)
-            sourceInsecure = source?.StartsWith("http://", StringComparison.Ordinal), // nullable on purpose: only rides with a source
+            source = UpdateFeeds.OfficialRoot,             // spec #461: the one update source, the official feed — same projection as desktop's UpdatesApi.Snapshot
         };
     }
 

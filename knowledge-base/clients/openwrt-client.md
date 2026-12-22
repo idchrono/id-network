@@ -4,8 +4,14 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T19:50:00+05:00 }
+generated: { by: agent/deepseek-v4.1-flash-1214, at: 2026-12-22T16:00:00+05:00 }
 sources:
+  - id: spec-406
+    resource: https://github.com/idchrono/id-network/issues/406
+    title: 'OpenWrt: fw4 rejects LAN→tunnel forwarding, so the LAN is offline while connected — add an fw4 idnet zone with lan→idnet forwarding'
+  - id: spec-461
+    resource: https://github.com/idchrono/id-network/issues/461
+    title: 'GitHub Releases as the only update source — the server-side ReleasePublisher whitelist and the server-rendered install-openwrt.sh bootstrap removed; the router updates from the official feed like every client'
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
     title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
@@ -20,10 +26,10 @@ sources:
     title: 'Drop the OpenWrt x64 release artifact — publish arm64 only (the x64 RID/name/key leave the release pipeline, the server whitelist, the bootstrap and the client update tables; x86_64 routers get an explicit bootstrap refusal)'
   - id: platform
     resource: src/IdNet.Client.OpenWrt/OpenWrtPlatform.cs
-    title: 'OpenWrtPlatform — IClientPlatform + ILeakGuard: LinuxTun, the reused NetConfig routing + OpenWrtGateway.Install, the dnsmasq redirect, WAN-change watch, refuse-by-name reasons, the procd self-update restart plan, install/uninstall-service, the LuCI CORS origins, cleanup-routing + leftovers probe'
+    title: 'OpenWrtPlatform — IClientPlatform + ILeakGuard: LinuxTun, EnsureFirewallZone first in SetupFullTunnel/SetupLocalExitBase, the reused NetConfig routing + OpenWrtGateway.Install, the dnsmasq redirect, WAN-change watch, refuse-by-name reasons, the procd self-update restart plan, install/uninstall-service (incl. fw4 zone removal), the LuCI CORS origins, cleanup-routing + leftovers probe'
   - id: gateway
     resource: src/IdNet.Client.OpenWrt/OpenWrtGateway.cs
-    title: 'OpenWrtGateway — the LAN-gateway halves: IDNETMASQ MASQUERADE + IDNETFWD/IDNETFWD6 FORWARD guard command builders, the fw4 flow-offload UCI snapshot/restore, LAN-CIDR truth, the verified guard removal and the leftovers probe'
+    title: 'OpenWrtGateway — the LAN-gateway halves: IDNETMASQ MASQUERADE + IDNETFWD/IDNETFWD6 FORWARD guard command builders, the #406 fw4 zone planner/ensure/remove (FirewallZonePlan, EnsureFirewallZone, FirewallZoneRemoveCommands), the fw4 flow-offload UCI snapshot/restore, LAN-CIDR truth, the verified guard removal and the leftovers probe'
   - id: dns
     resource: src/IdNet.Client.OpenWrt/OpenWrtDns.cs
     title: OpenWrtDns — the dnsmasq upstream chain (UCI noresolv/server snapshot → install → restore), pure command builders + the openwrt-dns.json snapshot
@@ -45,15 +51,9 @@ sources:
   - id: update-rid
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
     title: UpdateService.LinuxRidFor — a linux-musl-arm64 runtime selects the openwrt-arm64 platform key (a linux-musl-x64 runtime has no artifact — #387; glibc keys byte-identical); FileNameForRid maps the openwrt-arm64 artifact name
-  - id: release
-    resource: src/IdNet.Server/Web/ReleasePublisher.cs
-    title: the whitelist + platform mapping — idnet-client-openwrt-arm64 under openwrt-arm64 (the x64 name left with #387 — the old name now maps to null; existing platforms keep their bytes)
   - id: manifest-tool
     resource: tools/IdNet.ReleaseManifest/Program.cs
     title: the official-feed manifest tool's canonical release table — six rows, the OpenWrt row is idnet-client-openwrt-arm64 → openwrt-arm64 (#394 retired the openwrt-x64 row; a complete #387-on release directory produces no skip warnings)
-  - id: bootstrap
-    resource: src/IdNet.Server/Web/installers/install-openwrt.sh
-    title: the legacy server-rendered OpenWrt bootstrap template — 24.10+ floor, aarch64-only (x86_64 refused explicitly since #387), dependency checks, SHA-256 verify, install-service handover (InstallerScripts.RenderOpenWrt / OpenWrtPlatforms); still served on GET /downloads/install-openwrt.sh?base=… but no longer linked from the public page since spec #386
   - id: github-bootstrap
     resource: install/install-openwrt.sh
     title: the GitHub Release OpenWrt bootstrap (spec #386; #394 retired the openwrt-x64 mapping — arm64-only, an x86_64 router is refused explicitly) — static script behind INSTALL.md; reads releases/latest/download/manifest.json, selects openwrt-arm64, checks the router (24.10+ floor, arch, root, dependencies — IDNET_INSTALL_TEST_ROOT seam) before any download/host change, SHA-256 verifies and hands over to install-service "$@"
@@ -109,12 +109,14 @@ The shared operator verbs, unchanged (`run` — the Linux per-app systemd user-s
 | binary | `/usr/bin/idnet-client-openwrt` (`OpenWrtService.DefaultPrefix` + `InstalledBinaryName`) | `install-service` |
 | procd init | `/etc/init.d/idnet` | `install-service` (never rewritten on update) |
 | UCI lifecycle config | `/etc/config/idnet` — `enabled`, `web_host`, optional first-boot `join` | `install-service` writes once; the operator/LuCI edits |
+| fw4 zone | `/etc/config/firewall` — zone `idnet` (`device 'idnet+'`, `input REJECT`, `output ACCEPT`, `forward REJECT`) + named forwarding `idnet_lan` (`src=<LAN zone>`, `dest=idnet`); no `masq`, no `mtu_fix`, no `idnet → lan` | `connect` (`SetupFullTunnel` / `SetupLocalExitBase` → `EnsureFirewallZone`) ensures it; `uninstall-service` removes it |
 | bundle extraction | `/opt/idnet/.bundle` (`DOTNET_BUNDLE_EXTRACT_BASE_DIR`, flash — never tmpfs) | the init script |
 | state dir | `<config dir>` (root: `/root/.config/idnet`) — profile, `routing.json`, `idnet.db`, `web-token` (0600), the DNS/offload snapshots | the shared stores |
 
 UCI owns **only the service lifecycle** — the profile, transport and rules table keep their existing single
 stores (`routing.json` unchanged); UCI never restates them, and the web token lives in the 0600 `web-token`
-file, never in UCI.
+file, never in UCI. The fw4 zone lives in OpenWrt's own `/etc/config/firewall`, not in `/etc/config/idnet`:
+a persistent UCI zone that survives fw4 reloads, reboots and LuCI edits, inert while no `idnet*` device exists.
 
 # The LAN gateway (`OpenWrtGateway`)
 
@@ -122,9 +124,26 @@ The policy routing is **reused verbatim** from `IdNet.Core/Net/NetConfig.cs` —
 (LAN bypass) / 99 (fwmark escape → main) / 100 (catch-all → tunnel table). Policy routing applies to routed
 packets, so LAN→WAN forwarding already enters the TUN; `ip-full` (iproute2) is a dependency because busybox
 `ip` lacks full `ip rule` fwmark/table support. `OpenWrtGateway` adds only the local halves, via `iptables-nft`
-in **named idnet chains** that coexist with fw4's own table (fw4 flushes only its `inet fw4` table on reload,
-so idnet's chains and NAT survive a `/etc/init.d/firewall reload`):
+in **named idnet chains** that coexist with fw4's own table for **survival** only — fw4 flushes only its
+`inet fw4` table on reload, so idnet's chains and NAT survive a `/etc/init.d/firewall reload`. Coexistence is
+not a verdict: fw4's `inet fw4 forward` is a separate base chain on the same netfilter hook, and an accept ends
+only its own base chain, so idnet's tunnel ACCEPT cannot outvote fw4's `handle_reject` — the TUN is registered
+with fw4 as a UCI **zone `idnet`** (`device 'idnet+'`) plus a `lan → idnet` forwarding (#406):
 
+- **fw4 zone `idnet`** — a persistent zone in `/etc/config/firewall` plus the named forwarding `idnet_lan`
+  (`src=<the zone whose network lists lan>`, `dest=idnet`). `EnsureFirewallZone` captures `uci show firewall`
+  (bounded, #245) and runs the pure `FirewallZonePlan`: no zone named `idnet` → create it (`device 'idnet+'`,
+  `input REJECT` — the verdict mesh-originated packets to the router got with no zone — `output ACCEPT` for the
+  router's own tunnel traffic, `forward REJECT` against idnet→idnet transit; no `masq` — IDNETMASQ stays — and
+  no `mtu_fix`); the LAN zone with no forwarding from it into `idnet` → add `idnet_lan`; anything planned ends
+  with `uci commit firewall` and `/etc/init.d/firewall reload`. An existing zone or forwarding is never
+  rewritten (operator edits survive), and there is no `idnet → lan` forwarding (#180). With no LAN zone and no
+  forwarding into `idnet` at all it throws with the `uci` recipe to add the forwarding by hand; once the zone
+  and a LAN forwarding stand the plan is empty, so a reconnect commits and reloads nothing.
+  `EnsureFirewallZone` runs FIRST in `SetupFullTunnel` and `SetupLocalExitBase` (local-exit mode too), before
+  any routing, so a failure throws with nothing to tear down. The zone opens no LAN→WAN path — the guard's
+  DROP stands. Disconnect, the procd stop hook and `cleanup-routing` leave the zone alone: it is configuration,
+  inert while no `idnet*` device exists; only `uninstall-service` removes it.
 - **MASQUERADE** — nat chain `IDNETMASQ`, hooked into POSTROUTING (check-then-insert at position 1): one
   `-s <lan-cidr> -o <tun> -j MASQUERADE` per LAN CIDR. MASQUERADE picks the TUN's overlay IP, so the exit sees
   the router as source. The LAN truth (`LanCidrs`) is the host's directly-connected subnets ∪ the configured
@@ -209,7 +228,10 @@ after the import consumes the token (`ScrubBootstrapArgs`, #277).
 - **Stop hook** — `stop_service()` runs `cleanup-routing --keep-leak-guard`: routing/DNS drain, but the FORWARD
   guard stays (#319 — a restart must not fail-open).
 - **Uninstall** — stop + disable, drain routing/DNS AND remove the standing guard (uninstall ends the connect
-  desire), delete init + UCI + binary; `--purge-data` also deletes the state dir.
+  desire), then delete the fw4 zone `idnet` and its `idnet_lan` forwarding and reload fw4 (`FirewallZoneRemoveCommands`,
+  best effort — an absent section reads as success; a failed commit or reload is named with the manual `uci`
+  recipe, never reported as removed; `--dry-run` lists the step), delete init + UCI + binary; `--purge-data`
+  also deletes the state dir.
 - **`IsServiceProcess`** — PPID 1 under procd (a manual shell start never drains a live service's state).
 - **Self-update restart** — the shared `UpdateService`/`SelfInstall` pipeline (write-new + chmod 0755 +
   rename-over) with the procd seam: `/etc/init.d/idnet restart` when running as the service (init script present
@@ -254,37 +276,33 @@ channel, no hardcoded downloads root in packaging (the #378 feed move applies to
   (self-contained single-file, compression as today, native musl deps embedded); built by default,
   `--no-openwrt` skips. `--release` canonical name: `idnet-client-openwrt-arm64`, with an `openwrt-arm64`
   entry in `.release-stamp` — the x64 RID/name/key left with #387 (arm64-only publish).
-- **Release integration** — `ReleasePublisher.ArtifactNames` + `PlatformOf` carry `idnet-client-openwrt-arm64`
-  under the `openwrt-arm64` manifest key (existing platforms keep their canonical bytes; old clients ignore the
-  unknown keys). The x64 name left with #387: `PlatformOf("idnet-client-openwrt-x64")` is now null, so staging
-  the old name is a 400 before any disk touch. Since spec #386 the official GitHub Release manifest
-  (`tools/IdNet.ReleaseManifest`'s canonical release table) also carries the OpenWrt platform key — the table
+- **Release integration** — `idnet-client-openwrt-arm64` rides the `openwrt-arm64` manifest key (existing platforms
+  keep their canonical bytes; old clients ignore the unknown key). The server's `ReleasePublisher` whitelist that
+  carried it for the server's own `/downloads/` catalog was removed with that catalog by
+  [#461](https://github.com/idchrono/id-network/issues/461). Since spec #386 the official GitHub Release manifest
+  (`tools/IdNet.ReleaseManifest`'s canonical release table) carries the OpenWrt platform key — the table
   lists `openwrt-arm64` only since [#394](https://github.com/idchrono/id-network/issues/394) retired the
   `openwrt-x64` row: no release since #387 carries the artifact, so the row was skipped with a warning on every
   #387-on release (the skip-with-warning loop stays for genuinely missing canonical platforms; a complete #387-on
   directory is warning-free). `UpdateService.LinuxRidFor` selects the key from OS architecture
   + the runtime identifier: a `linux-musl-arm64` runtime → `openwrt-arm64`, a `linux-musl-x64` runtime → no
   artifact (null — never guess one), glibc → the unchanged `linux-*` desktop keys; `FileNameForRid` maps the
-  arm64 key to its canonical artifact name and throws for the old `openwrt-x64` one. See
-  [downloads endpoint](../features/client-updates/downloads-endpoint.md) and
-  [official update feed](../features/client-updates/official-update-feed.md).
+  arm64 key to its canonical artifact name and throws for the old `openwrt-x64` one. See the
+  [official update feed](../features/client-updates/official-update-feed.md) — the router's only update source since
+  #461, like every client's.
 - **`install-openwrt.sh`** — the primary bootstrap is the static GitHub Release script `install/install-openwrt.sh`
   (spec #386, linked from [`INSTALL.md`](../../INSTALL.md):
   `curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh`): it
   reads `releases/latest/download/manifest.json`, selects `openwrt-arm64` only and refuses an x86_64 router
   explicitly ("x86_64 targets are no longer published, arm64 only" — #394 retired the `openwrt-x64` mapping,
-  mirroring the legacy template's refusal), refuses non-OpenWrt / < 24.10 hosts with actionable messages,
+  mirroring the retired server-rendered template's refusal), refuses non-OpenWrt / < 24.10 hosts with actionable messages,
   verifies root + `ip-full` (iproute2, not busybox) + `iptables-nft`
-  (nft backend) + `/dev/net/tun` + `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime) BEFORE
-  any download or host state change (absolute probes carry the test-only `IDNET_INSTALL_TEST_ROOT` seam), downloads,
+  (nft backend) + `/dev/net/tun` + `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime — OpenWrt
+  ships `libgcc_s.so.1` in `/lib` and `libstdc++.so.6` in `/usr/lib`, so each is probed in both and only the missing
+  package is named) BEFORE any download or host state change (absolute probes carry the test-only `IDNET_INSTALL_TEST_ROOT` seam), downloads,
   SHA-256-verifies and hands over to the binary's own `install-service "$@"` (flags after `sh -s --`). Re-running it
-  is the supported update path. The legacy server-rendered template
-  `src/IdNet.Server/Web/installers/install-openwrt.sh` (`GET /downloads/install-openwrt.sh?base=…`,
-  `InstallerScripts.RenderOpenWrt` over the `OpenWrtPlatforms` offers — arm64 only since #387) refuses non-OpenWrt /
-  < 24.10 hosts, refuses an x86_64 router explicitly ("x86_64 targets are no longer published — arm64 only") and any
-  other architecture than aarch64, verifies the same dependency set before any download or host state change, then
-  downloads, SHA-256-verifies and hands over to `install-service "$@"`. The public `/downloads/` page no longer
-  renders the install block (spec #386) — direct-URL callers keep working;
+  is the supported update path. The server-rendered twin (`GET /downloads/install-openwrt.sh?base=…`,
+  `InstallerScripts.RenderOpenWrt`) was removed with the server's downloads by #461;
   [packaging/openwrt/README.md](../../../packaging/openwrt/README.md) also documents the manual ipk path
 - **ipk packaging** (`packaging/openwrt/`) — manual `opkg install ./file.ipk` artifacts, **no opkg feed
   hosting**: the client Makefile depends `kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle` (the exact
@@ -325,6 +343,19 @@ state dir so a crashed run's changes are restorable; an absent snapshot means id
   router explicitly, and an existing x64 install stops receiving updates (the client records `no-artifact`); the
   x64 assets already published stay as they are (future releases only, decided with the user).
 - **No per-device (MAC/IP) rules** and no exit-node role — refused by name / out of scope v1.
+- **Other LAN-side zones (guest, IoT) get no tunnel path** — the client creates only the `lan → idnet`
+  forwarding (plus creates the zone if absent); another zone stays offline while the guard is armed, as today.
+  Add the forwarding by hand if that zone should ride the tunnel:
+  ```sh
+  uci add firewall forwarding && uci set firewall.@forwarding[-1].src='<zone>' && uci set firewall.@forwarding[-1].dest='idnet'
+  uci commit firewall && /etc/init.d/firewall reload
+  ```
+  To replace the single `lan → idnet` forwarding instead (this cuts the LAN off the tunnel), run
+  `uci set firewall.idnet_lan.src=<zone>`; prefer adding a forwarding above. An existing forwarding
+  is never rewritten; `idnet → lan` stays absent (#180) and the zone carries no masquerade (IDNETMASQ stays).
+- **`uci commit firewall` also commits the operator's staged firewall changes** — the same behaviour as the
+  offload toggle; the zone plan is empty once the zone and the forwarding exist, so it happens at most once
+  per install.
 - The router's own host-originated egress is not OUTPUT-guarded: the guard lives in FORWARD (the LAN's
   forwarded traffic); the host's own packets ride the same policy routing into the tunnel while connected.
 
@@ -332,7 +363,7 @@ state dir so a crashed run's changes are restorable; an absent snapshot means id
 
 Off-host command-string and renderer pins (NetConfig-style, no router needed): `OpenWrtGatewayTests`,
 `OpenWrtDnsTests`, `OpenWrtSystemDnsTests`, `OpenWrtServiceTests`, `OpenWrtPlatformTests`,
-`OpenWrtInstallerTests` (the bootstrap template), `OpenWrtReleaseTests` (the additive manifest/whitelist
-goldens — canonical bytes unchanged for existing platforms), `ClientWebCorsTests` (the allowlist boundary) and
-the additive `DesktopWebApiTests` / `ReleasePublisherTests` cases. Device/integration cases (reboot, fw4
+`OpenWrtReleaseTests` (the additive manifest goldens — canonical bytes unchanged for existing platforms),
+`ClientWebCorsTests` (the allowlist boundary) and the additive `DesktopWebApiTests` cases (`OpenWrtInstallerTests`
+and `ReleasePublisherTests` were deleted with their subjects by #461). Device/integration cases (reboot, fw4
 reload, offload, LuCI) follow the specification's acceptance criteria.

@@ -29,11 +29,23 @@ irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install
 
 Android: download and install the APK from the [latest stable release](https://github.com/idchrono/id-network/releases/latest).
 
+**One-time Android switch to the release key.** An idnet APK from a debug-signed release — every release before the
+first one signed with the persistent release key (`2026.12.21.0620` and `2026.12.21.1958` today) — or any self-built APK
+carries a different signing key, so Android refuses to update it with a release-key-signed APK: uninstall idnet once
+before installing that. Uninstalling deletes the device's profile and node key, so get a new join link from your server's
+web UI and delete the old device there. Later releases update in place from the app's **Updates** page.
+
 ## Linux server (x64)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
 ```
+
+The service runs as root, confined by its systemd unit (only `CAP_NET_ADMIN`, `NoNewPrivileges`, `ProtectSystem=full`
+with the binary's directory as the one writable system path). Later releases install from the admin web UI's
+**Server updates** card (Maintenance tab); clients update from GitHub Releases by themselves. A server installed before
+that runs as `idnet` and cannot replace its own binary: re-run the command once with `sudo sh -s -- --force` plus the
+flags it was installed with — `--force` rewrites the unit from the flags given.
 
 ## OpenWrt client (arm64, root shell)
 
@@ -54,8 +66,8 @@ from `$env:IDNET_JOIN`.
 # enrol a Linux or macOS client straight away
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join 'https://<server>/join/<token>'
 
-# install or update the server with install-service flags
-curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --web-port 8787 --run-as idnet
+# install or update the server with install-service flags (--force rewrites an existing unit from them)
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --force --web-port 8787
 
 # enrol an OpenWrt router and set its web host
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1

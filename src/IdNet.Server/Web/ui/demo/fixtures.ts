@@ -1,13 +1,12 @@
 // Deterministic demo data for the server admin SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 30 devices filling
 // every clients-table column (long names, exit/tcp badges, multi-exit traffic, revoked rows), a dozen backups with a long
-// directory, four releases × five platforms (the latest also carrying the two server-* artifacts of spec #234), and
-// ~400 log lines with warn/error. Timestamps are offsets from the plugin's start, so relative
+// directory, the Server updates card's five states (spec #461), and ~400 log lines with warn/error. Timestamps are offsets from the plugin's start, so relative
 // times read the same each run.
 //
 // Plan #155: the state matrix of the approved mock is switchable from the environment, so every captured state is one
 // command away (see the plugin header for the variables) — devices on/off, 2FA off/pending/on,
-// logs on/off, releases on/off, backups on/off. `dashboardFor` serves the mock's Overview: host vitals plus a 12 h
+// logs on/off, backups on/off, server update current/available/error/unavailable/updating. `dashboardFor` serves the mock's Overview: host vitals plus a 12 h
 // 1-minute history sliced to the requested range (and to `since` for the store's deltas).
 import type {
     BackupsResponse,
@@ -15,11 +14,10 @@ import type {
     DashboardHost,
     DashboardHostPoint,
     DashboardResponse,
-    DownloadsResponse,
-    DownloadsSource,
     LogEntryRow,
     MeshStatus,
     ServerAddress,
+    ServerUpdateResponse,
     TrafficDeviceRow,
     TempReport,
 } from "../src/types";
@@ -28,11 +26,11 @@ import type { BindSettings, PublicIpSettings, SecurityStatus, TrustProxySettings
 export interface DemoState {
     clients: ClientRow[];
     backups: BackupsResponse;
-    downloads: DownloadsResponse;
-    downloadsSource: DownloadsSource; // GET /api/downloads/source — the pinned variant under IDNET_UI_DEMO_PINNED=1 (see demo/plugin.ts)
+    serverUpdate: ServerUpdateResponse; // GET /api/server/update — the Server updates card (spec #461); IDNET_UI_DEMO_SERVERUPDATE picks the state
+    version: string; // GET /api/auth/status's build stamp — an install flips it to the offered build once the "restart" is over
     mesh: MeshStatus;
     address: ServerAddress;
-    bind: BindSettings; // GET/PUT /api/settings/bind — the restart-required variant under IDNET_UI_DEMO_BIND=restart
+    bind: BindSettings; // GET/PUT /api/settings/bind — the restart-required variant under IDNET_UI_DEMO_BIND=restart, bindError under =failed
     trustProxy: TrustProxySettings; // GET/PUT /api/settings/trust-proxy — env-pinned under IDNET_UI_DEMO_TRUST=env
     publicIp: PublicIpSettings; // GET/PUT /api/settings/public-ip — PUT mutates it live and swaps s.address
     logs: LogEntryRow[];
@@ -157,28 +155,6 @@ function makeLogs(): LogEntryRow[] {
     return out;
 }
 
-// The REAL wire keys — the platform values ReleasePublisher.PlatformOf writes into manifest.json (win-x64/android, not
-// invented ones), so the demo tables, the "your device" chip matching and the spec #234 server-* rows all read like production.
-const PLATFORMS = ["win-x64", "linux-x64", "linux-arm64", "osx-arm64", "android"];
-
-// Spec #234 — the server binaries ride the SAME release train under the `server-*` platform keys, with the canonical
-// names ReleasePublisher.ArtifactNames accepts. Only the latest release carries them (older ones stayed client-only), so
-// the public downloads page renders the server rows inside the lead release and the admin table shows the names too.
-const SERVER_ARTIFACTS = [
-    { platform: "server-linux-x64", file: "idnet-server-linux-x64", size: 64_500_000 },
-    { platform: "server-linux-arm64", file: "idnet-server-linux-arm64", size: 61_200_000 },
-];
-
-// Plan #114 — the two GET /api/downloads/source answers the demo can serve. The announced one is the mesh default the real
-// server falls back to (http://{overlayIp}:{web}/downloads/, publicUrl omitted while nothing is stored); the pinned one is
-// what --public-url produces, deliberately with a DIFFERENT stored value the pin overrides so the precedence and
-// the pin hint are visible. Tests import both variants; the demo picks the pinned one via createDemoState(true).
-export const downloadsSourceDemo: DownloadsSource = { effectiveBaseUrl: "http://10.77.0.1:8787/downloads/", pinned: false };
-export const downloadsSourcePinnedDemo: DownloadsSource = {
-    publicUrl: "https://vpn.example.com/downloads/",
-    effectiveBaseUrl: "https://downloads.example.com/downloads/",
-    pinned: true,
-};
 
 const GB = 1024 * 1024 * 1024;
 const round1 = (v: number): number => Math.round(v * 10) / 10;
@@ -248,15 +224,13 @@ export function dashboardFor(s: DemoState, query: URLSearchParams): DashboardRes
 
 // The mock's state matrix, switchable from the environment (the plugin reads IDNET_UI_DEMO_* and passes it here).
 export interface DemoOptions {
-    pinnedSource?: boolean;
     devices?: "full" | "none";
     security?: "off" | "pending" | "on";
     logs?: "full" | "none";
-    releases?: "full" | "none";
-    backups?: "full" | "none";
-    bind?: "clean" | "restart"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket
+    backups?: "full" | "none" | "unavailable"; // #412: "unavailable" seeds the dir-problem state — the configured dir is gone (unmounted disk), the Backups page shows the warn notice
+    bind?: "clean" | "restart" | "failed"; // spec #236: the server-access card's bind section — "restart" seeds a saved 0.0.0.0 under a loopback socket; spec #409: "failed" seeds a saved unbindable address with bindError
     trustProxy?: "settings" | "env"; // spec #236: "env" seeds IDNET_WEB_TRUST_PROXY pinning (the card disables its controls)
-    downloads?: "on" | "off"; // spec #236: "off" starts with the endpoint switch off — empty card, 503 source route
+    serverUpdate?: "current" | "available" | "error" | "unavailable" | "updating"; // spec #461: the Server updates card's state (default "current")
     temp?: "full" | "none"; // spec #237 S4: "none" starts the clean machine — the Maintenance temp card has nothing to clean
     exit?: "on" | "pending" | "degraded"; // spec #334: the card's exit line — "on" approved + NAT installed (default); "pending" claim advertised, `server` record unapproved; "degraded" approved but the NAT setup failed
 }
@@ -265,12 +239,6 @@ export interface DemoOptions {
 // PublicAddress.cs: pin | http | none — "http" is the IP-echo answer a running server with egress reports).
 export const DEMO_AUTO_ADDRESS: ServerAddress = { host: "mesh-control.example-company-infrastructure.net", source: "http" };
 
-// spec #236 task 02: the undeleted report — paths a best-effort delete could not remove, seeded deliberately long so
-// the DownloadsPage warn line is layout-proven at both widths.
-export const DEMO_UNDELETED = [
-    "/var/lib/idnet-server/downloads/published-client-releases/2026.08.14-5c4d3e/idnet-client-2026.08.14-5c4d3e-linux-arm64.tar.gz",
-    "/var/lib/idnet-server/downloads/published-client-releases/.staging-2026.09.01-0b9a88/partial-upload",
-];
 
 export function createDemoState(opts: DemoOptions = {}): DemoState {
     resetRand();
@@ -281,7 +249,6 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
         // joined ones, so both confirmations are reviewable in the demo.
         clients.push({ clientId: "c031", name: "new-tablet", nodeIdHex: hex(16), online: false, createdAtUtc: ago(3600), everConnected: false });
     }
-    const versions = ["2026.10.26-9f8e7d", "2026.10.20-1a2b3c", "2026.09.30-7c1d2e", "2026.09.01-0b9a88"];
     return {
         clients,
         host: makeHost(),
@@ -290,7 +257,7 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
             config: { enabled: true, intervalHours: 24, keep: 14, directory: "D:\\very-long-path\\to\\idnet-server-backups\\production-mesh-controller-frankfurt" },
             running: false,
             backups:
-                opts.backups === "none"
+                opts.backups === "none" || opts.backups === "unavailable"
                     ? []
                     : Array.from({ length: 12 }, (_, i) => ({
                           fileName: `idnet-backup-${new Date(T0 - i * 86400_000).toISOString().slice(0, 10).replace(/-/g, "")}-030000.zip`,
@@ -298,32 +265,14 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
                           sizeBytes: 48_000 + i * 1_337,
                           sha256: hex(32),
                       })),
+            // #412: the wire's directoryProblem — null while the dir is fine (the real server omits nulls; the type
+            // keeps it optional), the operator text for "unavailable": the configured dir is gone (unmounted disk),
+            // worded like BackupService.DirectoryProblemLocked's "does not exist" case.
+            directoryProblem:
+                opts.backups === "unavailable"
+                    ? "D:\\very-long-path\\to\\idnet-server-backups\\production-mesh-controller-frankfurt does not exist — mount the disk, or save the directory again to create it"
+                    : null,
         },
-        downloads: {
-            enabled: opts.downloads !== "off",
-            dir: "/var/lib/idnet-server/downloads/published-client-releases",
-            versions:
-                opts.releases === "none" || opts.downloads === "off" // a disabled endpoint answers an empty card, like DownloadsEndpoints does
-                    ? []
-                    : versions.map((version, vi) => ({
-                          version,
-                          latest: vi === 0 ? true : null,
-                          artifacts: [
-                              ...PLATFORMS.filter((_, pi) => vi < 2 || pi < 3).map((platform, pi) => ({
-                                  platform,
-                                  file: `idnet-client-${version}-${platform}${platform === "win-x64" ? ".zip" : platform === "android" ? ".apk" : ".tar.gz"}`,
-                                  sha256: hex(32),
-                                  size: 18_000_000 + pi * 2_500_000 + vi * 100_000,
-                              })),
-                              // spec #234: the lead release also publishes the server binaries (server-* keys, canonical names)
-                              ...(vi === 0 ? SERVER_ARTIFACTS.map(({ platform, file, size }) => ({ platform, file, sha256: hex(32), size })) : []),
-                          ],
-                      })),
-            // the mock's "staging leftovers" notice: an interrupted upload that is not published
-            ...(opts.releases === "none" || opts.downloads === "off" ? { staging: [] } : { staging: [{ version: versions[0], sizeBytes: 184 * 1024 * 1024 }] }),
-            undeleted: DEMO_UNDELETED, // spec #236: the manual-cleanup report renders in both states — cleanup debris is not served-only
-        },
-        downloadsSource: opts.pinnedSource ? downloadsSourcePinnedDemo : downloadsSourceDemo,
         // spec #334: the embedded node's exit role. Default "on" = the shipped posture once the `server` record is
         // approved in Devices; "pending" is the fresh install (claim advertised, approval outstanding — the card says
         // what to do); "degraded" keeps the approval and folds the NAT setup failure reason into the line.
@@ -336,28 +285,30 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
         address: { ...DEMO_AUTO_ADDRESS }, // the effective public address; PUT /api/settings/public-ip swaps it live
         // spec #236 task 04: the server-access card's three sections. Defaults: loopback bind already in effect, a
         // settings-saved trust list, no pin. IDNET_UI_DEMO_BIND=restart seeds the "0.0.0.0 saved, still on 127.0.0.1"
-        // state; IDNET_UI_DEMO_TRUST=env seeds the IDNET_WEB_TRUST_PROXY pin whose list the card cannot edit.
+        // state; =failed seeds a saved address this host could not bind, loopback serving and bindError set (spec #409);
+        // IDNET_UI_DEMO_TRUST=env seeds the IDNET_WEB_TRUST_PROXY pin whose list the card cannot edit.
         bind:
             opts.bind === "restart"
                 ? { host: "0.0.0.0", effectiveHost: "127.0.0.1", restartRequired: true }
-                : { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
+                : opts.bind === "failed"
+                  ? { host: "192.0.2.1", effectiveHost: "127.0.0.1", restartRequired: true, bindError: "Cannot assign requested address" }
+                  : { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
         trustProxy:
             opts.trustProxy === "env"
                 ? { entries: ["172.17.0.0/16", "172.18.0.1"], source: "env" }
                 : { entries: ["10.77.0.0/24", "127.0.0.1"], source: "settings" },
         publicIp: { ip: null, source: "default" },
         logs: opts.logs === "none" ? [] : makeLogs(),
-        // spec #237 S4: the Maintenance temp card's debris classes — the three the server declares (a crashed release
-        // upload dwarfs the rest, which is why staging leads). IDNET_UI_DEMO_TEMP=none starts the clean machine: an
-        // empty card with nothing to clean. POST /api/temp/clean zeroes the state live (plugin.ts).
+        // spec #237 S4: the Maintenance temp card's debris classes — the two the server declares since spec #461 removed
+        // release hosting. IDNET_UI_DEMO_TEMP=none starts the clean machine: an empty card with nothing to clean.
+        // POST /api/temp/clean zeroes the state live (plugin.ts).
         temp:
             opts.temp === "none"
                 ? { totalBytes: 0, totalCount: 0, items: [] }
                 : {
-                      totalBytes: 201_351_168,
-                      totalCount: 4,
+                      totalBytes: 12_607_488,
+                      totalCount: 3,
                       items: [
-                          { id: "release-staging", label: "abandoned release uploads", root: "/var/lib/idnet-server/downloads/published-client-releases", bytes: 188_743_680, count: 1 },
                           { id: "backup-part", label: "crashed backup writes", root: "/var/lib/idnet-server/backups", bytes: 12_582_912, count: 1 },
                           { id: "data-tmp", label: "abandoned data writes", root: "/var/lib/idnet-server", bytes: 24_576, count: 2 },
                       ],
@@ -379,5 +330,39 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
             ["demo-device-link", null], // c003's live device link — a rotation marks it "replaced" (#197)
         ]),
         deviceLinks: new Map<string, string>([["c003", "demo-device-link"]]),
+        serverUpdate: demoServerUpdate(opts.serverUpdate ?? "current"),
+        version: DEMO_SERVER_VERSION,
     };
+}
+
+// Spec #461 — the Server updates card's states, one per IDNET_UI_DEMO_SERVERUPDATE value. Stamps are the release shape
+// (YYYY.MM.DD.HHMM); the check time rides the offset-from-start convention so "last check 4 min ago" reads the same on
+// every start. "unavailable" is an offer the process cannot install (the pre-#461 `idnet` unit), with the reason the
+// server words; "updating" is the moment after the press — the demo flips the build stamp a few seconds later (plugin.ts).
+export const DEMO_SERVER_VERSION = "2026.11.12.0930";
+export const DEMO_SERVER_OFFER = "2026.12.01.1415";
+export const DEMO_IDNET_REASON = "the service runs as `idnet` — re-run `install-service --force` with your install flags (it now runs as root by default) to enable updates from this page";
+
+export function demoServerUpdate(state: NonNullable<DemoOptions["serverUpdate"]>): ServerUpdateResponse {
+    const checked = { atUtc: ago(240) };
+    const base = { currentVersion: DEMO_SERVER_VERSION, canInstall: true };
+    switch (state) {
+        case "available":
+            return { ...base, latestVersion: DEMO_SERVER_OFFER, state: "update-available", version: DEMO_SERVER_OFFER, lastCheck: { ...checked, outcome: "ok", detail: DEMO_SERVER_OFFER } };
+        case "error":
+            return {
+                ...base,
+                latestVersion: DEMO_SERVER_OFFER,
+                state: "error",
+                error: `download failed: sha256 mismatch — expected 9f2c4e1a… (from the signed manifest) but got 0b7d33e5…; the file was discarded — the installed server was not changed`,
+                version: DEMO_SERVER_OFFER,
+                lastCheck: { ...checked, outcome: "ok", detail: DEMO_SERVER_OFFER },
+            };
+        case "unavailable":
+            return { ...base, canInstall: false, installUnavailable: DEMO_IDNET_REASON, latestVersion: DEMO_SERVER_OFFER, state: "update-available", version: DEMO_SERVER_OFFER, lastCheck: { ...checked, outcome: "ok", detail: DEMO_SERVER_OFFER } };
+        case "updating":
+            return { ...base, latestVersion: DEMO_SERVER_OFFER, state: "updating", lastCheck: { ...checked, outcome: "ok", detail: DEMO_SERVER_OFFER } };
+        default:
+            return { ...base, latestVersion: DEMO_SERVER_VERSION, state: "up-to-date", lastCheck: { ...checked, outcome: "not-newer", detail: DEMO_SERVER_VERSION } };
+    }
 }

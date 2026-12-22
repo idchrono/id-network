@@ -7,32 +7,36 @@
 // `npm test` never load it (the bundles stay byte-identical, tsc's include does not reach demo/). The middleware answers
 // /api/* from demo/fixtures.ts; /api/events opens a stream (the SPA's "● live") kept alive by comment frames.
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
-// copy that resets on restart. Not emulated: real artifact uploads/backup archives (both answer stub payloads).
+// copy that resets on restart. Not emulated: real backup archives (a stub payload) and a real server restart (see below).
 // #106 audit fixtures: /api/security/* walks the Security tab through its 2FA states, and the PUBLIC /join/{token} (+
 // /status) routes serve the join page over seeded tokens — /join/demo-link-live, /join/demo-link-expired, unknown.
-// #114 (plan #104 decision 3): GET /api/downloads/source answers the announced mesh default; IDNET_UI_DEMO_PINNED=1 makes
-// it answer the pinned variant (--public-url) so the Downloads tab's pinned state is demoable end-to-end.
 // Plan #155 — the approved mock's state matrix, one command per state (the fixture matrix lives in fixtures.ts):
 //   IDNET_UI_DEMO_DEVICES=none      no device has joined yet (empty Overview)
 //   IDNET_UI_DEMO_SECURITY=pending  a 2FA setup is issued but unconfirmed (QR panel); =on 2FA enabled
 //   IDNET_UI_DEMO_LOGS=none         an empty log file
-//   IDNET_UI_DEMO_RELEASES=none     no release published (empty catalog + empty public downloads)
 //   IDNET_UI_DEMO_BACKUPS=none      no archive yet
-//   IDNET_UI_DEMO_PINNED=1          the pinned update source (kept from #114)
+//   IDNET_UI_DEMO_BACKUPS=unavailable  the configured backup dir is gone (unmounted disk) — the Backups page shows
+//                                      the "backup directory unavailable" warn notice above its form (#412)
 // Spec #236 task 04 adds the settings-card states:
 //   IDNET_UI_DEMO_BIND=restart      a saved 0.0.0.0 under a loopback socket — the bind section shows the restart notice
+//   IDNET_UI_DEMO_BIND=failed       a saved 192.0.2.1 the host could not bind — loopback serving, the card shows the bind-failed notice (spec #409)
 //   IDNET_UI_DEMO_TRUST=env         trust-proxy pinned by IDNET_WEB_TRUST_PROXY — the list and its editor are locked
-//   IDNET_UI_DEMO_DOWNLOADS=off     the download endpoint starts off — empty card, 503 source, switch demoable
 //   IDNET_UI_DEMO_TEMP=none         the Maintenance temporary-files card starts clean — nothing listed, nothing to clean
 // Spec #334 adds the built-in exit role's card states:
 //   IDNET_UI_DEMO_EXIT=pending      the `server` record is not approved yet — the card asks for the Devices approval
 //   IDNET_UI_DEMO_EXIT=degraded     approved, but the NAT setup failed — the card folds the reason in (default: on)
-// All three route groups are LIVE in the demo: PUTs mutate the state (bind re-computes restartRequired, a public-IP pin
-// swaps /api/server/address, the downloads switch empties and restores the catalog) so every save path is clickable.
-// The PUBLIC pages are served here too: /join/{token} (+ /status), /downloads/ (rewritten to downloads.html, the browser
-// URL kept) and /downloads/manifest.json from the fixture catalog — so all seven mock surfaces render without a server.
+// Spec #461 adds the Maintenance tab's Server updates card states (default: current):
+//   IDNET_UI_DEMO_SERVERUPDATE=available    an offer stands — Update behind the restart confirm
+//   IDNET_UI_DEMO_SERVERUPDATE=error        the last install failed — the reason, the binary untouched
+//   IDNET_UI_DEMO_SERVERUPDATE=unavailable  an offer this process cannot install (an `idnet` unit) — disabled Update + reason + command
+//   IDNET_UI_DEMO_SERVERUPDATE=updating     the install ran — the card polls /api/auth/status; the demo flips the build stamp
+//                                           DEMO_SEEDED_RESTART_MS after the card's first read and the page reloads into an
+//                                           up-to-date card (long enough for a look, and for both widths' captures)
+// All route groups are LIVE in the demo: PUTs mutate the state (bind re-computes restartRequired, a public-IP pin swaps
+// /api/server/address, a server update's check and run walk the card's states) so every save path is clickable.
+// The PUBLIC join page is served here too: /join/{token} (+ /status) — so all six mock surfaces render without a server.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, hex, type DemoOptions, type DemoState } from "./fixtures";
+import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, DEMO_SERVER_OFFER, hex, type DemoOptions, type DemoState } from "./fixtures";
 import type { BackupConfig, LogEntryRow } from "../src/types";
 
 type Req = Connect.IncomingMessage;
@@ -111,8 +115,8 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
     return [200, { entries: page, ...(more && { truncated: true }), ...(more && newest && { nextCursor: btoa(`n:${offset + page.length}`) }) }];
 }
 
-// Fixed sub-paths; any other second segment is an id (client id, backup file name, release version).
-const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "downloads/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp", "temp/clean"]);
+// Fixed sub-paths; any other second segment is an id (client id, backup file name).
+const NAMED = new Set(["server/address", "server/mesh", "server/update", "backups/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp", "temp/clean"]);
 
 // The /api/settings/* validators — the same coarse mirrors the vitest fake runs: separate literals from garbage, keep the
 // endpoints' exact 400 wordings, and let the ProxyTrust phrasing name the offending entry.
@@ -195,51 +199,25 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
         case "DELETE backups/:id":
             s.backups = { ...s.backups, backups: s.backups.backups.filter((x) => x.fileName !== a) };
             return [200, {}];
-        case "GET downloads":
-            // spec #236: a disabled endpoint answers an empty card regardless of what the dir holds — same view rule here.
-            return [200, s.downloads.enabled ? s.downloads : { ...s.downloads, versions: [], staging: [] }];
-        case "GET downloads/source": // #114 — the announced mesh default, or the pinned variant under IDNET_UI_DEMO_PINNED=1
-            if (!s.downloads.enabled) return [503, { error: "downloads are disabled on this server" }]; // the server-verbatim 503 body (DownloadsEndpoints.cs)
-            return [200, s.downloadsSource];
-        // spec #236 task 04: the LIVE endpoint switch — GET/PUT /api/downloads/config, applied without a restart.
-        case "GET downloads/config":
-            return [200, { enabled: s.downloads.enabled, dir: s.downloads.dir }];
-        case "PUT downloads/config": {
-            if (b.enabled === undefined && b.dir === undefined) return [400, { error: 'a JSON body with "enabled" (bool) and/or "dir" (string) is required' }];
-            if (b.enabled !== undefined && typeof b.enabled !== "boolean") return [400, { error: "bad 'enabled' — expected true|false" }];
-            if (b.dir !== undefined && (typeof b.dir !== "string" || b.dir.trim() === "")) return [400, { error: "bad 'dir' — expected a non-empty path string" }];
-            s.downloads = {
-                ...s.downloads,
-                enabled: typeof b.enabled === "boolean" ? b.enabled : s.downloads.enabled,
-                dir: typeof b.dir === "string" ? b.dir.trim() : s.downloads.dir,
-            };
-            return [200, { enabled: s.downloads.enabled, dir: s.downloads.dir }];
-        }
-        case "PUT downloads/source": // the Downloads tab's update-source editor — mirror the real route:
-            // pinned → 409, blank → mesh default, anything else normalized (trailing / appended) like DownloadsEndpoints.
-            if (s.downloadsSource.pinned) return [409, { error: "the public update source is pinned by --public-url / IDNET_PUBLIC_URL" }];
-            {
-                const raw = String((b as { publicUrl?: unknown }).publicUrl ?? "").trim();
-                if (!raw) {
-                    s.downloadsSource = { publicUrl: null, effectiveBaseUrl: "http://10.77.0.1:8787/downloads/", pinned: false };
-                    return [200, s.downloadsSource];
-                }
-                if (!/^https?:\/\/[^/]+/i.test(raw)) return [400, { error: `publicUrl '${raw}' is not an absolute http(s) URL (e.g. https://vpn.example.com/downloads/)` }];
-                const url = raw.endsWith("/") ? raw : raw + "/";
-                s.downloadsSource = { publicUrl: url, effectiveBaseUrl: url, pinned: false };
-                return [200, s.downloadsSource];
+        // spec #461: the Server updates card. Check answers the current snapshot with a fresh check stamp; run mirrors the
+        // real gate's 409s (no offer / no capability) and otherwise answers 202 + `updating`, then "restarts" (scheduleRestart).
+        case "GET server/update":
+            return [200, s.serverUpdate];
+        case "POST server/update": {
+            if (seg[2] === "check") {
+                if (s.serverUpdate.state !== "updating") s.serverUpdate = { ...s.serverUpdate, lastCheck: { ...(s.serverUpdate.lastCheck ?? { outcome: "not-newer" }), atUtc: new Date().toISOString() } };
+                return [200, s.serverUpdate];
             }
-        case "PUT downloads/artifact": // /api/downloads/artifact/{version}/{name}, raw bytes
-            return [200, { version: seg[2], name: seg[3], sha256: hex(32), size: 0 }];
-        case "POST downloads/publish": {
-            const version = String(b.version ?? "demo");
-            const release = { version, latest: true, artifacts: [{ platform: "win-x64", file: `idnet-client-${version}-win-x64.zip`, sha256: hex(32), size: 18_000_000 }] };
-            s.downloads = { ...s.downloads, versions: [release, ...s.downloads.versions.map((v) => ({ ...v, latest: null }))] };
-            return [200, release];
+            if (seg[2] === "run") {
+                if (s.serverUpdate.state === "updating") return [409, { error: "an update is already being applied" }];
+                if (s.serverUpdate.state !== "update-available") return [409, { error: "no server update available" }];
+                if (!s.serverUpdate.canInstall) return [409, { error: s.serverUpdate.installUnavailable ?? "this server cannot install updates itself" }];
+                s.serverUpdate = { ...s.serverUpdate, state: "updating", version: null };
+                scheduleRestart(s);
+                return [202, s.serverUpdate];
+            }
+            return [404, { error: `demo: no fixture for POST server/update/${String(seg[2])}` }];
         }
-        case "DELETE downloads/:id":
-            s.downloads = { ...s.downloads, versions: s.downloads.versions.filter((v) => v.version !== a) };
-            return [200, {}];
         case "GET temp": // the Maintenance temporary-files card (spec #237 S4) — GET answers the seeded debris report
             return [200, s.temp];
         case "POST temp/clean": {
@@ -327,17 +305,18 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
     }
 }
 
-// /downloads/manifest.json — the same document DownloadsCatalog writes: the latest release marker plus every version's
-// artifacts. The public page reads it on every load (Downloads.cs VersionsHtml in the vanilla UI).
-function downloadsManifest(s: DemoState): { latest: string | null; versions: { version: string; artifacts: { platform: string; file: string; sha256: string; size: number }[] }[] } {
-    const latest = s.downloads.versions.find((v) => v.latest)?.version ?? s.downloads.versions[0]?.version ?? null;
-    return {
-        latest,
-        versions: s.downloads.versions.map((v) => ({
-            version: v.version,
-            artifacts: v.artifacts.map((a) => ({ platform: a.platform, file: a.file, sha256: a.sha256, size: a.size })),
-        })),
-    };
+// The demo's stand-in for systemd's Restart=always: DEMO_RESTART_MS after an install the "new binary" answers — the build
+// stamp GET /api/auth/status reports moves to the offer and the card's snapshot is up to date on it, so the card's poll
+// sees the change and reloads the page into the new build.
+const DEMO_RESTART_MS = 6000;
+// The seeded `updating` state's "restart" waits longer and is armed by the card's first read, not by the demo's start —
+// otherwise it is over before anyone (or ui-visual-check-server.mjs, at either width) looks.
+const DEMO_SEEDED_RESTART_MS = 20_000;
+function scheduleRestart(s: DemoState, delayMs: number = DEMO_RESTART_MS): void {
+    setTimeout(() => {
+        s.version = DEMO_SERVER_OFFER;
+        s.serverUpdate = { currentVersion: DEMO_SERVER_OFFER, latestVersion: DEMO_SERVER_OFFER, state: "up-to-date", canInstall: true, lastCheck: { atUtc: new Date().toISOString(), outcome: "not-newer", detail: DEMO_SERVER_OFFER } };
+    }, delayMs);
 }
 
 // One env switch per mock state; an unknown value keeps the default so a typo never blanks a page silently.
@@ -348,19 +327,18 @@ function envSwitch<T extends string>(name: string, allowed: readonly T[], fallba
 
 export default function demoPlugin(): Plugin {
     const options: DemoOptions = {
-        pinnedSource: process.env.IDNET_UI_DEMO_PINNED === "1",
         devices: envSwitch("IDNET_UI_DEMO_DEVICES", ["full", "none"] as const, "full"),
         security: envSwitch("IDNET_UI_DEMO_SECURITY", ["off", "pending", "on"] as const, "off"),
         logs: envSwitch("IDNET_UI_DEMO_LOGS", ["full", "none"] as const, "full"),
-        releases: envSwitch("IDNET_UI_DEMO_RELEASES", ["full", "none"] as const, "full"),
-        backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none"] as const, "full"),
-        bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart"] as const, "clean"),
+        backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none", "unavailable"] as const, "full"),
+        bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart", "failed"] as const, "clean"),
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
-        downloads: envSwitch("IDNET_UI_DEMO_DOWNLOADS", ["on", "off"] as const, "on"),
         temp: envSwitch("IDNET_UI_DEMO_TEMP", ["full", "none"] as const, "full"),
         exit: envSwitch("IDNET_UI_DEMO_EXIT", ["on", "pending", "degraded"] as const, "on"),
+        serverUpdate: envSwitch("IDNET_UI_DEMO_SERVERUPDATE", ["current", "available", "error", "unavailable", "updating"] as const, "current"),
     };
     const s = createDemoState(options);
+    let seededRestart = s.serverUpdate.state === "updating"; // the seeded `updating` state restarts like a pressed one
 
     const handler: Connect.NextHandleFunction = (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://demo");
@@ -379,27 +357,16 @@ export default function demoPlugin(): Plugin {
             req.url = "/join.html";
             return next();
         }
-        // Plan #155: the public downloads page lives at /downloads/ on the real server, but its Vite source is
-        // downloads.html — rewrite the URL only (the browser keeps /downloads/, which is what the page's absolute
-        // manifest fetch and its artifact links build on). The manifest is served from the same fixture catalog.
-        if (url.pathname === "/downloads" || url.pathname === "/downloads/") {
-            req.url = "/downloads.html";
-            return next();
-        }
-        if (url.pathname === "/downloads/manifest.json") return send(res, [200, downloadsManifest(s)]);
-        // Artifact paths are answered by shape, never by a name list, so the spec #234 server files
-        // (/downloads/<version>/idnet-server-linux-x64) download from the demo exactly like the client ones.
-        if (/^\/downloads\/[^/]+\/[^/]+$/.test(url.pathname)) return send(res, [200, "demo artifact\n", "application/octet-stream"]);
         if (!url.pathname.startsWith("/api/")) return next();
         // GET /api/auth/status is the one public API call (AuthEndpoints.cs: the gate and the header read it before a
         // token exists). Plan #155: the Overview uptime tile and the header version come from here, so the demo answers it.
         if (url.pathname === "/api/auth/status") {
-            return send(res, [200, { totpRequired: s.security.enabled, version: "2026.11.12-demo", uptimeSeconds: 536_400 }]);
+            return send(res, [200, { totpRequired: s.security.enabled, version: s.version, uptimeSeconds: 536_400 }]);
         }
         if (!hasToken(req, url)) return send(res, [401, { error: "unauthorized" }]);
 
         if (url.pathname === "/api/events") {
-            // The SPA flips to "● live" on open; its data events (presence/backup/downloads/address) are cache invalidations, so
+            // The SPA flips to "● live" on open; its data events (presence/backup/server-update/address) are cache invalidations, so
             // the demo sends none — only comment frames that keep the stream (and the indicator) up.
             res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
             res.write(": demo stream open\n\n");
@@ -408,6 +375,10 @@ export default function demoPlugin(): Plugin {
             return;
         }
 
+        if (seededRestart && req.method === "GET" && url.pathname === "/api/server/update") {
+            seededRestart = false;
+            scheduleRestart(s, DEMO_SEEDED_RESTART_MS);
+        }
         void readBody(req).then((b) => {
             const reply = route(s, req.method ?? "GET", url, b);
             send(res, reply);

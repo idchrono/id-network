@@ -7,6 +7,7 @@ using IdNet.Core.Settings; // SettingsStore in WebOptions (plan sqlite-storage-a
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -28,15 +29,7 @@ namespace IdNet.Server.Web;
 /// is the auto-detected WAN address (plan auto-server-address) stamped into new configs and join links — null in
 /// tests that don't wire it, which keeps the request-Host fallback. <see cref="Backups"/> is the in-server backup
 /// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
-/// feeds the SSE <c>backup</c> event (null only in tests that don't wire it). The download trio (plan client-auto-update):
-/// <see cref="DownloadsEnabled"/> says whether the public /downloads endpoint is on, <see cref="DownloadsDir"/> where its
-/// artifacts live, and <see cref="DownloadsPublisher"/> the
-/// release-publishing kernel behind the write routes (PUT artifact / POST publish / DELETE version, plan
-/// release-upload-web-ui) — null until Program.cs wires it, which answers those routes 503 (all null/false in tests
-/// that don't wire it). <see cref="DownloadsState"/> (plan release-upload-web-ui task 03) is the mutable catalog
-/// holder Program.cs resolves ONCE and shares with the public endpoint and the announcement, so this card can never
-/// disagree about versions — the GET card reads its <c>Current</c> per request (a publish appears without a restart)
-/// and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event (null in tests that don't wire it). <see cref="ServerNode"/> is the embedded server node's state holder (plan server-embedded-exit-node
+/// feeds the SSE <c>backup</c> event (null only in tests that don't wire it). <see cref="ServerNode"/> is the embedded server node's state holder (plan server-embedded-exit-node
 /// step 2.3) rendered by /api/server/mesh as the server's one merged node view — null in tests that don't wire it,
 /// which reports the node disabled. <see cref="Security"/>
 /// is the web-admin 2FA service (plan server-web-2fa-totp): it backs /api/auth/* plus the central session gate guarding
@@ -49,12 +42,7 @@ namespace IdNet.Server.Web;
 /// null in tests that don't wire it, where the level still applies live but nothing is persisted. <see cref="Dashboard"/> is the ONE
 /// combined handle for GET /api/dashboard (plan sqlite-storage-and-server-dashboard task 09) — monthly traffic + host-sample stores plus the
 /// data dir for the live disk path; null in tests that don't wire it, where the endpoint answers with empty rows and no host block.
-/// <see cref="DownloadsSource"/> is the server's public update source (plan client-update-sources #38, task 08) behind
-/// GET/PUT /api/downloads/source — Program.cs builds it only when downloads are on, so null answers those routes 503.
-/// <see cref="Downloads"/> (spec #236 task 02) is the LIVE downloads runtime — enabled, dir, holder, publisher, sign key,
-/// announcement source, all switchable through <c>GET/PUT /api/downloads/config</c>; when present every downloads endpoint
-/// reads it per request and the four boot-snapshot fields above are only the legacy fallback for test hosts without a
-/// runtime. <see cref="SetPublicIp"/> applies a runtime public-IP pin to the concrete
+/// <see cref="SetPublicIp"/> applies a runtime public-IP pin to the concrete
 /// <see cref="IdNet.Server.Net.PublicAddress"/> behind <see cref="ServerAddress"/> (spec #236 —
 /// <c>PUT /api/settings/public-ip</c>); null in tests that don't wire the detector, where the route answers 503.
 /// <see cref="ServerNodeId"/> resolves the embedded server node's node id (its identity loads asynchronously) — the clients
@@ -62,9 +50,9 @@ namespace IdNet.Server.Web;
 /// <see cref="ServerNodeGatewayApproved"/> is the approval half of the built-in exit role (spec #334): the embedded node's
 /// device record `ApprovedGateway`, read per request by /api/server/mesh — null in tests that don't wire it, which reads
 /// as unapproved.
-/// <see cref="UpdateSignPublicKey"/> supplies the hex update-signing public key stamped into redeemed join-configs (spec #210);
-/// null = the field stays absent (downloads off / no key).</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null, Func<string?>? UpdateSignPublicKey = null, DownloadsRuntime? Downloads = null, Action<string?>? SetPublicIp = null, IdNet.Server.Maintenance.TempFilesService? Temp = null, Func<bool>? ServerNodeGatewayApproved = null, int EventsKeepaliveMs = 15000)
+/// <see cref="ServerUpdate"/> is the server's own self-update service (spec #461) behind <c>/api/server/update*</c> and the
+/// <c>server-update</c> SSE record — null in tests that don't wire it, where those routes answer 503.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, ServerNodeState? ServerNode = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, Func<string?>? ServerNodeId = null, Action<string?>? SetPublicIp = null, IdNet.Server.Maintenance.TempFilesService? Temp = null, Func<bool>? ServerNodeGatewayApproved = null, IdNet.Server.Updates.ServerUpdateService? ServerUpdate = null, int EventsKeepaliveMs = 15000)
 {
     /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Read at startup from
     /// <c>settings.json</c>'s <c>webHost</c> key (spec #236 — the flag/env is gone, the Web UI bind card writes it);
@@ -73,7 +61,16 @@ public sealed record WebOptions(int Port, string Token, INetworkRegistry Registr
     /// <c>restartRequired</c> until the next start. Tests leave it loopback, which keeps every existing test on the
     /// safe, unprivileged bind.</summary>
     public IPAddress Host { get; init; } = IPAddress.Loopback;
+
+    /// <summary>The saved address that failed to bind at boot and made the primary listener fall back to loopback
+    /// (spec #409); null when this boot bound its configured address normally.</summary>
+    public WebBindFailure? BindFailure { get; init; }
 }
+
+/// <summary>Why this boot's primary listener could not bind the saved address and fell back to loopback (spec #409):
+/// the address that failed and the reason reported by Kestrel. <see cref="SettingsEndpoints"/> echoes the reason as
+/// <c>bindError</c> on GET /api/settings/bind while the saved value still parses to <see cref="Host"/>.</summary>
+public sealed record WebBindFailure(IPAddress Host, string Reason);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -95,7 +92,7 @@ public sealed class WebServer : IAsyncDisposable
     // fields move under one gate; every endpoint mapper subscribes per-request only, so two hosts over shared options never double-wire state.
     // When the PRIMARY bind already serves the endpoint (a wildcard address, or the same explicit address on the same port) there
     // is no second host: a second socket on one endpoint would fight for the port. The endpoint is then only RECORDED
-    // (_meshCoveredByMain), so MeshUrl, /api/server/mesh and the downloads mesh root keep the same shape.
+    // (_meshCoveredByMain), so MeshUrl and /api/server/mesh keep the same shape.
     private readonly object _meshGate = new();
     private WebApplication? _meshApp;
     private IPAddress? _meshIp;
@@ -153,14 +150,14 @@ public sealed class WebServer : IAsyncDisposable
 
     /// <summary>Raised after the mesh listener came up, moved to a new endpoint, or went down (stop, dispose, or a failed rebind
     /// that left it down) — never for an idempotent same-endpoint call or a stop with nothing bound. Raised outside the gate, so a
-    /// handler may read <see cref="MeshUrl"/> (Program.cs re-announces the mesh downloads root through it, issue #40).</summary>
+    /// handler may read <see cref="MeshUrl"/>.</summary>
     public event Action? MeshListenerChanged;
 
     /// <summary>Binds (or rebinds) the mesh admin endpoint on an explicit overlay address. Idempotent: same ip+port is a no-op;
     /// a different one stops the previous bind first (rebind = stop-then-start under the gate). The primary host is untouched.
     /// When the primary bind already serves the endpoint — a wildcard address, or exactly this address on the primary port —
     /// no second Kestrel is started (two sockets on one endpoint would fight for the port): the endpoint is recorded and the
-    /// change raised like a bind, because MeshUrl, /api/server/mesh and the downloads mesh root must not care which socket
+    /// change raised like a bind, because MeshUrl and /api/server/mesh must not care which socket
     /// answers. Throws on a wildcard address — a mesh bind of "any" would put the admin UI on public interfaces.</summary>
     public void StartMeshListener(IPAddress ip, int port)
     {
@@ -349,7 +346,7 @@ public sealed class WebServer : IAsyncDisposable
         }
 
         // #279 baseline security headers for EVERY response on this host: installed ahead of the session gate and every
-        // mapping, so API, SPA, public join/downloads — and the gate's 401/404 answers — all carry the trio. Both the
+        // mapping, so API, SPA, the public join page — and the gate's 401/404 answers — all carry the trio. Both the
         // primary and the mesh host come through MapRoutes, so one seam covers the whole server web surface; the values
         // are shared with the client UI via SecurityHeaders. No CSP by design — see the helper's doc.
         app.Use(async (ctx, next) =>
@@ -368,12 +365,15 @@ public sealed class WebServer : IAsyncDisposable
         TempEndpoints.Map(app, o); // GET /api/temp + POST /api/temp/clean — the Maintenance debris card (spec #237 S4); 503 while Temp is unwired, like /api/backups
         LogsEndpoints.Map(app, o); // GET /api/logs — day files + live ring for the admin UI (plan file-logging-incident-analysis task 04)
         SettingsEndpoints.Map(app, o); // GET/PUT /api/settings/bind|trust-proxy|public-ip — the Web-UI settings cards (spec #236)
-        DownloadsEndpoints.Map(app, o);
+        ServerUpdateEndpoints.Map(app, o); // GET /api/server/update + POST …/check + POST …/run — the Server updates card (spec #461); 503 while unwired
         EventsEndpoint.Map(app, o);
         MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ServerNodeState holder + this host's live mesh bind
         DashboardEndpoint.Map(app, o); // GET /api/dashboard — host vitals + per-device monthly traffic for the SPA dashboard (plan sqlite-storage-and-server-dashboard task 09)
         AuthEndpoints.Map(app, o); // GET /api/auth/status + POST /api/auth/login — the only API routes outside the gate (plan server-web-2fa-totp)
-        PublicDownloadsEndpoints.Map(app, o, _ui); // GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} — public, outside the /api session gate (issue #40); unmapped while downloads are off
+
+        // Spec #461: the release-hosting admin area is gone. Its writes would otherwise hit the static catch-all's pattern under
+        // a non-GET method and answer 405; the contract is 404 for every method, so the retired prefix answers it explicitly.
+        app.Map("/api/downloads/{**rest}", (HttpContext ctx) => ApiResults.Err(ctx, "not found", StatusCodes.Status404NotFound));
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api and /join routes) ----
         app.MapGet("/", () => _ui.Serve("index.html"));

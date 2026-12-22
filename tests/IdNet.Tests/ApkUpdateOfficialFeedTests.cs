@@ -6,8 +6,8 @@ namespace IdNet.Tests;
 
 /// <summary>Spec #378 on Android: the official-feed offer and the broken-signature reject run through the SAME pure
 /// halves <c>UpdateFlow.CheckAsync</c> drives — <see cref="ApkUpdate.SelectOfferFromManifest"/> + <see cref="ApkUpdate.VerifyOffer"/>
-/// with the platform key "android" and the file <see cref="ApkUpdate.ApkFileName"/> — and the pin argument is exactly
-/// the wrap UpdateFlow now applies: <see cref="UpdateFeeds.PinFor"/>(root, profile pin). (UpdateFlow.cs itself is
+/// with the platform key "android" and the file <see cref="ApkUpdate.ApkFileName"/> — and the key argument is exactly
+/// the one UpdateFlow applies since spec #461: <see cref="UpdateFeeds.ReleasePublicKeyHex"/>, no announcement. (UpdateFlow.cs itself is
 /// Android-bound and cannot be linked into the host runner; its Droid compile is verified by the build, and the
 /// selection/verification decisions it makes all live here.) The release-signing seed is never committed, so the
 /// suite's shared test key pair stands in for it via <see cref="UpdateFeeds.ReleasePublicKeyHexOverride"/>.</summary>
@@ -43,7 +43,7 @@ public class ApkUpdateOfficialFeedTests
     };
 
     [Fact]
-    public void The_Official_Feed_Offer_Selects_The_Apk_With_Its_Carried_Url_And_Verifies_Through_The_Pin_Wrap()
+    public void The_Official_Feed_Offer_Selects_The_Apk_With_Its_Carried_Url_And_Verifies_Against_The_Release_Key()
     {
         UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex; // the release seed never ships — the shared test pair stands in
         const string sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -56,9 +56,8 @@ public class ApkUpdateOfficialFeedTests
         Assert.Equal(sha, offer.Sha256);
         Assert.Equal($"{RepoBase}/releases/download/{Newer}/idnet-client-android.apk", offer.Url); // the carried absolute URL — not a join of the root
 
-        // The gate UpdateFlow.CheckAsync applies: PinFor resolves the official root to the release key (here: the seam's
-        // test pair) — no announcement vouches, no profile pin needed; the feed key alone vouches (AC7 + AC2's Android half).
-        Assert.Null(ApkUpdate.VerifyOffer(json, UpdateFeeds.OfficialRoot, offer, null, UpdateFeeds.PinFor(UpdateFeeds.OfficialRoot, null)));
+        // The gate UpdateFlow.CheckAsync applies (spec #461): no announcement, the release key (here: the seam's test pair) alone vouches.
+        Assert.Null(ApkUpdate.VerifyOffer(json, UpdateFeeds.OfficialRoot, offer, null, UpdateFeeds.ReleasePublicKeyHex));
     }
 
     [Theory]
@@ -80,7 +79,7 @@ public class ApkUpdateOfficialFeedTests
         var offer = ApkUpdate.SelectOfferFromManifest(json, UpdateFeeds.OfficialRoot, Current);
         Assert.NotNull(offer); // selection is signature-blind — the gate is what rejects (same split as desktop)
 
-        var rejection = ApkUpdate.VerifyOffer(json, UpdateFeeds.OfficialRoot, offer, null, UpdateFeeds.PinFor(UpdateFeeds.OfficialRoot, null));
+        var rejection = ApkUpdate.VerifyOffer(json, UpdateFeeds.OfficialRoot, offer, null, UpdateFeeds.ReleasePublicKeyHex);
         Assert.NotNull(rejection);
         Assert.Contains(needle, rejection, StringComparison.Ordinal);                 // the cause named…
         Assert.Contains(Newer, rejection, StringComparison.Ordinal);                  // …the rejected version quoted…
@@ -88,21 +87,16 @@ public class ApkUpdateOfficialFeedTests
     }
 
     [Fact]
-    public void An_Old_Server_Manifest_Keeps_The_Join_Fallback_For_The_Apk()
+    public void A_Manifest_Without_Url_Fields_Keeps_The_Join_Fallback_For_The_Apk()
     {
-        // AC6's Android half: a manifest WITHOUT Url fields (an old server's /downloads root) selects through the join,
-        // exactly as before #378 — and a root that is not the official feed keeps verifying against the profile pin.
+        // The selection's join {root}/{version}/{file} stays for artifacts without an absolute Url; the release key still decides.
         const string sha = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-        const string serverRoot = "https://vpn.example.com/downloads/";
         var json = UpdateSigning.Sign(BuildManifest(Newer, sha, withUrl: false), TestManifests.Seed).ToJson();
 
-        var offer = ApkUpdate.SelectOfferFromManifest(json, serverRoot, Current);
+        var offer = ApkUpdate.SelectOfferFromManifest(json, UpdateFeeds.OfficialRoot, Current);
         Assert.NotNull(offer);
-        Assert.Equal($"{serverRoot}{Newer}/idnet-client-android.apk", offer.Url); // the join {root}/{version}/{file} — unchanged
-
-        // The pin wrap for a non-official root: the profile's deployment key decides (the #210 layer 2, untouched).
-        Assert.Null(ApkUpdate.VerifyOffer(json, serverRoot, offer, null, UpdateFeeds.PinFor(serverRoot, TestManifests.PinnedHex)));
-        Assert.NotNull(ApkUpdate.VerifyOffer(json, serverRoot, offer, null, UpdateFeeds.PinFor(serverRoot, null))); // no pin, no vouch: fail closed
+        Assert.Equal($"{UpdateFeeds.OfficialRoot}{Newer}/idnet-client-android.apk", offer.Url);
+        Assert.Null(ApkUpdate.VerifyOffer(json, UpdateFeeds.OfficialRoot, offer, null, UpdateFeeds.ReleasePublicKeyHex));
     }
 
     private static string FlipOneSignatureDigit(string signedJson)

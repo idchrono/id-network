@@ -4,13 +4,13 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
-// Three HTML entries (admin SPA, join page, downloads index) build into three self-contained files.
+// Two HTML entries (admin SPA, join page) build into two self-contained files (spec #461 removed the downloads index).
 // One Vite invocation per page: vite-plugin-singlefile forces output.inlineDynamicImports=true, which
 // rollup rejects with multiple inputs — the plan's step-1 MPA caveat confirmed empirically (build fails
 // outright), so `npm run build` chains one single-input build per page over this shared config.
-// outDir is ../static — the generated trio IS the embedded UI now (task 05 atomic swap); only the index build
+// outDir is ../static — the generated pair IS the embedded UI now (task 05 atomic swap); only the index build
 // may empty it, so the chain's siblings survive and no stale vanilla files remain.
-const PAGES = ["index", "join", "downloads"] as const;
+const PAGES = ["index", "join"] as const;
 
 // `npm run dev:demo` (demo/dev.mjs) sets IDNET_UI_DEMO=1: only then is the fixture backend in demo/plugin.ts imported and
 // added, so the build chain and `npm test` never load it. An env var, not --mode — mode already picks the page above.
@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
         plugins: [react(), viteSingleFile(), ...demo],
         // Nothing else is shared with the client SPA any more: the old shared folder (src/IdNet.WebShared)
         // moved into the @idnet/ui workspace package with plan #66 P6 — the workspace resolves it, no
-        // alias needed; the three-page mode chain and singlefile output are undisturbed.
+        // alias needed; the per-page mode chain and singlefile output are undisturbed.
         build: {
             outDir: "../static",
             // Only the first build of the chain may wipe static, or it would delete its siblings.

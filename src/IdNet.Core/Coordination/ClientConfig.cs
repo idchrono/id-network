@@ -25,12 +25,8 @@ public sealed record ClientConfig
     /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. The client's identity —
     /// the server's per-client record matches it (node id = fingerprint of the public half).</summary>
     [JsonPropertyName("nodeKeyHex")] public required string NodeKeyHex { get; init; }
-
-    /// <summary>Spec #210: hex Ed25519 public half of the server's update-signing key — stamped at REDEMPTION (join-config) and
-    /// carried by <c>Registered</c> on every join; the client pins it to verify signed manifests. Optional both ways: a v1 config
-    /// without the field parses fine, and nothing here validates the value (a wrong or unusable key fails verification at update
-    /// time — fail-closed — rather than at import).</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("updateSignPublicHex")] public string? UpdateSignPublicHex { get; init; }
+    // No updateSignPublicHex either (spec #461): updates verify against the built-in release key only. A config from an older
+    // server that still carries the key parses fine (unknown fields are ignored) and the value is dropped.
 
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
 

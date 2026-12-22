@@ -68,14 +68,16 @@ describe("join page", () => {
         expect(view.container.querySelector("#copy")).not.toBeNull();
     });
 
-    it("a visitor whose device has no app is pointed to the downloads index (plan #83 item 6)", async () => {
+    it("a visitor whose device has no app is pointed to INSTALL.md in a new tab (plan #83 item 6, spec #461)", async () => {
         open("qr-phone");
         stubFetch({ [statusUrl()]: jsonResponse({ live: true }) });
         const view = render(<Join />);
         await waitFor(() => expect(view.container.querySelector("#download")).not.toBeNull());
 
         const link = view.container.querySelector("#get-app");
-        expect(link?.getAttribute("href")).toBe("/downloads/"); // absolute same-origin path — valid behind any mount point
+        expect(link?.getAttribute("href")).toBe("https://github.com/idchrono/id-network/blob/master/INSTALL.md"); // the server hosts no downloads any more
+        expect(link?.getAttribute("target")).toBe("_blank"); // a new tab keeps this one-time link open to finish the join
+        expect(link?.getAttribute("rel")).toContain("noopener");
         expect(link?.parentElement?.textContent).toContain("Don't have the idnet app"); // wording frames it as the not-installed path
     });
 

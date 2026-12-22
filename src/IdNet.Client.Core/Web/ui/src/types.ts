@@ -97,15 +97,14 @@ export interface UpdateResponse {
   error?: string | null; // actionable message while in Error state
   autoUpdate: boolean; // effective switch (CLI/env override > update-settings.json); the toggle writes ONLY the file via POST /api/update/settings
   autoUpdatePinned?: boolean; // plan #183: a deploy-time --auto-update / IDNET_AUTO_UPDATE pin overrides the file — rides only while it stands, so the panel disables the switch (desktop-only; Android's host omits it)
-  source?: string | null; // the ONE downloads root this client checks (plan #53) — the address announced by the server it last connected to; absent until the first connect announces one
-  sourceInsecure?: boolean; // true only while that root is http:// — the card's "not protected by TLS" badge; only rides with a source
+  source?: string | null; // the ONE update source this client checks — the official feed root (GitHub Releases) since spec #461; read-only
   staged?: boolean; // spec #237 S1: a verified artifact is already on disk — the desktop panel swaps Download for Install on this flip (the Android host omits it: its single Install keeps the pre-download + system prompt)
   downloading?: boolean; // spec #237 S1: a download is in flight — the button reads "downloading…"
   stagedBytes?: number; // spec #237 S1: the staged artifact's size — rides only while staged
   downloadedBytes?: number; // spec #237 S1: bytes received by the in-flight fetch — rides only while downloading
   // spec #301: the recorded outcome of the LAST check — how the panel tells "nothing newer published" apart from "the check
   // never reached the source". Optional on purpose: Android's host omits it, and it is absent until a check recorded one.
-  lastCheck?: { atUtc: string; outcome: "ok" | "no-source" | "unreachable" | "no-artifact" | "not-newer" | "rejected"; detail?: string | null } | null;
+  lastCheck?: { atUtc: string; outcome: "ok" | "unreachable" | "no-artifact" | "not-newer" | "rejected"; detail?: string | null } | null;
 }
 
 export interface DropEntry {

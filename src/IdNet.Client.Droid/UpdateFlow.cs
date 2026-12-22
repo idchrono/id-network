@@ -7,9 +7,9 @@ using IdNet.Core.Updates;
 
 namespace IdNet.Client.Droid;
 
-/// <summary>The Android update flow (plan client-auto-update task 13): process-wide state for the APK offer, fed ONLY by the selected update
-/// source's manifest.json (plan #38) — checked by DesktopApp's shared trigger loop through its OffMeshChecker seam; a registration announcement
-/// is never an offer here (DesktopApp records it, upserts the server's source and wakes that loop). "Auto" on Android = PRE-DOWNLOAD + a persistent install prompt — the system
+/// <summary>The Android update flow (plan client-auto-update task 13): process-wide state for the APK offer, fed ONLY by the official
+/// update feed's manifest.json (spec #461: GitHub Releases is the one update source) — checked by DesktopApp's shared trigger loop through its
+/// OffMeshChecker seam; a registration announcement from an older server is ignored. "Auto" on Android = PRE-DOWNLOAD + a persistent install prompt — the system
 /// confirmation dialog is never auto-confirmed and no silent install exists: apply ends in a PackageInstaller session (<see cref="ApkInstaller"/>)
 /// whose system dialog the user taps through. Pure decisions (offer selection, hash verification,
 /// intent inputs) live in <see cref="ApkUpdate"/> so they run on the host test runner; this class is the Android glue + download.</summary>
@@ -77,18 +77,16 @@ public static class UpdateFlow
         }
     }
 
-    /// <summary>The update check (plan #38), driven by DesktopApp's shared trigger loop via its OffMeshChecker seam — at start, periodically,
-    /// right after an announcement and whenever the selection moves, never stacking (the loop owns those rules). Fetches
-    /// <c>{source}/manifest.json</c> from the selected source only (no selection = no fetch), selects THIS app's offer from it
+    /// <summary>The update check (plan #38), driven by DesktopApp's shared trigger loop via its OffMeshChecker seam — at start, periodically
+    /// and on a manual press, never stacking (the loop owns those rules). Fetches <c>{source}/manifest.json</c> from the given source — always
+    /// the official feed since spec #461 (no source = no fetch), selects THIS app's offer from it
     /// (<see cref="ApkUpdate.SelectOfferFromManifest"/>, strictly newer only) and puts it through the shared trust gate
-    /// (<see cref="ApkUpdate.VerifyOffer"/> — spec #210, desktop's own decision): a vouching announcement must not contradict it, an
-    /// unannounced root needs the manifest signed by the key that root resolves to — the built-in release key for the official feed,
-    /// the profile's <paramref name="pinnedKeyHex"/> otherwise (spec #378's <see cref="UpdateFeeds.PinFor"/> wrap) — and neither vouch
-    /// rejects fail-closed —
+    /// (<see cref="ApkUpdate.VerifyOffer"/> — spec #210, desktop's own decision) with no announcement: the manifest must be signed by the
+    /// built-in release key (<see cref="UpdateFeeds.ReleasePublicKeyHex"/>), anything else rejects fail-closed —
     /// a rejection drops the standing offer and the staged APK (nothing reaches the installer). An offer from a
     /// source that is no longer selected is withdrawn first. Silence IS the contract otherwise: unreachable source, TLS failure, malformed JSON,
     /// no android artifact or an equal/older stamp leave the flow exactly as it was, debug-logged at most.</summary>
-    public static async Task CheckAsync(string? selectedSource, UpdateAnnouncement? announcement, string? pinnedKeyHex)
+    public static async Task CheckAsync(string? selectedSource)
     {
         var manifestBase = string.IsNullOrWhiteSpace(selectedSource) ? null : selectedSource.Trim().TrimEnd('/');
         bool foreignOffer;
@@ -138,7 +136,7 @@ public static class UpdateFlow
             return;
         }
 
-        if (ApkUpdate.VerifyOffer(json, manifestBase, offer, announcement, UpdateFeeds.PinFor(manifestBase, pinnedKeyHex)) is { } rejection) // spec #378: the official feed verifies against the built-in release key, every other root against the profile pin — the #210 layers themselves unchanged
+        if (ApkUpdate.VerifyOffer(json, manifestBase, offer, announcement: null, UpdateFeeds.ReleasePublicKeyHex) is { } rejection) // spec #461: only the built-in release key verifies — the #210 signature rule itself unchanged, fail-closed
         {
             RejectOffer(manifestBase, rejection); // spec #210: the shared gate already names the mismatch / signature failure / "connect first" in full
             return;
@@ -352,7 +350,7 @@ public static class UpdateFlow
             if (!ok)
             {
                 try { File.Delete(path); } catch { /* best effort */ } // an unverified artifact must NOT survive on disk, let alone reach an install intent
-                Fail("sha256 mismatch — the downloaded APK does not match the update offer's hash and was discarded. Retry later or reinstall from the server's downloads page");
+                Fail("sha256 mismatch — the downloaded APK does not match the update offer's hash and was discarded. Retry later or reinstall from the latest release at https://github.com/idchrono/id-network/releases/latest");
                 return;
             }
 

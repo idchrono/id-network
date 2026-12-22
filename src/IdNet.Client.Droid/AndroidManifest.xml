@@ -20,11 +20,11 @@
     </intent>
   </queries>
 
-  <!-- usesCleartextTraffic: the server's /downloads endpoint (update APK) and join/config URLs are plain http://<ip>:<port>
-       by design — target SDK 28+ blocks cleartext by default, which made every update download fail with "CLEARTEXT
-       communication … not permitted". Integrity does not rest on transport: the APK is verified against the SHA-256 from
-       the authenticated registration announcement before it can reach the installer. A domain-scoped network security
-       config is not an option — the server is addressed by an arbitrary IP. -->
+  <!-- usesCleartextTraffic: the server's join/config URLs are plain http://<ip>:<port> by design — target SDK 28+ blocks
+       cleartext by default ("CLEARTEXT communication … not permitted"). Update APKs come from the latest GitHub release
+       over https, and integrity does not rest on transport anyway: the APK is verified against the SHA-256 in the
+       release-key-signed manifest before it can reach the installer. A domain-scoped network security config is not an
+       option — the server is addressed by an arbitrary IP. -->
   <!-- enableOnBackInvokedCallback (#105 A-6): opt into the predictive-back path — from API 33 the shell answers
        Back through OnBackInvokedDispatcher (MainActivity.BackCallback) instead of the deprecated
        onBackPressed(); below 33, and with the flag ignored, the legacy OnBackPressed override carries the same

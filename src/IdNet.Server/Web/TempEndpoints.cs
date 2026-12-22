@@ -4,11 +4,10 @@ using Microsoft.AspNetCore.Http;
 namespace IdNet.Server.Web;
 
 /// <summary>The /api/temp area (spec #237 S4): the client's S3 surface on the server — GET lists the temporary-files
-/// inventory (totals plus one row per debris class: id, label, root, bytes, count — abandoned release staging dirs,
-/// crashed-backup <c>.part</c> survivors, abandoned <c>*.tmp</c> in the data and downloads dirs) and POST
-/// /api/temp/clean reclaims exactly the selection the report counted. Junk-only by construction: the live sets (a
-/// registered staging retry, an in-progress write) are skipped by the sources, published version dirs and
-/// <c>bundle-extract/</c> match no pattern. Auth is the Bearer admin token like every other gated area; the service
+/// inventory (totals plus one row per debris class: id, label, root, bytes, count — crashed-backup <c>.part</c>
+/// survivors and abandoned <c>*.tmp</c> in the data dir) and POST /api/temp/clean reclaims exactly the selection the
+/// report counted. Junk-only by construction: an in-progress write is skipped by the sources' age floors, and
+/// <c>bundle-extract/</c> matches no pattern. Auth is the Bearer admin token like every other gated area; the service
 /// unwired answers 503 — the <see cref="BackupsEndpoints"/> posture. Both routes are pure disk walks: the SPA loads
 /// the card on open and refreshes after a clean, it never polls.</summary>
 internal static class TempEndpoints

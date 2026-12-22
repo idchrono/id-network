@@ -32,21 +32,33 @@ describe("demo fixtures follow the wire shapes", () => {
         expect(s.clients.some((c) => c.gateway)).toBe(true);
     });
 
-    it("GET /api/backups and /api/downloads: the archives and the release catalog", () => {
+    it("GET /api/backups and /api/server/update: the archives and the Server updates card", () => {
         expect(s.backups.backups).toHaveLength(12);
         expect(s.backups.config.intervalHours).toBeGreaterThan(0);
         expect(s.backups.backups[0].fileName).toMatch(/^idnet-backup-\d{8}-\d{6}\.zip$/);
 
-        expect(s.downloads.versions).toHaveLength(4);
-        expect(s.downloads.versions[0].latest).toBe(true);
-        expect(s.downloads.versions[0].artifacts.length).toBeGreaterThanOrEqual(5);
-        for (const a of s.downloads.versions[0].artifacts) {
-            expect(a.platform).not.toBe("");
-            expect(a.file).toContain(a.platform);
-            expect(a.sha256).toMatch(/^[0-9a-f]{64}$/);
-            expect(a.size).toBeGreaterThan(0);
-        }
-        expect(s.downloads.staging).toHaveLength(1); // the mock's "staging leftovers" notice
+        // spec #461: the default card is up to date on the running build, which /api/auth/status reports too
+        expect(s.serverUpdate.state).toBe("up-to-date");
+        expect(s.serverUpdate.currentVersion).toBe(s.version);
+        expect(s.serverUpdate.canInstall).toBe(true);
+        expect(s.serverUpdate.lastCheck?.outcome).toBe("not-newer");
+    });
+
+    it("serverUpdate=available|error|unavailable|updating seeds the card's other states (spec #461)", () => {
+        const available = createDemoState({ serverUpdate: "available" }).serverUpdate;
+        expect(available.state).toBe("update-available");
+        expect(available.version).not.toBe(available.currentVersion);
+        expect(createDemoState({ serverUpdate: "error" }).serverUpdate.state).toBe("error");
+        const blocked = createDemoState({ serverUpdate: "unavailable" }).serverUpdate;
+        expect(blocked.canInstall).toBe(false);
+        expect(blocked.installUnavailable).toContain("runs as `idnet`");
+        expect(createDemoState({ serverUpdate: "updating" }).serverUpdate.state).toBe("updating");
+    });
+
+    it("the temp report lists no release-hosting debris (spec #461)", () => {
+        expect(s.temp.items.map((i) => i.id)).toEqual(["backup-part", "data-tmp"]);
+        expect(s.temp.totalBytes).toBe(s.temp.items.reduce((n, i) => n + i.bytes, 0));
+        expect(s.temp.totalCount).toBe(s.temp.items.reduce((n, i) => n + i.count, 0));
     });
 
     it("GET /api/security/status, /api/logs", () => {
@@ -114,13 +126,18 @@ describe("the IDNET_UI_DEMO_* switches reach the mock's states", () => {
         expect(createDemoState({ security: "on" }).security).toEqual({ enabled: true, hasPendingSetup: false });
     });
 
-    it("logs=none empties the console; releases=none and backups=none empty the catalog and the archives", () => {
+    it("logs=none empties the console; backups=none empties the archives; backups=unavailable seeds the dir-problem notice (#412)", () => {
         expect(createDemoState({ logs: "none" }).logs).toEqual([]);
-        const none = createDemoState({ releases: "none", backups: "none" });
-        expect(none.downloads.versions).toEqual([]);
-        expect(none.downloads.staging).toEqual([]);
+        const none = createDemoState({ backups: "none" });
         expect(none.backups.backups).toEqual([]);
         expect(none.backups.config.intervalHours).toBeGreaterThan(0); // the settings still render
+        expect(none.backups.directoryProblem).toBeNull(); // a healthy dir carries no problem (the real server omits nulls)
+        // #412: the unmounted-disk state — no archives offered, and the notice text names the configured dir
+        const unavailable = createDemoState({ backups: "unavailable" });
+        expect(unavailable.backups.backups).toEqual([]);
+        expect(unavailable.backups.directoryProblem).toContain("does not exist");
+        expect(unavailable.backups.directoryProblem).toContain(unavailable.backups.config.directory!);
+        expect(createDemoState().backups.directoryProblem).toBeNull(); // the default full state is healthy too
     });
 });
 
@@ -163,5 +180,28 @@ describe("the demo answers the join-link rotate route (#197)", () => {
     it("answers 404 for an unknown client", () => {
         const s = createDemoState();
         expect(call(s, "/api/clients/c-ghost/join-link", { replace: true })[0]).toBe(404);
+    });
+});
+
+describe("the demo answers the server update routes (spec #461)", () => {
+    const call = (s: DemoState, method: string, path: string) => route(s, method, new URL(`http://demo${path}`), {});
+
+    it("GET answers the snapshot; check re-stamps it", () => {
+        const s = createDemoState({ serverUpdate: "available" });
+        expect(call(s, "GET", "/api/server/update")).toEqual([200, s.serverUpdate]);
+        const [status, body] = call(s, "POST", "/api/server/update/check");
+        expect(status).toBe(200);
+        expect((body as { state: string }).state).toBe("update-available");
+    });
+
+    it("run mirrors the gate: 409 without an offer or capability, 202 + updating otherwise", () => {
+        expect(call(createDemoState(), "POST", "/api/server/update/run")).toEqual([409, { error: "no server update available" }]);
+        const blocked = createDemoState({ serverUpdate: "unavailable" });
+        expect(call(blocked, "POST", "/api/server/update/run")[0]).toBe(409);
+        const s = createDemoState({ serverUpdate: "available" });
+        const [status, body] = call(s, "POST", "/api/server/update/run");
+        expect(status).toBe(202);
+        expect((body as { state: string }).state).toBe("updating");
+        expect(call(s, "POST", "/api/server/update/run")).toEqual([409, { error: "an update is already being applied" }]);
     });
 });

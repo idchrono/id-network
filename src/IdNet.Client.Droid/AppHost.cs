@@ -99,12 +99,9 @@ public static class AppHost
         app.Apps = new PackageManagerAppInventory(context);
         app.UpdateHost = new ApkUpdateHost();
         // Plan #28 task 06: point DesktopApp's shared update-check loop at the APK flow instead of desktop's RID-based UpdateService check —
-        // RidForThisMachine() is null on Android, so without this override manifest offers would never reach the installer path. Plan #53:
-        // the announced update source is the only origin of offers. Registration announcements are NOT wired here: DesktopApp's own
-        // Engine.UpdateChanged handler records them (UpdateService.LastAnnouncement), stores the announced root as the source and wakes
-        // this loop; the recorded announcement is handed over for the hash cross-check of an offer from the connected server's own root.
-        // Spec #210: the ACTIVE profile's pinned update-signing key travels too — the shared trust gate needs it for the signature layer
-        // (a root no announcement vouches for lands only on a manifest signed by exactly this key).
-        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source ?? UpdateFeeds.OfficialRoot, app.Updates.LastAnnouncement, app.ActiveProfile?.UpdateSignPublicHex is { Length: > 0 } pin ? pin : null); // spec #378: no announced source falls back to the built-in official feed
+        // RidForThisMachine() is null on Android, so without this override manifest offers would never reach the installer path. Spec #461:
+        // the official feed (GitHub Releases) is the one update source, verified against the built-in release key only — registration
+        // announcements from older servers are ignored.
+        app.OffMeshChecker = () => UpdateFlow.CheckAsync(UpdateFeeds.OfficialRoot);
     }
 }

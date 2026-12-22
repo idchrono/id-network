@@ -4,8 +4,14 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:58:16+05:00 }
 sources:
+  - id: spec-461
+    resource: https://github.com/idchrono/id-network/issues/461
+    title: 'GitHub Releases as the only update source — Profile.UpdateSignPublicHex removed (an older profiles.json key is ignored and dropped on the next save); update-settings.json keeps only autoUpdate + feedEpoch'
+  - id: spec-414
+    resource: https://github.com/idchrono/id-network/issues/414
+    title: 'Client: auto-reconnect revives the tunnel after Disconnect or Shutdown — the session swap honours every stop, a stopped loop settles idle'
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -509,7 +515,7 @@ one Info line — re-importing their configs is the documented way back. There i
 profile IS the profile) and no rename or delete: the recovery path for a revoked or rotated device is a re-import. The selected exit-node gateway is **not** a profile field: the Full-tunnel target lives in `routing.json`'s table `Default` (missing = auto-pick on every start)
 (Android behaves identically since plan android-web-ui-parity).
 
-Since [#210](https://github.com/idchrono/id-network/issues/210) every profile also carries `updateSignPublicHex` (empty until first learned) — the pinned update-signing key: imported from the server's config, refreshed by every registration that carries the key ([client self-update](../features/client-updates/client-self-update.md#pinning-the-update-key-210)); old files without the field load as un-pinned and a keyless server reply never clears a stored value.
+A profile carries no update key since [#461](https://github.com/idchrono/id-network/issues/461): the #210 `updateSignPublicHex` pin (imported from the server's config, refreshed by registration) was removed with `Profile.UpdateSignPublicHex` — an older `profiles.json` that still has the key loads fine (the unknown key is ignored) and drops it on the next save; updates verify against the built-in release key only ([client self-update](../features/client-updates/client-self-update.md#retired-in-461-the-server-source-the-announcement-and-the-key-pin)).
 
 Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"Rules":[…],"Default":…}`,
  0600) — owned by `RoutingSettings`, not the profile store. It is the **one ordered routing table** (plan [#283](https://github.com/idchrono/id-network/issues/283)):
@@ -545,8 +551,9 @@ and the Linux [per-app tunnel](#per-app-tunnel-linux) and edited in the same tab
   or network cannot connect — Connect refuses it with a hint to re-import a fresh config; a missing or malformed
   `ServerPubHex` (a profile imported before #17) is refused with `profile '<name>': missing or malformed server key — import a
   fresh config from the server's web ui`.
-- **No update origin (plan #28 → #38 → #53)**: the update origin is not part of a profile or a config — the single
-  update source lives in `update-settings.json` ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)).
+- **No update origin (plan #28 → #38 → #53 → #461)**: the update origin is not part of a profile or a config — the
+  single update source is the built-in official feed since #461 ([client self-update](../features/client-updates/client-self-update.md#update-source-the-official-feed-spec-461));
+  `update-settings.json` holds only `autoUpdate` and the `feedEpoch` marker.
   Plan #53 removed the legacy `Profile.DownloadsUrl` and its one-time migration; a profile stored by a pre-#53 build
   may still carry the key — it is unknown, ignored on load and dropped on the next save. Imports no longer copy a
   config's `downloadsUrl` (the key is ignored, and servers no longer stamp it). Not exposed through `ProfileView`.
@@ -604,7 +611,7 @@ with the routes they pinned.
 | `GET /api/diag/last` | the cached last report, or `{never:true}` before the first run |
 | `POST /api/diag/trace` · `GET /api/diag/trace/report` | the [route trace](../features/observability/route-trace.md) (#300). The POST takes `{url}`, really requests that http(s) URL through the live session and answers the `RouteTrace` JSON: DNS, prediction, observed engine verdict, probe, hops and verdict `ok\|blocked\|problem`. A bad URL is **400**; not connected, an exit node, a trace already running or a host without the desktop diagnostics seam is **409**. Steps stream as SSE `trace-progress {step,status}`. The GET returns the last trace as the Markdown attachment `idnet-trace-<stamp>.md`, or **404** before the first trace |
 | `POST /api/diag/reset-network` | the manual network-settings reset (spec [#337](https://github.com/idchrono/id-network/issues/337)) — the Diagnostics → Network settings card's action, running exactly the shared `NetworkReset.Run` sequence the CLI's `cleanup-routing` runs. **200** `{ok,leftovers,detail}` is the verified verdict after the drain: `ok` false + `leftovers` true still means the run happened, and `detail` is the sentence the card shows verbatim (`network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed.` / `idnet network state is still present — the reset was not permitted (run the client with administrator rights).`). **409** `{error}` is a refusal that drained nothing: the tunnel is not idle (`disconnect first — network settings are reset only while the tunnel is down`), a connect desire stands (`the client is set to reconnect — press Disconnect first`), or the host cannot reset at all (its `platform.networkResetReason` verbatim, e.g. Android). The probe behind `ok` re-reads the kernel on Linux only, so on macOS/Windows `ok:true` is best effort (the platform's teardown contracts never throw and nothing is read back); the run also lifts a standing leak guard and pushes one state frame, so the hero stops claiming it stands. Token-gated like every client route; goldens `reset-network-ok` / `reset-network-unauthorized` |
-| `POST /api/import` | raw body = one-time config JSON → 201 `{profile}` — a `ProfileView`, like `GET /api/profiles`: the imported config carries the device's private key, but the answer has no `nodeKeyHex` and no `updateSignPublicHex` (#321; pinned by `import-config-ok.json`); 400 on parse errors |
+| `POST /api/import` | raw body = one-time config JSON → 201 `{profile}` — a `ProfileView`, like `GET /api/profiles`: the imported config carries the device's private key, but the answer has no `nodeKeyHex` (#321; pinned by `import-config-ok.json` — the `updateSignPublicHex` field it also kept out left the profile with #461); 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 `{profile}` as a `ProfileView` (same shape as `POST /api/import`, #321); 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
  | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor, `debug\|info\|warn\|error`), `levels` (comma set of the same tokens, wins over the floor; `levels=debug` = diagnostics only), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — rows from `<config dir>/idnet.db` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); entries' `level` is `debug\|info\|warn\|error`; bad param → 400 with `bad '<param>' — …` (e.g. `expected debug\|info\|warn\|error`) — [logging](../features/observability/file-logging.md) |
 | `GET /api/logs/download` | streams matching rendered lines as a `text/plain` attachment `idnet-client-<utcstamp>.log` (same filters; `sort/limit/cursor` ignored; ~64 MiB cap then a `[truncated at 64 MiB]` line; Android buffer-only still streams the ring part) ([logging](../features/observability/file-logging.md)) |
@@ -678,9 +685,9 @@ resets the ladder — the header indicator goes back to "live" instead of saying
   since plan [#92](https://github.com/idchrono/id-network/issues/92) — **`ShaCell`**, the sha-256 table cell: a 16-char mono
   prefix + `…` and a **copy** button titled "copy the full sha-256" that puts the whole 64-char hash on the clipboard
   through kit `copyText` (`execCommand` fallback included) while the full hash is never rendered as text; with `onCopied`
-  the button stays quiet and the callback fires only once the write actually landed (the admin Downloads/Backups tables'
-  `sha-256 copied` toast), without it the label flips to "copied" for 1500 ms itself (the public `/downloads/` page, which
-  carries no toast). It replaces three inline copies — the two admin tables and the public page's `CopySha` — and since plan [#206](https://github.com/idchrono/id-network/issues/206) `CopyButton` also has the kit ui.css variant **`copy-plain`**, rendering it as plain copyable text (borderless, no padding, dotted dim underline, solid on hover/focus) — the devices peer overlay-IP cell),
+  the button stays quiet and the callback fires only once the write actually landed (the admin Backups table's
+  `sha-256 copied` toast — the Downloads table and the public `/downloads/` page that also used it left with #461),
+  without it the label flips to "copied" for 1500 ms itself. It replaces three inline copies — the two admin tables and the public page's `CopySha` — and since plan [#206](https://github.com/idchrono/id-network/issues/206) `CopyButton` also has the kit ui.css variant **`copy-plain`**, rendering it as plain copyable text (borderless, no padding, dotted dim underline, solid on hover/focus) — the devices peer overlay-IP cell),
   **forms** (`Select`, `Textarea`, `Checkbox`, `FieldRow`, `SettingLine`, `ReadOnlyLine`, wider `Field` — the kit owns the
   select/textarea control box at element level, so no app stylesheet carries an id- or bare-element sizing rule for them), **status** (`Badge`
   flat with the `neutral|accent|warn|err` tones, `ApplyBadge`, `Dot` + `ConnState` CSS discs, `StatTile`),
@@ -693,8 +700,8 @@ resets the ladder — the header indicator goes back to "live" instead of saying
   `components/Sparkline.tsx` and the server's hand-rolled `Spark` are gone). Plan #66 resolved every divergence to one
   look — the 480 px card behind `--w-card`, flat badges, frameless tables (`th`/`td` on spacing tokens, no `th`
   background, the server tabs wrapped in `Card page`), the client's `.net-head`/`header` token metrics, the client's
-  toast behaviour for both apps (4.2 s info, `×N` folding, sticky errors, `aria-live`) and light-aware `join`/`downloads`
-  pages. Plan #92 tightened three kit rules both apps inherit: `.mono` (and every `td .mono` cell) got
+  toast behaviour for both apps (4.2 s info, `×N` folding, sticky errors, `aria-live`) and light-aware `join`
+  page (its `downloads` twin left with #461). Plan #92 tightened three kit rules both apps inherit: `.mono` (and every `td .mono` cell) got
   `overflow-wrap: anywhere`, so a raw hex, a 64-char key or a connection string wraps inside its cell instead of widening
   it; the token gate is `min-height: 100%`, not `height` — a card taller than the viewport (640×360 landscape with the 2FA
   keyboard open) now stretches the gate and scrolls, so the centred top is never unreachable; and the coarse-pointer tap
@@ -711,7 +718,7 @@ resets the ladder — the header indicator goes back to "live" instead of saying
   primitive renders one look, a difference is a variant in `ui.css` or it does not exist, app-side geometry overrides of
   a kit component are forbidden, and the shared class hooks (`btns`, `rt`, `btn-label`, `data-label`, `.chips`/`.chip`,
   `#modal`/`#modal-card`, `#confirm-*`) rename only together with `responsive.css` and both sweep tests.
-- **Layout-grid contract — one rhythm, one row grid, one footer (plan [#125](https://github.com/idchrono/id-network/issues/125)).** Both apps were audited control-by-control and every labelled row, control toolbar, table action column and modal footer now rides a kit contract. **Rhythm:** the only spacing is the type scale's sibling `--s1…--s6` (4/8/12/16/20/24 px) — each app's `__tests__/layout-grid-sweep.test.tsx` fails on any raw-px `margin`/`padding`/`gap` in `ui.css`/`responsive.css`/app `style.css` unless the value is `calc()`-documented; the audit's ~93 raw values are tokenized and **both allow-lists are empty** (the array stays so a future one-off is a named, reviewable entry), and the rules the migration rests on are pinned by text (jsdom has no layout). **Width scale** (`themes.css`): `--w-field: 560px` caps a stacked form, `--w-control-min: 220px` … `--w-control: 340px` bound an inline control via the kit `width: clamp(min, 100%, max)` rule — form-context controls (inside `.field`, a `.check` line) escape it, and the grid tracks it sat in were tightened to `minmax(0, 1fr)` so the clamp resolves against the track, not the viewport. **Labelled rows:** the kit `RowsGrid`/`RowGrid`/`RowSpan` render `.rows-grid` — a `max-content minmax(0, 1fr)` label/control pair (cells `row-label`/`row-cell`, `row-span` for full-width notes) collapsing to stacked lines in the compact zone; a raw `<label>`+control pairing OUTSIDE a contract wrapper (`.rows-grid`, kit `.field`/`.check`, `.grid-toolbar`, or the compact connect bar's `.conn-setting` line) is a sweep failure — the client sweep walks the rendered Connection/Routing/Devices screens for exactly this. **Control toolbars** (a filter + fixed controls, a count + pager): kit `GridToolbar` — one stretching cell marked `.gt-fill` on the single 1fr track, every fixed control its own `max-content` cell, `.gt-center` for centered count rows — so a longer input value or wider option never drags the neighbours (the drift class). **Table action columns:** `td.row-actions` is the kit's right-anchored `grid-auto-flow: column; grid-auto-columns: max-content` track — buttons AND row-level `<a>`s direct cells, no per-app spacing; compact converts it to the card action bar. **Modal footers:** kit `ModalFooter` renders the `.btns` contract — the PRIMARY action is the last button, the error `<p>` (props `error`/`errorId`, paired with `aria-describedby` on the action that owns it) is pinned to the row's left via `order: -1` though it is written last — enforced across the proxy/security/backups/downloads/add-device/rename footers. `.net-head` centers (`align-items: center`, not baseline) so bordered button boxes share the title's line. The server twin of the sweep pins the same rule texts plus the `MeshStatusView` URL row and the `#clients-page` toolbar markup.
+- **Layout-grid contract — one rhythm, one row grid, one footer (plan [#125](https://github.com/idchrono/id-network/issues/125)).** Both apps were audited control-by-control and every labelled row, control toolbar, table action column and modal footer now rides a kit contract. **Rhythm:** the only spacing is the type scale's sibling `--s1…--s6` (4/8/12/16/20/24 px) — each app's `__tests__/layout-grid-sweep.test.tsx` fails on any raw-px `margin`/`padding`/`gap` in `ui.css`/`responsive.css`/app `style.css` unless the value is `calc()`-documented; the audit's ~93 raw values are tokenized and **both allow-lists are empty** (the array stays so a future one-off is a named, reviewable entry), and the rules the migration rests on are pinned by text (jsdom has no layout). **Width scale** (`themes.css`): `--w-field: 560px` caps a stacked form, `--w-control-min: 220px` … `--w-control: 340px` bound an inline control via the kit `width: clamp(min, 100%, max)` rule — form-context controls (inside `.field`, a `.check` line) escape it, and the grid tracks it sat in were tightened to `minmax(0, 1fr)` so the clamp resolves against the track, not the viewport. **Labelled rows:** the kit `RowsGrid`/`RowGrid`/`RowSpan` render `.rows-grid` — a `max-content minmax(0, 1fr)` label/control pair (cells `row-label`/`row-cell`, `row-span` for full-width notes) collapsing to stacked lines in the compact zone; a raw `<label>`+control pairing OUTSIDE a contract wrapper (`.rows-grid`, kit `.field`/`.check`, `.grid-toolbar`, or the compact connect bar's `.conn-setting` line) is a sweep failure — the client sweep walks the rendered Connection/Routing/Devices screens for exactly this. **Control toolbars** (a filter + fixed controls, a count + pager): kit `GridToolbar` — one stretching cell marked `.gt-fill` on the single 1fr track, every fixed control its own `max-content` cell, `.gt-center` for centered count rows — so a longer input value or wider option never drags the neighbours (the drift class). **Table action columns:** `td.row-actions` is the kit's right-anchored `grid-auto-flow: column; grid-auto-columns: max-content` track — buttons AND row-level `<a>`s direct cells, no per-app spacing; compact converts it to the card action bar. **Modal footers:** kit `ModalFooter` renders the `.btns` contract — the PRIMARY action is the last button, the error `<p>` (props `error`/`errorId`, paired with `aria-describedby` on the action that owns it) is pinned to the row's left via `order: -1` though it is written last — enforced across the proxy/security/backups/add-device/rename footers (the downloads footer left with #461). `.net-head` centers (`align-items: center`, not baseline) so bordered button boxes share the title's line. The server twin of the sweep pins the same rule texts plus the `MeshStatusView` URL row and the `#clients-page` toolbar markup.
 - **Nav strips (`NavBar`, #57 + #60).** One dumb presentational component, `App.tsx` rendering the single
   `<NavBar items={NAV} … menu menuInto={headerEl}>` whose canonical strip is
   `nav.tab-bar > button.tab[.active][aria-current=page]` (the old `nav#navbar` markup and the `TabBar` vocabulary props
@@ -893,7 +900,7 @@ Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no lon
   40×40), inputs/selects/textareas a 16 px font (smaller makes iOS Safari zoom on focus), every `details > summary` a taller
   row (plan #92 widened the rule off `.hint` only, so the bare disclosures — revoked / older lists, the routing cards — get
   the tap size too), and plain `a[download]` / `a.ghost` anchors the same ~40 px inline-flex box the buttons get (the admin
-  Downloads rows and the Backups "download" link, which carries the class but no `download` attr).
+  Backups "download" link, which carries the class but no `download` attr; the Downloads rows left with #461).
   Mouse users keep the desktop sizes at every width.
 - **☰ compact NavBar form (#60).** The ☰ toggle + backdrop + sheet are no longer a separate component (`PageMenu` is
   gone, folded into `NavBar` at `packages/ui/src/components/NavBar.tsx`): the app's single `<NavBar menu
@@ -1303,7 +1310,9 @@ Counted (`TrafficStats`, raised by `MeshNode`):
 A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine` now supervises every session:
 
 - **Detection** — each session's TUN pump is exposed as `MeshNode.TunPump`;
-  `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation.
+  `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation — but a session a stop
+  orphaned never re-arms the loop: `ArmReconnect`'s arm-time install-epoch check refuses it, so nothing is
+  armed after the stop (see "The swap honours every stop" below).
 - **Re-establishment** (`ReconnectAsync`) — captures the dying session's immutable params first, tears it down
   (stats record end reason "tunnel lost"), then reconnects with the same profile: status
   `reconnecting… (attempt N/10)`, up to `MeshNode.MaxReconnectAttempts` attempts at `MeshNode.ReconnectBackoff`
@@ -1317,6 +1326,31 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
   mint fresh 10-attempt windows forever.
 - **User intent wins** — `DisconnectAsync`, `Shutdown` and any new user-initiated `Connect` cancel the loop first;
   no reconnect attempt survives an intentional disconnect.
+- **The swap honours every stop** (#414) — the disarm alone used to be only a promise: a Disconnect or a service stop
+  landing while the loop was tearing the dead session down or dialing found no session and returned, and the loop then
+  built a brand-new session that reached Connected with nothing left to stop it — the #241 debris class coming back
+  (the full-tunnel default route and the DNS redirect re-installed after "Disconnect & restore internet", or the
+  process exiting while they install). `Engine` now records every stop where the session swap can see it: a **stop
+  epoch** (`_stopEpoch`, under `_gate`) bumped by `DisconnectAsync` and `Shutdown()` before they read `_session`;
+  every `ConnectCore` build carries the epoch its caller captured (`Connect` before its disarm, `ArmReconnect`
+  together with the loop's `CancellationTokenSource`), and the swap refuses a stale epoch, a reconnect attempt whose
+  token is no longer `_reconCts`, or anything after `Shutdown()` — through the loser path that disposes everything the
+  attempt built, error "connect superseded — a disconnect or shutdown came first". A user Connect parked in the
+  platform's `CreateTun` when a Disconnect lands comes back superseded too; two quick Connect presses keep today's
+  outcome (the first swap wins, the second gets "already connected or connecting") — only a Disconnect or Shutdown
+  bumps the epoch. The epoch guards the arm side too: the swap records the install epoch (`_sessionEpoch`, under
+  `_gate`) next to `_session`, and `ArmReconnect` refuses to arm when it no longer matches `_stopEpoch` — a
+  session a stop orphaned (a pump death landing between `DisconnectAsync`'s disarm and its teardown clearing
+  `_session`) never re-arms the loop, since a loop armed there would carry the post-stop epoch, pass the swap and
+  install a session after the stop. Every stop tears the session it orphans down, so the refusal never blocks a
+  legitimate arm.
+- **A stopped engine settles Idle** (#414) — `ReconnectAsync` re-checks its token between the teardown and the connect
+  (a stop landed mid-teardown builds nothing), and its `finally` settles a stopped engine to Idle / "disconnected"
+  with one frame — whether or not it still owned the loop slot — so a Disconnect during the backoff never leaves the
+  UI on "reconnecting… (attempt n/10)". The same one frame can flicker transiently Idle when a user Connect supersedes
+  the loop during backoff — the disarmed loop settles before the user's build installs its session milliseconds later
+  — harmless by design. A `DisconnectAsync` that finds no session and no teardown in flight settles
+  Idle the same way, still exactly one frame (#349). Covered by `EngineReconnectCancellationTests`.
 
 Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), and overlay-IP
 reassignment (a server restart resets its allocator) still uses the interface-reconfigure path inside `PumpAsync`.
@@ -1378,6 +1412,10 @@ rules, a surviving Windows block).
 - **Ride-over the in-flight teardown** — the teardown owner clears `_session` *before* the kernel removals, so a stop racing a
   `DisconnectAsync` can find the session gone while the route/DNS removal is mid-list; the engine tracks the owner's signal as
   `_teardownInFlight` and a no-session `Shutdown()` rides it — the exit never walks out mid-teardown.
+- **Nothing installs after the stop** (#414) — `Shutdown()` bumps the stop epoch (see [In-session auto-reconnect](#in-session-auto-reconnect))
+  before it reads `_session`, so a connect build still resolving — or the armed loop's next attempt — is refused at the session swap
+  ("connect superseded — a disconnect or shutdown came first") and the stopped loop settles the engine to Idle from its `finally`:
+  nothing installs behind the process exit, #241's debris class closed at the swap.
 
 Covered by `ShutdownTeardownCompletionTests` (gated recording platform proves the signal against the real teardown order, plus the
 parked-wedge cap behavior and the ride-over, no root); the live Ctrl+C / SCM host checks are deployment-time verification per the issue.

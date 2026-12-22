@@ -114,7 +114,7 @@ internal static class ClientsEndpoints
 
         // Revoke: the store marks the record (persisted) and the server-side wiring evicts the live session. The embedded
         // server node is refused first (#315, the join-link route's #197 guard): revocation cannot be undone, and it would
-        // kill the mesh listener and the mesh downloads address for good.
+        // kill the mesh listener for good.
         app.MapDelete("/api/clients/{clientId}", (HttpContext ctx, string clientId) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
@@ -312,11 +312,8 @@ internal static class ClientsEndpoints
             }
 
             ctx.Response.Headers.CacheControl = "no-store";
-            // Spec #210: the update-signing public key is stamped at REDEMPTION, not minting — a key rotation (or a server that
-            // minted after the link was created) hands the device the CURRENT key; null Func / no key = field omitted, v1 shape.
-            var stamped = cfg with { UpdateSignPublicHex = o.UpdateSignPublicKey?.Invoke() ?? cfg.UpdateSignPublicHex };
-            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"idnet-{stamped.Name ?? "device"}.json\"";
-            return Results.File(System.Text.Encoding.UTF8.GetBytes(stamped.ToJson()), "application/json");
+            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"idnet-{cfg.Name ?? "device"}.json\"";
+            return Results.File(System.Text.Encoding.UTF8.GetBytes(cfg.ToJson()), "application/json");
         });
     }
 }

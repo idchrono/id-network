@@ -34,8 +34,8 @@ function fieldInput(label: string): HTMLInputElement {
 }
 
 const backupsCard = (): HTMLElement => {
-    // spec #236: Maintenance gained the downloads endpoint row's own footer — a document-wide .btns query lands on the
-    // wrong card now, so the helpers below address the backups card by its title, the way the operator reads it.
+    // Maintenance carries more than one card (spec #236, spec #461) — a document-wide .btns query can land on the wrong
+    // card, so the helpers below address the backups card by its title, the way the operator reads it.
     const card = [...document.querySelectorAll<HTMLElement>(".ui-panel")].find((c) => c.querySelector("h3")?.textContent === "backups");
     if (!card) throw new Error("the backups card is not rendered");
     return card;
@@ -223,6 +223,29 @@ describe("backups page form", () => {
         const intro = [...document.querySelectorAll("p")].find((p) => p.textContent?.includes("Restoring"));
         expect(intro).toBeDefined();
         expect(intro!.textContent).toContain("sudo idnet-server restore <archive>.tar.gz");
+    });
+
+    // Spec #412 — the backup dir unavailable state: GET /api/backups carries directoryProblem (the operator text of a
+    // configured dir that is missing or unmarked — an unmounted disk), and the card shows it as a warn notice above the
+    // form. The healthy payload omits the field entirely (the server's serializer ignores nulls) — no notice then.
+    it("a directoryProblem payload shows the \"backup directory unavailable\" warn notice; the healthy payload shows none", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed
+        expect(document.querySelector("#backups-dir-problem")).toBeNull(); // healthy payload — no notice
+
+        const problem = "D:\\bk\\production does not exist — mount the disk, or save the directory again to create it";
+        srv.set({ config: PAYLOAD_1.config, running: false, backups: [], directoryProblem: problem });
+        FakeEventSource.last!.fire("backup", { status: "completed", fileName: SECOND.fileName }); // the refresh re-reads the payload
+        await settle();
+
+        const notice = document.querySelector("#backups-dir-problem");
+        expect(notice).toBeDefined();
+        expect(notice!.className).toContain("warn");
+        expect(notice!.textContent).toContain("backup directory unavailable");
+        expect(notice!.textContent).toContain(problem); // the server's text rides verbatim into the notice
+        expect(backupsCard().querySelector("#backups-enabled")).not.toBeNull(); // the form still renders above which the notice sits
     });
 
     // plan #92 — the archives table's sha-256 cell is the kit ShaCell: 16-char prefix shown, one click copies

@@ -18,9 +18,15 @@ The UI arrives through **WebView request interception, not an HTTP server**: the
 ```bash
 export ANDROID_HOME=$HOME/Android            # or pass -p:AndroidSdkDirectory=... per command
 dotnet build   src/IdNet.Client.Droid -c Release    # compile check
-dotnet publish src/IdNet.Client.Droid -c Release    # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk (debug-signed)
+dotnet publish src/IdNet.Client.Droid -c Release    # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk (DEBUG-signed: local only)
 adb install -r <the .apk>                    # or: dotnet build ... -t:Run for a connected device/emulator
 ```
+
+A local build is signed with this machine's SDK debug key — for your own device only. It cannot update a phone that runs a
+release APK (Android refuses a different signing key, and uninstalling deletes the device's profile), nor can a release
+update it. Published releases are signed with the persistent release key: `scripts/build.sh --android --sign-android`
+with `IDNET_ANDROID_KEYSTORE`, `IDNET_ANDROID_KEY_ALIAS` and `IDNET_ANDROID_KEYSTORE_PASS` set (see `scripts/build.sh --help`),
+which also derives the APK's versionCode from the version stamp.
 
 Device soak / stress recipe (crash-signature monitor, text-only evidence): `scripts/android-shell-soak.sh --minutes N` — see its `--help`.
 

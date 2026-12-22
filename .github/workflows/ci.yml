@@ -1,74 +1,91 @@
 name: ci
 
-# Verification build for pull requests: the same gates the release runs — the dotnet suite + the two vitest suites —
-# plus ONE scripts/build.sh --release pass that cross-compiles every release platform — but WITHOUT signing a
-# manifest or publishing anything. Releases are cut only by release.yml (a version tag on a commit merged into
-# master/develop); this workflow exists so a PR proves its build + tests green before it merges.
+# Verification for pull requests and for develop: the gates the release runs — the dotnet suite, the two vitest suites,
+# the scripts/tests harnesses — plus ONE scripts/build.sh --release pass that cross-compiles every release platform,
+# WITHOUT signing a manifest or publishing anything. Releases are cut only by release.yml (a version tag on a commit
+# merged into master/develop); this workflow proves a PR green before it merges and re-verifies develop after each merge.
 #
-# Spec #395: the three gates run as parallel jobs (dotnet-tests / web-ui-tests / release-build) and the `verify`
-# aggregator — the single required status check in branch protection — stays green only while all three succeed.
-# Wall-clock drops from ~8.5 min (sequential) to the slowest gate (~4:45, the dotnet suite); billed minutes
-# stay ≈ unchanged.
+# Spec #395: the gates run as parallel jobs and the `verify` aggregator is the one pass/fail signal — the status check
+# to require in a branch ruleset — green only while every gate succeeded. Wall-clock ≈ the slowest gate (the
+# dotnet suite).
+#
+# Runner: the Linux gates run on the repository's self-hosted runner labelled `idnet` ([self-hosted, linux, x64, idnet])
+# instead of GitHub-hosted `ubuntu-latest`. One runner instance serves one job at a time, so those gates queue behind
+# each other (the Windows gate on `windows-latest` still runs alongside them). release.yml stays on `ubuntu-latest`:
+# it is the job that holds the release signing secret.
+#
+# Caches on the self-hosted runner are the host's own persistent directories, not the GitHub Actions cache: NuGet
+# restores from ~/.nuget/packages, npm from the runner-owned NPM_CONFIG_CACHE — no ~135 MB NuGet / ~50 MB npm cache
+# archive crosses the network per run (the only GitHub cache users left are release.yml on GitHub-hosted runners).
+#
+# The .NET SDK comes from global.json (setup-dotnet reads it, and the dotnet CLI honours it): without that pin the
+# runner's newest preinstalled SDK (11.x) silently built everything, not the 10.0 SDK the repository is developed on.
 on:
   pull_request:
+  push:
+    branches: [develop] # post-merge re-verification; it also seeds the default-branch caches every PR run can restore
+  workflow_dispatch:
 
 permissions:
   contents: read # nothing is published; checkout only
 
-# Superseded PR runs stop: a newer push cancels the in-flight run for the same PR. Minute saver; the required
-# check briefly shows as expected/pending until the new run reports — standard GitHub behaviour.
+# A newer push to the same PR cancels its in-flight run (minute saver; the check shows pending until the new run
+# reports). develop runs are never cancelled: every merge commit gets its own verdict.
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dotnet-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
+    timeout-minutes: 30
     steps:
-      # Same reason as release.yml: the profile-store tests chmod their temp directory 0700 and the runner's
-      # /tmp is root-owned, so TMPDIR must point at a directory this job owns. The runner exports RUNNER_TEMP —
-      # but job-level env can't reference the runner context, so pin TMPDIR through GITHUB_ENV for every step.
+      # The profile-store tests chmod their temp directory 0700 and the runner's /tmp is root-owned, so TMPDIR must
+      # point at a directory this job owns. Job-level env can't reference the runner context, so pin it via GITHUB_ENV.
       - name: Pin TMPDIR to the runner-owned temp dir
         run: echo "TMPDIR=${RUNNER_TEMP}" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
-      # Required even though the suite never builds the APK: IdNet.Tests project-references IdNet.Client.Core,
-      # which multi-targets net10.0 and net10.0-android, and this job sets no RuntimeIdentifier, so both TFMs
-      # sit in the restore graph and restore fails NETSDK1147 ("android workload must be installed") without
-      # it. The pre-#395 job installed it for the same reason — #395 dropped it on the "never builds the APK"
-      # misreading and the gate stayed red on every PR since. Same step as release-build.
+      # Required even though the suite never builds the APK: IdNet.Tests project-references IdNet.Client.Core, which
+      # multi-targets net10.0 and net10.0-android, and this job sets no RuntimeIdentifier, so both TFMs sit in the
+      # restore graph and restore fails NETSDK1147 without the workload (#395 dropped it once and the gate went red).
+      # Installed only when missing: a bare `dotnet workload install` queries the workload feed for updates on every
+      # run, and on the self-hosted runner the SDK (~/.dotnet) keeps the workload between runs.
       - name: Android workload (the test restore graph walks Client.Core's android TFM)
-        run: dotnet workload install android
+        run: dotnet workload list | grep -qiE '^[[:space:]]*android[[:space:]]' || dotnet workload install android
 
-      # Cache the restored packages — the key covers every project
-      # and props/targets file plus the solution; restore-keys keeps partial hits when just one of them changes.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', 'IdNet.slnx') }}
-          restore-keys: nuget-${{ runner.os }}-
-
+      # No actions/cache for NuGet here: on the self-hosted runner ~/.nuget/packages persists across jobs, so the
+      # suite restores from the local global-packages folder. The GitHub cache would only download its ~135 MB
+      # archive into that same folder on every run (pure traffic) and upload a fresh archive whenever the key changes.
       - name: dotnet test suite
         run: dotnet test tests/IdNet.Tests -c Release
 
   web-ui-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
+    timeout-minutes: 15
+    # npm's own cache lives in a runner-owned, persistent directory, not in the developer's ~/.npm (multi-gigabyte on
+    # this host), and the job deliberately does not set setup-node's `cache: npm`: that would download (and re-upload
+    # on a miss) a ~50 MB archive through the GitHub Actions cache on every run, while the local cache below already
+    # holds every package — `npm ci --prefer-offline` installs straight from it.
+    env:
+      NPM_CONFIG_CACHE: /home/idchrono/actions-runner/.npm-cache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
-          cache: npm
+          node-version: '24' # the development baseline; Node 20 reached end of life in April 2026
 
       - name: Web UI suites (client + server, concurrently)
         run: |
-          npm ci
+          # --prefer-offline takes every package from the persistent NPM_CONFIG_CACHE above (a package missing from
+          # the cache is still fetched); --no-audit/--no-fund drop the advisory round-trip to the registry.
+          npm ci --prefer-offline --no-audit --no-fund
           # Both suites at once — the job must stay shorter than the two suites run sequentially. A failing
           # suite must not kill the healthy sibling: capture each exit code separately, then fail the step
           # only if either suite ended non-zero.
@@ -82,30 +99,62 @@ jobs:
           fi
 
   release-build:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
+      # Installed only when missing — same reason as dotnet-tests: no workload-feed round-trip when the persistent
+      # self-hosted SDK already carries the workload.
       - name: Android workload (the APK rides the release)
-        run: dotnet workload install android
+        run: dotnet workload list | grep -qiE '^[[:space:]]*android[[:space:]]' || dotnet workload install android
 
       - name: Verification build (one pass, every release platform — no signing, no publishing)
         run: ./scripts/build.sh --release --android --out release
 
-  # The required status check in branch protection — this name must stay. It goes red whenever any gate ends
-  # with anything other than success (failure, cancellation or skip), so the PR page still has exactly one
-  # merge-blocking signal despite the four checks.
+  # The hermetic bash harnesses of the release and install scripts — the build.sh --release layout, the GitHub Release
+  # install bootstraps, open-firewall.sh: fakes on PATH, no network, no root, seconds in total.
+  script-tests:
+    runs-on: [self-hosted, linux, x64, idnet]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Shell harnesses (scripts/tests/*.test.sh)
+        run: bash scripts/tests/run-all.sh
+
+  # The PowerShell bootstrap Windows users pipe from INSTALL.md (install/install.ps1). Its harness stubs the web,
+  # hashing, elevation and the artifact run, so it needs nothing but PowerShell 7 on a Windows host.
+  script-tests-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: install.ps1 harness (scripts/tests/github-install.test.ps1)
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/tests/github-install.test.ps1
+
+  # The one check to require before a merge — keep the name: a ruleset matches the check by it. It goes red whenever
+  # any gate ends with anything other than success (failure, cancellation or skip), so the PR page has exactly one
+  # signal to require however many gates run. A new gate only needs adding to `needs`.
   verify:
-    if: always() # run even when a gate failed/cancelled/skipped — the aggregator's whole job is to report that
-    needs: [dotnet-tests, web-ui-tests, release-build]
-    runs-on: ubuntu-latest
+    if: always() # run even when a gate failed/cancelled/skipped — reporting that is the aggregator's whole job
+    needs: [dotnet-tests, web-ui-tests, release-build, script-tests, script-tests-windows]
+    runs-on: [self-hosted, linux, x64, idnet]
+    timeout-minutes: 5
     steps:
       - name: Aggregator — green only when every gate succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          for r in "${{ needs.dotnet-tests.result }}" "${{ needs.web-ui-tests.result }}" "${{ needs.release-build.result }}"; do
-            [[ "$r" == "success" ]] || { echo "::error::a gate ended with '$r'"; exit 1; }
-          done
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) \(.value.result)"' <<< "$NEEDS")"
+          if [ -n "$failed" ]; then
+            while read -r gate result; do echo "::error::gate '$gate' ended with '$result'"; done <<< "$failed"
+            exit 1
+          fi
+          echo "every gate succeeded: $(jq -r 'keys | join(", ")' <<< "$NEEDS")"

@@ -135,9 +135,10 @@ export function Join(): ReactNode {
             <Button id="download" type="button" onClick={download}>Download config (.json)</Button>
             {downloadError !== null && <Text tone="warn" as="p" id="download-error">{downloadError}</Text>}
             <CopyButton id="copy" text={location.href} copiedLabel="copied">Copy link</CopyButton>
-            {/* plan #83 item 6: the page cannot know what the device has installed, so the downloads index is always
-                offered as the not-installed fallback — absolute path, same style as the downloads page's own links. */}
-            <p>Don't have the idnet app on this device yet? <a id="get-app" href="/downloads/">Download it</a>, then open this link again to finish joining.</p>
+            {/* plan #83 item 6: the page cannot know what the device has installed, so the install guide is always offered as
+                the not-installed fallback — spec #461: INSTALL.md (the server hosts no downloads any more), in a new tab so
+                this one-time link stays open to finish the join. */}
+            <p>Don't have the idnet app on this device yet? <a id="get-app" href="https://github.com/idchrono/id-network/blob/master/INSTALL.md" target="_blank" rel="noopener noreferrer">Download it</a>, then open this link again to finish joining.</p>
             <Text tone="warn" as="p">The link carries this device's private key — keep it to yourself. If it stops working, generate a new one in the server web ui.</Text>
         </JoinCard>
     );

@@ -8,8 +8,8 @@ namespace IdNet.Tests;
 /// platform commands, every raw path resolves to a committed script under <c>install/</c>, and every static bootstrap
 /// reads the official signed release manifest URL (<see cref="UpdateFeeds.OfficialRoot"/> + manifest.json) without
 /// rendered placeholders. The runtime behavior of the POSIX and PowerShell scripts is covered by
-/// <c>scripts/tests/github-install.test.sh</c> and the manual PowerShell 7 harness
-/// <c>scripts/tests/github-install.test.ps1</c> (not wired into CI).</summary>
+/// <c>scripts/tests/github-install.test.sh</c> (CI's script-tests job) and the PowerShell 7 harness
+/// <c>scripts/tests/github-install.test.ps1</c> (CI's script-tests-windows job).</summary>
 public class GithubInstallTests
 {
     private const string RawRoot = "https://raw.githubusercontent.com/idchrono/id-network/master/install/";
@@ -58,7 +58,7 @@ public class GithubInstallTests
         // Flag pass-through examples, re-run-updates rule, Android APK link and stable-only note.
         Assert.Contains("sudo sh -s -- --join 'https://<server>/join/<token>'", install, StringComparison.Ordinal);
         Assert.Contains("$env:IDNET_JOIN = 'https://<server>/join/<token>'", install, StringComparison.Ordinal);
-        Assert.Contains("sudo sh -s -- --web-port 8787 --run-as idnet", install, StringComparison.Ordinal);
+        Assert.Contains("sudo sh -s -- --force --web-port 8787", install, StringComparison.Ordinal); // spec #461: root unit by default, --force migrates an idnet one
         Assert.Contains("sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1", install, StringComparison.Ordinal);
         Assert.Contains("Re-running", install, StringComparison.Ordinal);
         Assert.Contains("update", install, StringComparison.Ordinal);

@@ -1,10 +1,7 @@
 using System.IO;
-using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using IdNet.Core;
 using IdNet.Core.Maintenance;
-using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
 
 namespace IdNet.Client.Updates;
@@ -19,13 +16,12 @@ namespace IdNet.Client.Updates;
 /// reads, so the record keeps the simple name here instead.</para></summary>
 public sealed record LastCheck(DateTimeOffset AtUtc, string Outcome, string? Detail);
 
-/// <summary>The client-side update brain (plan client-auto-update): the manifest.json of the ONE selected update source
-/// (<see cref="SourceProvider"/>, plan client-update-sources #38), fetched by <see cref="CheckAsync"/> whether or not a mesh
-/// session is live, is the only origin of offers — it decides whether THIS machine has an offer and runs the verified download
-/// pipeline. Announcements from a connected server no longer land offers: they are only recorded (<see cref="LastAnnouncement"/>)
-/// while the host turns them into a source upsert + an immediate check. The offer carries the manifest's own hash: a swapped
-/// artifact is caught by the check below and aborted with the staged file deleted. OS-neutral: install + restart live in a later
-/// task's <c>IClientPlatform</c> member; this service only stages verified artifacts.</summary>
+/// <summary>The client-side update brain (plan client-auto-update): the manifest.json of the official update feed
+/// (<see cref="UpdateFeeds.OfficialRoot"/> — the only update source since spec #461), fetched by <see cref="CheckAsync"/> whether or
+/// not a mesh session is live, is the only origin of offers — it decides whether THIS machine has an offer and runs the verified
+/// download pipeline. A connected server announces nothing any more (spec #461), so nothing else feeds this service. The offer
+/// carries the manifest's own hash: a swapped artifact is caught by the check below and aborted with the staged file deleted.
+/// OS-neutral: install + restart live in a later task's <c>IClientPlatform</c> member; this service only stages verified artifacts.</summary>
 public sealed class UpdateService
 {
     /// <summary>The state machine (plan client-auto-update): UpToDate | UpdateAvailable(version, sha256, url) | Error(msg).</summary>
@@ -36,9 +32,6 @@ public sealed class UpdateService
 
     /// <summary>Outcome: an offer landed — <see cref="IdNet.Client.Updates.LastCheck.Detail"/> is the offered version.</summary>
     public const string OutcomeOk = "ok";
-
-    /// <summary>Outcome: no update source is selected, so nothing was fetched — detail is null (the panel's no-source line already names it).</summary>
-    public const string OutcomeNoSource = "no-source";
 
     /// <summary>Outcome: the source answered nothing usable — the fetch threw (detail = the root cause, #203), answered no
     /// document (detail names the URL) or served a malformed one (detail names the parse failure). Never Error state.</summary>
@@ -64,7 +57,6 @@ public sealed class UpdateService
     private string? _latestVersion;  // newest stamp seen in the selected source's manifest (monotonic until a reset) — the "latest" for the UI
     private string? _stagedFile;     // last verified staged artifact path, consumed by the install step
     private string? _downloadingPath; // in-flight download target (spec #237 S1) — non-null ⇔ IsDownloading
-    private UpdateAnnouncement? _lastAnnouncement; // the connected server's latest announcement — recorded only, never an offer (plan #38)
     private LastCheck? _lastCheck;    // outcome of the last check (spec #301) — null until one ran, cleared on reset; part of the StateChanged snapshot
     private bool _errorFromRejection; // spec #316: the standing Error came from the #210 gate (RejectOffer), not from a failed download — a late download must never clear it; LandOffer / Reset clear the flag
     private volatile bool _lastDownloadDiscarded; // spec #316: the last DownloadAsync finished after its offer was withdrawn/replaced and threw its file away
@@ -219,27 +211,18 @@ public sealed class UpdateService
     /// <summary>Scripts which platform key this machine reports as — tests exercise every RID without running on that OS.</summary>
     internal Func<string?>? RidProvider { get; set; }
 
+    /// <summary>The update source root every check reads (spec #461: always <see cref="UpdateFeeds.OfficialRoot"/> in production — nothing
+    /// sets it). Tests point it at a loopback stand-in for GitHub's release CDN to drive the production fetch + download end to end.</summary>
+    internal Func<string> SourceProvider { get; set; } = () => UpdateFeeds.OfficialRoot;
+
     /// <summary>The manifest fetch seam (<see cref="CheckAsync"/>): given a manifest URL, return its JSON text or null on ANY failure (HTTP error, TLS failure, timeout). Unset = the production bounded http(s) GET default.</summary>
     internal Func<string, Task<string?>>? ManifestFetcher { get; set; }
-
-    /// <summary>The update source (a downloads root ending in <c>/</c>) — read at every <see cref="CheckAsync"/>; DesktopApp
-    /// wires it to <c>UpdateSettings.Source ?? UpdateFeeds.OfficialRoot</c> (spec #378: the built-in official feed is the
-    /// fallback when no server ever announced a source). Unset or a null answer = no update source → no fetch at all.</summary>
-    internal Func<string?>? SourceProvider { get; set; }
-
-    /// <summary>Spec #210: the pinned update-signing public key (hex) — DesktopApp wires it to the profile pin (learned from
-    /// the server at join/registration); unset or a null answer = nothing pinned, which only matters when no announcement vouches
-    /// for the checked source — then the check fails closed (the profile pin, task 06).</summary>
-    internal Func<string?>? PinnedKeyProvider { get; set; }
 
     // Where tests stage downloads so cleanup assertions are deterministic against a known dir instead of the shared OS temp.
     internal string? TempDirectory { get; set; }
 
     /// <summary>Budget for one download run (connect + full body). A stalled stream must not hang the UI button forever.</summary>
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(10);
-
-    /// <summary>Budget for one manifest fetch: a small document over the public internet — short and explicit (cf. ClientConfig.FetchAsync), a check fired from a timer must never linger on a dead origin.</summary>
-    private static readonly TimeSpan ManifestTimeout = TimeSpan.FromSeconds(15);
 
     // ---- RID selection: how this machine maps onto an announcement's artifact map -------------------------------
 
@@ -304,23 +287,10 @@ public sealed class UpdateService
         return $"{os} {RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}";
     }
 
-    /// <summary>Where a RID's artifact of a version lives on the server: BaseUrl (already ends in /downloads/) + stamp dir + fixed file name.</summary>
+    /// <summary>Where a RID's artifact of a version lives on an update source whose manifest carries no absolute <c>url</c> (the official GitHub feed carries one): BaseUrl + stamp dir + fixed file name.</summary>
     public static string BuildDownloadUrl(string baseUrl, string version, string rid) => $"{baseUrl.TrimEnd('/')}/{version}/{FileNameForRid(rid)}";
 
     // ---- state machine ------------------------------------------------------------------------------------------
-
-    /// <summary>Records the connected server's announcement (the engine forwards MeshNode.UpdateChanged; null = the server
-    /// publishes nothing). Plan client-update-sources #38: an announcement is NOT an offer — the selected source's manifest is the
-    /// only origin of new versions, so the state machine never moves here; the host upserts the server's source and runs
-    /// <see cref="CheckAsync"/> instead. Kept for the announcement hash cross-check.</summary>
-    public void OnAnnouncement(UpdateAnnouncement? announcement)
-    {
-        lock (_gate) { _lastAnnouncement = announcement; }
-    }
-
-    /// <summary>The last announcement recorded by <see cref="OnAnnouncement"/> (version, per-platform hashes, BaseUrl), or null. Public for
-    /// Android's APK flow, which runs the same hash cross-check (plan #38).</summary>
-    public UpdateAnnouncement? LastAnnouncement { get { lock (_gate) { return _lastAnnouncement; } } }
 
     /// <summary>The landing core: swap in the new offer — invalidating a previously staged artifact unless the new offer is the
     /// same artifact (spec #316) — move "latest", record the check's <c>ok</c> outcome, raise StateChanged on a real snapshot
@@ -354,33 +324,23 @@ public sealed class UpdateService
         TryStartAutoApply();
     }
 
-    // ---- the update check (plan #28; single selected source since plan #38) ------------------------------------------
+    // ---- the update check (plan #28; the official feed only since spec #461) ------------------------------------------
 
-    /// <summary>The update check: fetches <c>{selected source}manifest.json</c> and lands THIS machine's offer — strictly-newer
+    /// <summary>The update check: fetches <c>{UpdateFeeds.OfficialRoot}manifest.json</c> and lands THIS machine's offer — strictly-newer
     /// stamp + an artifact for our RID → UpdateAvailable with the manifest's own sha256/url (+ the auto-apply kick); anything else
-    /// leaves the offer exactly as it was. Silence IS the contract: no selected source, unreachable origin, TLS failure, malformed
-    /// JSON, no artifact for this platform or an equal/older stamp produce at most a debug log and NEVER Error state — a client
-    /// checking on a timer must not see noise when its source is down. Every path still records its outcome in
-    /// <see cref="LastCheck"/> (spec #301 — a recorded outcome is observable, an Error state is not), which is how "nothing newer
-    /// was published" is told apart from "the check never reached the source". Runs whether or not a mesh session is live; a selection
-    /// that changed while the fetch was in flight drops the result (the new source gets its own check). The exception to the
-    /// silence is the spec #210 verification gate: an offer the announcement vouches against (strict binding — version, platform
-    /// or hash contradiction) or that fails the signature/fail-closed layers lands as Error via
-    /// <see cref="UpdateOffers.VerifyOffer"/>, never as a silently dropped offer; a rejected manifest never feeds the download or
-    /// the zero-click path. Caller cancellation propagates as OperationCanceledException.</summary>
+    /// leaves the offer exactly as it was. Silence IS the contract: unreachable origin, TLS failure, malformed JSON, no artifact for
+    /// this platform or an equal/older stamp produce at most a debug log and NEVER Error state — a client checking on a timer must not
+    /// see noise when its source is down. Every path still records its outcome in <see cref="LastCheck"/> (spec #301 — a recorded
+    /// outcome is observable, an Error state is not), which is how "nothing newer was published" is told apart from "the check never
+    /// reached the source". Runs whether or not a mesh session is live. The exception to the silence is the spec #210 signature gate:
+    /// a manifest whose signature does not verify against the built-in release key (spec #461: the only trust anchor) lands as Error via
+    /// <see cref="UpdateOffers.VerifyOffer"/>, never as a silently dropped offer; a rejected manifest never feeds the download or the
+    /// zero-click path. Caller cancellation propagates as OperationCanceledException.</summary>
     public async Task CheckAsync(CancellationToken ct = default)
     {
-        var source = SourceProvider?.Invoke();
-        if (string.IsNullOrWhiteSpace(source))
-        {
-            AppLog.Debug("update: no update source selected — nothing to check");
-            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeNoSource, null));
-            return;
-        }
-
-        var manifestBase = source.Trim().TrimEnd('/');
+        var manifestBase = SourceProvider().TrimEnd('/');
         string? fetchFailure = null; // spec #301: the root cause a null answer would otherwise hide — the recorded detail names it instead of only the URL
-        Func<string, Task<string?>> fetch = ManifestFetcher ?? (url => FetchManifestAsync(url, ct, reason => fetchFailure = reason)); // test seam; production default is the bounded GET below
+        Func<string, Task<string?>> fetch = ManifestFetcher ?? (url => UpdateHttp.FetchManifestAsync(url, ct, reason => fetchFailure = reason, AppLog.Debug)); // test seam; production default is the shared bounded GET
         string? json;
         try
         {
@@ -393,13 +353,13 @@ public sealed class UpdateService
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
-            AppLog.Debug($"update: fetching {manifestBase}/manifest.json failed — {WhyFailed(e)}");
+            AppLog.Debug($"update: fetching {manifestBase}/manifest.json failed — {UpdateHttp.WhyFailed(e)}");
             if (SourceMovedMidFetch(manifestBase))
             {
                 return; // a superseded check records nothing at all — not even the cause it failed with
             }
 
-            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeUnreachable, WhyFailed(e))); // #203: the innermost message, never .NET's "see inner exception" wrapper
+            RecordCheck(new LastCheck(DateTimeOffset.UtcNow, OutcomeUnreachable, UpdateHttp.WhyFailed(e))); // #203: the innermost message, never .NET's "see inner exception" wrapper
             return; // whatever the seam or the wire threw — TLS failure, DNS, timeout: the silence rule treats it as "no manifest", never Error
         }
 
@@ -417,7 +377,7 @@ public sealed class UpdateService
 
         if (SourceMovedMidFetch(manifestBase))
         {
-            return; // an offer must never come from a source that is no longer selected (and no outcome is recorded for the source that replaced it — its own check will)
+            return; // an offer must never come from a source that is no longer the one checked (only the test seam ever moves it; no outcome is recorded — the replacing source's own check will)
         }
 
         DownloadsManifest manifest;
@@ -440,7 +400,7 @@ public sealed class UpdateService
         var newest = manifest.Versions.Where(v => v is not null && !string.IsNullOrWhiteSpace(v.Version)).Select(v => v.Version).MaxBy(v => v, StringComparer.Ordinal); // stamps sort lexicographically = chronologically
         if (newest is not null)
         {
-            lock (_gate) { NoteLatestLocked(newest, ref _latestVersion); } // "latest" = what the selected source publishes, whether or not it applies here
+            lock (_gate) { NoteLatestLocked(newest, ref _latestVersion); } // "latest" = what the feed publishes, whether or not it applies here
         }
 
         var rid = (RidProvider ?? RidForThisMachine)(); // test seam — null in production, so this is the real OS + arch detection
@@ -462,7 +422,7 @@ public sealed class UpdateService
             return;
         }
 
-        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, LastAnnouncement, UpdateFeeds.PinFor(manifestBase, PinnedKeyProvider?.Invoke())); // spec #378: the official feed verifies against the built-in release key, every other root against the profile pin — the #210 layers themselves unchanged
+        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, announcement: null, UpdateFeeds.ReleasePublicKeyHex); // spec #461: the built-in release key is the only trust anchor — no announcement, no profile pin; the #210 signature rule stays fail-closed
         if (rejection is not null)
         {
             RejectOffer(rejection); // records OutcomeRejected itself — the wording lives in Error
@@ -472,20 +432,16 @@ public sealed class UpdateService
         LandOffer(offer.Version, offer.Sha256, offer.Url, offer.Size); // staged-file invalidation, ok outcome + snapshot-dedup StateChanged, auto-apply kick
     }
 
-    /// <summary>The supersession guard (spec #301): whether the selected source moved while <paramref name="manifestBase"/> was being
-    /// fetched. A moved selection makes the check obsolete — neither its offer nor its outcome may be recorded, because both belong
-    /// to a source that is no longer selected (the new source's own check records its own outcome). Every failure path that records
-    /// an outcome runs this before <see cref="RecordCheck"/>; the two <see cref="RejectOffer"/> paths (the over-cap body and the
-    /// verification gate) keep their pre-#301 Error behaviour and record <c>rejected</c> without it. A moved selection logs its drop
-    /// once here.</summary>
+    /// <summary>True when <see cref="SourceProvider"/> no longer names the root this check fetched (only the test seam ever moves it —
+    /// production always reads the official feed): the result is dropped, as before spec #461 for a replaced update source.</summary>
     private bool SourceMovedMidFetch(string manifestBase)
     {
-        if (string.Equals(SourceProvider?.Invoke()?.Trim().TrimEnd('/'), manifestBase, StringComparison.Ordinal))
+        if (string.Equals(SourceProvider().Trim().TrimEnd('/'), manifestBase, StringComparison.Ordinal))
         {
             return false;
         }
 
-        AppLog.Debug($"update: the selected source changed while {manifestBase} was checked — result dropped");
+        AppLog.Debug($"update: the update source changed while {manifestBase} was checked — result dropped");
         return true;
     }
 
@@ -537,49 +493,6 @@ public sealed class UpdateService
         }
 
         if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. FailWith
-    }
-
-    /// <summary>The production default behind <see cref="ManifestFetcher"/>: a bounded http(s) GET with an explicit short timeout
-    /// (cf. ClientConfig.FetchAsync's pattern). Plan #38 accepts cleartext sources too (the Updates card marks them as not protected
-    /// by TLS); any other scheme is refused. Every failure (non-success status, TLS failure, timeout) answers null and lets the caller
-    /// apply its silence rule; <paramref name="onFailure"/> hands the root-cause reason to that caller for its recorded check outcome
-    /// (spec #301) without changing the null contract; only genuine caller cancellation propagates.</summary>
-    private static async Task<string?> FetchManifestAsync(string url, CancellationToken ct, Action<string>? onFailure = null)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var client = new HttpClient { Timeout = ManifestTimeout };
-            var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            using (res)
-            {
-                if (!res.IsSuccessStatusCode)
-                {
-                    return null; // 404/5xx from whatever stands at that path: no manifest, stay silent
-                }
-
-                if (res.Content.Headers.ContentLength > BoundedRead.ManifestCapBytes)
-                {
-                    throw new ManifestTooLargeException(BoundedRead.ManifestCapBytes); // the header already admits it — do not read a single byte (spec #278)
-                }
-
-                // Spec #278: a chunk-wise bounded read, never ReadAsStringAsync — a body longer than the cap aborts at
-                // the limit instead of being materialized, so the 15 s timeout is no longer the only bound.
-                return await BoundedRead.ReadUtf8CappedAsync(
-                    await res.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), BoundedRead.ManifestCapBytes, ct).ConfigureAwait(false);
-            }
-        }
-        catch (Exception e) when (e is not ManifestTooLargeException && !ct.IsCancellationRequested)
-        {
-            var reason = WhyFailed(e);
-            AppLog.Debug($"update: GET {url} failed — {reason}"); // the cert rejection / handshake alert is the whole diagnostic story
-            onFailure?.Invoke(reason); // spec #301: the check records this root cause as its `unreachable` detail
-            return null; // TLS/DNS/connect failure — exactly the silent case the check's contract is built around
-        }
     }
 
     /// <summary>The task-12 trigger: when auto-update is ON and an offer stands (state UpdateAvailable), run the full pipeline
@@ -690,7 +603,7 @@ public sealed class UpdateService
             changed = !before.Equals(SnapshotLocked()); // a reset from an already-idle service is silent — only real transitions notify
         }
 
-        if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. OnAnnouncement
+        if (changed) { StateChanged?.Invoke(); } // outside _gate, like every other transition
     }
 
     private (Status Status, Available? Offer, string? Error, bool Staged, bool Downloading, LastCheck? LastCheck) SnapshotLocked() => (_status, _available, _error, _stagedFile is not null, Volatile.Read(ref _downloadingPath) is not null, _lastCheck); // caller holds _gate — the observable surface StateChanged dedups on (Available and LastCheck are records: content equality, so re-announcing an identical offer never counts as a change; spec #301's fresh check stamp is one frame per check, accepted there); spec #237 S1 adds the staged/downloading phases: their flips are observable too (the card swaps Download↔Install, shows "downloading…")
@@ -758,41 +671,8 @@ public sealed class UpdateService
         if (changed) { StateChanged?.Invoke(); }
     }
 
-    /// <summary>The actionable reason behind a failed HTTP attempt: .NET wraps the real cause in a generic outer message
-    /// (TLS failures read "The SSL connection could not be established, see inner exception." — a dead end in the card and the log,
-    /// reported by users on macOS 2026-11), and the innermost message names what actually died (the rejected certificate, the TLS
-    /// alert, DNS, the refused port). Same convention as the Android UpdateFlow's download failures. A blank root message (exotic
-    /// exception types) renders as the type name, so a failure line never reads "download failed:  from …".
-    /// A timed-out attempt is the one exception to "name the innermost message" (#376): <see cref="HttpClient"/>.Timeout cancels the
-    /// request and its chain bottoms out at an unactionable bare "A task was canceled." (connect phase) or a socket "Operation
-    /// canceled" (response phase), so the timeout is named as the timeout instead of surfacing that bare string.</summary>
-    private static string WhyFailed(Exception e)
-    {
-        if (IsTimeout(e))
-        {
-            return $"the update source did not answer within {ManifestTimeout.TotalSeconds:0} s — the connection timed out";
-        }
-
-        var root = e.GetBaseException();
-        return string.IsNullOrWhiteSpace(root.Message) ? root.GetType().Name : root.Message;
-    }
-
-    /// <summary>True when <paramref name="e"/> is an <see cref="HttpClient"/> request timeout (#376). HttpClient.Timeout answers a
-    /// request that got no answer in time by cancelling it, so the top of the chain is a <see cref="TaskCanceledException"/> (an
-    /// <see cref="OperationCanceledException"/>); the connect-phase shape also nests a <see cref="TimeoutException"/>. This is the
-    /// only cancellation that reaches the failure lines — every fetch / download / check catch filters a genuine caller cancellation
-    /// with <c>!ct.IsCancellationRequested</c>, and the unattended run holds no token — so a cancellation here IS the timeout, and
-    /// naming it beats the bare "A task was canceled." / "Operation canceled" the innermost message would otherwise show.</summary>
-    private static bool IsTimeout(Exception e)
-    {
-        if (e is OperationCanceledException) { return true; }
-        for (var x = e.InnerException; x is not null; x = x.InnerException)
-        {
-            if (x is TimeoutException) { return true; }
-        }
-
-        return false;
-    }
+    /// <summary>The actionable reason behind a failed HTTP attempt — the shared #203/#376 rule (<see cref="UpdateHttp.WhyFailed"/>).</summary>
+    private static string WhyFailed(Exception e) => UpdateHttp.WhyFailed(e);
 
     // ---- download pipeline --------------------------------------------------------------------------------------
 
@@ -841,89 +721,66 @@ public sealed class UpdateService
 
             try
             {
-                using var client = new HttpClient { Timeout = DownloadTimeout }; // same wall-clock budget as the linked token (which starts first and wins the race deterministically) — cf. ClientConfig.FetchAsync's bounded client; .NET rejects Zero here, so no "infinite" second clock
-                HttpResponseMessage res;
-                try
+                // The shared streamed + incrementally hashed download (spec #461 moved it into IdNet.Core; behaviour unchanged): the
+                // linked budget bounds connect + body, the manifest-declared Size + a small margin bounds the stream (spec #278), and
+                // the ONLY hash this run is verified against is the one carried by the offer, i.e. the feed manifest's.
+                var result = await UpdateHttp.DownloadVerifiedAsync(target.Url!, tempPath, target.Sha256, target.Size, DownloadTimeout, ct, budget.Token,
+                    progress: bytes => DownloadedBytes = bytes).ConfigureAwait(false);
+                var total = result.Bytes;
+                if (result.Outcome == DownloadOutcome.HttpError)
                 {
-                    res = await client.GetAsync(target.Url!, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+                    FailDownload($"download failed: HTTP {result.HttpStatus} from {target.Url} — try again, or download manually from the latest release at https://github.com/idchrono/id-network/releases/latest");
+                    return null;
                 }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
-                { throw new TimeoutException($"downloading the update timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); }
 
-                using (res)
+                if (result.Outcome == DownloadOutcome.TooLarge)
                 {
-                    if (!res.IsSuccessStatusCode)
-                    {
-                        FailDownload($"download failed: HTTP {(int)res.StatusCode} from {target.Url} — try again, or download manually from the server's /downloads page");
-                        return null;
-                    }
+                    FailDownload($"download aborted: the artifact at {target.Url} exceeded its manifest-declared size of {target.Size:N0} bytes by more than the {BoundedRead.ArtifactMarginBytes / (1024 * 1024)} MiB margin (got {total:N0} bytes) — the rest was not read, the partial file was discarded"); // the finally deletes it
+                    return null;
+                }
 
-                    DownloadedBytes = 0; // optional progress surface (plan client-auto-update): bytes received so far in this run
-                    using var sha256 = SHA256.Create();
-                    await using var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    var stream = await res.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
-                    await using var body = stream;
-                    var buffer = new byte[81_920];
-                    int read; long total = 0;
-                    var artifactCap = target.Size > 0 ? target.Size + BoundedRead.ArtifactMarginBytes : (long?)null; // spec #278: the manifest's declared Size + a small margin bounds the stream — an on-path drip can no longer grow the temp file without limit before the hash check runs; Size 0 (unknown) applies no cap
-                    while ((read = await body.ReadAsync(buffer.AsMemory(), budget.Token).ConfigureAwait(false)) > 0)
+                if (result.Outcome == DownloadOutcome.HashMismatch)
+                {
+                    FailDownload($"download failed: sha256 mismatch — expected {target.Sha256} (from the update offer) but got {result.ActualSha256}; the file was discarded. Try again, or download manually from the latest release at https://github.com/idchrono/id-network/releases/latest");
+                    return null; // finally deletes tempPath below — an unverified artifact must not survive on disk
+                }
+
+                bool committed;
+                lock (_gate)
+                {
+                    // Spec #316: commit only while the offer this run fetched still stands — a reject (#210), a Reset (source
+                    // changed) or a newer landing during the (up to 10 min) download means the file belongs to no offer.
+                    committed = SameArtifact(_available, target) && !(_status == Status.Error && _errorFromRejection);
+                    if (committed)
                     {
-                        sha256.TransformBlock(buffer, 0, read, null, 0); // hash incrementally — the artifact is verified as it lands, never after the fact
-                        await file.WriteAsync(buffer.AsMemory(0, read), budget.Token).ConfigureAwait(false);
-                        total += read;
-                        DownloadedBytes = total;
-                        if (artifactCap is { } cap && total > cap)
+                        _stagedFile = tempPath;
+                        if (_status == Status.Error)
                         {
-                            FailDownload($"download aborted: the artifact at {target.Url} exceeded its manifest-declared size of {target.Size:N0} bytes by more than the {BoundedRead.ArtifactMarginBytes / (1024 * 1024)} MiB margin (got {total:N0} bytes) — the rest was not read, the partial file was discarded"); // the finally deletes it
-                            return null;
+                            _status = Status.UpdateAvailable; // a successful run clears the previous DOWNLOAD failure on this same offer — the offer is live again, now with a verified artifact staged
+                            _error = null;
                         }
                     }
+                }
 
-                    sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                    var actual = Convert.ToHexString(sha256.Hash!).ToLowerInvariant(); // the ONLY hash this run is verified against: the one carried by the offer, i.e. the selected source manifest's
-                    if (!string.Equals(actual, target.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
-                    {
-                        FailDownload($"download failed: sha256 mismatch — expected {target.Sha256} (from the update offer) but got {actual}; the file was discarded. Try again, or download manually from the server's /downloads page");
-                        return null; // finally deletes tempPath below — an unverified artifact must not survive on disk
-                    }
-
-                    bool committed;
-                    lock (_gate)
-                    {
-                        // Spec #316: commit only while the offer this run fetched still stands — a reject (#210), a Reset (source
-                        // changed) or a newer landing during the (up to 10 min) download means the file belongs to no offer.
-                        committed = SameArtifact(_available, target) && !(_status == Status.Error && _errorFromRejection);
-                        if (committed)
-                        {
-                            _stagedFile = tempPath;
-                            if (_status == Status.Error)
-                            {
-                                _status = Status.UpdateAvailable; // a successful run clears the previous DOWNLOAD failure on this same offer — the offer is live again, now with a verified artifact staged
-                                _error = null;
-                            }
-                        }
-                    }
-
-                    if (!committed)
-                    {
-                        Volatile.Write(ref _downloadingPath, null);
-                        _lastDownloadDiscarded = true;
-                        AppLog.Info($"update: v{target.Version} downloaded after its offer was withdrawn/replaced — discarded");
-                        StateChanged?.Invoke(); // downloading flipped true→false; the rest of the state is what the reject / reset / new offer set, so no FailWith
-                        return null; // succeeded stays false: the finally deletes tempPath
-                    }
-
+                if (!committed)
+                {
                     Volatile.Write(ref _downloadingPath, null);
-                    succeeded = true;
-                    StateChanged?.Invoke(); // staged flipped false→true (and downloading true→false, error line cleared when one stood) — the card swaps Download for Install (spec #237 S1)
-                    AppLog.Info($"update: downloaded + hash-verified v{target.Version} ({total:N0} bytes, sha256 ok) -> staged at {tempPath}");
-                    return tempPath;
+                    _lastDownloadDiscarded = true;
+                    AppLog.Info($"update: v{target.Version} downloaded after its offer was withdrawn/replaced — discarded");
+                    StateChanged?.Invoke(); // downloading flipped true→false; the rest of the state is what the reject / reset / new offer set, so no FailWith
+                    return null; // succeeded stays false: the finally deletes tempPath
                 }
+
+                Volatile.Write(ref _downloadingPath, null);
+                succeeded = true;
+                StateChanged?.Invoke(); // staged flipped false→true (and downloading true→false, error line cleared when one stood) — the card swaps Download for Install (spec #237 S1)
+                AppLog.Info($"update: downloaded + hash-verified v{target.Version} ({total:N0} bytes, sha256 ok) -> staged at {tempPath}");
+                return tempPath;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
             { FailDownload($"download timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); return null; } // a stalled stream is not "cancelled by the user" — surface it as an error, never hang
             catch (Exception e) when (!ct.IsCancellationRequested)
-            { FailDownload($"download failed: {WhyFailed(e)} from {target.Url!} — try again, or download manually from the server's /downloads page"); return null; } // network/IO/TLS failure mid-download: the REAL reason (the rejected certificate, the TLS alert — not .NET's generic wrapper) + the URL are the whole diagnosis; a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
+            { FailDownload($"download failed: {WhyFailed(e)} from {target.Url!} — try again, or download manually from the latest release at https://github.com/idchrono/id-network/releases/latest"); return null; } // network/IO/TLS failure mid-download: the REAL reason (the rejected certificate, the TLS alert — not .NET's generic wrapper) + the URL are the whole diagnosis; a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
             finally
             {
                 if (Volatile.Read(ref _downloadingPath) is not null)
