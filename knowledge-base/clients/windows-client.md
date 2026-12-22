@@ -4,8 +4,14 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-21T14:12:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
 sources:
+  - id: spec-407
+    resource: https://github.com/idchrono/id-network/issues/407
+    title: 'Windows: the network monitor busy-spins a CPU core on every client — rewrite on NotifyRouteChange2 callbacks with CancelMibChangeNotify2'
+  - id: win-network-monitor
+    resource: src/IdNet.Client.Windows/WinNetworkMonitor.cs
+    title: 'the network-change watch: NotifyRouteChange2(AF_INET) callbacks (no thread), default-route changes only (WinNetConfig.IsDefaultRouteChange), CancelMibChangeNotify2 on Dispose'
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -82,7 +88,7 @@ but the operating system.
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | single-instance channel (named pipe) | `IdNet.Client.Core` (`WinInstanceChannel`, behind `IInstanceChannel`) | Unix keeps its UDS implementation in the same file family |
 | client state dir resolution | `IdNet.Client.Core` (`ConfigPaths`) | `%LOCALAPPDATA%\idnet` on Windows, XDG-aware `~/.config/idnet` elsewhere — one helper for all stores + the instance channel |
-| `WinPlatform` + `Program.cs` (usage text, binary name, `--service` routing) | `src/IdNet.Client.Windows` | the entire Windows-specific surface; `ServiceRuntime.cs` adds the SCM dispatcher glue |
+| `WinPlatform` + `Program.cs` (usage text, binary name, `--service` routing) | `src/IdNet.Client.Windows` | the entire Windows-specific surface; `ServiceRuntime.cs` adds the SCM dispatcher glue, `WinNetworkMonitor.cs` the network-change watch |
 
 `ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()))` **is** the program:
 one-shot commands (`cleanup-routing`, `peers`, `rules …`), single instance, service mode, web UI and shutdown all
@@ -96,7 +102,7 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 | `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
-| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the terminator of the notification loop its own re-carving opens); `NotifyRouteChange2(AF_INET)` watch → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)) |
+| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the second terminator of a notification loop, after the watch's own filter); `WinNetworkMonitor`: `NotifyRouteChange2(AF_INET)` callbacks — IP Helper runs them on its own threads, no thread of ours; `CancelMibChangeNotify2` stops them on `Dispose` — reporting **default-route changes only** (`WinNetConfig.IsDefaultRouteChange`: a `/0` row, or a callback without row data; idnet's own `/1` halves, `/32` escape and `/32` host routes never signal, so they cannot drop a healthy control link) → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)); #407 |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-fixed-egress) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
 | `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + the invoking user's state dir: adapter-DNS snapshot (incl. its loopback marker alias) and the local-exit / DoH-provider / mesh-direct route mirrors — and, elevated and with the service confirmed stopped, the LocalSystem service's state dir too (where a crashed service run left those files, #319; a RUNNING service's dir is never touched — the note names the remedy for once it is down). It NEVER lifts the leak guard: the guard lift is `CleanupLeakGuardDebris()` — the manual `cleanup-routing` command's second call (skipped by its `--keep-leak-guard` flag), which also restores the profile policy from the service's snapshot under the same stopped rule |
@@ -148,7 +154,7 @@ wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun
 1. **LAN-bypass rows first** (from machine-local `routing.json`): each CIDR stays on the physical egress out its gateway.
 2. **The per-server escape**: a `/32` host route for the resolved server IP out the physical default gateway — idnet's own
    control/data traffic must stay on the wire, because Windows has no SO_MARK/fwmark to exempt it (same reason macOS needs
-   this). A half-installed state can never capture its own traffic: the escape exists before either /1 lands — the invariant #177 brought macOS in line with. At runtime a handover is healed the same way as on macOS: `NotifyRouteChange2` → debounced `Engine.ForceReconnect` → `WinNetConfig.RefreshControlEscape(serverIp)` re-carves the /32 onto the real 0.0.0.0/0's LUID+gateway (the /1 split never moves it; the `GetBestRoute4` answer under a stale escape would be the tunnel itself).
+   this). A half-installed state can never capture its own traffic: the escape exists before either /1 lands — the invariant #177 brought macOS in line with. At runtime a handover is healed the same way as on macOS: `NotifyRouteChange2` (a default-route change only — a handover always adds, removes or re-metrics a `0.0.0.0/0`, and idnet never writes one on Windows, so its own route writes, this re-carve included, do not re-trigger the watch; #407) → debounced `Engine.ForceReconnect` → `WinNetConfig.RefreshControlEscape(serverIp)` re-carves the /32 onto the real 0.0.0.0/0's LUID+gateway (the /1 split never moves it; the `GetBestRoute4` answer under a stale escape would be the tunnel itself).
 3. **The `/1` flip** last.
 
 Teardown is a **stateless matcher**, not an undo log (`IsOurRoute`): both `/1` halves are always ours (nothing else in the
@@ -332,6 +338,17 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   and `Process.GetCurrentProcess().Kill()` (TerminateProcess — the console-less interactive fallback). The service's own
   update-restart path sidesteps the question: it cancels its stop token and the graceful teardown + SCM recovery do
   everything (no child processes, no console semantics).
+
+- **A `NotifyRouteChange2` handle is not a waitable object** (`WinNetworkMonitor`, #407, measured on a Windows 11 host 2026-12-22):
+  the handle only identifies the registration for `CancelMibChangeNotify2`. The #177 monitor parked a thread on it with
+  `WaitForSingleObject(handle, 500)`, which failed at once (`ERROR_INVALID_HANDLE`) — ≈2.4 M loop turns a second, one core
+  at 100% for the whole process lifetime, the service included. Its cancel import `NotifyRouteChangeCancel` was not an
+  iphlpapi export either, and the callback forwarded every IPv4 route change, idnet's own host routes included (each one
+  dropped a healthy control link 1.5 s later). The monitor now rides the documented contract: IP Helper calls the callback on
+  its own threads, `CancelMibChangeNotify2` stops it — and WAITS for running callbacks, so `Dispose` is never called from
+  inside one. Pinned by `WinNetworkMonitorTests` (Windows-only: an armed monitor idles under 250 ms CPU per 1 s window;
+  `Dispose` is idempotent; the default-route filter runs on any OS) and by the class's row in
+  `WinNetConfigTests.Every_System_PInvoke_Resolves_To_A_Real_Export`. The Wi-Fi-switch handover stays the on-host manual check.
 
 ## MVP limits
 
