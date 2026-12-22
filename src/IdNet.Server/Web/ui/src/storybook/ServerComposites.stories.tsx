@@ -1,4 +1,4 @@
-// Server composites (plan #155): the seven shipped surfaces rendered from fixture state, so the Storybook review sees the
+// Server composites (plan #155): the six shipped surfaces rendered from fixture state, so the Storybook review sees the
 // pages this plan built — not a second mock markup. The admin stories install the demo API (same fixtures as `dev:demo`).
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useMemo } from "react";
@@ -10,7 +10,6 @@ import LogsPage from "../components/LogsPage";
 import AccessPage from "../components/AccessPage";
 import MaintenancePage from "../components/MaintenancePage";
 import { Join } from "../join";
-import { Downloads } from "../downloads";
 import { installDemoApi } from "./demoApi";
 import type { DemoApiOptions } from "./demoApi";
 
@@ -42,7 +41,7 @@ export const Logs: Story = { render: () => <AdminSurface><LogsPage /></AdminSurf
 export const Access: Story = { render: () => <AdminSurface><AccessPage /></AdminSurface> };
 export const Maintenance: Story = { render: () => <AdminSurface><MaintenancePage /></AdminSurface> };
 
-// Spec #236 task 04 — the server-access card's special states and the downloads endpoint switch's off state, each from
+// Spec #236 task 04 — the server-access card's special states, each from
 // the same fixtures `dev:demo` uses (DemoApiOptions.demo == the IDNET_UI_DEMO_* matrix), so the review sees every state
 // the task ships without booting a server.
 export const OverviewBindRestart: Story = {
@@ -53,9 +52,24 @@ export const OverviewTrustEnvPinned: Story = {
     name: "Overview · trust list env-pinned",
     render: () => <AdminSurface demo={{ trustProxy: "env" }}><OverviewPage /></AdminSurface>,
 };
-export const MaintenanceDownloadsOff: Story = {
-    name: "Maintenance · downloads off",
-    render: () => <AdminSurface demo={{ downloads: "off" }}><MaintenancePage /></AdminSurface>,
+// Spec #461 — the Server updates card leads the Maintenance tab: one composite per IDNET_UI_DEMO_SERVERUPDATE state beyond
+// the default "current" (the plain Maintenance story above), so the review sees the offer, the failure, the blocked
+// install and the restart in the real page composition.
+export const MaintenanceServerUpdateAvailable: Story = {
+    name: "Maintenance · server update available",
+    render: () => <AdminSurface demo={{ serverUpdate: "available" }}><MaintenancePage /></AdminSurface>,
+};
+export const MaintenanceServerUpdateError: Story = {
+    name: "Maintenance · server update failed",
+    render: () => <AdminSurface demo={{ serverUpdate: "error" }}><MaintenancePage /></AdminSurface>,
+};
+export const MaintenanceServerUpdateUnavailable: Story = {
+    name: "Maintenance · server update not installable",
+    render: () => <AdminSurface demo={{ serverUpdate: "unavailable" }}><MaintenancePage /></AdminSurface>,
+};
+export const MaintenanceServerUpdating: Story = {
+    name: "Maintenance · server updating",
+    render: () => <AdminSurface demo={{ serverUpdate: "updating" }}><MaintenancePage /></AdminSurface>,
 };
 // Spec #237 S4 — the temporary-files card rides the Maintenance composite in both demo states: the default renders the
 // seeded debris report; this one is the clean machine where the card has nothing to reclaim.
@@ -97,9 +111,4 @@ export const JoinLive: Story = {
 export const JoinExpired: Story = {
     name: "Join · expired",
     render: () => <PublicSurface join="expired"><Join /></PublicSurface>,
-};
-
-export const PublicDownloads: Story = {
-    name: "Downloads · catalog",
-    render: () => <PublicSurface><Downloads /></PublicSurface>,
 };

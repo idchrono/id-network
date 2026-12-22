@@ -107,17 +107,18 @@ public sealed record Registered : ControlMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); always sent by the server
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
+    public UpdateAnnouncement? Update { get; init; }     // receive-only, never sent since #461: an old server's published client artifacts (plan client-auto-update). Kept so mixed fleets keep parsing; clients ignore it — updates come from the official feed only
     public required string DataToken { get; init; }      // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; opens the node's TCP data-link (DataLinkHello)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? GatewayApproved { get; init; }          // plan server-admission-hardening #213: the verdict on a gateway:true claim — true = role effective, false = claim awaiting the server's approval; omitted when the registration declared no gateway (additive both directions: an old server never sends it, an old client ignores it)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? UpdateSignPublicHex { get; init; }    // spec #210: hex Ed25519 public half of the server's update-signing key — clients pin it and verify the signature field of a manifest.json no announcement vouches for. Omitted when the server has no key (downloads off) or runs an older build — additive both directions like GatewayApproved
+    public string? UpdateSignPublicHex { get; init; }    // receive-only, never sent since #461: an old server's update-signing key (spec #210). Kept so mixed fleets keep parsing; clients ignore it — manifests verify against the built-in release key only
 }
 
-/// <summary>Server -> node: the client-artifact announcement changed while the session was live (plan update-push-on-publish) —
-/// a release was published, the latest was deleted (fallback to an older one), or the public address moved (restamped BaseUrl).
-/// Mirrors <see cref="Registered.Update"/>: null = the server publishes no artifacts (downloads switched off) — the client clears its offer.</summary>
+/// <summary>Server -> node: the client-artifact announcement changed while the session was live (plan update-push-on-publish).
+/// Receive-only, never sent since #461: the server no longer hosts client updates, but the record and its <c>update-notify</c>
+/// discriminator stay so a new client still parses an old server's frame (an unknown discriminator would break the session).
+/// Mirrors <see cref="Registered.Update"/>; clients ignore it.</summary>
 public sealed record UpdateNotify : ControlMessage
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

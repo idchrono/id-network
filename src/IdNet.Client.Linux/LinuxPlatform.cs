@@ -572,7 +572,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         var target = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (target is null || !File.Exists(target))
         {
-            return Task.FromResult<string?>("cannot determine this process's executable path — install the update manually from your idnet server's /downloads page");
+            return Task.FromResult<string?>("cannot determine this process's executable path — install the update manually from the latest release at https://github.com/idchrono/id-network/releases/latest");
         }
 
         var replaceError = SelfInstall.ReplaceExecutable(stagedFile, target); // write-new + chmod 0755 + rename-over (atomic)
@@ -723,7 +723,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (source is null || !File.Exists(source))
         {
-            return ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads");
+            return ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from the latest release at https://github.com/idchrono/id-network/releases/latest");
         }
 
         if (o.DryRun)
@@ -762,7 +762,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             if (File.Exists(unitPath))
             {
                 // Existing service: UPDATE IN PLACE. The unit is never rewritten — a hand-pinned --web/--exit-node/--config
-                // must survive (spec #215), and the version guard keeps a stale /downloads page from downgrading a host.
+                // must survive (spec #215), and the version guard keeps a stale downloaded binary from downgrading a host.
                 var installed = ReadInstalledVersion(target);
                 var comparison = installed is null ? 1 : AppVersion.Compare(CurrentVersion, installed);
                 if (installed is not null && comparison < 0 && !o.Force)

@@ -13,6 +13,20 @@ namespace IdNet.Tests;
 /// <see cref="PinnedHex"/> + <see cref="SignedJson"/> are the shared test key pair for the signature layer.</summary>
 internal static class TestManifests
 {
+    /// <summary>Spec #461: every manifest verifies against the release key only, and the release seed never ships — so the
+    /// whole suite stands the shared test pair up as the release key once, before any test runs (the same value every
+    /// official-feed test assigned by hand before; a foreign-key case signs with another seed instead of moving the seam). Every
+    /// app the suite builds now checks the official feed from its first start, so the same initializer keeps the default fetch
+    /// off the real feed (a test that wants a feed answers through its fetcher seam or a loopback stand-in).</summary>
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void UseTestReleaseKey()
+    {
+        UpdateFeeds.ReleasePublicKeyHexOverride = PinnedHex;
+        UpdateHttp.FetchGuard = url => url.StartsWith(UpdateFeeds.OfficialRoot, StringComparison.Ordinal)
+            ? "the test suite never fetches the real official feed"
+            : null;
+    }
+
     public static readonly byte[] Seed = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray(); // fixed 32-byte Ed25519 seed — tests only
     public static string PinnedHex => UpdateSigning.PublicHex(Seed);                             // the public half every signed test manifest signs with
 
@@ -31,8 +45,8 @@ internal static class TestManifests
 
     public static string Json(string version, params (string Platform, string File, string Sha)[] artifacts) => Build(version, artifacts).ToJson();
 
-    /// <summary>The same manifest <see cref="UpdateSigningKeyStore"/>-style signed (via <see cref="UpdateSigning.Sign"/>) with <see cref="Seed"/>
-    /// — passes the signature layer of <see cref="UpdateOffers.VerifyOffer"/> when the client pins <see cref="PinnedHex"/>.</summary>
+    /// <summary>The same manifest signed (via <see cref="UpdateSigning.Sign"/>) with <see cref="Seed"/> — passes the signature layer of
+    /// <see cref="UpdateOffers.VerifyOffer"/> against the suite's stand-in release key <see cref="PinnedHex"/>.</summary>
     public static string SignedJson(string version, params (string Platform, string File, string Sha)[] artifacts) => UpdateSigning.Sign(Build(version, artifacts), Seed).ToJson();
     public static string SignedJson(DownloadsManifest manifest) => UpdateSigning.Sign(manifest, Seed).ToJson();
 }
@@ -69,12 +83,12 @@ internal sealed class NoTlsEndpoint : IDisposable
     }
 }
 
-/// <summary>The update check in UpdateService (plan #28, single update source since plan #53): offers land
-/// only from the update source's manifest.json — offer selection via the injected SourceProvider + ManifestFetcher + RidProvider
-/// seams, no fetch without a source, the silence matrix (unreachable / malformed / no-RID-artifact / equal / older →
-/// silently UpToDate, never Error) with its recorded check outcome (spec #301), one StateChanged per check, a selection change
-/// mid-fetch dropping the result, and end-to-end flow through the download/auto-apply pipelines against a local cleartext
-/// HttpListener (http sources are accepted).</summary>
+/// <summary>The update check in UpdateService (plan #28; the official feed only since spec #461): offers land only from the
+/// feed's manifest.json, verified against the release key (the suite's stand-in pair) — offer selection via the internal
+/// SourceProvider (a loopback stand-in for the official root) + ManifestFetcher + RidProvider seams, the silence matrix
+/// (unreachable / malformed / no-RID-artifact / equal / older → silently UpToDate, never Error) with its recorded check outcome
+/// (spec #301), one StateChanged per check, and end-to-end flow through the download/auto-apply pipelines against a local
+/// cleartext HttpListener.</summary>
 public class UpdateServiceOffMeshTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
@@ -93,7 +107,7 @@ public class UpdateServiceOffMeshTests
         const string source = "https://dl.example.test/downloads/"; // the update source (normalized: ends with /)
         const string linuxSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
         var fetched = new List<string>();
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source, PinnedKeyProvider = () => TestManifests.PinnedHex }; // #210: no announcement on this source — the pinned key vouches
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source }; // #210: no announcement on this source — the pinned key vouches
         svc.ManifestFetcher = url =>
         {
             fetched.Add(url);
@@ -192,22 +206,6 @@ public class UpdateServiceOffMeshTests
     }
 
     [Fact]
-    public async Task No_Update_Source_Fetches_Nothing()
-    {
-        var fetched = new List<string>();
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => null }; // no update source yet
-        svc.ManifestFetcher = url => { fetched.Add(url); return Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))); };
-
-        await svc.CheckAsync();
-
-        Assert.Empty(fetched); // no host fallback leg any more — no selection, no request at all
-        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
-        Assert.Null(svc.Error);
-        Assert.Equal(UpdateService.OutcomeNoSource, svc.LastCheck?.Outcome); // spec #301: recorded even when nothing was fetched…
-        Assert.Null(svc.LastCheck?.Detail);                                 // …the panel's own no-source line already explains it
-    }
-
-    [Fact]
     public async Task Silence_Matrix_Every_Case_Stays_Up_To_Date_Without_Error_And_Records_Its_Outcome()
     {
         // Spec #301: these are the outcomes the panel renders — each stays silent in STATE and readable in LastCheck.
@@ -251,7 +249,7 @@ public class UpdateServiceOffMeshTests
     [Fact]
     public async Task Repeated_Identical_Checks_Keep_The_Offer_And_Raise_One_Frame_Each()
     {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/", PinnedKeyProvider = () => TestManifests.PinnedHex };
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
         var json = TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"));
         svc.ManifestFetcher = _ => Task.FromResult<string?>(json);
         int fired = 0;
@@ -272,7 +270,8 @@ public class UpdateServiceOffMeshTests
     [Fact]
     public async Task A_Source_Change_While_The_Fetch_Runs_Drops_The_Old_Sources_Offer()
     {
-        // The update source moves to B (a new server's announcement) while A's manifest is still in flight: A's answer must not land an offer that B never published.
+        // The (test-seam) source moves to B while A's manifest is still in flight: A's answer must not land an offer that B never published —
+        // the guard that keeps a DesktopApp fixture's real start-of-life check of the official root from landing after the test's seeded one.
         var source = "https://a.example.test/downloads/";
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source };
         svc.ManifestFetcher = _ =>
@@ -285,16 +284,16 @@ public class UpdateServiceOffMeshTests
 
         Assert.Equal(UpdateService.Status.UpToDate, svc.State);
         Assert.Null(svc.Update);
-        Assert.Null(svc.LastCheck); // spec #301: nothing is recorded either — the outcome belonged to a source that is no longer selected
+        Assert.Null(svc.LastCheck); // spec #301: nothing is recorded either â€” the outcome belonged to a source that is no longer selected
 
-        // Spec #301 F4: the same supersession on the THROW path — a failed fetch of a source that is no longer selected records
+        // Spec #301 F4: the same supersession on the THROW path â€” a failed fetch of a source that is no longer selected records
         // no outcome at all (the comment above the malformed/landing paths promises this for every failure arm).
         var throwingSource = "https://a.example.test/downloads/";
         var throwing = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => throwingSource };
         throwing.ManifestFetcher = _ =>
         {
-            throwingSource = "https://b.example.test/downloads/"; // the source moves mid-fetch…
-            throw new HttpRequestException("connection refused");  // …and the old fetch then fails
+            throwingSource = "https://b.example.test/downloads/"; // the source moves mid-fetchâ€¦
+            throw new HttpRequestException("connection refused");  // â€¦and the old fetch then fails
         };
 
         await throwing.CheckAsync();
@@ -382,7 +381,7 @@ public class UpdateServiceOffMeshTests
         try
         {
             // No ManifestFetcher seam: the production fetch reads the manifest over cleartext http (plan #38 accepts http sources).
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
 
             await svc.CheckAsync();
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
@@ -417,7 +416,7 @@ public class UpdateServiceOffMeshTests
         var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
 
             await svc.CheckAsync();
             Assert.Null(await svc.DownloadAsync());                    // the download completes… and is rejected by the offer-hash check
@@ -447,7 +446,6 @@ public class UpdateServiceOffMeshTests
                 RidProvider = () => "linux-x64",
                 TempDirectory = tempDir,
                 SourceProvider = () => endpoint.SourceUrl,
-                PinnedKeyProvider = () => TestManifests.PinnedHex,
                 ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload)))),
             };
 
@@ -492,7 +490,7 @@ public class UpdateServiceOffMeshTests
         });
 
         // Desktop (this RID): offered v2 — the newest release, as always.
-        var desktop = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
+        var desktop = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => server.BaseUrl };
         await desktop.CheckAsync();
         Assert.Equal(UpdateService.Status.UpdateAvailable, desktop.State);
         Assert.Equal(Newer, desktop.Update!.Version);
@@ -502,7 +500,7 @@ public class UpdateServiceOffMeshTests
         var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var android = new UpdateService(Current) { RidProvider = () => "android", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
+            var android = new UpdateService(Current) { RidProvider = () => "android", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
             await android.CheckAsync();
             Assert.Equal(UpdateService.Status.UpdateAvailable, android.State);
             Assert.Equal(middle, android.Update!.Version); // the retained v1 entry is the android client's release
@@ -535,7 +533,7 @@ public class UpdateServiceOffMeshTests
         try
         {
             var installs = new List<string>(); // recorder Installer — CI never replaces a binary or restarts anything
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
             svc.AutoUpdateEnabled = () => true;
             svc.Installer = staged => { installs.Add(staged); return Task.FromResult<string?>(null); };
 
@@ -563,7 +561,7 @@ public class UpdateServiceOffMeshTests
         var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl, PinnedKeyProvider = () => TestManifests.PinnedHex };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
             svc.AutoUpdateEnabled = () => true;
             svc.Installer = _ => throw new InvalidOperationException("install step outer wrapper", new Exception("the real install cause")); // an exploding install step stands in for any late unattended failure
 
@@ -577,26 +575,10 @@ public class UpdateServiceOffMeshTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    // ---- spec #210: the gate when nothing but the signature (or nothing at all) vouches for the source -------------------
+    // ---- spec #210 / #461: the release key is the only vouch — every signature failure fails closed ----------------------
 
     [Fact]
-    public async Task No_Pin_And_No_Announcement_Fails_Closed_Naming_Connecting_First()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" }; // no announcement (off-mesh), no pinned key
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
-
-        await svc.CheckAsync();
-
-        Assert.Equal(UpdateService.Status.Error, svc.State);     // fail closed — a manifest nobody vouches for is noise-free silence's one exception…
-        Assert.Null(svc.Update);                                 // …no offer, nothing downloadable…
-        Assert.Contains("connect to your server once", svc.Error, StringComparison.Ordinal); // …and the fix is named right in the message
-        Assert.Contains(Newer, svc.Error);                       // naming the rejected offer, like every rejection
-        Assert.Equal(UpdateService.OutcomeRejected, svc.LastCheck?.Outcome); // spec #301: the outcome is recorded too…
-        Assert.Null(svc.LastCheck?.Detail);                      // …without its wording, which is Error's job (the panel shows one reason)
-    }
-
-    [Fact]
-    public async Task A_Pin_Rejects_Unsigned_Foreign_And_Corrupt_Manifests_Naming_The_Signature_Failure()
+    public async Task The_Release_Key_Rejects_Unsigned_Foreign_And_Corrupt_Manifests_Naming_The_Signature_Failure()
     {
         const string sha = "aa";
         var signed = TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha));
@@ -613,7 +595,7 @@ public class UpdateServiceOffMeshTests
                      (tampered, "does not verify"),
                  })
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/", PinnedKeyProvider = () => TestManifests.PinnedHex };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
             svc.ManifestFetcher = _ => Task.FromResult<string?>(json);
 
             await svc.CheckAsync();

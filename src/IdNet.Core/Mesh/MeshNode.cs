@@ -333,11 +333,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// Lets clients log/report version parity with the server — a support requirement across phone/CLI builds.</summary>
     public string? ServerVersion { get; private set; }
 
-    /// <summary>Spec #210: hex Ed25519 public half of the server's update-signing key, learned from Registered (null until a
-    /// registration carries it — old servers never do). The LAST-LEARNED value: a re-registration that carries the key refreshes
-    /// it (the rotation carrier); one that omits it keeps what was known, so a downloads-off answer never un-pins a learned key.</summary>
-    public string? UpdateSignPublicHex { get; private set; }
-
     /// <summary>Raised when a peer's presence changes as seen through the directory: first sight = joined(true);
     /// PeerLeft from the server = left(false). A known peer's re-registration does NOT fire this. Carries the device hostname for display.</summary>
     public event Action<MeshPresence>? PeerPresenceChanged;
@@ -350,10 +345,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Raised from the control thread when the announcement changes (a new version published, or downloads switched off).
     /// Fires only on an actual value change — a (re)registration repeating the same announcement is silent. Subscribers must marshal.</summary>
     public event Action<UpdateAnnouncement?>? UpdateChanged;
-
-    /// <summary>Raised (spec #210) when a (re)registration carried an update-signing key DIFFERENT from the one already learned —
-    /// including the first time. Host layers persist it (desktop: the profile pin). Control thread; the property is settled when it fires.</summary>
-    public event Action<string>? UpdateKeyLearned;
 
     /// <summary>Applies the registration's update announcement: stores it and fires <see cref="UpdateChanged"/> when the value actually changed. Control thread.</summary>
     private void SetUpdate(UpdateAnnouncement? announcement)
@@ -520,17 +511,8 @@ public sealed class MeshNode : IAsyncDisposable
         ApplyTransport(reg.DataToken);
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
         OverlaySubnet = reg.Subnet ?? throw new InvalidDataException("Registered carries no Subnet");
-        ServerVersion = reg.ServerVersion;
-        if (reg.UpdateSignPublicHex is { } signKey)
-        {
-            if (!string.Equals(signKey, UpdateSignPublicHex, StringComparison.Ordinal))
-            {
-                UpdateSignPublicHex = signKey; // spec #210: learn/refresh the pinned update key (an omitted field keeps the last-learned key — never un-pin from the wire)
-                UpdateKeyLearned?.Invoke(signKey);
-            }
-        }
-
-        SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
+        ServerVersion = reg.ServerVersion; // spec #461: reg.UpdateSignPublicHex (an old server's update-signing key) is parsed and ignored — updates verify against the built-in release key only
+        SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null); spec #461: kept for old servers' frames, no client consumer acts on it
         GatewayApproved = reg.GatewayApproved; // plan server-admission-hardening #213: the server's verdict on OUR gateway claim (null = no claim / pre-#213 server)
         // plan lan-direct #178 + spec #251: upsert the registration snapshot into the directory and reconcile against it
         // (session-guarded prune of outage-cache zombies), then refresh the outage cache — all inside PeerDirectory.

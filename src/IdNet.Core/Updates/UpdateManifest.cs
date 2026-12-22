@@ -140,9 +140,9 @@ public static class UpdateOffers
     /// decision point replacing #38's same-version-only cross-check. Layer 1: when the connected server's announcement vouches for
     /// the fetched root, binding is STRICT — version mismatch, no artifact for this platform, or hash mismatch reject (a stale or
     /// contradicting announcement is never "silence"). Layer 2: no announcement vouches for this root → the manifest document itself
-    /// must carry a <c>signature</c> verifying against the client's pinned update key (learned from the server at join/registration
-    /// — never from this download); unsigned, foreign-key or corrupt signatures reject naming the failure. Layer 3: neither
-    /// announcement nor pinned key → fail closed: updates are only verifiable after the client has connected to its server once.
+    /// must carry a <c>signature</c> verifying against the release key built into this client (the official GitHub feed's signing
+    /// key — never learned from this download); unsigned, foreign-key or corrupt signatures reject naming the failure. Layer 3:
+    /// neither announcement nor built-in release key → fail closed: the manifest cannot be verified, so nothing is downloaded.
     /// Returns null when the offer may land, the human-readable rejection reason otherwise (call it over the existing reject path —
     /// no offer, nothing downloaded).</summary>
     public static string? VerifyOffer(DownloadsManifest manifest, UpdateOffer offer, string sourceUrl, string platformKey, UpdateAnnouncement? announcement, string? pinnedSignPublicKeyHex)
@@ -168,10 +168,10 @@ public static class UpdateOffers
 
             return UpdateSigning.TryVerify(manifest, pinnedSignPublicKeyHex)
                 ? null
-                : $"update v{offer.Version} rejected: the update signature on the manifest at {sourceUrl}/manifest.json does not verify against this client's pinned update key — the source may have been tampered with; nothing was downloaded";
+                : $"update v{offer.Version} rejected: the update signature on the manifest at {sourceUrl}/manifest.json does not verify against the built-in release key — the source may have been tampered with; nothing was downloaded";
         }
 
-        return $"update v{offer.Version} rejected: no connected server announces updates for {sourceUrl} and this client has no update key pinned — connect to your server once to learn it before accepting updates from this source; nothing was downloaded";
+        return $"update v{offer.Version} rejected: no release key is built into this build, so the manifest at {sourceUrl}/manifest.json cannot be verified; nothing was downloaded";
     }
 
     /// <summary>The strict announcement binding behind <see cref="AnnouncedHashConflict"/> and <see cref="VerifyOffer"/>:
@@ -208,9 +208,8 @@ public static class UpdateOffers
     }
 
     /// <summary>Comparable form of a downloads root: absolute http(s) only, scheme/host lower-cased and default port dropped by
-    /// <see cref="Uri"/>, query/fragment cut, exactly one trailing slash. Null when it is not such a URL. Internal so
-    /// <see cref="UpdateFeeds.IsOfficial"/> shares this ONE canonicalization rule — "is this root the official feed?"
-    /// must never drift from what the announcement binding compares.</summary>
+    /// <see cref="Uri"/>, query/fragment cut, exactly one trailing slash. Null when it is not such a URL. The announcement
+    /// binding compares both roots through this ONE canonicalization rule.</summary>
     internal static string? CanonicalRoot(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))

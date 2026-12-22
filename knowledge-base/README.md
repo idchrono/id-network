@@ -43,7 +43,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
   Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs Ipv4Cidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
-  Updates/       UpdateManifest.cs UpdateFeeds.cs   # shared downloads-manifest wire model (DownloadArtifact.Url additive, #378) + UpdateOffers.SelectOffer / AnnouncedHashConflict + the built-in official update feed (UpdateFeeds: OfficialRoot + release public key + PinFor — the #210 pin wrap) — server catalog AND client update-source checks (features/client-updates/, plans #28, #38, spec #378)
+  Updates/       UpdateManifest.cs UpdateFeeds.cs UpdateSigning.cs UpdateHttp.cs SelfReplace.cs   # shared manifest wire model (DownloadArtifact.Url additive, #378) + UpdateOffers.SelectOffer / VerifyOffer + the built-in official update feed (UpdateFeeds: OfficialRoot + ReleasePublicKeyHex — the one verifying key since #461) + Ed25519 manifest signatures + the shared manifest fetch / verified download (UpdateHttp) and write-new + rename-over replace (SelfReplace) — every client's checks AND the server's own self-update (features/client-updates/, features/server-web-ui/server-self-update.md, specs #378, #461)
   Maintenance/   TempFiles.cs   # shared temporary-debris scanner (#237): a declared TempFilesSource (root, patterns, dirs-vs-files, stale floor, live paths) → Inspect sums / Clean deletes on ONE selection, failures reported never thrown — powers the client start sweep and both hosts' storage cards
   Web/           SecurityHeaders.cs   # the #279 baseline security-header trio (X-Frame-Options / X-Content-Type-Options / Referrer-Policy, deliberately no CSP) both embedded web servers emit on every response
   Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam
@@ -53,10 +53,11 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Program.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
   Backup/        BackupService.cs TarGz.cs
-  Maintenance/   TempFilesService.cs   # the server's declared debris classes (unregistered .staging-* staging, backup .part, data/downloads *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S4); DirectoryOverlap.cs — the #315 rules between the data, downloads and backup dirs
+  Maintenance/   TempFilesService.cs   # the server's declared debris classes (backup .part, data-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S4); DirectoryOverlap.cs — the #315 rule between the data and backup dirs
+  Updates/       ServerUpdateService.cs   # the server's own self-update (#461): check of the official feed for server-linux-*, verified download, SelfReplace, ordered shutdown into systemd's restart
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
-  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs PublicDownloadsEndpoints.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs PublicDownloadsSource.cs
- ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html + favicon.ico, served flat — /favicon.ico included) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo, now covering the mock's whole state matrix and the public routes; since #155 only page components — every primitive AND every style comes from @idnet/ui, no page stylesheet)
+  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs ServerUpdateEndpoints.cs
+ ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join.html + favicon.ico, served flat — /favicon.ico included) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo, now covering the mock's whole state matrix and the public join routes; since #155 only page components — every primitive AND every style comes from @idnet/ui, no page stylesheet)
 src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
@@ -72,7 +73,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
                  UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
   Tunnel/        Engine.cs AppRouting.cs ClientDnsMode.cs DirectEndpointRoutes.cs DohProviderRoutes.cs EgressRefusal.cs IpDomainMap.cs
                  LocalExitRouter.cs   # EgressRefusal: the block rows' TCP RST / ICMP admin-prohibited answers (plan #283, mechanics from #161, SYN-acknowledging RST #297)
-  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
+  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the official feed's manifest, spec #461) + verified download, atomic replace/restart helpers
   Maintenance/   TempFilesService.cs   # the client's declared debris classes (downloaded updates, exe replace siblings, state-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S3)
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
@@ -107,7 +108,7 @@ keep only page-level layout (zero rules duplicated with the kit sheets).
 dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-end tests
 
 # server on a VPS (standalone binary under systemd; no shared secret — it mints its own key, clients are added in the web UI):
-./scripts/build.sh --release --out release && scp -r release/. vps:/opt/idnet/   # then on the VPS: ./idnet-server install-service && ./idnet-server publish-release /opt/idnet
+./scripts/build.sh --release --out release && scp -r release/. vps:/opt/idnet/   # then on the VPS: sudo ./idnet-server install-service (or INSTALL.md's install-server.sh one-liner; later releases install from the web UI's Server updates card)
 # the server joins its own mesh as the `server` device (web UI on the overlay) and is the mesh's built-in exit — approve that device in Devices to make it effective; external `--exit-node` hosts also work; DNS is per-client
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 

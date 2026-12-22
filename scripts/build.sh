@@ -30,7 +30,7 @@ ANDROID=auto               # auto | on | off
 MACOS=on                   # on | off — cross-compile the macOS client (osx-arm64 only); needs no special toolchain
 WINDOWS=on                 # on | off — cross-compile the Windows 10/11 x64 client; needs curl/wget + unzip to fetch wintun.dll
 OPENWRT=on                 # on | off — cross-compile the OpenWrt client (linux-musl-arm64); needs no special toolchain
-RELEASE=false              # --release: canonical artifact names + .release-stamp for `idnet-server publish-release`
+RELEASE=false              # --release: canonical artifact names + .release-stamp (the GitHub Release layout)
 
 usage() {
   cat <<'USAGE'
@@ -57,8 +57,8 @@ Usage: scripts/build.sh [options]
   --out DIR               Output directory (default ./artifacts).
   --release               Emit the publishable release layout: canonical artifact names (idnet-client-linux-x64 /
                           -linux-arm64 / idnet-client-mac / idnet-client-win.exe, plus the server copies
-                          idnet-server-linux-x64 / -linux-arm64) and .release-stamp, ready for
-                          `idnet-server publish-release <dir>`. The server binary is COPIED to its canonical name —
+                          idnet-server-linux-x64 / -linux-arm64) and .release-stamp — the GitHub Release asset
+                          layout (release.yml). The server binary is COPIED to its canonical name —
                           the original idnet-server stays for install-service. Two passes (one per Linux RID)
                           accumulate in the dir.
   --version V             Pin the version string instead of using the current date.
@@ -265,9 +265,9 @@ if [[ "$OPENWRT" == on ]]; then
 fi
 
 # ---- release layout (spec #215, server names spec #234) ---------------------------------
-# The canonical names the server's publish-release / ReleasePublisher whitelist expects. The Linux binary is stamped
+# The canonical asset names the official feed's manifest (tools/IdNet.ReleaseManifest) lists. The Linux binary is stamped
 # per RID, so a --release pass renames it; the mac/win/android names are already canonical. The server binary is
-# COPIED (not renamed) to its canonical name — scripts/update-server.sh and install-service keep needing idnet-server
+# COPIED (not renamed) to its canonical name — install-service keeps needing idnet-server
 # itself in the dir. .release-stamp carries the version and the RID set and is MERGED across passes (a linux-x64 pass
 # + a linux-arm64 pass into one dir).
 LINUX_BIN="$OUT/idnet-client-linux"
@@ -293,7 +293,6 @@ if [[ "$RELEASE" == true ]]; then
   fi
   printf '%s %s\n' "$VERSION" "$rids" > "$OUT/.release-stamp"
   echo "release layout : $OUT (v$VERSION, rids: ${rids:-none})"
-  echo "                 publish with: idnet-server publish-release $OUT"
 fi
 
 echo "done."

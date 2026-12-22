@@ -58,7 +58,6 @@ public class ServerInstallTests : IDisposable
     {
         Prefix = Path.Combine(_dir, "bin"),
         DataDir = Path.Combine(_dir, "data"),
-        DownloadsDir = Path.Combine(_dir, "downloads"),
     };
 
     private ServerInstallService Service(RecordingRunner runner)
@@ -96,6 +95,68 @@ public class ServerInstallTests : IDisposable
         Assert.Empty(runner.Calls);
         Assert.False(File.Exists(UnitPath()));
         Assert.False(File.Exists(Target()));
+    }
+
+    [Fact]
+    public async Task Dry_run_without_run_as_renders_the_root_unit_with_one_writable_path()
+    {
+        // Spec #461: the default unit runs as root, confined — CAP_NET_ADMIN bounding set, NoNewPrivileges, ProtectSystem=full
+        // — with exactly one writable system path, the --prefix the Server updates card renames the new binary into.
+        var runner = new RecordingRunner();
+        var stdout = new StringWriter();
+
+        var code = await Service(runner).InstallAsync(Options() with { DryRun = true }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        var text = stdout.ToString().Replace("\r\n", "\n", StringComparison.Ordinal); // the unit text is LF; the console lines around it follow the host
+        Assert.Contains("User=root\n", text, StringComparison.Ordinal);
+        Assert.Contains("Group=root\n", text, StringComparison.Ordinal);
+        Assert.Contains($"ReadWritePaths={Path.Combine(_dir, "bin")}\n", text, StringComparison.Ordinal);
+        Assert.Contains("ProtectSystem=full\n", text, StringComparison.Ordinal);
+        Assert.Contains("NoNewPrivileges=true\n", text, StringComparison.Ordinal);
+        Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN\n", text, StringComparison.Ordinal);
+        Assert.Contains($"chown -R root:root '{Path.Combine(_dir, "data")}'", text, StringComparison.Ordinal); // root owns its state (no CAP_DAC_OVERRIDE)
+        Assert.DoesNotContain("useradd", text, StringComparison.Ordinal);                                      // no idnet user for root
+        Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public async Task Dry_run_with_run_as_idnet_renders_the_unprivileged_unit_without_ReadWritePaths()
+    {
+        var stdout = new StringWriter();
+
+        var code = await Service(new RecordingRunner()).InstallAsync(Options() with { DryRun = true, RunAs = "idnet" }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        var text = stdout.ToString().Replace("\r\n", "\n", StringComparison.Ordinal); // the unit text is LF; the console lines around it follow the host
+        Assert.Contains("User=idnet\n", text, StringComparison.Ordinal);
+        Assert.Contains("useradd --system --no-create-home --shell /usr/sbin/nologin idnet", text, StringComparison.Ordinal);
+        Assert.Contains("chown -R idnet:idnet", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("ReadWritePaths=", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--dl")]
+    [InlineData("--no-dl")]
+    [InlineData("--dl-dir")]
+    public async Task A_Legacy_Downloads_Flag_Warns_That_It_Is_Ignored_And_Renders_No_Downloads(string flag)
+    {
+        var args = flag == "--dl-dir"
+            ? new[] { "install-service", flag, Path.Combine(_dir, "dl"), "--dry-run" } // the value is consumed with the flag
+            : new[] { "install-service", flag, "--dry-run" };
+        var (parsed, error) = ServerInstallService.ParseInstall(args, () => null);
+        Assert.Null(error);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await Service(new RecordingRunner()).InstallAsync(parsed! with { Prefix = Path.Combine(_dir, "bin"), DataDir = Path.Combine(_dir, "data") }, stdout, stderr);
+
+        Assert.Equal(0, code);
+        Assert.Equal(ServerInstallService.LegacyFlagWarning(flag) + Environment.NewLine, stderr.ToString()); // one warning, naming the flag…
+        Assert.Contains("is ignored", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains("GitHub Releases", stderr.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("IDNET_DL", stdout.ToString(), StringComparison.Ordinal); // …no downloads env in the unit…
+        Assert.False(Directory.Exists(Path.Combine(_dir, "dl")));                        // …and no dl dir created
     }
 
     [Fact]
@@ -288,7 +349,7 @@ public class ServerInstallTests : IDisposable
     }
 
     [Fact]
-    public async Task Fresh_install_creates_the_user_dirs_env_file_and_unit()
+    public async Task Fresh_install_as_idnet_creates_the_user_dirs_env_file_and_unit()
     {
         var runner = new RecordingRunner
         {
@@ -300,7 +361,7 @@ public class ServerInstallTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
 
-        var code = await service.InstallAsync(Options() with { WebToken = "s3cret" }, stdout, stderr);
+        var code = await service.InstallAsync(Options() with { WebToken = "s3cret", RunAs = "idnet" }, stdout, stderr); // --run-as idnet keeps the unprivileged mode
 
         Assert.Equal(0, code);
         Assert.Empty(stderr.ToString());
@@ -315,7 +376,8 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN\n", unit, StringComparison.Ordinal);
         Assert.DoesNotContain("CAP_NET_BIND_SERVICE", unit, StringComparison.Ordinal);
         Assert.Contains("DeviceAllow=/dev/net/tun rw", unit, StringComparison.Ordinal);
-        Assert.Contains("Environment=IDNET_DL=1", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("IDNET_DL", unit, StringComparison.Ordinal);        // spec #461: no downloads env
+        Assert.DoesNotContain("ReadWritePaths=", unit, StringComparison.Ordinal); // the unprivileged unit could not write --prefix anyway
         Assert.Contains("EnvironmentFile=-", unit, StringComparison.Ordinal);
         Assert.Contains("--tcp 7443 --udp 7443 --data", unit, StringComparison.Ordinal);
         Assert.DoesNotContain("s3cret", unit, StringComparison.Ordinal);
@@ -329,8 +391,107 @@ public class ServerInstallTests : IDisposable
         }
 
         Assert.True(Directory.Exists(Path.Combine(_dir, "data", "bundle-extract")));
-        Assert.True(Directory.Exists(Path.Combine(_dir, "downloads")));
         Assert.Equal(["daemon-reload", "enable", "is-active"], runner.Calls.Where(c => c.File == "systemctl").Select(c => c.Args[0]));
+    }
+
+    [Fact]
+    public async Task Fresh_install_as_root_creates_no_user_and_chowns_the_data_dir_to_root()
+    {
+        var runner = new RecordingRunner();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await Service(runner).InstallAsync(Options() with { WebToken = "s3cret" }, stdout, stderr);
+
+        Assert.Equal(0, code);
+        Assert.Empty(stderr.ToString());
+        Assert.DoesNotContain(runner.Calls, c => c.File == "useradd");
+        var chown = Assert.Single(runner.Calls, c => c.File == "chown");
+        Assert.Equal(["-R", "root:root", Path.Combine(_dir, "data")], chown.Args); // migrates a host installed as idnet: root must own its state
+        var unit = File.ReadAllText(UnitPath());
+        Assert.Contains("User=root\n", unit, StringComparison.Ordinal);
+        Assert.Contains($"ReadWritePaths={Path.Combine(_dir, "bin")}\n", unit, StringComparison.Ordinal);
+        Assert.Contains("Server updates", stdout.ToString(), StringComparison.Ordinal); // the closing hint points at the self-update card
+    }
+
+    [Fact]
+    public async Task Root_install_also_re_owns_a_configured_backup_dir_outside_the_data_dir()
+    {
+        // Spec #461: root without CAP_DAC_OVERRIDE cannot write into a backup dir the old `idnet` unit created outside the
+        // data dir, so the root migration re-owns it too — read from <data>/backups.json the way the server resolves it.
+        // It is an operator-chosen dir, so only the dir itself and the backup archives directly in it are re-owned.
+        var dataDir = Path.Combine(_dir, "data");
+        var external = Path.Combine(_dir, "external-backups");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(Path.Combine(external, "nested"));
+        var archive = Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz");
+        var unrelated = Path.Combine(external, "notes.txt");
+        File.WriteAllText(archive, "archive");
+        File.WriteAllText(unrelated, "operator file");
+        File.WriteAllText(Path.Combine(external, "nested", "idnet-backup-2026.01.01-000000.tar.gz"), "nested archive");
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "enabled": true, "intervalHours": 24, "keep": 14, "directory": {{System.Text.Json.JsonSerializer.Serialize(external)}}, "entries": [] }""");
+        var dryRunner = new RecordingRunner();
+        var dryOut = new StringWriter();
+
+        var dry = await Service(dryRunner).InstallAsync(Options() with { DryRun = true }, dryOut, new StringWriter());
+
+        Assert.Equal(0, dry);
+        var plan = dryOut.ToString();
+        Assert.Contains($"+ chown root:root '{external}'", plan, StringComparison.Ordinal); // the plan names the steps
+        Assert.Contains($"+ chown root:root '{archive}'", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain($"chown -R root:root '{external}'", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain(unrelated, plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("nested", plan, StringComparison.Ordinal);
+        Assert.Empty(dryRunner.Calls);
+
+        var runner = new RecordingRunner();
+        var code = await Service(runner).InstallAsync(Options(), new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, code);
+        var chowns = runner.Calls.Where(c => c.File == "chown").Select(c => c.Args).ToList();
+        Assert.Equal(3, chowns.Count);
+        Assert.Equal(["-R", "root:root", dataDir], chowns[0]);
+        Assert.Equal(["root:root", external], chowns[1]); // the dir itself, not recursive
+        Assert.Equal(["root:root", archive], chowns[2]);  // the archive directly in it; notes.txt and nested/ untouched
+    }
+
+    [Fact]
+    public async Task Root_install_skips_a_configured_backup_dir_that_contains_the_data_dir_with_a_note()
+    {
+        // Spec #461: a backup dir that contains the data dir (e.g. /var/lib for /var/lib/idnet) is never re-owned.
+        var dataDir = Path.Combine(_dir, "data");
+        Directory.CreateDirectory(dataDir);
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "directory": {{System.Text.Json.JsonSerializer.Serialize(_dir)}} }""");
+        var dryRunner = new RecordingRunner();
+        var dryOut = new StringWriter();
+
+        Assert.Equal(0, await Service(dryRunner).InstallAsync(Options() with { DryRun = true }, dryOut, new StringWriter()));
+        var plan = dryOut.ToString();
+        Assert.Contains($"+ note: the backup dir '{Path.GetFullPath(_dir)}' contains the data dir", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain($"chown root:root '{Path.GetFullPath(_dir)}'", plan, StringComparison.Ordinal);
+        Assert.Empty(dryRunner.Calls);
+
+        var runner = new RecordingRunner();
+        Assert.Equal(0, await Service(runner).InstallAsync(Options(), new StringWriter(), new StringWriter()));
+        var chown = Assert.Single(runner.Calls, c => c.File == "chown");
+        Assert.Equal(["-R", "root:root", dataDir], chown.Args); // only the data dir
+    }
+
+    [Fact]
+    public async Task Root_install_re_owns_no_extra_dir_for_a_backup_dir_inside_the_data_dir_or_an_unreadable_config()
+    {
+        var dataDir = Path.Combine(_dir, "data");
+        Directory.CreateDirectory(Path.Combine(dataDir, "inner"));
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "directory": {{System.Text.Json.JsonSerializer.Serialize(Path.Combine(dataDir, "inner"))}} }""");
+        var runner = new RecordingRunner();
+
+        Assert.Equal(0, await Service(runner).InstallAsync(Options(), new StringWriter(), new StringWriter()));
+        Assert.Single(runner.Calls, c => c.File == "chown"); // the recursive data-dir chown already covers it
+
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), "{ not json");
+        var dryOut = new StringWriter();
+        Assert.Equal(0, await Service(new RecordingRunner()).InstallAsync(Options() with { DryRun = true }, dryOut, new StringWriter()));
+        Assert.Contains("+ note: could not read the backup dir", dryOut.ToString(), StringComparison.Ordinal); // skipped, said in the plan
     }
 
     [Fact]
@@ -386,7 +547,7 @@ public class ServerInstallTests : IDisposable
     public async Task Unit_renders_web_port_and_the_trust_proxy_env_without_the_removed_execstart_flags()
     {
         // Spec #236 ExecStart shape: boot values only (--tcp/--udp/--data/--web-port); the trust list rides the
-        // IDNET_WEB_TRUST_PROXY env, downloads ride IDNET_DL/IDNET_DL_DIR — never per-entry --web-trust-proxy args.
+        // IDNET_WEB_TRUST_PROXY env — never per-entry --web-trust-proxy args; spec #461 removed the IDNET_DL* env.
         var service = Service(new RecordingRunner());
 
         var code = await service.InstallAsync(
@@ -397,7 +558,7 @@ public class ServerInstallTests : IDisposable
         var unit = File.ReadAllText(UnitPath());
         Assert.Contains("--web-port 9000", unit, StringComparison.Ordinal);
         Assert.Contains("Environment=IDNET_WEB_TRUST_PROXY=127.0.0.1,10.0.0.0/8", unit, StringComparison.Ordinal);
-        Assert.Contains("Environment=IDNET_DL=1", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("IDNET_DL", unit, StringComparison.Ordinal);
         Assert.DoesNotContain("--web-host", unit, StringComparison.Ordinal);
         Assert.DoesNotContain("--web-trust-proxy", unit, StringComparison.Ordinal);
         Assert.DoesNotContain("--dl", unit, StringComparison.Ordinal);
@@ -439,7 +600,9 @@ public class ServerInstallTests : IDisposable
         Assert.DoesNotContain("CAP_NET_BIND_SERVICE", rewritten, StringComparison.Ordinal);
         Assert.Contains("AmbientCapabilities=CAP_NET_ADMIN\n", rewritten, StringComparison.Ordinal);
         Assert.Contains("CapabilityBoundingSet=CAP_NET_ADMIN\n", rewritten, StringComparison.Ordinal);
-        Assert.Contains("User=idnet\n", rewritten, StringComparison.Ordinal); // the rest of the unit renders as before
+        Assert.Contains("User=root\n", rewritten, StringComparison.Ordinal); // spec #461: --force renders the root default…
+        Assert.Contains($"ReadWritePaths={Path.Combine(_dir, "bin")}\n", rewritten, StringComparison.Ordinal);
+        Assert.Contains(runner.Calls, c => c.File == "chown" && c.Args.SequenceEqual(["-R", "root:root", Path.Combine(_dir, "data")])); // …and migrates the state's ownership
         Assert.Contains(runner.Calls, c => c.File == "systemctl" && c.Args[0] == "daemon-reload");
         Assert.Contains(runner.Calls, c => c.File == "systemctl" && c.Args[0] == "restart" && c.Args[1] == "idnet-server.service");
     }
@@ -535,14 +698,14 @@ public class ServerInstallTests : IDisposable
         Assert.Equal("/srv/idnet", options.DataDir);
         Assert.Equal(9000, options.WebPort);
         Assert.Equal(["127.0.0.1", "10.0.0.0/8"], options.TrustProxy);
-        Assert.Equal("/srv/dl", options.DownloadsDir);
+        Assert.Equal([ServerInstallService.LegacyFlagWarning("--dl-dir")], options.Warnings); // spec #461: accepted, value consumed, warned
         Assert.Equal("tok", options.WebToken);
         Assert.True(options.Force);
         Assert.True(options.DryRun);
     }
 
     [Fact]
-    public void Parser_handles_web_off_no_dl_and_rejects_bad_input()
+    public void Parser_handles_web_off_legacy_no_dl_and_rejects_bad_input()
     {
         var (off, error) = ServerInstallService.ParseInstall(["install-service", "--web-port", "off"], () => null);
         Assert.Null(error);
@@ -553,7 +716,10 @@ public class ServerInstallTests : IDisposable
 
         var (noDl, noDlError) = ServerInstallService.ParseInstall(["install-service", "--no-dl"], () => null);
         Assert.Null(noDlError);
-        Assert.False(noDl!.DownloadsEnabled);
+        Assert.Equal([ServerInstallService.LegacyFlagWarning("--no-dl")], noDl!.Warnings); // spec #461: ignored with a warning
+
+        var (defaults, _) = ServerInstallService.ParseInstall(["install-service"], () => null);
+        Assert.Equal("root", defaults!.RunAs); // spec #461: root by default
 
         var (_, unknown) = ServerInstallService.ParseInstall(["install-service", "--bogus"], () => null);
         Assert.Contains("unknown option", unknown!, StringComparison.Ordinal);

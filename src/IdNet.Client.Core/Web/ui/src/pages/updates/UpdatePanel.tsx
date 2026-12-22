@@ -1,7 +1,7 @@
 // The Connection Updates panel (plan #144; always visible since plan #183 — it had been an offer-only panel): a permanent
 // state line — the live offer + Install, "Up to date", or the error wording — and ONE check button. The poll/run contract is
 // the retired Updates card's, minus the sources form: the 10 s poll of GET /api/update plus the SSE "update" frame (updateRev)
-// keep the snapshot fresh; "check" posts /api/update/check (plan #28: one immediate check of the announced source, answered
+// keep the snapshot fresh; "check" posts /api/update/check (plan #28: one immediate check of the update source, answered
 // with the fresh snapshot — a running check is a silent no-op) and re-renders through the same applyOffer funnel.
 // Single-title rule (plan #113): the panel title says "Updates" once and no body line repeats the running build — the
 // header #ver names it (plan #102 dedupe).
@@ -16,8 +16,10 @@
 // single Install button unchanged.
 // Spec #301: a check that finds no offer must say why — the snapshot's optional lastCheck ({ atUtc, outcome, detail }) renders
 // ONE #update-last-check line (warn tone only when the source could not be read, dim for "not newer"/"no artifact") plus the
-// retired card's dim "source latest vX" line when the offer line does not already name that stamp. no-source is already named
-// by #update-no-source, and rejected/state:error keep the error line as the single reason — never a duplicate.
+// retired card's dim "source latest vX" line when the offer line does not already name that stamp. rejected/state:error keep
+// the error line as the single reason — never a duplicate.
+// Spec #461: the source is the official feed (GitHub Releases) for every client — the card names it read-only in
+// #update-source; there is no source to configure, no plain-http badge and no "no source yet" line any more.
 import { useCallback, useEffect, useState } from "react";
 import { Button, Panel, Switch, fmtBytes } from "@idnet/ui";
 import { useClient } from "../../client";
@@ -50,10 +52,10 @@ export function fmtCheckAge(atUtc: string, now: number = Date.now()): string {
 }
 
 /** The ONE reason line a recorded check outcome contributes (spec #301), or null when the panel's other lines already say
- *  it: no-source is named by #update-no-source, rejected/error by the error line, and ok by the offer line plus its button. */
+ *  it: rejected/error by the error line, and ok by the offer line plus its button. */
 function checkOutcomeLine(u: UpdateResponse | null): { tone: string; text: string } | null {
   const check = u?.lastCheck;
-  if (!check || u?.state === "error" || check.outcome === "ok" || check.outcome === "no-source" || check.outcome === "rejected") {
+  if (!check || u?.state === "error" || check.outcome === "ok" || check.outcome === "rejected") {
     return null;
   }
   const when = fmtCheckAge(check.atUtc);
@@ -183,7 +185,7 @@ export default function UpdatePanel() {
             {staged ? (
               <div className="dim small">v{u?.version || "?"} downloaded ({fmtBytes(u?.stagedBytes ?? 0)}) — install to apply and restart</div>
             ) : (
-              <div className="dim small">Announced by the server; verified before restarting.</div>
+              <div className="dim small">Published on GitHub Releases; verified before restarting.</div>
             )}
           </>
         )}
@@ -193,16 +195,13 @@ export default function UpdatePanel() {
           <div className="dim mono">source latest v{u.latestVersion}</div>
         )}
         {/* spec #301: the ONE outcome line — warn tone when the source could not be read, dim for "not newer"/"no artifact";
-            nothing for no-source / rejected / error / ok (see checkOutcomeLine). */}
+            nothing for rejected / error / ok (see checkOutcomeLine). */}
         {outcome && (
           <div id="update-last-check" className={outcome.tone}>{outcome.text}</div>
         )}
-        {/* issue #271: a snapshot that never received an announced source means every quiet check had nothing to read —
-            say it in the warning tone (the retired card's line and wording), never a silent dim row. */}
-        {u && !u.source && (
-          <div id="update-no-source" className="warn-text">
-            No update source yet — it appears once this client connects to a server that publishes updates.
-          </div>
+        {/* spec #461: the one update source, named read-only — nothing here is editable and no transport badge rides it. */}
+        {u && (
+          <div id="update-source" className="dim small">source: GitHub Releases (official)</div>
         )}
       </div>
       {/* issue #183: the opt-in auto-update switch — desktop only (Android's "auto" is a pre-download + system-install prompt).

@@ -533,12 +533,12 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         var target = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (target is null || !File.Exists(target))
         {
-            return "cannot determine this process's executable path — install the update manually from your idnet server's /downloads page";
+            return "cannot determine this process's executable path — install the update manually from the latest release at https://github.com/idchrono/id-network/releases/latest";
         }
 
         if (!File.Exists(stagedFile)) // checked BEFORE anything is touched: a missing artifact is not a write failure — there is nothing to retry
         {
-            return $"the staged update artifact '{stagedFile}' is missing — download it again, or fetch it manually from your idnet server's /downloads page";
+            return $"the staged update artifact '{stagedFile}' is missing — download it again, or fetch it manually from the latest release at https://github.com/idchrono/id-network/releases/latest";
         }
 
         WarmProcessAssembly();
@@ -745,7 +745,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         var source = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (source is null || !File.Exists(source))
         {
-            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from /downloads"));
+            return Task.FromResult(ServiceInstallResult.Fail("cannot determine this process's executable path — download the client again from the latest release at https://github.com/idchrono/id-network/releases/latest"));
         }
 
         if (o.DryRun)

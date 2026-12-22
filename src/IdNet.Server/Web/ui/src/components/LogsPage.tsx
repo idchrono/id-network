@@ -67,7 +67,7 @@ export default function LogsPage() {
         const res = await fetch(url, { headers: { Authorization: "Bearer " + store.token } });
         if (res.status === 401) {
             // The store's own honest bounce (plan #81 task 11) composed from the live auth mode: with 2FA on the stored credential
-            // is a SESSION, so a 401 means it EXPIRED — only a bare admin token can be rejected. Same composition as DownloadsPage.
+            // is a SESSION, so a 401 means it EXPIRED — only a bare admin token can be rejected.
             showGate(store.totpRequired ? SESSION_EXPIRED_COPY : TOKEN_REJECTED_COPY);
             return null;
         }

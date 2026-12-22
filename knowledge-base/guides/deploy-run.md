@@ -1,11 +1,17 @@
 ---
 type: Guide
 title: Deploy and run
-description: 'End-to-end deployment: server deploy over SSH, the GitHub Actions release (the official client update feed, spec #378), VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
+description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T02:46:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
 sources:
+  - id: spec-461
+    resource: https://github.com/idchrono/id-network/issues/461
+    title: 'GitHub Releases as the only update source — publish-release, update-server.sh and the server downloads gone; the server runs as root by default and updates itself from the Maintenance page; the ordered 3-step rollout, the leftovers to delete, the public-repository requirement'
+  - id: server-update-service
+    resource: src/IdNet.Server/Updates/ServerUpdateService.cs
+    title: The server's own self-update from the official feed (spec #461)
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
     title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
@@ -101,10 +107,7 @@ sources:
     title: 'Self-installing client and server: install/update from the downloads page and retire the install/deploy scripts'
   - id: server-install
     resource: src/IdNet.Server/Install/ServerInstallService.cs
-    title: idnet-server install-service / uninstall-service — user, dirs, 0600 web.env (token via stdin), systemd unit, enable/start; re-run = in-place update
-  - id: publish-release
-    resource: src/IdNet.Server/Install/ReleasePublishCommand.cs
-    title: idnet-server publish-release — ReleasePublisher staging/retention/manifest over a release directory, nothing-changed exit 0, unit-ownership restore
+    title: idnet-server install-service / uninstall-service — root by default (#461; --run-as for a service user), data dir, 0600 web.env (token via stdin), systemd unit with ReadWritePaths= for the root unit, enable/start; re-run = in-place update
   - id: restore-command
     resource: src/IdNet.Server/Install/RestoreCommand.cs
     title: idnet-server restore — host-side restore (stop, safety copy, extract, chown, start)
@@ -143,24 +146,27 @@ and join nodes. Both binaries come from [`scripts/build.sh`](../../scripts/build
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
 secret.
 
-> **TL;DR flow:** build (`build.sh --release`) → scp the release → `idnet-server install-service` +
-> `publish-release` (no secret to supply — the server mints its own key) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
+> **TL;DR flow:** install the server with `INSTALL.md`'s `install-server.sh` one-liner (or scp a built
+> `idnet-server` and run its `install-service`; no secret to supply — the server mints its own key) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record minted by the server; a config without a node key is refused. The deployed server
 > gives you coordination, relay and the admin UI in one SSH trip; the web UI also answers on the mesh
 > via its own `server` node, and that node is the mesh's built-in internet exit — always claiming the gateway
 > role, effective once you approve its device in the web UI (Devices). Releases ALSO ride GitHub Actions: pushing a
 > version tag on a commit merged into `master` (→ stable) or `develop` (→ dev) builds every platform and publishes a
-> GitHub Release whose signed `manifest.json` is the official client update feed (spec #378); pull requests get a
-> verification build + tests with no publishing — the server deploy below stays manual
-> ([Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378)).
+> GitHub Release whose signed `manifest.json` is the official update feed (spec #378) — since spec #461 the **only**
+> update source: clients update from it by themselves and the server updates itself from the web UI's **Server
+> updates** card; pull requests get a verification build + tests with no publishing
+> ([Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378)). Moving an
+> existing deployment over is a one-time, ordered step:
+> [Moving to GitHub-only updates](#moving-to-github-only-updates-spec-461).
 
 ## 0. Build (any dev machine)
 
 ```bash
 # both binaries (self-contained single-file):
 ./scripts/build.sh                            # -> artifacts/idnet-server + artifacts/idnet-client-linux (+ idnet-client-android.apk when an android toolchain is present; --android / --no-android)
-# or the publishable release layout (canonical names + .release-stamp) for the new install/publish flow:
+# or the release layout (canonical names + .release-stamp) — what the release workflow builds:
 ./scripts/build.sh --release --out release
 # version is YYYY.MM.DD.HHMMSS, stamped inside each binary via InformationalVersion (not in the file name);
 # pin with --version V or $BUILD_VERSION if you want reproducible builds.
@@ -169,8 +175,8 @@ secret.
 ## Release via GitHub Actions (the official client update feed, spec #378)
 
 Pushing a version tag builds every release platform in ONE pass and publishes a GitHub Release whose signed
-`manifest.json` becomes the **official client update feed** — the built-in root (`UpdateFeeds.OfficialRoot`) that
-clients which never heard of a server check ([official update feed](../features/client-updates/official-update-feed.md)).
+`manifest.json` becomes the **official update feed** — the built-in root (`UpdateFeeds.OfficialRoot`) every client
+and, since spec #461, the server itself check — the only update source ([official update feed](../features/client-updates/official-update-feed.md)).
 A release is cut **only from a commit of `master` or `develop`**: a tag on `master` publishes a **stable** release
 (the one `releases/latest` serves), a tag on `develop` publishes a **dev** release (marked prerelease, so it stays out
 of `releases/latest`); a tag on any other commit is refused without publishing. Pull
@@ -182,7 +188,8 @@ this gate without the workload, but the suite's restore graph walks `IdNet.Clien
 job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, so the step is back), `web-ui-tests`
 (both vitest suites concurrently, Node 24), `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
---release` layout, the GitHub Release and server-rendered install bootstraps, `update-server.sh`, `open-firewall.sh`)
+--release` layout, the GitHub Release install bootstraps, `open-firewall.sh`; the server-rendered bootstrap and
+`update-server.sh` harnesses were deleted with their subjects in #461)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
 fails on any gate result other than success; a new gate only joins its `needs`). The repository ruleset (`develop` +
 `master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
@@ -193,15 +200,17 @@ The .NET SDK comes from the root `global.json` (10.0.100, `rollForward: latestFe
 and the CLI honours — without it the runner's newest preinstalled SDK (11.x) silently built everything. Every job has
 a `timeout-minutes` ceiling; the `concurrency` group cancels superseded PR runs and never a `develop` run.
 Wall-clock ≈ the slowest gate (~6 min, the dotnet suite).
-The server's code is NOT touched: the workflow does not deploy to the VPS (server updates stay manual — from the
-release's `idnet-server-linux-x64` asset or the `update-server.sh` flow below), and the server's own `/downloads/`
-catalog keeps working as before for announced sources ([downloads endpoint](../features/client-updates/downloads-endpoint.md)).
+The workflow does not deploy to the VPS: a running server finds the release itself (its ~6 h check, or **check now**
+on the Maintenance page's **Server updates** card) and installs it on the admin's press
+([server self-update](../features/server-web-ui/server-self-update.md)); a host that cannot self-update is updated
+with `INSTALL.md`'s `install-server.sh` or the release's `idnet-server-linux-x64` asset.
 
 **One-time key mint (operator).** Generate a 32-byte Ed25519 seed, take its public half
 (`UpdateSigning.PublicHex(seed)`) and paste it into `UpdateFeeds.OfficialReleasePublicKeyHex`; the seed goes into the
 GitHub secret `IDNET_RELEASE_SIGN_KEY` plus an offline backup — only the public half ever enters the repository.
-Prerequisite: the repository must be **public** — private-repo release assets are not downloadable without a token
-(an operator action outside the implementation).
+Prerequisite: the repository must be **public** — private-repo release assets are not downloadable without a token,
+and since #461 there is no fallback source: a private repository leaves every client and the server with no update
+path (an operator action outside the implementation).
 
 Per release:
 
@@ -248,8 +257,8 @@ pinned to the stable `master` branch. Each static
 script reads `https://github.com/idchrono/id-network/releases/latest/download/manifest.json`, verifies the artifact's
 sha256 and runs the binary's own `install-service`, which installs the client as a system service or updates an
 existing install in place; re-running the same command updates it
-([install and update](../features/client-updates/install-service.md)). The server's `/downloads/` page is a release
-catalog only since spec #386 (the legacy `/downloads/install*.sh` routes remain reachable by direct URL). A manual
+([install and update](../features/client-updates/install-service.md)). The server hosts no downloads since spec #461
+(its `/downloads/` page and `/downloads/install*.sh` routes are gone). A manual
 `scp` of the built binary still works for a machine with no GitHub access (`chmod +x` it there; `--config <link>` to
 enrol).
 
@@ -261,51 +270,38 @@ shared secret** to admit clients (they are minted in the admin UI): on first sta
 (`<data>/server-key.json`) and every client authenticates it in a per-client session handshake — see
 [Per-client session keys](#per-client-session-keys-server-key-file-and-reissuing-configs).
 
-From any dev machine, without SSHing in first — one command builds the release, copies it over, and lets the binary
-install itself and publish the clients:
+Install the server with the `INSTALL.md` one-liner — it reads the official release manifest, verifies the
+`idnet-server-linux-x64` artifact and runs its `install-service` (flags after `sh -s --`):
 
 ```bash
-./scripts/update-server.sh root@1.2.3.4                                   # build → copy → install-service → publish-release
-./scripts/update-server.sh root@1.2.3.4 --rids "linux-x64 linux-arm64"    # both Linux client arches
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --force --web-port 8787
 ```
 
-`scripts/update-server.sh` is the thin transport around the product commands below (no unit/manifest logic of its own;
-the old shell deploy scripts stay retired): it keeps `/opt/idnet/idnet-server.prev` for rollback, accepts `--force`
-plus the install flags, takes the admin token over ssh stdin and `--no-clients` for a server-only update. After a
-successful `publish-release` it **prunes the release artifacts** it staged — on the host, exactly the top-level files
-of this run's staging dir, each by explicit name (`rm -f -- '<name>' …`; `idnet-server`, `idnet-server.prev` and
-`.release-stamp` stay), never any other file in `--remote-dir`, which is operator-chosen (#320; a staged name holding a
-quote skips the remote prune with a `WARN`, the deploy still succeeds) — and the local `artifacts/release-<version>/`,
-because the published copies in the server's downloads dir are the single canonical store (#236); pass `--keep-stage` to keep the staged trees. The manual
-steps:
+or by hand from a local build (a host with no GitHub access):
 
 ```bash
 ./scripts/build.sh --release --out release          # server (idnet-server + copied idnet-server-linux-x64/-arm64) + desktop clients under canonical names (one Linux RID per pass)
-ssh root@1.2.3.4 mkdir -p /opt/idnet
-scp -r release/. root@1.2.3.4:/opt/idnet/
-ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server install-service'          # user, unit, dirs, enable + start
-ssh root@1.2.3.4 'cd /opt/idnet && ./idnet-server publish-release /opt/idnet --dl-dir /var/lib/idnet-downloads'
+scp release/idnet-server root@1.2.3.4:/tmp/
+ssh root@1.2.3.4 'sudo /tmp/idnet-server install-service'                    # root unit, data dir, enable + start
 ```
 
-`publish-release` resolves its downloads dir as `--dl-dir` → `IDNET_DL_DIR` → the installed unit's
-`IDNET_DL_DIR`/`--dl-dir` → the sibling of `--data`; the explicit flag above pins the service's directory (the one
-the admin UI and `/downloads/` serve), so publishing from `/opt/idnet` cannot create a side directory the server
-never reads.
+`scripts/update-server.sh` and `idnet-server publish-release` were deleted by spec
+[#461](https://github.com/idchrono/id-network/issues/461): the server hosts no client artifacts, so there is nothing
+to publish to it.
 
 - **`install-service`** (`src/IdNet.Server/Install/ServerInstallService.cs`) does what the deleted shell installer did:
-  copies the binary to `/usr/local/bin/idnet-server`, creates the `idnet` system user, `/var/lib/idnet` +
-  `bundle-extract` + the downloads dir, the optional `/etc/idnet/web.env` (0600; the token comes from
-  `--web-token-stdin` — or `--web-token-file` — never argv, #211), the `idnet-server.service` unit (rendered by the
-  shared `IdNet.Core.Install.SystemdUnit`), then `daemon-reload` + `enable --now` and a bounded `is-active` wait.
-  `--web-port [PORT]` / `--web-port off`, `--trust-proxy` (repeatable), `--dl`/`--no-dl`, `--dl-dir`, `--tcp`,
-  `--udp`, `--data`, `--run-as`, `--prefix`, `--unit`, `--dry-run`. Re-running it **updates the binary and restarts
-  the service while keeping state, unit and env file**; `uninstall-service [--purge-data]` removes it.
-- **`publish-release <dir>`** (`src/IdNet.Server/Install/ReleasePublishCommand.cs`) feeds the release directory through
-  the same `ReleasePublisher` the admin UI uses: per-platform retention, the merged `manifest.json`, and a
-  byte-identical re-publish prints `nothing changed` and exits 0. It then restores ownership of the downloads dir to
-  the unit's `User=`. The running server's `DownloadsState` top-level watcher hot-reloads the catalog, so the release
-  is announced without a restart. `--version` overrides the stamp from `<dir>/.release-stamp`; `--dl-dir` targets a
-  local/CI directory.
+  copies the binary to `/usr/local/bin/idnet-server`, runs the service **as root by default** since #461 (no service
+  account; `chown -R root:root` of the data dir — `--run-as USER` keeps an unprivileged account, which can check for
+  updates but not install them), creates `/var/lib/idnet` + `bundle-extract`, the optional `/etc/idnet/web.env` (0600;
+  the token comes from `--web-token-stdin` — or `--web-token-file` — never argv, #211), the `idnet-server.service` unit
+  (rendered by the shared `IdNet.Core.Install.SystemdUnit`; the root unit carries `ReadWritePaths=<prefix>` so the
+  server can replace its own binary), then `daemon-reload` + `enable --now` and a bounded `is-active` wait.
+  `--web-port [PORT]` / `--web-port off`, `--trust-proxy` (repeatable), `--tcp`, `--udp`, `--data`, `--run-as`,
+  `--prefix`, `--unit`, `--force`, `--dry-run`; the retired `--dl` / `--no-dl` / `--dl-dir DIR` are accepted and
+  ignored with a warning. Re-running it **updates the binary and restarts the service while keeping state, unit and
+  env file**; `uninstall-service [--purge-data]` removes it
+  ([install and update](../features/client-updates/install-service.md#server-install--update)).
 - **One `--release` pass covers the server and one Linux RID's clients**; a second pass
   (`--release -r linux-arm64 --out release`) adds that client and merges `.release-stamp`. macOS/Windows cross-builds
   ride the first pass as before — and since spec #380 the OpenWrt musl cross-build (`idnet-client-openwrt-arm64`,
@@ -315,22 +311,11 @@ never reads.
   (`idnet-server-linux-x64` / `idnet-server-linux-arm64`, spec #234) — a copy, not a rename, so `install-service` still
   finds the plain `idnet-server` in the release dir; the merged `.release-stamp` RID set then carries the `server-*`
   names alongside the client ones.
-- **Client artifacts ship with the server** when you publish as above. The admin web UI's Downloads card remains the
-  browser path (upload a staged folder); both go through the same kernel. Downloads are configured by
-  `install-service` (`--web-port [PORT]` default 8787, `--dl-dir DIR` default `/var/lib/idnet-downloads`; the unit gets
-  `IDNET_DL=1 IDNET_DL_DIR=<dir>` as `Environment=` lines — and `--web-port off` means no downloads either, they live on the web host) and served unauthenticated
-  under the **web port's** `/downloads/` — on the mesh at `http://<overlay-ip>:8787/downloads/`, and publicly only
-  through a reverse proxy in front of the web port (`https://<domain>/downloads/`,
-  [web-admin-public-exposure](web-admin-public-exposure.md)). No port of its own and no firewall rule. Across the dl
-  root exactly one latest artifact per platform survives (plan #132; a platform a newer release skipped keeps its
-  older copy); rollback = delete a release from the card (or publish an older retained folder again) — clients never
-  auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md),
-  [client self-update](../features/client-updates/client-self-update.md),
-  [install and update](../features/client-updates/install-service.md).
-
-On the target itself `./idnet-server install-service` re-runs the same install/update path (`--dry-run` previews). The unit runs as a dedicated **`idnet`** system user
-(non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded mesh node (the
-server's one mesh member — device `server`). The server always joins its own mesh as the mesh's **built-in internet
+On the target itself `./idnet-server install-service` re-runs the same install/update path (`--dry-run` previews). The unit runs as **root**
+by default since #461 (no key file to supply — see above), confined by the unit: the capability bounding set is
+`CAP_NET_ADMIN` alone, `NoNewPrivileges=true`, `ProtectSystem=full` + `ProtectHome=true` with `ReadWritePaths=` for the
+binary's directory only, and `DeviceAllow=/dev/net/tun rw` for the embedded mesh node (the server's one mesh member —
+device `server`). The server always joins its own mesh as the mesh's **built-in internet
 exit** ([#334](https://github.com/idchrono/id-network/issues/334)): the gateway claim is advertised on every
 registration and the host forwards + MASQUERADEs the mesh's internet traffic, but the role is effective only after
 the operator approves the `server` device in the web UI (Devices) — the same #213 toggle that later revokes it (the
@@ -389,10 +374,15 @@ supported alternative or addition
   node comes up with **empty logs and empty dashboard history**. Restore it with
   `sudo idnet-server restore idnet-backup-….tar.gz` on the host (stop → safety-copy the data dir to
   `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
-- **Update** = re-run `idnet-server install-service`: the binary is replaced and the service restarted in place; the
-  unit, `/var/lib/idnet` and the token already in `/etc/idnet/web.env` are kept (`--web-token-stdin` replaces it).
-  Add `--force` to rewrite the unit from changed `--web-port`/`--dl`/`--trust-proxy` flags — without it the
-  existing service definition stays authoritative. **Breaking since [#236](https://github.com/idchrono/id-network/issues/236):**
+- **Update** = the Maintenance page's **Server updates** card since #461: the server checks the official feed at
+  start and every ~6 h (or on **check now**), and **Update** downloads the release, verifies it against the
+  release-key-signed manifest, replaces the binary and exits in order — systemd's `Restart=always` starts the new
+  build, every client reconnects ([server self-update](../features/server-web-ui/server-self-update.md)). It needs the
+  root unit started by systemd; otherwise the card shows why and `INSTALL.md`'s `install-server.sh … --force` command.
+  Re-running `idnet-server install-service` (or the one-liner) still updates in place: the binary is replaced and the
+  service restarted; the unit, `/var/lib/idnet` and the token already in `/etc/idnet/web.env` are kept
+  (`--web-token-stdin` replaces it). Add `--force` to rewrite the unit from changed `--web-port`/`--trust-proxy`/`--run-as`
+  flags (and re-own the data dir for the unit's user) — without it the existing service definition stays authoritative. **Breaking since [#236](https://github.com/idchrono/id-network/issues/236):**
   an existing unit whose `ExecStart` passes a removed flag (`--web`, `--web-host`, the trust-proxy/public-IP/networks/downloads/token
   flags) exits 2 after the binary update — the supported fix is one re-run of `install-service --force` (the self-update path of [#215](https://github.com/idchrono/id-network/issues/215));
   everything those flags carried lives in `settings.json` / the `Environment=` lines of the rewritten unit.
@@ -401,22 +391,14 @@ supported alternative or addition
   re-run `install-service --force` and follow the guide's
   [removal note](web-admin-public-exposure.md#removing-the-built-in-tls-spec-252) (the stored update source and the
   leftover `<data>/tls/`).
-  Publishing a new client release is the GitHub Actions release (spec #378 — push a version tag; see
-  [Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378));
-  `idnet-server publish-release <release-dir>` (or the admin card) remains for the server's own `/downloads/`
-  catalog. The version stamp lives inside the binary
+  Publishing a release is the GitHub Actions release (spec #378 — push a version tag; see
+  [Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378)) — the only
+  publishing path since #461. The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
-  Clients can update themselves independently of server deploys: a release published through the admin UI is announced
-  live over the control channel (`update-notify`) and at each new registration from the hot-reloaded catalog, and that
-  announcement makes connected clients check their update source at once — the server's own root, which every connect
-  stores as that ONE source — so they pick it up without reconnecting; a client that never heard of a server (fresh
-  install, or the pre-feed migration dropped the source) checks the built-in official update feed instead
-  ([official update feed](../features/client-updates/official-update-feed.md), [client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g.
-  `https://<domain>/downloads/` behind a reverse proxy) is its public update source — set on the admin Downloads page or
-  pinned with `--public-url` / `IDNET_PUBLIC_URL` (a loopback host is refused); with neither, it is
-  the mesh root `http://<overlay-ip>:8787/downloads/`, so clients update only while connected — **off-mesh updates need
-  the public source** ([downloads endpoint](../features/client-updates/downloads-endpoint.md#public-update-source)).
+  Clients update themselves independently of server deploys: every client checks the official update feed at start,
+  every ~6 h and on "check now", whether connected or not; the server announces nothing any more
+  ([official update feed](../features/client-updates/official-update-feed.md), [client self-update](../features/client-updates/client-self-update.md)).
   Upgrading a host deployed before issue #40: the separate downloads port is removed — delete the stale `ufw` rule for
   it (`sudo ufw delete allow 8789/tcp`) and any NPM `location /downloads/` that proxied to it
   ([web-admin-public-exposure](web-admin-public-exposure.md#npm-hardening-advanced-tab)).
@@ -546,6 +528,56 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   HTTP an on-path attacker can read it or swap `serverPubHex` for its own key. Hand links out through the `ssh -L`
   tunnel or publish the web UI behind a TLS reverse proxy ([web-admin-public-exposure](web-admin-public-exposure.md)).
 
+## Moving to GitHub-only updates (spec #461)
+
+Since spec [#461](https://github.com/idchrono/id-network/issues/461) the [official update feed](../features/client-updates/official-update-feed.md)
+(the project's GitHub Releases) is the only update source: the server no longer hosts client downloads, announces no
+update root and mints no update-signing key, and it updates itself from the Maintenance page's **Server updates**
+card ([server self-update](../features/server-web-ui/server-self-update.md)). A deployed pre-#461 client, however,
+stores the root its server last announced and keeps polling it — once the server stops serving `/downloads/`, that
+client would never find a new build. The move is therefore **one ordered, one-time operator step**:
+
+1. **Merge and tag a release** (the first #461 build). GitHub publishes the new GitHub-only clients and server.
+2. **Before upgrading the server, publish that same release one last time through the CURRENT server's upload** —
+   the Downloads card or `idnet-server publish-release` of the old build. Connected clients self-update to the new
+   build as before; on its first load the `update-settings.json` `feedEpoch 2` migration drops the stored server
+   source, and from then on the client checks GitHub only
+   ([client self-update](../features/client-updates/client-self-update.md#update-source-the-official-feed-spec-461)).
+3. **Only then update the server once by hand** with `INSTALL.md`'s `install-server.sh`, passing `--force` plus the
+   flags the host was installed with — `--force` rewrites the unit from the flags given:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --force --web-port 8787 --trust-proxy 172.31.99.0/24
+   ```
+
+   The rewritten unit runs as **root** with `ReadWritePaths=` for the binary's directory, and `--force` re-owns the
+   data dir (`chown -R root:root`) before writing it, so a host that ran as `idnet` keeps reading its 0600 state; a
+   backup dir configured outside the data dir (the `directory` in `<data>/backups.json`) is re-owned too, but never
+   recursively — only the dir itself and the `idnet-backup-*.tar.gz` archives directly in it — so backups keep writing;
+   a backup dir that contains the data dir (or a filesystem root) is skipped with a note ([install and update](../features/client-updates/install-service.md#server-install--update)). From then on the
+   **Server updates** card installs new releases. An old deploy command's `--dl` / `--no-dl` / `--dl-dir` are
+   accepted with a warning.
+
+**Stranded devices.** A device that missed step 2 — offline, or never connected during it — and every pre-#378 client
+(which does not know the official feed at all) never update by themselves: reinstall them once with the `INSTALL.md`
+one-liner (on Android, the APK from the [latest release](https://github.com/idchrono/id-network/releases/latest)).
+
+**Leftovers safe to delete** after step 3: the old downloads dir `/var/lib/idnet-downloads` (or wherever
+`IDNET_DL_DIR` pointed) and the retired signing key `<data>/update-sign-key.json`. Nothing reads either any more. The
+retired `settings.json` keys (`downloadsEnabled`, `downloadsDir`, `publicDownloadsUrl`) drop by themselves on the
+next settings save. A unit that still carries `--public-url` or `IDNET_DL`, `IDNET_DL_DIR`, `IDNET_PUBLIC_URL`,
+`IDNET_DL_PORT` keeps starting but logs one "… is ignored: the server no longer hosts client downloads …" Warn per
+input at **every** start until step 3's `--force` rewrite removes them. A reverse-proxy `location /downloads/` (the
+[public-exposure guide](web-admin-public-exposure.md)) can go too — the path now answers `404`.
+
+**The repository must stay public.** Release assets of a private repository are not downloadable without a token, and
+there is no fallback source any more: every client and the server would record `unreachable` on every check.
+
+**Recovering from a bad server build.** The self-update has no automatic rollback: a new binary that crash-loops
+leaves the server down. Download the previous release's `idnet-server-linux-x64` asset from the
+[releases page](https://github.com/idchrono/id-network/releases) and run `sudo ./idnet-server-linux-x64 install-service`
+on the host — it replaces the binary and keeps the unit, the data and the token.
+
 ## One-time steps when upgrading to the 2026-10-31 release
 
 This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writes and accepts only the current shapes
@@ -670,7 +702,7 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 ## Remote host permissions (sudo requirement)
 
 Every install (`idnet-server install-service`, or the client's `install-service` behind the install command from
-`INSTALL.md` — or the legacy `/downloads/` bootstrap) registers a **systemd system unit**, so it needs a target with systemd (`/run/systemd/system` present — containers
+`INSTALL.md`) registers a **systemd system unit**, so it needs a target with systemd (`/run/systemd/system` present — containers
 without it fail) and **root** (the command refuses a non-root run; run it via `sudo`). A non-root SSH session is fine as
 long as `sudo -n true` succeeds: an interactive password prompt cannot be answered in a non-tty provisioning step, and
 `sudo -n` is exactly what distinguishes the two. On Fedora/RHEL the wheel group grants
@@ -805,13 +837,13 @@ ufw (preferred when installed) — the rules in the order they are applied:
 |---|---|---|
 | 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
 | 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
-| 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
-| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
+| 3 | `ufw allow in on idnetE0` | everything from mesh peers: the admin web UI on the overlay IP, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
+| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port, e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
 | 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
 | 6 | `ufw --force enable` | **last**, when every allow is in place |
 
-There is no downloads-port rule (client downloads ride the web port since issue #40); an old unit's `IDNET_DL_PORT` env is
-accepted and ignored with a note. A rule for the removed downloads port left on an older host is not deleted by the
+There is no downloads-port rule (the server hosts no downloads since #461; before that they rode the web port since
+issue #40); an old unit's `IDNET_DL_PORT` env is accepted and ignored with one startup Warn. A rule for the removed downloads port left on an older host is not deleted by the
 script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
 
 - **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet
@@ -914,8 +946,8 @@ floor, architecture and dependencies before any download or host change, verifie
 ssh root@router 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh -s -- --join "<link>" --web-host 192.168.1.1'
 ```
 
-The legacy server-hosted commands (`/downloads/install.sh?base=…`, `/downloads/install-openwrt.sh?base=…`) still work
-by direct URL for a server's own catalog ([downloads endpoint](../features/client-updates/downloads-endpoint.md#install-bootstraps-specs-215-234-380)).
+The server-hosted commands (`/downloads/install.sh?base=…`, `/downloads/install-openwrt.sh?base=…`) are gone with the
+server's downloads (#461) — use the GitHub bootstraps above.
 
 The role is part of the service arguments (`--exit-node`); changing it means re-installing with or without the flag (or
 editing the unit), because an update deliberately never rewrites the service definition. `--exit-node` writes

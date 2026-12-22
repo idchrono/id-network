@@ -20,18 +20,18 @@ A release is a tag `YYYY.MM.DD.HHMM` (UTC) with **no `v` prefix**: `.github/work
 
 # Web UI demo mode
 
-Both SPAs (and the server's public join/downloads pages) have a **dev-only fixture backend** — the review surface for every UI change, for a human and for an agent. `npm run dev:demo --workspace …` sets `IDNET_UI_DEMO=1`, the Vite plugin answers `/api/*` from `demo/fixtures.ts` (the server demo also serves `/join/{token}` + `/status`, `/downloads/` and `/downloads/manifest.json`), and `npm run build` / `npm test` never load it. Install once at the repo root with `npm ci` (Node 20+; one lockfile covers both workspaces).
+Both SPAs (and the server's public join page) have a **dev-only fixture backend** — the review surface for every UI change, for a human and for an agent. `npm run dev:demo --workspace …` sets `IDNET_UI_DEMO=1`, the Vite plugin answers `/api/*` from `demo/fixtures.ts` (the server demo also serves `/join/{token}` + `/status`), and `npm run build` / `npm test` never load it. Install once at the repo root with `npm ci` (Node 20+; one lockfile covers both workspaces).
 
 | app | command | sign-in | state switches |
 |---|---|---|---|
 | client | `npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort` → <http://localhost:5201/> | `?token=demo` | `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`, `IDNET_UI_DEMO_EXITNODE=1|degraded`, `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable`, `IDNET_UI_DEMO_RESET=ok|leftovers` |
-| server | `npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort` → <http://localhost:5202/> | type the token `demo` into the gate (no `?token=` boot path) | `IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off\|pending\|on`, `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_RELEASES=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_PINNED=1`, `IDNET_UI_DEMO_BIND=restart`, `IDNET_UI_DEMO_TRUST=env`, `IDNET_UI_DEMO_DOWNLOADS=off`, `IDNET_UI_DEMO_EXIT=on\|pending\|degraded`, `IDNET_UI_DEMO_TEMP=none` |
+| server | `npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort` → <http://localhost:5202/> | type the token `demo` into the gate (no `?token=` boot path) | `IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off\|pending\|on`, `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_BIND=restart`, `IDNET_UI_DEMO_TRUST=env`, `IDNET_UI_DEMO_EXIT=on\|pending\|degraded`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_SERVERUPDATE=current\|available\|error\|unavailable\|updating` |
 
 Rules for an agent doing UI work:
 
 - A UI change is checked **in the demo**, at 1440 and 390 px, in the states the mock/approval covers — never reported as done from reading the code. The demo is deterministic (fixed seed, timestamps relative to start), so screenshots are comparable.
 - Every visual claim comes with captures regenerated from the running demo: `node scripts/ui-visual-check.mjs` (client → `.tmp/docs/design/146-control-center/`) or `node scripts/ui-visual-check-server.mjs` (server → `.tmp/docs/design/155-server-control-center/`). The captures are task scratch under `.tmp/` — never committed.
-- Every interface is a **Storybook primitive**: `npm run storybook` (port 6006) — add or update the primitive's story, and the page composite under the app's `storybook/` folder (`Server/Composites` renders the seven server surfaces from the same fixtures). Page-specific stylesheets are not allowed; the server's `page-style-guard.test.ts` fails if one returns.
+- Every interface is a **Storybook primitive**: `npm run storybook` (port 6006) — add or update the primitive's story, and the page composite under the app's `storybook/` folder (`Server/Composites` renders the six server surfaces from the same fixtures). Page-specific stylesheets are not allowed; the server's `page-style-guard.test.ts` fails if one returns.
 - After any Web UI change, regenerate the committed single-file bundles with `scripts/ui-build.sh`, which keeps `src/IdNet.Server/Web/static/favicon.ico` in place itself.
 
 # Project knowledge base

@@ -143,16 +143,14 @@ const demoUpdate = (): UpdateResponse => {
   const k = env?.IDNET_UI_DEMO_UPDATES;
   const auto = env?.IDNET_UI_DEMO_AUTOUPDATE;
   const autoFields = { autoUpdate: auto === "on" || auto === "pinned", ...(auto === "pinned" ? { autoUpdatePinned: true } : {}) };
-  const url = "https://mesh-control.example-company-infrastructure.net/downloads/2026.10.26-9f8e7d/idnet-client-windows-x64.zip";
+  const url = "https://github.com/idchrono/id-network/releases/download/2026.10.26-9f8e7d/idnet-client-windows-x64.zip";
   const version = "2026.10.26-9f8e7d";
-  // Issue #271: an offer is BORN from an announced source, so every announced row rides one; the source-less "up-to-date"
-  // row below is the honest wire shape of a client whose server publishes nothing (the engine never leaves Idle without a
-  // source) — the shape that makes the card's "No update source yet" warn line reviewable in the demo.
-  const source = "https://mesh-control.example-company-infrastructure.net/downloads/";
+  // Spec #461: every snapshot names the ONE source — the official feed root (GitHub Releases), read-only on the card.
+  const source = "https://github.com/idchrono/id-network/releases/latest/download/";
   // Spec #301: the recorded check stamp rides the same offset-from-start convention as every other demo timestamp, so "last check
   // 4 min ago" reads the same on every start and captures compare.
   const lastCheckAt = ago(240);
-  if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", staged: false, downloading: false, ...autoFields };
+  if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", source, staged: false, downloading: false, ...autoFields };
   if (k === "not-newer")
     // spec #301: the check reached the source and it publishes nothing newer — currentVersion is the newest, named in the detail
     return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", source, staged: false, downloading: false, lastCheck: { atUtc: lastCheckAt, outcome: "not-newer", detail: "2026.10.20-1a2b3c" }, ...autoFields };
@@ -161,7 +159,7 @@ const demoUpdate = (): UpdateResponse => {
     return { currentVersion: "2026.10.20-1a2b3c", state: "up-to-date", source, staged: false, downloading: false, lastCheck: { atUtc: lastCheckAt, outcome: "unreachable", detail: "The SSL connection could not be established: certificate verify failed" }, ...autoFields };
   if (k === "no-artifact")
     // spec #301: the release is newer, but it publishes no client artifact for this machine's platform — latestVersion names it
-    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "up-to-date", source, staged: false, downloading: false, lastCheck: { atUtc: lastCheckAt, outcome: "no-artifact", detail: "the selected source publishes no client artifact for osx-arm64" }, ...autoFields };
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "up-to-date", source, staged: false, downloading: false, lastCheck: { atUtc: lastCheckAt, outcome: "no-artifact", detail: "the official feed publishes no client artifact for osx-arm64" }, ...autoFields };
   if (k === "error")
     return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "error", version, url, source, error: "download failed: sha256 mismatch — the artifact was not applied", staged: false, downloading: false, ...autoFields };
   if (k === "staged")

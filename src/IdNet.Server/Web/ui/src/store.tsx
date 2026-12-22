@@ -7,7 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import type { ReactNode } from "react";
 import { useToasts } from "@idnet/ui"; // plan #66 P5: the kit toast machinery — 4.2 s info, fold ×N, sticky errors, aria-live
 import type { ToastItem as KitToastItem } from "@idnet/ui";
-import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent, TempReport } from "./types";
+import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, PresenceEvent, TempReport } from "./types";
 import { createApi, type ApiFn, type AuthStatusResponse } from "./api";
 import { applyDeltaResponse, applyFullResponse, emptyDashboardCache, type DashboardCache, type DashboardRange } from "./dashboardCache";
 import { ADMIN_TOKEN_TERM } from "./glossary";
@@ -57,7 +57,7 @@ export interface Store {
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
     activeTab: TabId; // which tab is selected in the tab bar (default "overview"; not persisted — boot lands on Overview, or on Logs for a shared "#/logs?…" link)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
-    downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
+    serverUpdateRev: number; // bumped by every SSE `server-update` record (spec #461) — the Server updates card watches it and re-GETs
     tempData: TempReport | null; // cached GET /api/temp for the Maintenance temporary-files card (spec #237 S4) — never polled, the card refreshes after a clean
     dashboard: DashboardCache; // selected range + host-history cache — survives tab switches so polling resumes with a delta
     totpRequired: boolean; // live GET /api/auth/status answer — gate code field + which 401 copy is honest (plan #81 task 11)
@@ -76,7 +76,7 @@ type Action =
     | { type: "server-address-rev" } // SSE `address` while add-device is open — the card watches this and re-GETs
     | { type: "set-tab"; tab: TabId } // tab bar click — switch active tab
     | { type: "backups-data"; data: BackupsResponse | null } // loadBackups() result stored for the backups tab
-    | { type: "downloads-data"; data: DownloadsResponse | null } // loadDownloads() result stored for the downloads tab
+    | { type: "server-update-rev" } // SSE `server-update` — the Server updates card refetches GET /api/server/update (spec #461)
     | { type: "temp-data"; data: TempReport | null } // loadTemp() result stored for the Maintenance temp card (spec #237 S4)
     | { type: "dashboard-range"; rangeHours: DashboardRange } // range selector — the cache is kept (a narrower range slices it)
     | { type: "dashboard-full"; resp: DashboardResponse; rangeHours: DashboardRange } // full GET /api/dashboard?range=Xh
@@ -109,8 +109,8 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, activeTab: a.tab };
         case "backups-data":
             return { ...s, backupsData: a.data };
-        case "downloads-data":
-            return { ...s, downloadsData: a.data };
+        case "server-update-rev":
+            return { ...s, serverUpdateRev: s.serverUpdateRev + 1 };
         case "temp-data":
             return { ...s, tempData: a.data };
         case "dashboard-range":
@@ -140,7 +140,7 @@ function initStore(): Store {
         // hash at mount, so the link opens the console already filtered instead of the dashboard.
         activeTab: window.location.hash.startsWith("#/logs") ? "logs" : "overview",
         backupsData: null,
-        downloadsData: null,
+        serverUpdateRev: 0,
         tempData: null, // the disk inventory loads when the Maintenance card first mounts, not at sign-in (spec #237 S4)
         dashboard: emptyDashboardCache(),
         totpRequired: false, // unknown until GET /api/auth/status lands; failures keep the token-only layout
@@ -166,7 +166,6 @@ export interface Admin {
     closeModal(): void;
     setTab(tab: TabId): void; // tab bar click — switch active tab
     loadBackups(): Promise<void>; // GET /api/backups and store result in store.backupsData (no modal)
-    loadDownloads(): Promise<void>; // GET /api/downloads and store result in store.downloadsData (no modal)
     loadTemp(): Promise<TempReport | null>; // GET /api/temp and store result in store.tempData; resolves the report, or null when the read failed (spec #237 S4)
     setRange(rangeHours: DashboardRange): void; // dashboard range selector — keeps the history cache
     applyFull(resp: DashboardResponse, rangeHours: DashboardRange): void; // replace the dashboard history (cache now covers rangeHours)
@@ -219,15 +218,6 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         try {
             const data = await apiRef.current<BackupsResponse>("/api/backups");
             dispatch({ type: "backups-data", data });
-        } catch (e) {
-            toast((e as Error).message, true);
-        }
-    }, [toast]);
-
-    const loadDownloads = useCallback(async (): Promise<void> => {
-        try {
-            const data = await apiRef.current<DownloadsResponse>("/api/downloads");
-            dispatch({ type: "downloads-data", data });
         } catch (e) {
             toast((e as Error).message, true);
         }
@@ -335,13 +325,12 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 return;
             }
             toast(d.status === "completed" ? `backup created: ${d.fileName || ""}` : "backup failed");
-            // contract: events are cache invalidation — refetch for truth while the Maintenance tab (backups + downloads) is open
+            // contract: events are cache invalidation — refetch for truth while the Maintenance tab is open
             if (activeTabRef.current === "maintenance") void loadBackups();
         });
-        es.addEventListener("downloads", () => {
-            // publish/delete changed the catalog server-side — refetch for truth while the Maintenance tab is open
-            if (activeTabRef.current === "maintenance") void loadDownloads();
-        });
+        // spec #461: the server's own update state moved (a check landed, an install started or failed) — cache
+        // invalidation like every event: the Server updates card re-GETs /api/server/update on the bump.
+        es.addEventListener("server-update", () => dispatch({ type: "server-update-rev" }));
         es.onopen = () => {
             sseRetryRef.current.delayMs = SSE_RETRY_MIN_MS; // a working stream restarts the backoff ladder
             dispatch({ type: "conn", live: true });
@@ -354,7 +343,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             esRef.current = null;
             scheduleSseRetry();
         };
-    }, [closeSse, toast, refreshServerAddress, loadClients, loadBackups, loadDownloads, scheduleSseRetry]);
+    }, [closeSse, toast, refreshServerAddress, loadClients, loadBackups, scheduleSseRetry]);
     connectSseRef.current = connectSse;
 
     const showGate = useCallback(
@@ -439,7 +428,6 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             },
             setTab,
             loadBackups: () => loadBackups(),
-            loadDownloads: () => loadDownloads(),
             loadTemp: () => loadTemp(),
             setRange(rangeHours) {
                 dispatch({ type: "dashboard-range", rangeHours });
@@ -451,7 +439,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 dispatch({ type: "dashboard-delta", resp });
             },
         }),
-        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads, loadTemp, setAuthStatus],
+        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadTemp, setAuthStatus],
     );
 
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

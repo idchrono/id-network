@@ -201,7 +201,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.NotNull(err);
         Assert.Contains("cannot write", err!);   // names the failure...
         Assert.Contains(exe, err);               // ...at this exact path...
-        Assert.Contains("/downloads", err);      // ...and points at the manual fallback (the server's public download page) — an actionable error, not a crash
+        Assert.Contains("/releases/latest", err);      // ...and points at the manual fallback (the latest GitHub release) — an actionable error, not a crash
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(exe)); // the installed binary is untouched
         Assert.False(File.Exists(exe + ".new")); // no partial artifact left behind
     }
@@ -218,7 +218,7 @@ public class SelfUpdateInstallTests : IDisposable
 
         Assert.NotNull(err);
         Assert.Contains("missing", err!);
-        Assert.Contains("/downloads", err); // manual fallback stays available
+        Assert.Contains("/releases/latest", err); // manual fallback stays available
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe)); // the installed binary is untouched
     }
 
@@ -250,7 +250,7 @@ public class SelfUpdateInstallTests : IDisposable
 
         Assert.NotNull(err);
         Assert.Contains("executable path", err!); // names what went wrong...
-        Assert.Contains("/downloads", err);       // ...and points at the manual fallback — actionable, never a crash
+        Assert.Contains("/releases/latest", err);       // ...and points at the manual fallback — actionable, never a crash
         Assert.False(File.Exists(missing));       // nothing was created or replaced
         Assert.Null(plan);
     }
@@ -456,7 +456,7 @@ public class SelfUpdateInstallTests : IDisposable
 
         Assert.NotNull(err);
         Assert.Contains("missing", err!);      // same actionable contract as Linux/macOS...
-        Assert.Contains("/downloads", err);    // ...naming the manual fallback
+        Assert.Contains("/releases/latest", err);    // ...naming the manual fallback
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe));            // the old binary is back at the install path — never an empty one
         Assert.False(File.Exists(WinPlatform.OldPathFor(exe)));            // rollback moved it home, nothing parked behind
         Assert.Null(plan);                                                 // no restart was planned for a failed install
@@ -592,7 +592,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.NotNull(err);
         Assert.Contains("cannot write", err!);                  // the unchanged actionable error...
         Assert.Contains(exe, err);                              // ...naming the exact install path...
-        Assert.Contains("/downloads", err);                     // ...and pointing at the manual fallback
+        Assert.Contains("/releases/latest", err);                     // ...and pointing at the manual fallback
         Assert.Equal(0, pauses);                                // a single exhausted attempt never paused
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe)); // the binary is untouched (the rename never took)
         Assert.False(File.Exists(WinPlatform.OldPathFor(exe))); // nothing parked aside either
@@ -728,7 +728,7 @@ public class SelfUpdateInstallTests : IDisposable
 
         Assert.NotNull(err);
         Assert.Contains("cannot write", err!);                  // the ordinary CannotWriteError contract...
-        Assert.Contains("/downloads", err);                     // ...unchanged
+        Assert.Contains("/releases/latest", err);                     // ...unchanged
         Assert.Equal(0, pauses);                                // a single exhausted attempt never paused
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe)); // the binary is untouched (the copy never happened — correctly)
         Assert.True(File.Exists(old));                          // the locked leftover stayed (nothing could delete it)

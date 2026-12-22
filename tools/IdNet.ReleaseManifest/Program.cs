@@ -8,8 +8,8 @@ namespace IdNet.ReleaseManifest;
 /// Release carries — the document the built-in official feed serves and clients verify against
 /// <see cref="UpdateFeeds.OfficialReleasePublicKeyHex"/>. Spec #386 extends the table to the OpenWrt clients and the
 /// Linux x64 server so the static GitHub install bootstraps can resolve every platform from the same signed manifest.
-/// The name→platform map lives HERE (the server's <c>ReleasePublisher.ArtifactNames</c> is deliberately not referenced
-/// — the server is untouched, and linux-arm64 is out of the release by decision). GitHub serves release assets at
+/// The name→platform map lives HERE (the only one since spec #461 removed the server's release hosting; linux-arm64 is
+/// out of the release by decision). GitHub serves release assets at
 /// <c>releases/download/&lt;tag&gt;/&lt;file&gt;</c>, not at a joinable tree, so every artifact carries its absolute
 /// <see cref="DownloadArtifact.Url"/>; the signature is the same Ed25519 envelope spec #210 established
 /// (<see cref="UpdateSigning.Sign"/> over the canonical payload).</summary>
@@ -93,7 +93,7 @@ public static class ReleaseManifestTool
     /// <summary>CLI: <c>--dir &lt;artifactDir&gt; --version &lt;tag&gt; [--repo-base &lt;url&gt;] [--out &lt;manifestPath&gt;]
     /// [--key-file &lt;path&gt;]</c>. The signing seed comes from <c>--key-file</c> (a file whose trimmed content is the
     /// 64-hex seed) or, when that is not given, from the <see cref="KeyEnvVar"/> env var (CI's secret). Writes the
-    /// signed manifest as compact JSON (the repo's manifest convention — no trailing newline, cf. ReleasePublisher)
+    /// signed manifest as compact JSON (the repo's manifest convention — no trailing newline)
     /// atomically (temp + move). Exit code 0 on success, 1 with a stderr message on any failure.</summary>
     public static int Main(string[] args)
     {

@@ -1,12 +1,18 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, the server''s own self-update (/api/server/update*, the server-update SSE record — #461 removed the release downloads, the public update source and the public /downloads/* routes), log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
 sources:
+  - id: spec-461
+    resource: https://github.com/idchrono/id-network/issues/461
+    title: 'GitHub Releases as the only update source — the /api/downloads area, GET/PUT /api/downloads/source|config, the public /downloads/* routes and the SSE downloads event removed (/api/downloads/{**rest} answers 404); GET /api/server/update, POST /api/server/update/check|run and the SSE server-update record added; the join config no longer carries updateSignPublicHex; only the backup-vs-data directory rule remains'
+  - id: server-update-endpoints
+    resource: src/IdNet.Server/Web/ServerUpdateEndpoints.cs
+    title: GET /api/server/update + POST /api/server/update/check + POST /api/server/update/run over ServerUpdateService — 401 / 503 unwired / 202 / 409 / 502 (spec #461)
   - id: spec-388
     resource: https://github.com/idchrono/id-network/issues/388
     title: 'Rename the Android APK artifact to idnet-client-android.apk — the PUT artifact whitelist carries the new name under the unchanged android manifest key; already-published version dirs are honoured as published'
@@ -27,7 +33,7 @@ sources:
     title: 'Server safety — GET /api/server/address sources pin | http | none (no address from client traffic); public /downloads/{version}/{file} serves only catalog-listed artifacts; backup/downloads/data directory rules (PATCH /api/backups/config 400, POST /api/backups 409, PUT /api/downloads/config 400); DELETE /api/clients/{id} refuses the embedded server node (409)'
   - id: directory-overlap
     resource: src/IdNet.Server/Maintenance/DirectoryOverlap.cs
-    title: DirectoryOverlap — the #315 directory rules between the data, downloads and backup dirs (CheckBackupDir / CheckDownloadsDir / Describe)
+    title: DirectoryOverlap — the #315 directory rule between the data and backup dirs (CheckBackupDir / Describe; the downloads-dir rules left with #461)
   - id: spec-314
     resource: https://github.com/idchrono/id-network/issues/314
     title: 'Close the web-admin 2FA gaps: pre-2FA sessions, TOTP brute force and replay, unbounded login body'
@@ -55,9 +61,6 @@ sources:
   - id: settings-endpoints
     resource: src/IdNet.Server/Web/SettingsEndpoints.cs
     title: "GET/PUT /api/settings/bind|trust-proxy|public-ip — shape follows LogsLevelEndpoint (value + source token env|settings|default, 400 bad '<field>' — … wording, bind PUT answers 204); 503 without a wired SettingsStore"
-  - id: downloads-runtime
-    resource: src/IdNet.Server/Web/DownloadsState.cs
-    title: "DownloadsRuntime + DownloadsState.Migrate — the LIVE enable/dir holder behind GET/PUT /api/downloads/config and the per-request reads of GET /api/downloads, /api/downloads/source and the public /downloads routes (spec #236 task 02)"
   - id: spec-234
     resource: https://github.com/idchrono/id-network/issues/234
     title: 'Downloads page: downloadable server binary + one-command server install — the artifact whitelist gains idnet-server-linux-x64/-arm64 under the new server-linux-x64/-arm64 platform keys'
@@ -106,18 +109,9 @@ sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
-  - id: downloads-source-api
-    resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
-    title: GET/PUT /api/downloads/source — the public update source (publicUrl / effectiveBaseUrl / pinned; 400 for a loopback host); GET /api/downloads also answers the additive `staging` inventory (plan #83)
-  - id: release-publisher
-    resource: src/IdNet.Server/Web/ReleasePublisher.cs
-    title: ReleasePublisher — staging kernel; EnumerateStaging (the .staging-* leftover inventory behind `staging`) + the >24 h stale-staging prune at construction (plan #83 item 7)
   - id: plan-downloads-on-web-port
     resource: https://github.com/idchrono/id-network/issues/40
     title: Client updates 404 behind Nginx Proxy Manager
-  - id: public-downloads-endpoints
-    resource: src/IdNet.Server/Web/PublicDownloadsEndpoints.cs
-    title: Public /downloads/* routes on the web host (unauthenticated, outside the session gate)
   - id: plan-off-mesh-updates
     resource: https://github.com/idchrono/id-network/issues/28
     title: "Client updates without a mesh session"
@@ -191,7 +185,7 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 ## Auth & transport
 
 - **Baseline security headers (#279):** every response on both embedded web servers — the whole server web surface
-  (API, SPA, public join/downloads, the mesh host) and the client web UI — carries `X-Frame-Options: DENY`,
+  (API, SPA, the public join page, the mesh host) and the client web UI — carries `X-Frame-Options: DENY`,
   `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, set by one shared `IdNet.Core.Web.SecurityHeaders`
   trio in each server's outermost middleware; deliberately **no CSP** — both SPAs ship as single-file bundles with inline
   scripts (an honest policy would need `unsafe-inline`), so further hardening stays the reverse proxy's job.
@@ -233,15 +227,11 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   **no** Bearer token — the token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on
   them. They stay public regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static
   UI catch-all.
-- **Public downloads are public** (issue #40): `GET /downloads/` (index page),
-  `GET /downloads/manifest.json` and `GET /downloads/{version}/{file}` are mapped on both hosts (loopback and mesh) and
-  take **no** credential in either 2FA state — they never match the gated `/api/` prefix. Read-only, served from
-  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. An artifact is served only when the
-  catalog lists that exact `(version, file)` pair ([#315](https://github.com/idchrono/id-network/issues/315)):
-  `.staging-<version>/` uploads, any other subfolder of `<dl-dir>` and an unlisted file in a published version folder
-  answer `404` even though the file exists. While downloads are off the routes stay
-  mapped and answer `404` (the live toggle of #236 — enabling is a per-request gate flip, not a re-map).
-  Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+- **No public downloads (since [#461](https://github.com/idchrono/id-network/issues/461)).** The unauthenticated
+  `/downloads/*` routes of issue #40 are gone with the downloads feature: every `/downloads/*` path falls through to the
+  static UI catch-all and answers `404`. The admin `/api/downloads` prefix answers `404 {"error":"not found"}` for
+  **every** method through an explicit `app.Map("/api/downloads/{**rest}", …)` (without it a write method would hit the
+  catch-all's pattern and answer `405`).
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
 
 ## Endpoints
@@ -288,7 +278,7 @@ rejected — enter a valid admin token" (the term is pinned — plan #84's `ui/s
 own masked "admin code" wording, deliberately out of the UI sweep). A failed `GET /api/auth/status` at boot means UNKNOWN, not false: a `401` on the
 token-probe path then **re-probes** auth status before naming a rejection, and if 2FA is on the gate re-renders **with**
 the code field asking for token + code (the two exported copy constants `TOKEN_REJECTED_COPY` / `SESSION_EXPIRED_COPY`
-are shared with the Downloads/Logs tabs' raw-fetch bounces).
+are shared with the Logs tab's raw-fetch bounces).
 
 Failure semantics are deliberately indistinguishable: wrong-token and wrong-code answers run both checks, cost the same
 uniform 1 s delay, and carry the same body `401 { "error": "invalid credentials" }` (a malformed JSON body or a
@@ -405,7 +395,7 @@ origin the admin UI was opened on (`Host` as sent, port included only when the b
 the admin's browser reached the server (plan #13). With the proxy trusted (trust-proxy setting), the scheme follows `X-Forwarded-Proto`,
 giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays the raw `http` while the host still
 follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
-still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update origin: the `downloadsUrl` stamp of plan #28 was removed by plan #38 (an older config that still has the key imports fine — the unknown key is ignored); clients learn the server's downloads root from its announcement instead, which is the [public update source](#get--put-apidownloadssource--public-update-source). Since [#210](https://github.com/idchrono/id-network/issues/210) the minted config DOES carry one update fact — the optional trailing field `updateSignPublicHex` (64 lowercase hex, the server's update-signing public key stamped at redemption; omitted while the server has no key — downloads off): the client's PIN, imported onto the profile and refreshed by every registration that carries the key again (rotation). The import echo of the client web UI (`Profile` objects, e.g. `POST /api/config`) gained the same additive field (golden `import-config-ok.json` regenerated).
+still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update fact at all: the `downloadsUrl` stamp of plan #28 was removed by plan #38, and the `updateSignPublicHex` field [#210](https://github.com/idchrono/id-network/issues/210) added (the server's update-signing public key, the client's pin) was removed by [#461](https://github.com/idchrono/id-network/issues/461) — clients update only from the [official update feed](../features/client-updates/official-update-feed.md), verified against the built-in release key. An older config that still carries either key imports fine (unknown keys are ignored), and the client web UI's import echo (`Profile` objects, e.g. `POST /api/config`) no longer carries the field.
 The UI shows it
 with a QR code and a live expiry countdown; the card is a real `<form>` — **Enter** in the name field submits exactly
 like OK (plan #82). The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
@@ -510,8 +500,9 @@ committed into `Web/static`; C# no longer substitutes templates, the page reads 
 `location.pathname`). **No admin auth, no config content** — for a **live** link the page only offers "Open in idnet
 app" (`idnet://join?url=<origin>/join/<token>/config`, built client-side from `location.origin` so reverse-proxied
 hosts work), "Download config (.json)" and "Copy link"; since plan #83 the live page also always offers the
-not-installed fallback — "Don't have the idnet app on this device yet? **Download it**" linking `/downloads/` (the
-page cannot know what the device has installed, so the public index is offered on every live link). For a **dead**
+not-installed fallback — "Don't have the idnet app on this device yet? **Download it**" (`#get-app`), linking
+`https://github.com/idchrono/id-network/blob/master/INSTALL.md` in a new tab since #461 (it linked the server's own
+`/downloads/` before; the page cannot know what the device has installed, so the fallback is offered on every live link). For a **dead**
 link it renders the same shell stating *why*
 (plan #81 — instead of the phone landing on a bare 404). `Cache-Control: no-store`. Viewing the page does **not**
 consume the token. The route answers `404` (empty body) in exactly two cases: join links not wired on this server, or
@@ -638,8 +629,7 @@ The server's **embedded server node** cannot be revoked ([#315](https://github.c
 The route uses the same match as the join-link route's #197 guard: record name `server`, the collision self-name
 `server-<8 hex>`, or the node id behind `WebOptions.ServerNodeId`. A match → `409` "the server's embedded node is not
 a device — it cannot be revoked". The check runs before `RevokeClient`, so the record stays unrevoked and no session
-is evicted. Revocation cannot be undone, and revoking that node would stop the mesh listener and the mesh downloads
-address for good.
+is evicted. Revocation cannot be undone, and revoking that node would stop the mesh listener for good.
 
 ### PATCH /api/clients/{clientId} — rename / gateway approval (IClientAdmin.RenameClient + SetApprovedGateway; plan #83, #213)
 
@@ -784,13 +774,10 @@ settings is required"` instead of a raw 500 (plan admin-public-exposure-hardenin
 
 The `directory` also has to follow the directory rules of
 [#315](https://github.com/idchrono/id-network/issues/315) (`DirectoryOverlap.CheckBackupDir`). The resulting backup
-dir (an empty value means `<data>/backups`) may not be the data dir or one of its parents, and may not overlap the
-downloads dir: it may not be that dir, a dir inside it or a parent of it. A violation → `400` with
-`'directory' rejected: <reason>`, for example
-`'directory' rejected: the backup dir '<path>' is the data dir or one of its parents — every archive would be empty` or
-`'directory' rejected: the backup dir '<path>' overlaps the downloads dir '<path>' — archives would sit under the public /downloads route, or the release artifacts would be archived`.
-The downloads dir is the runtime's configured dir, whether downloads are enabled or not; without a web host there is
-no downloads dir and only the data-dir rule applies. A backup dir **inside** the data dir (such as `<data>/mybackups`)
+dir (an empty value means `<data>/backups`) may not be the data dir or one of its parents (the downloads-dir rule
+left with the downloads dir in #461). A violation → `400` with `'directory' rejected: <reason>` —
+`'directory' rejected: the backup dir '<path>' is the data dir or one of its parents — every archive would be empty`.
+A backup dir **inside** the data dir (such as `<data>/mybackups`)
 stays allowed. Every check runs before anything is applied, so a rejection leaves `backups.json` unchanged. Paths are
 compared as full paths (case-insensitive on Windows); symlinks are not resolved.
 
@@ -808,8 +795,7 @@ Runs a snapshot synchronously (single-flight): `201 { "backup": { …the list ro
 the request stays open until the archive is written and recorded.
 
 A backup dir that breaks the [#315](https://github.com/idchrono/id-network/issues/315) directory rules (see
-`PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it, or the
-downloads dir was moved onto it later. The run then fails before any archive or `.part` file is written, and the
+`PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it. The run then fails before any archive or `.part` file is written, and the
 route answers `409` with the reason: `backup dir rejected: <reason>` (the same reason texts as the PATCH `400`). The
 failed run is logged at Error (`[backup] backup failed: …`) and the SSE `backup` event reports `failed`. A scheduled
 run fails the same way and also logs `[backup] scheduled run failed: …` at Warn.
@@ -832,162 +818,58 @@ Mapped by [#237](https://github.com/idchrono/id-network/issues/237) S4: `WebOpti
 
 ```
 GET  /api/temp       → { "totalBytes": 16777216, "totalCount": 3,
-                         "items": [ { "id": "release-staging", "label": "abandoned release uploads",
-                                      "root": "/var/lib/idnet/downloads", "bytes": 16777216, "count": 3 } ] }
+                         "items": [ { "id": "backup-part", "label": "crashed backup writes",
+                                      "root": "/var/lib/idnet/backups", "bytes": 16777216, "count": 3 } ] }
 POST /api/temp/clean → { "freedBytes": 16777216, "removed": 3,
-                         "failed": [ { "path": "/var/lib/idnet/downloads/.staging-2026.11.17-081000", "error": "…" } ] }
+                         "failed": [ { "path": "/var/lib/idnet/backups/idnet-backup-2026.11.17-081000.tar.gz.part", "error": "…" } ] }
 ```
 
-One shared scanner (`IdNet.Core.Maintenance.TempFiles` — the same code behind the client's storage card and its 1 h `idnet-update-*` start sweep) selects from debris sources **declared by their owners** — the server card's four classes and their stale windows (D3 of the S4 plan): `release-staging` = unregistered `.staging-*` dirs (≥ 10 min old) in the **live** downloads dir (`DownloadsRuntime`, resolved per pass), with this process's registered `_staged` set AND its in-flight staging writes (`_activeWrites`) skipped exactly via `LivePaths` — a staged release still awaiting its publish and an upload in progress are never abandoned debris; `backup-part` = `.part` siblings (≥ 10 min) of the `BackupService` archives (a `.part` streams continuously, so its mtime can never interrupt a creation); `data-tmp` / `downloads-tmp` = atomic-write `*.tmp` (≥ 5 min) in the data dir / downloads dir. Published version dirs and `bundle-extract/` match no pattern; directories are sized recursively. An entry that refuses deletion (a locked staging dir) lands in `failed` per entry rather than throwing. `items: []` means nothing to show AND nothing to clean — one selection drives both routes. Both sit behind the central session gate like every `/api` path (`401` unauthenticated; with 2FA on only the Bearer header or `?session=`), answer `503` while the service is unwired, and are pure disk walks: the Maintenance card loads on open and after a clean, it is never polled. The client-side half of the same spec — the manual update's **two-step Download → Install** (`POST /api/update/download`, install-only `POST /api/update/run`, and `GET /api/update`'s new `staged` / `downloading` / `stagedBytes` / `downloadedBytes` snapshot fields) — is the client web UI's contract, not mapped on this host: [client self-update](../features/client-updates/client-self-update.md).
+One shared scanner (`IdNet.Core.Maintenance.TempFiles` — the same code behind the client's storage card and its 1 h `idnet-update-*` start sweep) selects from debris sources **declared by their owners** — the server card's two classes and their stale windows (D3 of the S4 plan): `backup-part` ("crashed backup writes") = `.part` siblings (≥ 10 min) of the `BackupService` archives (a `.part` streams continuously, so its mtime can never interrupt a creation); `data-tmp` ("abandoned data writes") = atomic-write `*.tmp` (≥ 5 min) in the data dir. The `release-staging` and `downloads-tmp` classes left with the downloads catalog in [#461](https://github.com/idchrono/id-network/issues/461) (`TempFilesService(dataDir, backups)`). `bundle-extract/` matches no pattern; directories are sized recursively. An entry that refuses deletion lands in `failed` per entry rather than throwing. `items: []` means nothing to show AND nothing to clean — one selection drives both routes. Both sit behind the central session gate like every `/api` path (`401` unauthenticated; with 2FA on only the Bearer header or `?session=`), answer `503` while the service is unwired, and are pure disk walks: the Maintenance card loads on open and after a clean, it is never polled. The client-side half of the same spec — the manual update's **two-step Download → Install** (`POST /api/update/download`, install-only `POST /api/update/run`, and `GET /api/update`'s new `staged` / `downloading` / `stagedBytes` / `downloadedBytes` snapshot fields) — is the client web UI's contract, not mapped on this host: [client self-update](../features/client-updates/client-self-update.md).
 
-### Downloads — read the catalog + publish/roll back releases
+### The downloads area — REMOVED (#461)
 
-The published-client-artifact catalog (plan client-auto-update, write surface plan release-upload-web-ui; the LIVE
-enable/dir switch added by [#236](https://github.com/idchrono/id-network/issues/236) — see
-[GET/PUT /api/downloads/config](#get--put-apidownloadsconfig--live-enable--dir-switch-236)). The
-read route answers from the **CURRENT** catalog snapshot (the shared `DownloadsState` holder), so a publish made
-through the write routes appears here — and on the public `/downloads` endpoint, the per-registration self-update
-announcement seed, and every live client's control channel (`update-notify` push) —
-**without a server restart**. With the live `DownloadsRuntime` wired (production), the publisher exists **iff enabled**, so while downloads are off the write routes answer
-`503` `"downloads are disabled on this server"`; a host with no runtime wired answers `503` `"publishing is not wired on this server"` until a
-`ReleasePublisher` is wired. The public `/downloads/*` routes on the same web host are
-GET-only (no write route under `/downloads/`); every write goes through these gated `/api/downloads` routes.
+The release catalog and its publish/rollback writes (`GET /api/downloads`, `PUT /api/downloads/artifact/{version}/{name}`,
+`POST /api/downloads/publish`, `DELETE /api/downloads/{version}`), the public update source
+(`GET/PUT /api/downloads/source`) and the live enable/dir switch (`GET/PUT /api/downloads/config`) were removed by spec
+[#461](https://github.com/idchrono/id-network/issues/461) with the server's downloads feature: clients update from the
+[official update feed](../features/client-updates/official-update-feed.md) (GitHub Releases) only. Every
+`/api/downloads…` path answers `404 {"error":"not found"}` for every method (an explicit map, see *Auth & transport*).
 
-### GET /api/downloads — catalog read
+### Server updates — the server's own self-update (#461)
 
-```json
-{ "enabled": true, "dir": "/var/lib/idnet-downloads",
-  "versions": [ { "version": "2026.10.11.171500", "latest": true,
-    "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64", "sha256": "…", "size": 123 } ] } ],
-  "staging": [ { "version": "2026.10.11.171500", "sizeBytes": 45678912 } ],
-  "undeleted": [ "/var/lib/idnet-downloads/2026.10.11.171500" ] }
+`Web/ServerUpdateEndpoints.cs` over `ServerUpdateService` (`WebOptions.ServerUpdate`, built by `Program.cs` only when
+the web host runs) — the Maintenance page's **Server updates** card. All three routes are Bearer-gated (`401`
+`unauthorized`) and sit behind the 2FA session gate like every `/api` path; `503` `"server updates are not wired on this
+server"` while the service is null. Feature doc: [server self-update](../features/server-web-ui/server-self-update.md).
+
+```
+GET  /api/server/update        → 200 { "currentVersion": "2026.12.20.0900", "latestVersion": "2026.12.22.1000",
+                                       "state": "update-available", "version": "2026.12.22.1000",
+                                       "lastCheck": { "atUtc": "2026-12-22T10:05:00Z", "outcome": "ok" },
+                                       "canInstall": true }
+POST /api/server/update/check  → 200 <the same snapshot, after the check>
+POST /api/server/update/run    → 202 <the snapshot, "state": "updating">
+                               | 409 { "error": "an update is already being applied" | "no server update available" | <installUnavailable> }
+                               | 502 { "error": "<failure> — the installed server was not changed" }
 ```
 
-`enabled`/`dir` read the **live** `DownloadsRuntime` per request (env `IDNET_DL`/`IDNET_DL_DIR` boot overrides seeding it; the card switch is
-[GET/PUT /api/downloads/config](#get--put-apidownloadsconfig--live-enable--dir-switch-236)) — a toggle or dir switch appears here without a restart; disabled ⇒ `versions` is empty regardless of what the dir holds.
-`versions` is newest-first and cross-checked against disk
-(a manifest entry whose dir or files are gone never appears), `latest` marks the offered release. Empty/null-omitted
-fields follow the repo camelCase convention. **`staging`** (plan #83, additive) inventories the interrupted-upload
-debris — every `<dl-dir>/.staging-<suffix>/` dir with the recursive sum of its bytes, invisible to the `versions`
-scan: `version` is the dir name minus the `.staging-` prefix (a release stamp when the upload was for one, the raw
-suffix otherwise — unknown provenance, still bytes), ordered release stamps newest-first then raw suffixes. Always
-present, `[]` when nothing is left; consumers that ignore the new field keep working. The scan is static — the GET
-answers it even with no publisher wired — and is a report, not an integrity claim: an unreadable dir contributes its
-partial sum and never fails the answer. A `ReleasePublisher` **prunes `.staging-*` dirs whose last write is over 24 h old** — debris whose in-memory staged records died with the old
-process — at construction (server start) **and on an hourly sweep while the server runs** (#236): a sweep stands down while a publish is in flight and never touches a staging dir this process
-still holds a staged-integrity record for; a dir that refuses to die only logs. The retained copies a best-effort delete could not remove (e.g. a foreign-owner artifact tree the retention pass cannot erase)
-ride the additive **`undeleted`** array (#236) — absolute paths the operator must clean by hand instead of vanishing silently; the Downloads card renders them as a `#dl-undeleted` warn line
-("could not delete: … — clean these paths up by hand"), shown in every state. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
-uploads: … — kept for a publish in progress or its retry; abandoned ones are listed on the temporary-files card below, and dirs older than a day are pruned
-automatically on restart"), deliberately with
-no delete button. Since plan #84 the enabled tab's sections run in frequency-of-use order — intro + the shareable
-**upload release** first, the versions catalog, then the set-once **update source for clients** last (the separate public-link row was removed by request after #155)
-(the on-but-empty catalog line points "up" at the folder pick) — and its update-source section says each thing once
-(one merged warn when the unset mesh default is itself cleartext — [downloads-endpoint → Public update
-source](../features/client-updates/downloads-endpoint.md#public-update-source)). Feature doc: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
-
-### PUT /api/downloads/artifact/{version}/{name} — stage one artifact (write)
-
-Raw request-body stream (NOT JSON — the bytes go straight to `<dl-dir>/.staging-<version>/<name>` with SHA-256
-computed on the fly; the only size cap is Kestrel's global 100 MB request-body limit). `version` must be a release
-stamp (`YYYY.MM.DD.HHMMSS`, passing the shape regex AND `DownloadsCatalog.IsSafeName`); `name` must be one of the
-whitelist `idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe |
-idnet-client-android.apk | idnet-client-openwrt-arm64 | idnet-server-linux-x64 | idnet-server-linux-arm64`
-(the two server names of spec #234 — the same release train publishes them, under the `server-linux-x64` /
-`server-linux-arm64` manifest keys no client ever resolves — and the OpenWrt name of spec #380, under the
-`openwrt-arm64` key only the musl OpenWrt client resolves; #387 dropped the x64 publish, so the old
-`idnet-client-openwrt-x64` name is unknown now → 400; spec #388's rename of the Android entry to `idnet-client-android.apk` under the unchanged `android` key — the old name is no longer accepted for new uploads, while already-published version dirs keep their old file and are honoured as published; existing platforms keep their bytes).
-Anything else is rejected **before** any disk touch. A re-stage of the same `(version, name)`
-replaces the previous body. Success echoes the integrity data the client uses for its own cross-check:
-
-```json
-{ "version": "2026.10.11.171500", "name": "idnet-client-linux-x64", "sha256": "…", "size": 123 }
-```
-
-Bad stamp / name outside the whitelist → `400` (the message names the offending value); the version is already
-published → `409`.
-
-### POST /api/downloads/publish — finalize a staged release (write)
-
-Request `{ "version": "2026.10.11.171500", "manifest": "<optional manifest.json text>" }`. `manifest` is the staged
-folder's OWN `manifest.json`; when present, every staged artifact is cross-checked against it (both directions)
-BEFORE the atomic move; when absent/empty the cross-check is simply skipped. On success the staging dir moves
-atomically into `<dl-dir>/<version>/`, **per-platform retention** runs (plan [#132](https://github.com/idchrono/id-network/issues/132):
-exactly one copy of each artifact name survives — inside the newest version dir carrying it; the fresh version's bytes
-are never touched; dirs left without files are removed), and the root
-`manifest.json` is rewritten (this release + retained older entries trimmed to their surviving files, `latest` = the
-published version). The response is the
-published release's artifact table in the same row shape as the GET's `versions[]` entries:
-
-```json
-{ "version": "2026.10.11.171500", "latest": true,
-  "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64", "sha256": "…", "size": 123 } ] }
-```
-
-`400` for an invalid JSON body, a missing `"version"`, a bad stamp, nothing staged, or a **cross-check mismatch** (a
-mismatch is `400`, not `422` — the fix is client-side; the message names the offending artifact; on any `400` the
-staging is cleaned so nothing is left on disk); `409` when the version is already published, another publish holds
-the single-flight gate, the stamp is **older than the newest published release** (`version … is older than the newest
-published release …`), or the staged artifacts are **identical to the published ones** (`staged artifacts are
-identical to the published ones — nothing to publish` — SHA-256 vs each platform's retained latest, manifest ∩ disk;
-`idnet-server publish-release` applies the same gate before staging). The two
-plan-#132 `409`s preserve the staging dir and every existing byte; every rejection leaves catalog, manifest and
-`<dl-dir>` byte-identical.
-
-### DELETE /api/downloads/{version} — roll back a release (write)
-
-Drops `<dl-dir>/<version>/` and its manifest entry; `latest` is left untouched so the catalog's newest-surviving
-fallback re-announces the next-newest version to new registrations **and** live members (an `update-notify` push on
-the control channel — plan update-push-on-publish) (the UI confirm dialog names it). Response `204`
-empty. Bad stamp → `400`; version not published → `404`; the delete would remove the ONLY published release → `409`
-(≥1 must survive, or none when the catalog is already empty). A version that exists ONLY as an interrupted-upload `.staging-<version>/` dir (#236) is deleted through this same route — `204`, no manifest rewrite (the catalog never saw it); while THIS server is receiving that version's upload or moving its publish, the delete is refused with `409` ("…in progress…" — `StagingInUseException`; the staging dir of the write in flight stays, the admin retries after it lands — an idle staged-for-retry dir remains deletable); an
-unknown version — no dir AND no staging — is the same `404` as before. A failing DISK operation on any of the three write
-routes (recursive delete over a tree owned by another user, unwritable dl dir, manifest rewrite failure) answers `500`
-with `{ "error": "<what failed>: <OS reason>" }` (`PublishStorageException`) — never a bare bodyless 500; the live shape
-was an externally rsync-published tree owned by the ssh user instead of the unit's service user (`publish-release`
-now chowns `<dl-dir>` back to `User=` after publishing).
-
-### GET / PUT /api/downloads/source — public update source
-
-The root announced to clients as `BaseUrl` (plan #38; [server → Public update source](server.md#public-update-source)). Both
-routes are Bearer-gated (`401` without a valid token) and answer `503` `"downloads are disabled on this server"` while downloads are off — the live enable flag of the runtime decides, so the toggle card flips these routes without a restart (the admin card hides the section then).
-
-`GET` →
-
-```json
-{ "publicUrl": "https://vpn.example.com/downloads/", "effectiveBaseUrl": "https://vpn.example.com/downloads/", "pinned": false }
-```
-
-`publicUrl` is the value stored in `<data>/settings.json` (key `publicDownloadsUrl`), omitted when unset; it is still
-reported while pinned so the UI can show what the pin overrides. `effectiveBaseUrl` is what clients are announced —
-pin > stored > the mesh root `http://{overlayIp}:{web}/downloads/` while the mesh listener is bound — omitted while
-none resolves (the embedded server node is not up). `pinned` is true when `--public-url` /
-`IDNET_PUBLIC_URL` is set.
-
-`PUT { "publicUrl": "https://vpn.example.com/downloads/" }` stores the value normalized (lower-cased scheme + host,
-default port dropped, trailing `/`); `{ "publicUrl": null }` or a blank string clears it (back to the mesh root).
-Success answers `200` with the GET body; the write raises the store's change event, which pushes `update-notify` with
-the new `BaseUrl` to every live member. Errors, nothing written: `409` while pinned (message names the flag and env);
-`400` for an invalid JSON body, a non-object, a missing `publicUrl` key, a non-string/non-null value, a value that is
-not an absolute http(s) URL without user info, query or fragment, or a **loopback host** — `localhost`, `127.0.0.0/8`,
-`::1` (e.g. `http://localhost:8787/downloads/`, `http://127.0.0.1:8787/downloads/`, `http://[::1]:8787/downloads/`,
-what "use this page's address" yields over an `ssh -L` tunnel): `{"error":"publicUrl '<url>' points at the loopback
-host <host> — every client would look for updates on its own machine; …"}`.
-
-### GET / PUT /api/downloads/config — live enable / dir switch (#236)
-
-The Downloads card's switch + dir field. `GET` → `{ "enabled": true, "dir": "/var/lib/idnet-downloads" }`; `503`
-`"downloads are not wired on this server"` when no `DownloadsRuntime` exists (a host without `--web-port` — there is
-no card to serve). `PUT { "enabled": <bool>, "dir": <string> }` — at least one field (`400` `"a JSON body with
-\"enabled\" (bool) and/or \"dir\" (string) is required"`; `bad 'enabled' — expected true|false`, `bad 'dir' —
-expected a non-empty path string`; a path-invalid string (a NUL riding in the JSON) is caught before anything moves — `400 "bad 'dir' — not a valid path"`, store and live dir untouched). A `dir` that breaks the directory rules of [#315](https://github.com/idchrono/id-network/issues/315) is refused the same way, before `SetDir` or any settings write (`DownloadsRuntime.CheckDir` → `DirectoryOverlap.CheckDownloadsDir`): the downloads dir may not overlap the data dir (it may not be the data dir, a dir inside it such as `<data>/dl`, or a parent of it), and may not overlap the effective backup dir (`BackupService.EffectiveDirectoryPath`). A violation → `400 "bad 'dir' — <reason>"`, for example `bad 'dir' — the downloads dir '<path>' overlaps the data dir '<path>' — artifacts would be archived into every backup, or data would sit under the public /downloads route`, or `bad 'dir' — the backup dir '<path>' overlaps the downloads dir '<path>' — …`. The whole body is refused, an `enabled` field in it included; `settings.json` and the live dir stay untouched. The rule applies even when the body repeats the current dir. **LIVE effects, no restart** — dir applies BEFORE the toggle, so a two-field body
-starts the NEW dir's catalog: enabling loads the catalog holder + publisher and mints `<data>/update-sign-key.json`
-**if absent — never overwriting** an existing key (a corrupt key file answers `500 "cannot enable downloads: …"` and
-downloads stay off); disabling flips the gate (public `/downloads/*` → `404`, write routes → `503`, the registration
-announcement drops from the next one, live members hear `update-notify` with the field gone); a dir switch re-reads
-the catalog in place (the `DownloadsState` instance migrates, so the SSE bridge survives). Success answers the GET
-shape; each accepted field persists to `settings.json` (`downloadsEnabled`, `downloadsDir`) for the next start — where
-env `IDNET_DL` / `IDNET_DL_DIR` stay the boot hard-overrides.
+- **Snapshot** `{ currentVersion, latestVersion?, state, version?, error?, lastCheck?: { atUtc, outcome, detail? },
+  canInstall, installUnavailable? }`, camelCase, nulls omitted. `state` is `up-to-date` | `update-available` |
+  `updating` | `error`; `version` names the standing offer; `latestVersion` is the newest stamp the feed listed for
+  this server's platform (`server-linux-x64` / `server-linux-arm64`) and never moves backwards; `lastCheck.outcome`
+  is `ok` | `unreachable` | `no-artifact` | `not-newer` | `rejected` (the client panel's #301 shape); `canInstall`
+  false carries the reason in `installUnavailable` (not root, not started by systemd, or the binary's directory not
+  writable).
+- **`POST …/check`** runs one check of the official feed now — single-flight: a call while a check runs joins it — and
+  answers the fresh snapshot. It is not bound to the request (`CancellationToken.None`), so a caller that goes away
+  cancels nothing other callers joined.
+- **`POST …/run`** downloads the offer into the data dir, verifies size + SHA-256 against the release-key-signed
+  manifest, replaces the binary and answers `202` with the `updating` snapshot; ~500 ms later the server shuts down in
+  order (the SIGINT/SIGTERM path, exit 0) and systemd's `Restart=always` starts the new binary. `409` refusals: a run
+  already holds the apply gate, no offer stands, or `installUnavailable` (re-probed per run). `502` for a download,
+  verify or replace failure — the binary was not touched. Not bound to the request either: a closed tab cannot abort
+  a half-done install.
+- Every state change is pushed on `/api/events` as `event: server-update` (below).
 
 ### GET / PUT /api/settings/bind — admin bind address (#236)
 
@@ -1147,8 +1029,9 @@ a failure there stays silent, and the delta/poll machinery belongs to the Dashbo
 ### GET /api/events — presence stream (SSE)
 
 Bridges `INetworkRegistry.PresenceChanged`, the WAN-address detector's `Changed` (plan auto-server-address), the
-backup service's `Completed` (plan container-deploy) and the catalog holder's `Changed` (plan
-release-upload-web-ui). Four event types, extensible later:
+backup service's `Completed` (plan container-deploy) and the server self-update service's `Changed` (spec
+[#461](https://github.com/idchrono/id-network/issues/461), which replaced the catalog holder's `downloads` event). Four
+event types, extensible later:
 
 ```
 event: presence
@@ -1160,16 +1043,16 @@ data: {"host":"203.0.113.7","source":"http"}
 event: backup
 data: {"status":"completed","fileName":"idnet-backup-2026.09.23-120000.tar.gz"}
 
-event: downloads
-data: {"versions":2,"latest":"2026.10.11.171500"}
+event: server-update
+data: {"state":"update-available"}
 ```
 
 The `address` event carries the detector's new value (see `GET /api/server/address`) and only fires while the
 detector is wired (the shipped server always is). The `backup` event fires after every run (scheduled or manual)
 with `status` `completed` | `failed` (`fileName` on success) and only fires while the backup service is wired. The
-`downloads` event fires once per successful publish/delete reload with the new catalog's `versions` count and
-`latest` version (`null` when the catalog is empty), and only fires while the `DownloadsState` holder is wired
-(downloads enabled).
+`server-update` event fires on every `ServerUpdateService.Changed` (a check landing or clearing an offer, a run
+starting, failing or settling) with the current `state`, and only fires while the service is wired (the web host
+runs). The `downloads` event is gone with the downloads feature (#461).
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
@@ -1183,8 +1066,8 @@ indefinite feed. A bare-token stream (2FA off) has no session, so nothing is rev
 `WebOptions.EventsKeepaliveMs` — **default 15000**, the pinned 15 s ping; only tests shrink it (the wire contract
 stays 15 s).
 Clients treat events as cache invalidation: on any `presence` event, refetch the clients list; on a `backup`
-event, refetch `GET /api/backups`; on a `downloads` event, refetch `GET /api/downloads` (the payloads are enough for
-a toast meanwhile). The stream is the freshness source, so its loss is now **stated, not silently absorbed** (plan #81):
+event, refetch `GET /api/backups`; on a `server-update` event, refetch `GET /api/server/update` (the admin SPA bumps
+`store.serverUpdateRev`; the payloads are enough for a toast meanwhile). The stream is the freshness source, so its loss is now **stated, not silently absorbed** (plan #81):
 `EventSource` reconnects on its own and `onerror` flips the header indicator to **"live data paused — retrying"**
 (warn disc; plan #83 renamed the label from "reconnecting" — what is actually paused is the pushed data, while the
 dashboard's polling keeps working). A non-200 answer on `/api/events` (a proxy 502 while the server restarts) is the
@@ -1212,22 +1095,18 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source (#315); `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
 | GET /api/server/mesh | `ServerNodeState.Current` (`state`/`overlayIp`/`reason`/`exitNat`) + the mesh host's bound port (`WebServer.MeshPortSnapshot`) + `WebOptions.ServerNodeGatewayApproved` (up && approved → `gateway`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node); #334 adds `gateway` + `exitNat` |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
-| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rules via `DirectoryOverlap.CheckBackupDir` against `BackupService.DownloadsDirectory` (`() => dlRuntime?.Dir`) — `UpdateConfig` throws `ArgumentException` (→ 400), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` (→ 409 on create; any other run failure, `InvalidDataException` from a corrupt interval/keep or an archive write included, stays a 500) |
-| GET /api/downloads | live `DownloadsRuntime` (`WebOptions.Downloads`) for `enabled`/`dir`/catalog `Current` per request (falls back to the boot snapshot fields without one) + static `ReleasePublisher.EnumerateStaging(dir)` for the `staging` array (works with no publisher wired) + `ReleasePublisher.Undeleted` for the `undeleted` array (#236) |
-| GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards; `/downloads/{version}/{file}` additionally requires the `(version, file)` pair in the live catalog (`DownloadsState.Current`), else in a fresh `DownloadsCatalog.LoadQuiet(dir)` (silent: no Warn per anonymous request) — unlisted → `404` (#315) |
-| GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.Downloads?.Source` — exists whenever the web host runs; 503 follows the runtime's LIVE enable flag): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
-| GET/PUT /api/downloads/config | `DownloadsRuntime` (`WebOptions.Downloads`, #236): `Enabled`/`Dir` + `Enable` (publisher + `UpdateSigningKeyStore.LoadOrMint`, never overwrite) / `Disable` / `SetDir` (`DownloadsState.Migrate`); persists `downloadsEnabled`/`downloadsDir` to `SettingsStore`; `CheckDir` (the #315 directory rules against the data dir and `backups.EffectiveDirectoryPath`) runs before `SetDir` |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook left with #461) — `UpdateConfig` throws `ArgumentException` (→ 400), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` (→ 409 on create; any other run failure, `InvalidDataException` from a corrupt interval/keep or an archive write included, stays a 500) |
+| GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run | `ServerUpdateService` (`WebOptions.ServerUpdate`, spec #461): `Snapshot()` / `CheckAsync` (single-flight) / `ApplyAsync` (apply gate → `UpdateHttp.DownloadVerifiedAsync` → `SelfReplace.ReplaceExecutable` → `RequestShutdown`) → `ServerUpdateApplyResult(Status, Snapshot, Error?)` |
+| /api/downloads/{**rest} (any method) | REMOVED (#461) — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
-| PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
- `ReleasePublisher` (stage → atomic move + per-platform retention + manifest merge trimmed to surviving files → rollback; `409` nothing-changed / stale-stamp rejects since plan #132; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console; store per sqlite-storage-and-server-dashboard) |
 | GET /api/logs/download | same sources via lazy `ILogStore.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
 | GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |
 | POST /api/logs/clean | `ServerLog.Store.Prune(now−7d)` on the `SqliteLogStore` (bounds read before the delete) |
 | GET /api/logs/archive | `/download`'s rendered-match stream gzipped in memory (application/gzip, `logs-<stamp>.log.gz`) |
 | GET /api/dashboard | `MetricsStore.GetTrafficByMonths(current, previous)` + `HostSampleStore.Latest()` / `Buckets(from, 1 min)` from `<data>/idnet.db`; names via `WebOptions.Clients` at read time; live `HostMetricsSampler` for diskPath/loadAvg |
-| GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
-| GET /api/temp, POST /api/temp/clean | **#237 S4 — wired**: `WebOptions.Temp` + a `TempEndpoints` area over the server `TempFilesService` composing the unregistered `.staging-*` dirs (`ReleasePublisher._staged` + `_activeWrites` live-set skipped, 10 min floor, live `DownloadsRuntime` dir), `.part` (10 min, `BackupService`) and `*.tmp` (5 min, data/downloads dirs) sources through the shared `IdNet.Core.Maintenance.TempFiles` scanner; 401/503 like the Backups endpoints |
+| GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `ServerUpdateService.Changed` (#461) |
+| GET /api/temp, POST /api/temp/clean | **#237 S4 — wired**: `WebOptions.Temp` + a `TempEndpoints` area over the server `TempFilesService(dataDir, backups)` composing the `.part` (10 min, `BackupService`) and data-dir `*.tmp` (5 min) sources (the staging and downloads-dir classes left with #461) through the shared `IdNet.Core.Maintenance.TempFiles` scanner; 401/503 like the Backups endpoints |
 
 ## Mesh DNS — resolved client-side (plan dns-two-mode-unification)
 

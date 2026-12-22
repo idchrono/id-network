@@ -9,6 +9,7 @@ using IdNet.Client.Updates;
 using IdNet.Client.Web;
 using IdNet.Client.Web.Api;
 using IdNet.Core.Protocol;
+using IdNet.Core.Updates;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -64,15 +65,15 @@ public class UpdateWebApiTests
             Http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) }; // a run includes the loopback download
         }
 
-        /// <summary>Lands an offer the production way (plan #53): <paramref name="baseUrl"/> becomes the update source (its manifest,
-        /// answered through the fetcher seam, lists <see cref="Newer"/> with <paramref name="sha256"/>); the source change wakes the
-        /// app's own check, which lands the offer. Returns once it stands.</summary>
+        /// <summary>Lands an offer the production way (spec #461): <paramref name="baseUrl"/> stands in for the official feed root (its
+        /// manifest, answered through the fetcher seam, lists <see cref="Newer"/> with <paramref name="sha256"/>, signed with the suite's
+        /// stand-in release key) and a check lands the offer. Returns once it stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
-            App.Updates.PinnedKeyProvider = () => TestManifests.PinnedHex; // #210: the manifest vouches with the shared test signature
+            App.Updates.SourceProvider = () => baseUrl; // spec #461: a loopback stand-in for the official feed root (internal seam)
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
                 ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
-            App.UpdateSettings.SetSource(baseUrl);
+            await App.Updates.CheckAsync(); // direct: the app's own start-of-life check of the real root may still be in flight (its result is dropped — the source moved)
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }
 
@@ -165,9 +166,9 @@ public class UpdateWebApiTests
         Assert.False(root.TryGetProperty("url", out _));
         Assert.False(root.TryGetProperty("error", out _));
         Assert.False(root.TryGetProperty("sources", out _));        // the list projection is gone (plan #53)…
-        Assert.False(root.TryGetProperty("selectedSource", out _)); // …and with no source the source pair is absent too
-        Assert.False(root.TryGetProperty("source", out _));
-        Assert.False(root.TryGetProperty("sourceInsecure", out _));
+        Assert.False(root.TryGetProperty("selectedSource", out _));
+        Assert.Equal(UpdateFeeds.OfficialRoot, root.GetProperty("source").GetString()); // spec #461: a fresh install's one source is the official feed…
+        Assert.False(root.TryGetProperty("sourceInsecure", out _));                      // …and the http-insecure badge field is gone
         Assert.False(root.GetProperty("staged").GetBoolean());     // spec #237 S1: the two-step flags ALWAYS ride — idle reads as neither
         Assert.False(root.GetProperty("downloading").GetBoolean());
         Assert.False(root.TryGetProperty("stagedBytes", out _));   // the byte fields ride only while their phase does
@@ -193,8 +194,8 @@ public class UpdateWebApiTests
         Assert.Equal(Newer, root.GetProperty("version").GetString());
         Assert.Equal(Newer, root.GetProperty("latestVersion").GetString());
         Assert.Equal($"{server.BaseUrl}{Newer}/idnet-client-linux-x64", root.GetProperty("url").GetString()); // the manifest's file name appended to the source root + stamp dir
-        Assert.Equal(server.BaseUrl, root.GetProperty("source").GetString()); // the ONE source rides the snapshot (plan #53)…
-        Assert.True(root.GetProperty("sourceInsecure").GetBoolean()); // …http:// → the card's "not protected by TLS" badge
+        Assert.Equal(UpdateFeeds.OfficialRoot, root.GetProperty("source").GetString()); // the snapshot names the official feed whatever the seam points at (spec #461)
+        Assert.False(root.TryGetProperty("sourceInsecure", out _));
         Assert.False(root.TryGetProperty("sources", out _));
         Assert.False(root.TryGetProperty("selectedSource", out _)); // the list keys are gone
         Assert.False(root.GetProperty("staged").GetBoolean());     // spec #237 S1: an offer with nothing fetched yet is neither staged nor downloading…
@@ -215,8 +216,8 @@ public class UpdateWebApiTests
     public async Task Get_Update_Omits_LastCheck_Until_One_Runs_Then_Carries_The_Unreachable_Outcome()
     {
         await using var fx = new Fixture();
-        // The trigger loop runs a start-of-life check in the constructor; wait for it, then reset the service: a replaced
-        // source clears the recorded outcome, so this is deterministically the "no check recorded" state the key must omit.
+        // The trigger loop runs a start-of-life check in the constructor; wait for it, then reset the service: a reset clears
+        // the recorded outcome, so this is deterministically the "no check recorded" state the key must omit.
         await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck is not null, CancellationToken.None, 10_000);
         fx.App.Updates.Reset();
 
@@ -229,7 +230,7 @@ public class UpdateWebApiTests
         }
 
         fx.App.Updates.ManifestFetcher = _ => Task.FromResult<string?>(null); // the source answers nothing — no real network
-        fx.App.UpdateSettings.SetSource("http://127.0.0.1:1/downloads/");   // replacing the source wakes its own check (plan #38)
+        await fx.App.Updates.CheckAsync();                                   // a fresh check of the (stand-in) feed records the outcome
         await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck?.Outcome == UpdateService.OutcomeUnreachable,
             CancellationToken.None, 10_000);
 
@@ -264,7 +265,8 @@ public class UpdateWebApiTests
         await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck is not null, CancellationToken.None, 10_000);
         fx.App.Updates.ManifestFetcher = _ => throw new HttpRequestException(
             "cannot connect to https://alice:secret@example.com/downloads/manifest.json"); // a source root that carries userinfo in the failure message
-        fx.App.UpdateSettings.SetSource("https://example.com/downloads/");               // replacing the source wakes its own check (plan #38)
+        fx.App.Updates.SourceProvider = () => "https://example.com/downloads/";         // the feed root the failure names
+        await fx.App.Updates.CheckAsync();
         await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck?.Outcome == UpdateService.OutcomeUnreachable,
             CancellationToken.None, 10_000);
 

@@ -385,18 +385,16 @@ public class BackupServiceTests
     }
 
     [Fact]
-    public void Config_Rejects_A_Directory_Overlapping_The_Data_Or_Downloads_Dir_And_Leaves_The_File_Alone()
+    public void Config_Rejects_A_Directory_Overlapping_The_Data_Dir_And_Leaves_The_File_Alone()
     {
-        // spec #315: the operator types a backup dir that would empty every archive (the data dir or a parent) or put
-        // the credential dump under the public /downloads route (the downloads dir, inside it, or a parent of it)
+        // spec #315: the operator types a backup dir that would empty every archive (the data dir or a parent). Spec #461
+        // removed the downloads dir and its rule with the server's release hosting.
         using var td = new TempDataDir();
-        using var other = new TempDataDir();
-        var downloads = Path.Combine(other.Path, "dl");
-        var svc = new BackupService(td.Path) { DownloadsDirectory = () => downloads };
+        var svc = new BackupService(td.Path);
         var manifest = Path.Combine(td.Path, "backups.json");
         var before = File.ReadAllBytes(manifest);
 
-        foreach (var bad in new[] { td.Path, Path.GetDirectoryName(td.Path)!, downloads, Path.Combine(downloads, "backups"), other.Path })
+        foreach (var bad in new[] { td.Path, Path.GetDirectoryName(td.Path)! })
         {
             var e = Assert.Throws<ArgumentException>(() => svc.UpdateConfig(enabled: false, directory: bad));
             Assert.Contains("'directory' rejected", e.Message);

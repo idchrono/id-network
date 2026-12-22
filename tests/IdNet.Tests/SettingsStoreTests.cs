@@ -237,15 +237,11 @@ public class SettingsStoreTests
         Assert.Equal("webHost", SettingsStore.WebHostKey);
         Assert.Equal("publicIpPin", SettingsStore.PublicIpPinKey);
         Assert.Equal("trustProxy", SettingsStore.TrustProxyKey);
-        Assert.Equal("downloadsEnabled", SettingsStore.DownloadsEnabledKey);
-        Assert.Equal("downloadsDir", SettingsStore.DownloadsDirKey);
 
         var first = SettingsStore.Open(path);
         first.Set(SettingsStore.WebHostKey, "0.0.0.0");
         first.Set(SettingsStore.PublicIpPinKey, "203.0.113.9");
         first.Set(SettingsStore.TrustProxyKey, new[] { "10.0.0.0/24", "127.0.0.1" });
-        first.Set(SettingsStore.DownloadsEnabledKey, false); // explicit false is a state, not an absence
-        first.Set(SettingsStore.DownloadsDirKey, "/srv/idnet-downloads");
 
         using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
         {
@@ -258,13 +254,43 @@ public class SettingsStoreTests
         Assert.Equal("0.0.0.0", second.Get<string?>(SettingsStore.WebHostKey, null));
         Assert.Equal("203.0.113.9", second.Get<string?>(SettingsStore.PublicIpPinKey, null));
         Assert.Equal(["10.0.0.0/24", "127.0.0.1"], second.Get<string[]?>(SettingsStore.TrustProxyKey, null)!);
-        Assert.False(second.Get(SettingsStore.DownloadsEnabledKey, true));
-        Assert.Equal("/srv/idnet-downloads", second.Get<string?>(SettingsStore.DownloadsDirKey, null));
 
         second.Set(SettingsStore.TrustProxyKey, Array.Empty<string>()); // clearing the list persists as an EMPTY array…
         Assert.Empty(SettingsStore.Open(path).Get<string[]?>(SettingsStore.TrustProxyKey, null)!);
 
         second.Set<string?>(SettingsStore.PublicIpPinKey, null); // …and clearing a string setting stores an explicit null → reads back unset
         Assert.Null(SettingsStore.Open(path).Get<string?>(SettingsStore.PublicIpPinKey, null));
+    }
+
+    [Fact]
+    public void Retired_Downloads_Keys_Are_Forgotten_And_Dropped_On_The_Next_Save()
+    {
+        // Spec #461: the server no longer hosts client downloads — a settings.json written before keeps downloadsEnabled /
+        // downloadsDir / publicDownloadsUrl. Boot forgets them (in memory, no write of its own), and the next save drops them.
+        var path = TempPath();
+        File.WriteAllText(path, """{"settings":{"webHost":"0.0.0.0","downloadsEnabled":true,"downloadsDir":"/srv/dl","publicDownloadsUrl":"https://x.example/downloads/"}}""");
+        Assert.Equal(["downloadsEnabled", "downloadsDir", "publicDownloadsUrl"], SettingsStore.RetiredServerKeys);
+
+        var store = SettingsStore.Open(path);
+        var changed = 0;
+        store.Changed += _ => changed++;
+        var before = File.ReadAllText(path);
+        foreach (var key in SettingsStore.RetiredServerKeys)
+        {
+            Assert.True(store.Forget(key));
+        }
+
+        Assert.False(store.Forget("downloadsDir")); // already gone — nothing to forget
+        Assert.Equal(before, File.ReadAllText(path)); // forgetting writes nothing by itself…
+        Assert.Equal(0, changed);                      // …and raises no change
+
+        store.Set(SettingsStore.WebHostKey, "127.0.0.1"); // the next save…
+        var after = File.ReadAllText(path);
+        foreach (var key in SettingsStore.RetiredServerKeys)
+        {
+            Assert.DoesNotContain(key, after, StringComparison.Ordinal); // …drops every retired key
+        }
+
+        Assert.Equal("127.0.0.1", SettingsStore.Open(path).Get<string?>(SettingsStore.WebHostKey, null));
     }
 }

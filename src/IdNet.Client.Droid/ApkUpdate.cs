@@ -16,7 +16,7 @@ public static class ApkUpdate
     public const string PlatformKey = "android";
 
     /// <summary>The fixed file name the Android APK is published under — deploy-layout contract shared with scripts/build.sh
-    /// (<c>artifacts/idnet-client-android.apk</c>) and the server's downloads dir: <c>&lt;BaseUrl&gt;/&lt;version&gt;/idnet-client-android.apk</c>.</summary>
+    /// (<c>artifacts/idnet-client-android.apk</c>) and the official GitHub feed's release assets (the manifest's absolute <c>url</c>, else <c>&lt;BaseUrl&gt;/&lt;version&gt;/idnet-client-android.apk</c>).</summary>
     public const string ApkFileName = "idnet-client-android.apk";
 
     /// <summary><c>PackageInstaller.EXTRA_STATUS</c> / <c>EXTRA_STATUS_MESSAGE</c> / <c>Intent.EXTRA_INTENT</c> as literals — the session result
@@ -80,8 +80,8 @@ public static class ApkUpdate
     /// <summary>Spec #210: the full trust gate for an offer already selected from <paramref name="manifestJson"/> — the SAME shared decision
     /// desktop runs (<see cref="UpdateOffers.VerifyOffer(DownloadsManifest, UpdateOffer, string, string, UpdateAnnouncement?, string?)"/>),
     /// mirrored for the android artifact: when the connected server's announcement vouches for exactly this root it must not contradict the
-    /// offer (version or hash → reject); when it vouches for nothing here, the manifest's own signature must verify against the profile's
-    /// <paramref name="pinnedKeyHex"/>; with neither vouch the offer is rejected — connect to your server once. Null = vouched, may land.
+    /// offer (version or hash → reject); when it vouches for nothing here, the manifest's own signature must verify against
+    /// <paramref name="pinnedKeyHex"/> (the built-in release key); with neither vouch the offer is rejected — no release key to verify it. Null = vouched, may land.
     /// A corrupt document (selection can never have produced an offer from one) rejects defensively — an unparseable manifest is never trusted.</summary>
     public static string? VerifyOffer(string? manifestJson, string? manifestBaseUrl, Offer offer, UpdateAnnouncement? announcement, string? pinnedKeyHex)
     {

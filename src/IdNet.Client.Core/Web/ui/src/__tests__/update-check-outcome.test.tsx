@@ -1,6 +1,6 @@
 // Spec #301: a check that finds nothing must say why. The panel renders the retired card's dim "source latest vX" line plus
 // ONE #update-last-check line whose tone follows lastCheck.outcome: warn tone when the source could not be read, dim for
-// "not newer" / "no artifact", and NOTHING when another line already names the reason (no-source → #update-no-source,
+// "not newer" / "no artifact", and NOTHING when another line already names the reason (
 // rejected / state:error → the error line, ok → the offer + Download). Android's host omits lastCheck entirely (optional on
 // the wire) and its snapshot must render exactly as before. The relative-time helper is exported for its boundaries.
 import { cleanup } from "@testing-library/react";
@@ -115,16 +115,6 @@ describe("Updates panel: the last check's outcome (spec #301)", () => {
     expect(line!.textContent).toContain(detail);
     expect(card.textContent).toContain(`source latest v${NEWEST}`);
     expect(card.querySelector("#download-update")).toBeNull();
-  });
-
-  it("no-source: no outcome line — the existing #update-no-source warning is the single reason", async () => {
-    stubServer({ "/api/update": { state: "up-to-date", currentVersion: RUNNING, autoUpdate: false, lastCheck: { atUtc: ago(5 * MIN), outcome: "no-source" } } });
-    const { view } = await renderAuthed();
-    const card = cardOf(view.container);
-
-    expect(card.querySelector("#update-last-check")).toBeNull();
-    expect(card.querySelector("#update-no-source")).not.toBeNull();
-    expect(card.textContent).not.toContain("source latest"); // nothing was read, so no stamp is invented
   });
 
   it("rejected: no outcome line — the error wording stays the single reason", async () => {

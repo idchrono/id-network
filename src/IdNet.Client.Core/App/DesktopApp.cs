@@ -146,7 +146,7 @@ public sealed class DesktopApp
     public IClientUpdateHost? UpdateHost { get; set; }
 
     /// <summary>Platform replacement for the update check this app's trigger loop drives (plan #28 task 06): Android sets it so the
-    /// shared triggers (start, ~6 h periodic, announcement, source selection, manual press) run its APK manifest check INSTEAD of
+    /// shared triggers (start, ~6 h periodic, manual press) run its APK manifest check INSTEAD of
     /// <see cref="UpdateService.CheckAsync"/> — under the identical rules (checks never stack, silence is the contract). Null = desktop:
     /// the trigger calls UpdateService's own RID-based check, unchanged.</summary>
     public Func<Task>? OffMeshChecker { get; set; }
@@ -198,18 +198,12 @@ public sealed class DesktopApp
         Engine.LinkRestored += _ => OnEngineLinkRestored();
         Engine.SessionStarted += _ => ClearLinkLossOverlay(); // #339 F1: a session torn down while its link is down never sees LinkRestored (the redial loop leaves by cancellation, the next registration is "a fresh start, not a restore") — so the outage is cleared at the NEXT session's start instead of freezing onto it
 
-        Updates = new UpdateService(); // plan client-auto-update; plan #53: the announced update source's manifest is its only offer feed
+        Updates = new UpdateService(); // plan client-auto-update; spec #461: the official feed's manifest is its only offer feed
         // spec #237 S3: the storage panel's inventory over this machine's debris — the state directory the stores resolve
         // (profiles.json's own directory, so the Android ConfigPaths override travels through the profilesPath seam) and
         // this process's executable as the replace-debris owner (null answer = that class has no row, never a scan of a guessed path).
         TempFiles = new TempFilesService(Updates, System.IO.Path.GetDirectoryName(_profilesPath) ?? ".", SelfInstall.CurrentExecutablePath());
-        UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent); plan #53: + the single announcement-fed update source
-        Updates.SourceProvider = () => UpdateSettings.Source ?? UpdateFeeds.OfficialRoot; // every check reads the CURRENT source; spec #378: no announced source (fresh install, or the pre-feed migration dropped one) falls back to the built-in official feed
-        _checkedSource = UpdateSettings.Source;
-        UpdateSettings.SourceChanged += OnUpdateSourceChanged;    // a replaced source drops the old one's offer and checks the new one at once
-        Engine.UpdateChanged += OnUpdateAnnouncement;             // an announcement = store its root as the source + an immediate check (never an offer)
-        Updates.PinnedKeyProvider = () => ActiveProfile is { UpdateSignPublicHex.Length: > 0 } pinned ? pinned.UpdateSignPublicHex : null; // #210: the profile's pinned update-signing key gates manifests no announcement vouches for
-        Engine.UpdateKeyLearned += PinLearnedUpdateKey;           // #210: a registration that carried a (new) update-signing key refreshes the active profile's pin; registrations carrying none never fire this — a keyless reply cannot un-pin
+        UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent); spec #461: its feedEpoch 2 migration drops a stored server source — every check reads the official feed
         Updates.AutoUpdateEnabled = () => IsAutoUpdateEnabled;    // the service's auto-enable decision reads the EFFECTIVE value — CLI/env override > file (task 12 consumes it for the unattended path)
         Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS step too — platform install, identical to the manual button's path (no reconnect bookkeeping: restart restoration is desired state's job, plan client-desired-state-reconnect)
 
@@ -1259,23 +1253,19 @@ public sealed class DesktopApp
         }
     }
 
-    // ---- the update-check trigger loop (plan #28; single announcement-fed source since plan #53) ----------------------------
-    // A second long-lived task drives UpdateService.CheckAsync (or the platform's OffMeshChecker override, task 06): once at start,
-    // on a periodic cadence, and right away when woken — by every announcement from the connected server (after its root was stored
-    // as the update source) and by a change of that source. Checks run whether or not a session is live. They never stack — they run
-    // sequentially on this one task, and _updateCheckRun also serializes manual POST /api/update/check presses against them.
-    // Silence is the contract: CheckAsync swallows its own failures.
+    // ---- the update-check trigger loop (plan #28; the official feed only since spec #461) ----------------------------
+    // A second long-lived task drives UpdateService.CheckAsync (or the platform's OffMeshChecker override, task 06): once at start
+    // and on a periodic cadence (spec #461: a connected server announces nothing any more, so nothing else wakes it). Checks run
+    // whether or not a session is live. They never stack — they run sequentially on this one task, and _updateCheckRun also
+    // serializes manual POST /api/update/check presses against them. Silence is the contract: CheckAsync swallows its own failures.
 
     /// <summary>The production cadence of the update re-check (~6 h): a client notices a published release within a workday without
-    /// hammering the source; announcements from the connected server wake the loop at once.</summary>
+    /// hammering the source.</summary>
     private static readonly TimeSpan DefaultUpdateCheckInterval = TimeSpan.FromHours(6);
 
     private readonly TimeSpan _updateCheckInterval;       // ctor seam — tests inject a tiny interval so periodic re-fires are observable
     private readonly CancellationTokenSource _updateCheckCts = new();
-    private readonly object _updateCheckGate = new();     // guards the wake fields + _checkedSource: engine/settings threads write them from event handlers, the trigger task reads/writes them
-    private TaskCompletionSource? _updateWakeTcs;         // this cycle's one-shot wake-up — RunContinuationsAsynchronously like the supervisor's: continuations must never run inside an engine event handler
-    private bool _updatePendingWake;                      // delivery-loss cover across cycles, same flag trick as _pendingWake above: a wake landing while the loop was between waits still triggers exactly one check on the next take
-    private string? _checkedSource;                       // the source the standing offer belongs to — a SourceChanged that moves it resets the offer
+    private readonly object _updateCheckGate = new();     // guards _updateCheckRun: the trigger task and manual presses both read/write it
     private UpdateCheckRun? _updateCheckRun;              // the latest check (guarded by _updateCheckGate) — never two in flight (trigger task vs manual press); repeats are skipped, not queued behind each other
 
     /// <summary>One started check: its completion is the in-flight guard — TryRunUpdateCheckAsync checks it before starting and completes it on every exit.</summary>
@@ -1284,99 +1274,10 @@ public sealed class DesktopApp
         public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /// <summary>The manual "check now" entry (POST /api/update/check): runs one immediate check of the update source unless one is
+    /// <summary>The manual "check now" entry (POST /api/update/check): runs one immediate check of the official feed unless one is
     /// already running (no stacking — then this is a no-op, NOT an error: callers answer with the current snapshot either way).
     /// Completes once the check (if any) finished, so the caller's snapshot already reflects its offer.</summary>
     public Task CheckForUpdatesNowAsync() => TryRunUpdateCheckAsync();
-
-    /// <summary>The engine's announcement (registration / update-notify of the live session): recorded by UpdateService (never an
-    /// offer, plan #38); its downloads root becomes THE persisted update source (plan #53 — every announcement replaces the last
-    /// root), then the loop is woken for an immediate check. An unusable root is logged at debug and never clears the standing
-    /// source; the check still runs. Null (the server publishes nothing) adds nothing.</summary>
-    private void OnUpdateAnnouncement(UpdateAnnouncement? announcement)
-    {
-        Updates.OnAnnouncement(announcement);
-        if (announcement is null)
-        {
-            return;
-        }
-
-        try
-        {
-            UpdateSettings.NormalizeSourceUrl(announcement.BaseUrl); // usability check first: only a truly unusable root gets the debug line below
-            UpdateSettings.SetSource(announcement.BaseUrl);          // the same root again stays quiet; a real change raised SourceChanged, which reset + woke on its own — the wake below coalesces with it
-        }
-        catch (ArgumentException e)
-        {
-            AppLog.Debug($"update: announced source '{announcement.BaseUrl}' not stored — {e.Message}");
-        }
-
-        WakeUpdateCheck();
-    }
-
-    /// <summary>Spec #210, the pin refresh (<see cref="Engine.UpdateKeyLearned"/>): a (re-)registration that carried an
-    /// update-signing key stores it on the ACTIVE profile — rotation follows the connection, and an off-manual-source check keeps
-    /// a vouch. Registrations that carried no key never fire the event (a keyless server reply must not un-pin the device), and the
-    /// write hops off the control thread — profile saves take the app gate ("one lock order everywhere").</summary>
-    private void PinLearnedUpdateKey(string learned)
-    {
-        _ = Task.Run(() =>
-        {
-            lock (_gate)
-            {
-                var i = _profiles.FindIndex(p => p.Id == _activeId);
-                if (i < 0 || string.Equals(_profiles[i].UpdateSignPublicHex, learned, StringComparison.Ordinal))
-                {
-                    return; // no active profile (deleted meanwhile), or the pin already says this
-                }
-
-                _profiles[i] = _profiles[i] with { UpdateSignPublicHex = learned };
-                ProfileStore.Save(_profiles, _activeId, _profilesPath);
-                AppLog.Info($"update key: pinned {learned} for profile '{_profiles[i].Name}' (learned from the server's registration)");
-            }
-        });
-    }
-
-    /// <summary>The update source changed: the standing offer (and any staged artifact) belonged to the old root — reset it and
-    /// check the new one right away. Announcements naming the already-stored root never reach this (SetSource stayed quiet).</summary>
-    private void OnUpdateSourceChanged()
-    {
-        var source = UpdateSettings.Source;
-        lock (_updateCheckGate)
-        {
-            if (string.Equals(source, _checkedSource, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            _checkedSource = source;
-        }
-
-        Updates.Reset();
-        WakeUpdateCheck();
-    }
-
-    /// <summary>Wakes the trigger task for one immediate check. Delivered through EXACTLY ONE channel: completing the armed waiter of
-    /// a parked cycle, or — when no live waiter stands (a check is running or about to) — the pending flag, so the next cycle checks
-    /// again without waiting. A waiter that already completed but was not yet retired means the woken check has not started: coalesce.</summary>
-    private void WakeUpdateCheck()
-    {
-        TaskCompletionSource? wake = null;
-        lock (_updateCheckGate)
-        {
-            var armed = _updateWakeTcs;
-            if (armed is null)
-            {
-                _updatePendingWake = true;
-            }
-            else if (!armed.Task.IsCompleted)
-            {
-                wake = armed;
-            }
-        }
-
-        wake?.TrySetResult(); // outside the gate, cf. DesiredWakeUp
-    }
 
     /// <summary>One check unless another runs — never stack, and the service serializes internally anyway. Whatever happens, this never
     /// throws: it drives both the long-lived task and the API routes. True when this call ran the check, false when it was skipped.</summary>
@@ -1417,31 +1318,19 @@ public sealed class DesktopApp
         return true;
     }
 
-    /// <summary>The long-lived trigger task: start check immediately, then per cycle wait for EITHER a wake or the periodic deadline and
-    /// run one check. Wake-TCS + pending-flag + cancellation-sentinel follow RunDesiredSupervisorAsync's waiter shape (no busy polling,
-    /// Dispose ends it promptly, nothing can fault this loop).</summary>
+    /// <summary>The long-lived trigger task: start check immediately, then per cycle wait for the periodic deadline and run one check.
+    /// The cancellation sentinel follows RunDesiredSupervisorAsync's waiter shape (no busy polling, Dispose ends it promptly, nothing
+    /// can fault this loop).</summary>
     private async Task RunUpdateCheckLoopAsync(CancellationToken ct)
     {
         var firstCycle = true; // the start-of-life check runs without waiting…
         while (!ct.IsCancellationRequested)
         {
-            var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            bool hadPending;
-            lock (_updateCheckGate) { _updateWakeTcs = wake; hadPending = _updatePendingWake; _updatePendingWake = false; } // consumed by this cycle's check below — WakeUpdateCheck delivers via the armed waiter OR the flag, never both
-
-            if (!firstCycle && !hadPending) // a pending wake means "check NOW" — arming waiters first would only add latency
+            if (!firstCycle)
             {
                 var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var reg = ct.Register(() => { try { cancelled.TrySetResult(); } catch (ObjectDisposedException) { /* already gone */ } });
-                await Task.WhenAny(wake.Task, Task.Delay(_updateCheckInterval), cancelled.Task); // never throws; an abandoned deadline from a woken cycle just completes later on its own and is GC'd
-            }
-
-            lock (_updateCheckGate)
-            {
-                if (ReferenceEquals(_updateWakeTcs, wake))
-                {
-                    _updateWakeTcs = null; // retired BEFORE the check: a wake landing during the check falls back to the flag and buys one more check, never a lost one
-                }
+                await Task.WhenAny(Task.Delay(_updateCheckInterval), cancelled.Task); // never throws; an abandoned deadline from a cancelled cycle just completes later on its own and is GC'd
             }
 
             firstCycle = false;

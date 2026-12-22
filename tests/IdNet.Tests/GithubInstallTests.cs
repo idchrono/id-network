@@ -58,7 +58,7 @@ public class GithubInstallTests
         // Flag pass-through examples, re-run-updates rule, Android APK link and stable-only note.
         Assert.Contains("sudo sh -s -- --join 'https://<server>/join/<token>'", install, StringComparison.Ordinal);
         Assert.Contains("$env:IDNET_JOIN = 'https://<server>/join/<token>'", install, StringComparison.Ordinal);
-        Assert.Contains("sudo sh -s -- --web-port 8787 --run-as idnet", install, StringComparison.Ordinal);
+        Assert.Contains("sudo sh -s -- --force --web-port 8787", install, StringComparison.Ordinal); // spec #461: root unit by default, --force migrates an idnet one
         Assert.Contains("sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1", install, StringComparison.Ordinal);
         Assert.Contains("Re-running", install, StringComparison.Ordinal);
         Assert.Contains("update", install, StringComparison.Ordinal);

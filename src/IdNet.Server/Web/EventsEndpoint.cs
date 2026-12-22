@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Http;
 namespace IdNet.Server.Web;
 
 /// <summary>The /api/events SSE stream: bridges INetworkRegistry.PresenceChanged (plus the server-address, backup
-/// and catalog-holder reload events when those are wired) onto one text/event-stream. The contract pins
+/// and server self-update events when those are wired) onto one text/event-stream. The contract pins
 /// a 15 s ping so proxies don't drop idle streams.</summary>
 internal static class EventsEndpoint
 {
@@ -43,12 +43,12 @@ internal static class EventsEndpoint
                 backups!.Completed += onBackup;
             }
 
-            var dlState = o.DownloadsState; // null in tests / servers without the mutable catalog holder — no downloads events then
-            Action? onDownloads = dlState is null ? null
-                : () => _ = Push(ctx, gate, "downloads", new { versions = dlState.Current.Versions.Count, latest = dlState.Current.Latest?.Version });
-            if (onDownloads is not null)
+            var serverUpdate = o.ServerUpdate; // null in tests / hosts without the self-update service — no server-update events then (spec #461)
+            Action? onServerUpdate = serverUpdate is null ? null
+                : () => _ = Push(ctx, gate, "server-update", new { state = serverUpdate.Snapshot().State });
+            if (onServerUpdate is not null)
             {
-                dlState!.Changed += onDownloads;
+                serverUpdate!.Changed += onServerUpdate;
             }
 
             try
@@ -80,9 +80,9 @@ internal static class EventsEndpoint
                     backups!.Completed -= onBackup;
                 }
 
-                if (onDownloads is not null)
+                if (onServerUpdate is not null)
                 {
-                    dlState!.Changed -= onDownloads;
+                    serverUpdate!.Changed -= onServerUpdate;
                 }
             }
         });

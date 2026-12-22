@@ -12,8 +12,8 @@ namespace IdNet.Core.Updates;
 /// The payload is CANONICAL and deliberately boring: the manifest serialized with <c>signature</c> omitted —
 /// <see cref="CanonicalPayload"/> — a golden test pins the exact bytes, so signer and verifier can never drift on what was signed
 /// (the field lives on the same record and is emitted last, so "sign everything except the signature" needs no second model type).
-/// Surface: <see cref="Sign"/> / <see cref="TryVerify"/> only — key material lives in the stores (server:
-/// <c>UpdateSigningKeyStore</c>; client: the profile's pinned public hex).</summary>
+/// Surface: <see cref="Sign"/> / <see cref="TryVerify"/> only — key material lives outside (spec #461: the release seed is CI's
+/// secret, read by tools/IdNet.ReleaseManifest; clients verify against the built-in <see cref="UpdateFeeds.ReleasePublicKeyHex"/>).</summary>
 public static class UpdateSigning
 {
     /// <summary>Ed25519 key size in bytes (private seed and public key alike).</summary>

@@ -1,6 +1,9 @@
 using System.IO;
+using System.Text.Json;
 using IdNet.Core.Install;
 using IdNet.Core.Net;
+using IdNet.Server.Backup;
+using IdNet.Server.Maintenance;
 
 namespace IdNet.Server.Install;
 
@@ -15,8 +18,11 @@ public sealed record ServerInstallOptions
     /// <summary>systemd unit name (with or without <c>.service</c>).</summary>
     public string Unit { get; init; } = "idnet-server";
 
-    /// <summary>Service account (<c>root</c> keeps the old <c>--run-as root</c> escape hatch).</summary>
-    public string RunAs { get; init; } = "idnet";
+    /// <summary>Service account. Spec #461: <c>root</c> by default — the confined root unit (bounding set
+    /// <c>CAP_NET_ADMIN</c>, <c>NoNewPrivileges</c>, <c>ProtectSystem=full</c> with one <c>ReadWritePaths=</c> for the binary's
+    /// directory) lets the server replace its own binary from the web UI; <c>--run-as USER</c> keeps the unprivileged mode,
+    /// where the Server updates card checks but cannot install.</summary>
+    public string RunAs { get; init; } = "root";
 
     public int TcpPort { get; init; } = 7443;
     public int UdpPort { get; init; } = 7443;
@@ -31,17 +37,15 @@ public sealed record ServerInstallOptions
     /// <c>IDNET_WEB_TRUST_PROXY</c> env, never as per-entry ExecStart arguments (spec #236).</summary>
     public IReadOnlyList<string> TrustProxy { get; init; } = [];
 
-    /// <summary>Client downloads (<c>--dl</c>, on by default; requires the web UI) — rendered as the
-    /// <c>IDNET_DL</c>/<c>IDNET_DL_DIR</c> env, not as ExecStart arguments (spec #236).</summary>
-    public bool DownloadsEnabled { get; init; } = true;
-
-    public string DownloadsDir { get; init; } = "/var/lib/idnet-downloads";
-
     /// <summary>The admin token to persist into <c>/etc/idnet/web.env</c>; null = none supplied (the server generates and masks one).</summary>
     public string? WebToken { get; init; }
 
     public bool Force { get; init; }
     public bool DryRun { get; init; }
+
+    /// <summary>Legacy flags accepted and ignored (spec #461: <c>--dl</c>, <c>--no-dl</c>, <c>--dl-dir DIR</c>) — one warning
+    /// line each, printed on stderr by the install before anything else.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
 }
 
 /// <summary>What <c>uninstall-service</c> removes.</summary>
@@ -55,7 +59,7 @@ public sealed record ServerUninstallOptions
 }
 
 /// <summary>The server's self-installer (spec #215): the product owns what the deleted shell installer did — the
-/// service account, the data/downloads directories, the 0600 <c>web.env</c>, the systemd unit (rendered by the shared
+/// service account, the data directory, the 0600 <c>web.env</c>, the systemd unit (rendered by the shared
 /// <see cref="SystemdUnit"/>) and the enable/start/restart cycle. Since spec #334 it also persists IPv4 forwarding for
 /// the always-on built-in exit in its OWN <c>/etc/sysctl.d/90-idnet-server.conf</c> (never the client's
 /// <c>90-idnet.conf</c>) and drains that file, the <c>ip_forward</c> runtime value and the exit-NAT chains on uninstall
@@ -156,9 +160,18 @@ public sealed class ServerInstallService
 
                     break;
                 case "--trust-proxy": if (!Next(args, ref i, out var proxy)) { return (null, "--trust-proxy needs an IP or CIDR"); } o = o with { TrustProxy = [.. o.TrustProxy, proxy!] }; break;
-                case "--dl": o = o with { DownloadsEnabled = true }; break;
-                case "--no-dl": o = o with { DownloadsEnabled = false }; break;
-                case "--dl-dir": if (!Next(args, ref i, out var dl)) { return (null, "--dl-dir needs a DIRECTORY"); } o = o with { DownloadsDir = dl! }; break;
+                case "--dl":
+                case "--no-dl":
+                    o = o with { Warnings = [.. o.Warnings, LegacyFlagWarning(args[i])] };
+                    break;
+                case "--dl-dir":
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                    {
+                        i++; // the value is consumed and dropped with the flag
+                    }
+
+                    o = o with { Warnings = [.. o.Warnings, LegacyFlagWarning("--dl-dir")] };
+                    break;
                 case "--web-token-stdin": tokenStdin = "stdin"; break;
                 case "--web-token-file": if (!Next(args, ref i, out var file)) { return (null, "--web-token-file needs a PATH"); } tokenFile = file; break;
                 case "--force": o = o with { Force = true }; break;
@@ -217,6 +230,10 @@ public sealed class ServerInstallService
         return (o, null);
     }
 
+    /// <summary>Spec #461: the one warning a retired downloads flag earns — accepted so an existing deploy command keeps working.</summary>
+    internal static string LegacyFlagWarning(string flag) =>
+        $"warning: {flag} is ignored — the server no longer hosts client downloads (clients update from GitHub Releases)";
+
     private static bool Next(string[] args, ref int i, out string? value)
     {
         if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
@@ -233,15 +250,19 @@ public sealed class ServerInstallService
         usage: idnet-server install-service [--prefix DIR] [--unit NAME] [--run-as USER]
                                             [--tcp PORT] [--udp PORT] [--data DIR]
                                             [--web-port [PORT]|off] [--trust-proxy IP|CIDR]...
-                                            [--dl|--no-dl] [--dl-dir DIR]
                                             [--web-token-stdin | --web-token-file PATH] [--force] [--dry-run]
         install this server as a systemd service, or update the installed one in place.
         The embedded mesh node is the mesh's built-in internet exit — always on; approve this
         server's device in Devices to make the exit effective. IPv4 forwarding is persisted in
         /etc/sysctl.d/90-idnet-server.conf, which install writes and uninstall removes.
-        The admin token is read from stdin or a file — never from argv. A re-run keeps the
-        unit; --force rewrites it from the flags given (the supported way to change --web-port,
-        --dl or --trust-proxy). A supplied token always replaces web.env.
+        The service runs as root by default, confined by its unit (bounding set CAP_NET_ADMIN,
+        NoNewPrivileges, ProtectSystem=full with ReadWritePaths= for --prefix only), so the web UI's
+        Server updates card can install a new release; --run-as USER keeps an unprivileged service
+        (updates are then checked but installed with install-server.sh). The admin token is read
+        from stdin or a file — never from argv. A re-run keeps the unit; --force rewrites it from
+        the flags given (the supported way to change --web-port, --trust-proxy or --run-as) and
+        re-owns the data directory for the service user. A supplied token always replaces web.env.
+        --dl, --no-dl and --dl-dir are accepted and ignored (the server no longer hosts downloads).
         """;
 
     private static string UninstallHelp() => """
@@ -253,6 +274,11 @@ public sealed class ServerInstallService
     /// <summary>Installs or updates the service. Returns 0 on success, 1 on a refusal/failure (the reason on <paramref name="stderr"/>).</summary>
     public async Task<int> InstallAsync(ServerInstallOptions o, TextWriter stdout, TextWriter stderr)
     {
+        foreach (var warning in o.Warnings)
+        {
+            stderr.WriteLine(warning); // spec #461: a retired flag is named once, never fatal
+        }
+
         var unitFile = UnitFileFor(o.Unit);
         var unitName = Path.GetFileNameWithoutExtension(unitFile);
         var unitPath = Path.Combine(UnitDirectory, unitFile);
@@ -272,11 +298,25 @@ public sealed class ServerInstallService
             if (o.RunAs == "root")
             {
                 stdout.WriteLine("+ run as root (no service account)");
+                stdout.WriteLine($"+ mkdir -p '{o.DataDir}' && chown -R root:root '{o.DataDir}'");
+                var backupDir = ExternalBackupDirectory(o.DataDir, out var backupNote);
+                if (backupDir is not null)
+                {
+                    stdout.WriteLine($"+ chown root:root '{backupDir}' (the configured backup dir outside the data dir, if it exists — not recursive)");
+                    foreach (var archive in BackupArchivesIn(backupDir))
+                    {
+                        stdout.WriteLine($"+ chown root:root '{archive}'");
+                    }
+                }
+                else if (backupNote is not null)
+                {
+                    stdout.WriteLine($"+ note: {backupNote}");
+                }
             }
             else
             {
                 stdout.WriteLine($"+ useradd --system --no-create-home --shell /usr/sbin/nologin {o.RunAs}");
-                stdout.WriteLine($"+ mkdir -p '{o.DataDir}' '{o.DownloadsDir}' && chown -R {o.RunAs}:{o.RunAs} '{o.DataDir}' '{o.DownloadsDir}'");
+                stdout.WriteLine($"+ mkdir -p '{o.DataDir}' && chown -R {o.RunAs}:{o.RunAs} '{o.DataDir}'");
             }
 
             stdout.WriteLine(o.WebToken is null ? $"+ keep {WebEnvFile} (no token supplied)" : $"+ write {WebEnvFile} (0600) with IDNET_WEB_TOKEN=***");
@@ -290,7 +330,7 @@ public sealed class ServerInstallService
 
             stdout.WriteLine($"+ systemctl daemon-reload && systemctl enable --now {unitFile}");
             stdout.WriteLine(o.Force
-                ? "+ --force: an existing unit is rewritten from these flags"
+                ? "+ --force: an existing unit is rewritten from these flags and the data directory re-owned for its user"
                 : "+ an existing unit is kept (pass --force to rewrite it)");
             return 0;
         }
@@ -306,10 +346,15 @@ public sealed class ServerInstallService
             if (File.Exists(unitPath))
             {
                 // UPDATE IN PLACE: state and the unit stay untouched (the unit is rewritten only on --force, which is
-                // the supported way to change --web-port/--dl/--trust-proxy on an existing install). A supplied token
+                // the supported way to change --web-port/--trust-proxy/--run-as on an existing install). A supplied token
                 // always replaces /etc/idnet/web.env, exactly like the retired installer did.
                 if (o.Force)
                 {
+                    // Spec #461: the rewritten unit may switch the service user (an `idnet` host moving to the root default).
+                    // Without CAP_DAC_OVERRIDE in the bounding set root cannot read an idnet-owned 0600 file, so the data dir
+                    // is re-owned for the unit's user BEFORE the unit that runs as it is written.
+                    EnsureUser(o.RunAs);
+                    EnsureServerDirectories(o);
                     File.WriteAllText(unitPath, unitText);
                     var forceReload = Run("systemctl", ["daemon-reload"]);
                     if (forceReload is not null)
@@ -388,7 +433,9 @@ public sealed class ServerInstallService
                 : "web ui : disabled (--web-port off)");
             stdout.WriteLine("exit   : embedded mesh exit — always on; approve this server's device in Devices to make it effective");
             stdout.WriteLine($"forward: {SysctlDropInPath} ({ForwardingDropInContent.TrimEnd('\n')})");
-            stdout.WriteLine("publish: sudo idnet-server publish-release <release-dir>");
+            stdout.WriteLine(o.RunAs == "root"
+                ? "update : the web ui's Server updates card (Maintenance) installs new releases"
+                : $"update : runs as {o.RunAs} — the web ui checks for releases; install them with INSTALL.md's install-server.sh");
             return 0;
         }
         catch (Exception ex)
@@ -490,14 +537,9 @@ public sealed class ServerInstallService
             args.Add(webPort.ToString());
         }
 
-        // Env only (spec #236): the server reads the downloads switch and the trust list from IDNET_DL / IDNET_DL_DIR /
-        // IDNET_WEB_TRUST_PROXY — the deleted per-entry --web-trust-proxy and --dl --dl-dir ExecStart arguments are gone.
+        // Env only (spec #236): the server reads the trust list from IDNET_WEB_TRUST_PROXY — the deleted per-entry
+        // --web-trust-proxy ExecStart arguments are gone (and spec #461 removed the IDNET_DL* downloads env with the feature).
         var env = new List<string> { $"DOTNET_BUNDLE_EXTRACT_BASE_DIR={Path.Combine(o.DataDir, "bundle-extract")}" };
-        if (o.DownloadsEnabled && o.WebPort is not null)
-        {
-            env.Add("IDNET_DL=1");
-            env.Add($"IDNET_DL_DIR={o.DownloadsDir}");
-        }
 
         if (o.TrustProxy.Count > 0)
         {
@@ -523,6 +565,10 @@ public sealed class ServerInstallService
             NoNewPrivileges = true,
             ProtectSystemFull = true,
             ProtectHome = true,
+            // Spec #461: the root unit may write exactly one system path — the binary's directory — so the Server updates
+            // card can rename a new binary over the running one; ProtectSystem=full keeps everything else read-only. The
+            // unprivileged unit could not write there anyway, so it carries no exception.
+            ReadWritePaths = o.RunAs == "root" ? o.Prefix : null,
             KillSignal = "SIGINT",
             TimeoutStopSec = 10,
         };
@@ -551,13 +597,33 @@ public sealed class ServerInstallService
     {
         ServiceFiles.EnsureDirectory(o.DataDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
         ServiceFiles.EnsureDirectory(Path.Combine(o.DataDir, "bundle-extract"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        if (o.DownloadsEnabled && o.WebPort is not null)
-        {
-            ServiceFiles.EnsureDirectory(o.DownloadsDir);
-        }
-
         if (o.RunAs == "root")
         {
+            // Spec #461: the root unit's bounding set carries no CAP_DAC_OVERRIDE, so root must OWN its state — a host that
+            // ran as `idnet` before is migrated here (its 0600 files would otherwise be unreadable to the new unit).
+            var rootChown = Run("chown", ["-R", "root:root", o.DataDir]);
+            if (rootChown is not null)
+            {
+                throw new InvalidOperationException(rootChown);
+            }
+
+            // A backup dir configured OUTSIDE the data dir was created by the old service user — root without
+            // CAP_DAC_OVERRIDE could not write its archives there, so it is re-owned too, but never recursively (it is an
+            // operator-chosen dir): the dir itself and the backup archives directly in it, nothing else. One that does not
+            // exist yet is created root-owned by the server itself; an unreadable config or a dir overlapping the data
+            // dir is skipped (the data dir is what matters).
+            if (ExternalBackupDirectory(o.DataDir, out _) is { } backupDir && Directory.Exists(backupDir))
+            {
+                foreach (var path in BackupArchivesIn(backupDir).Prepend(backupDir))
+                {
+                    var backupChown = Run("chown", ["root:root", path]);
+                    if (backupChown is not null)
+                    {
+                        throw new InvalidOperationException(backupChown);
+                    }
+                }
+            }
+
             return;
         }
 
@@ -574,19 +640,86 @@ public sealed class ServerInstallService
         {
             // best effort: fall back to the user name as the group
         }
+
         var chownError = Run("chown", ["-R", $"{o.RunAs}:{group}", o.DataDir]);
         if (chownError is not null)
         {
             throw new InvalidOperationException(chownError);
         }
+    }
 
-        if (Directory.Exists(o.DownloadsDir))
+    /// <summary>Spec #461: the backup directory the server would use, read the way it resolves it — the <c>directory</c>
+    /// of <c>&lt;data&gt;/backups.json</c> — when it is configured and lies OUTSIDE the data dir without overlapping it (the
+    /// recursive data-dir chown already covers the default <c>&lt;data&gt;/backups</c> and any dir inside it; a dir that
+    /// contains the data dir, or a filesystem root, is never re-owned). Null otherwise; <paramref name="note"/> says why
+    /// when a present config could not be read or its dir contains the data dir (the --dry-run plan prints it).</summary>
+    internal static string? ExternalBackupDirectory(string dataDir, out string? note)
+    {
+        note = null;
+        var manifest = Path.Combine(dataDir, "backups.json");
+        try
         {
-            var dlError = Run("chown", ["-R", $"{o.RunAs}:{group}", o.DownloadsDir]);
-            if (dlError is not null)
+            if (!File.Exists(manifest))
             {
-                throw new InvalidOperationException(dlError);
+                return null;
             }
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(manifest));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("directory", out var value)
+                || value.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var configured = value.GetString()?.Trim();
+            if (string.IsNullOrEmpty(configured) || !Path.IsPathRooted(configured))
+            {
+                return null;
+            }
+
+            var full = Path.GetFullPath(configured);
+            if (DirectoryOverlap.IsSameOrAncestor(dataDir, full))
+            {
+                return null;
+            }
+
+            var root = Path.GetPathRoot(full);
+            if (DirectoryOverlap.Overlaps(dataDir, full)
+                || (root is not null && Path.TrimEndingDirectorySeparator(full) == Path.TrimEndingDirectorySeparator(root)))
+            {
+                note = $"the backup dir '{full}' contains the data dir or is a filesystem root — it is not re-owned";
+                return null;
+            }
+
+            return full;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+        {
+            note = $"could not read the backup dir from {manifest} ({ex.Message}) — a backup dir outside the data dir is not re-owned";
+            return null;
+        }
+    }
+
+    /// <summary>Spec #461: the backup archives directly in <paramref name="backupDir"/> (<c>idnet-backup-*.tar.gz</c>, not
+    /// recursive, ordinal order) — the only files of an operator-chosen external backup dir the root migration re-owns.
+    /// None when the dir does not exist or cannot be listed.</summary>
+    internal static IReadOnlyList<string> BackupArchivesIn(string backupDir)
+    {
+        try
+        {
+            if (!Directory.Exists(backupDir))
+            {
+                return [];
+            }
+
+            var archives = Directory.GetFiles(backupDir, $"{BackupService.DefaultFileNamePrefix}*.tar.gz", SearchOption.TopDirectoryOnly);
+            Array.Sort(archives, StringComparer.Ordinal);
+            return archives;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
         }
     }
 

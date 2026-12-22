@@ -1,11 +1,14 @@
 ---
 type: Component
-title: Client and server install (install-service / uninstall-service, GitHub + legacy bootstraps)
-description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; since spec #386 the primary script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service), while the legacy /downloads/install.sh|install.ps1|install-server.sh|install-openwrt.sh routes stay served unchanged (the public /downloads/ page no longer renders the install block); plus the retired shell installers/deploy scripts.'
+title: Client and server install (install-service / uninstall-service, GitHub install scripts)
+description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service; spec #386), the only one since spec #461 removed the server-rendered /downloads/ bootstraps with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T01:45:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
 sources:
+  - id: spec-461
+    resource: https://github.com/idchrono/id-network/issues/461
+    title: 'GitHub Releases as the only update source — the server-rendered /downloads/ bootstraps and publish-release are gone; install-service runs the server as root by default (ReadWritePaths= for --prefix, chown -R root:root of the data dir, re-owned on --force), --dl/--no-dl/--dl-dir accepted and ignored with a warning'
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
     title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
@@ -93,15 +96,6 @@ sources:
   - id: server-install
     resource: src/IdNet.Server/Install/ServerInstallService.cs
     title: idnet-server install-service / uninstall-service — user, dirs, 0600 web.env (token via stdin/file), systemd unit, enable/start, in-place update
-  - id: bootstraps
-    resource: src/IdNet.Server/Web/InstallerScripts.cs
-    title: Server-rendered install bootstraps — https base validation + per-platform offers baked from the catalog (client platforms RenderUnix/RenderWindows, server platforms RenderServer)
-  - id: installer-templates
-    resource: src/IdNet.Server/Web/installers/install-server.sh
-    title: The committed bootstrap templates — POSIX install.sh (Linux + macOS), its PowerShell twin install.ps1, and (spec #234) the server bootstrap install-server.sh (all under Web/installers/, embedded, never served raw)
-  - id: page-install-block
-    resource: src/IdNet.Server/Web/ui/src/downloads.tsx
-    title: Public downloads page — catalog only since spec #386; the spec #215/#234/#380 install/update Panel, the installRows/isSecureInstallContext helpers, the secureOverride prop, the https gate and the demo-only ?demo-https=1 escape were removed
 ---
 
 # Purpose
@@ -110,9 +104,10 @@ The product installs, updates and removes itself; there is no installer or deplo
 binaries (spec [#215](https://github.com/idchrono/id-network/issues/215)). Every desktop client and `idnet-server`
 expose the same two verbs; since spec [#386](https://github.com/idchrono/id-network/issues/386) the root
 [`INSTALL.md`](../../../INSTALL.md) on GitHub turns them into one copyable command per platform — backed by the static
-bootstrap scripts under `install/` that read the official signed GitHub Release manifest. The server's public
-`/downloads/` page is a catalog only since #386 (its install block was removed); the legacy server-rendered
-`/downloads/install*.sh` routes stay served unchanged.
+bootstrap scripts under `install/` that read the official signed GitHub Release manifest. Since spec
+[#461](https://github.com/idchrono/id-network/issues/461) these scripts are the only script install surface: the
+server no longer hosts client downloads, so its `/downloads/` page and the server-rendered `/downloads/install*.sh`
+bootstraps are gone ([below](#retired-the-server-rendered-page-bootstraps-461)).
 
 ```text
 idnet-client-linux install-service    [--join URL|FILE] [--web [PORT]|off] [--web-host HOST]
@@ -123,12 +118,12 @@ idnet-client-linux uninstall-service  [--prefix DIR] [--unit NAME] [--purge-data
 
 idnet-server install-service          [--prefix DIR] [--unit NAME] [--run-as USER] [--tcp PORT] [--udp PORT]
                                       [--data DIR] [--web-port [PORT]|off] [--trust-proxy IP|CIDR]...
-                                      [--dl|--no-dl] [--dl-dir DIR]
                                       [--web-token-stdin | --web-token-file PATH] [--force] [--dry-run]
 idnet-server uninstall-service        [--prefix DIR] [--unit NAME] [--data DIR] [--purge-data] [--dry-run]
 ```
 
-Exit codes: `0` ok, `1` refused/failed (reason on stderr), `2` usage.
+Exit codes: `0` ok, `1` refused/failed (reason on stderr), `2` usage. The server's retired `--dl`, `--no-dl` and
+`--dl-dir DIR` are still accepted and ignored (#461, [below](#server-install--update)).
 
 # Client install / update
 
@@ -170,8 +165,7 @@ installing works on a machine where nothing is running and no config exists.
   service, atomically replaces the bytes (`SelfInstall.ReplaceExecutable`; Windows stops the service first) and starts
   it again **once the probe says the service is actually up**. **The unit/plist/`service-args.json` is never
   rewritten** — the one exception is the one-time `--config` scrub below (#277) — so a hand-pinned `--web` /
-  `--exit-node` survives. This is what a user gets when they re-run the install command from `INSTALL.md` (or the
-  legacy `/downloads/` bootstrap).
+  `--exit-node` survives. This is what a user gets when they re-run the install command from `INSTALL.md`.
 - **Join** — `--join URL|FILE` goes into the service arguments on the first install only (`--config …` in the unit,
   the same pair in `service-args.json`), preserving the [#205](https://github.com/idchrono/id-network/issues/205)
   bootstrap-only import: a later update never re-imports (or resurrects) a profile, and the burned `--config` pair
@@ -303,37 +297,54 @@ branch never boots anything out — it only bootstraps the plist that is already
 
 `src/IdNet.Server/Install/ServerInstallService.cs`, dispatched by `Program.cs` before the normal flag parsing.
 
-A first run copies the binary to `/usr/local/bin/idnet-server`, creates the `idnet` system user (`useradd --system
---no-create-home --shell /usr/sbin/nologin`, `--run-as` overrides), `/var/lib/idnet` + `bundle-extract` (0700) and the
-downloads dir (default `/var/lib/idnet-downloads`), writes `/etc/idnet/web.env` `0600 root:root` when a token was
-supplied — `--web-token-stdin` (the deploy procedure pipes it, so it never reaches argv, #211) or `--web-token-file` —
-renders the `idnet-server.service` unit (hardening, `CAP_NET_ADMIN`, `/dev/net/tun`, `Environment=IDNET_DL`/`IDNET_DL_DIR`,
-`DOTNET_BUNDLE_EXTRACT_BASE_DIR`, `EnvironmentFile=-/etc/idnet/web.env`), then `daemon-reload`, `enable --now` and a
-bounded `is-active` wait. Since [#334](https://github.com/idchrono/id-network/issues/334) it also persists `net.ipv4.ip_forward=1` in its OWN `/etc/sysctl.d/90-idnet-server.conf` (0644, exact content, written only when it differs so a re-run is a no-op) and applies the runtime value best-effort before the restart — the built-in exit's forwarding must survive reboots, and the file is deliberately not the client's `/etc/sysctl.d/90-idnet.conf`, whose uninstall removes it. `bundle-extract/` is a regenerable single-file payload cache, not state: the runtime
+A first run copies the binary to `/usr/local/bin/idnet-server`, creates `/var/lib/idnet` + `bundle-extract` (0700)
+and, since spec [#461](https://github.com/idchrono/id-network/issues/461), runs the service **as root by default**
+(`ServerInstallOptions.RunAs = "root"`): no service account is created and the data dir is re-owned
+`chown -R root:root` (the dry-run prints `+ mkdir -p '<data>' && chown -R root:root '<data>'`). `--run-as USER` keeps
+the unprivileged mode — `useradd --system --no-create-home --shell /usr/sbin/nologin USER` and the data dir owned by
+it; such a server checks for updates but cannot install them. It writes `/etc/idnet/web.env` `0600 root:root` when a
+token was supplied — `--web-token-stdin` (the deploy procedure pipes it, so it never reaches argv, #211) or
+`--web-token-file` — renders the `idnet-server.service` unit, then `daemon-reload`, `enable --now` and a bounded
+`is-active` wait. The unit (`SystemdUnit`): `Restart=always`, `RestartSec=2`, `NoNewPrivileges=true`,
+`ProtectSystem=full`, `ProtectHome=true`, **`ReadWritePaths=<prefix>`** on the root unit only (after `ProtectHome=`,
+before `AmbientCapabilities=` — the one writable system path, so the [server self-update](../server-web-ui/server-self-update.md)
+can rename a new binary over the running one; the unprivileged unit could not write there anyway and carries none),
+`AmbientCapabilities=` / `CapabilityBoundingSet=CAP_NET_ADMIN`, `DeviceAllow=/dev/net/tun rw`, `KillSignal=SIGINT`,
+`TimeoutStopSec=10`, `Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=…` and `EnvironmentFile=-/etc/idnet/web.env`. No
+`IDNET_DL` / `IDNET_DL_DIR` is rendered and no downloads dir is created or chowned any more (#461). Because the bounding
+set carries no `CAP_DAC_OVERRIDE`, root must **own** its state — hence the chown, which migrates a host that ran as
+`idnet` before; a backup dir configured outside the data dir (`directory` in `<data>/backups.json`) is re-owned
+`root:root` as well when it exists, never recursively — the dir itself and the `idnet-backup-*.tar.gz` archives directly
+in it, each by a non-recursive `chown` (the dry-run prints `+ chown root:root '<dir>' …` and one line per archive). A
+backup dir that overlaps the data dir is skipped: one inside it is covered by the data-dir chown, one that contains it
+or a filesystem root is never re-owned (the dry-run prints a note, as it does when the config cannot be read). Since [#334](https://github.com/idchrono/id-network/issues/334) it also persists `net.ipv4.ip_forward=1` in its OWN `/etc/sysctl.d/90-idnet-server.conf` (0644, exact content, written only when it differs so a re-run is a no-op) and applies the runtime value best-effort before the restart — the built-in exit's forwarding must survive reboots, and the file is deliberately not the client's `/etc/sysctl.d/90-idnet.conf`, whose uninstall removes it. `bundle-extract/` is a regenerable single-file payload cache, not state: the runtime
 re-extracts it on the next start, so `BackupService` excludes it from every data-dir archive
 ([#248](https://github.com/idchrono/id-network/issues/248)). `--trust-proxy` entries are never per-entry `ExecStart` arguments — since
 [#236](https://github.com/idchrono/id-network/issues/236) they land in one `Environment=IDNET_WEB_TRUST_PROXY=<comma-list>` line (the
 bind address is not a deploy flag at all anymore; it is the Web UI bind setting persisted in `settings.json`). Re-running it **updates the binary and restarts the service, keeping `/var/lib/idnet` (the
 server key) and the unit**; a supplied `--web-token-stdin`/`--web-token-file` **always replaces `web.env`** (token
 rotation works on a re-run), and `--force` **rewrites the unit from the flags given** — the supported way to change
-`--web-port`, `--dl` or `--trust-proxy` on an existing install (and the fix for an old unit still passing a flag the server binary no
-longer accepts). The one-command wrapper
-`scripts/update-server.sh <user@host>` builds a release, copies it over and runs both verbs for you (rollback copy at
-`/opt/idnet/idnet-server.prev`, admin token over ssh stdin, `--no-clients` for a server-only update). After a successful `publish-release` the wrapper
-**prunes the release artifacts** — on the host only the top-level files it staged, deleted by explicit name (`idnet-server`, `idnet-server.prev` and `.release-stamp` stay; nothing else in the target dir is touched, #320), and the local `artifacts/release-<version>/` —
-keeping the server's downloads dir the single copy of the bytes (#236; `--keep-stage` opts out); its forwarding flags read `--web-port`
-(the old `--web` / `--web-host` pair is gone).
+`--web-port`, `--trust-proxy` or `--run-as` on an existing install (and the fix for an old unit still passing a flag
+the server binary no longer accepts). Since #461 `--force` on an existing unit first runs `EnsureUser` +
+`EnsureServerDirectories` — re-owning the data dir for the unit's user — **before** writing the unit, so an `idnet`
+host moving to the root default never starts a root unit over `idnet`-owned 0600 files; this one-time `--force` run
+(with the original flags, through `INSTALL.md`'s `install-server.sh`) is how an existing server gains the
+self-update. The retired downloads flags `--dl`, `--no-dl` and `--dl-dir DIR` (its value consumed) are accepted so an
+old deploy command keeps working and earn one stderr line each before anything else runs: "warning: `{flag}` is ignored
+— the server no longer hosts client downloads (clients update from GitHub Releases)". The install summary ends with an
+`update :` line — the root unit: "the web ui's Server updates card (Maintenance) installs new releases"; otherwise
+"runs as USER — the web ui checks for releases; install them with INSTALL.md's install-server.sh" (it replaced the
+`publish:` line). `scripts/update-server.sh` and `idnet-server publish-release` were deleted by #461 (the CLI answers
+`unknown command 'publish-release'`, exit 2).
 `uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. A plain uninstall also removes the server's
 forwarding drop-in (`/etc/sysctl.d/90-idnet-server.conf`) and reverts `net.ipv4.ip_forward=0` only when that file
 existed — its presence is the ownership proof (#247) — then best-effort drains the built-in exit's `IDNET`/`IDFWD`
-chains (`ExitNode.TeardownNat`), all after `systemctl disable --now`; `--dry-run` prints every step. `publish-release` writes into the dir the unit
-serves: without `--dl-dir` it reads `IDNET_DL_DIR`/`--dl-dir` from the installed unit, so a publish run from
-`/opt/idnet` cannot silently land in `/opt/idnet/idnet-downloads` while the server serves `/var/lib/idnet-downloads`.
+chains (`ExitNode.TeardownNat`), all after `systemctl disable --now`; `--dry-run` prints every step.
 `restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths
 would escape the data dir (the extraction runs as root) and reports a failed post-restore `chown` as a visible note.
 
 ```bash
-sudo ./idnet-server install-service --web-port 8787 --dl --dl-dir /var/lib/idnet-downloads
+sudo ./idnet-server install-service --force --web-port 8787            # rewrite the unit (root default) and re-own the data dir
 printf '%s\n' "$TOKEN" | sudo ./idnet-server install-service --web-token-stdin   # pin the admin code without argv
 ```
 
@@ -382,7 +393,7 @@ curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/
 irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
 $env:IDNET_JOIN = 'https://<server>/join/<token>'; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
-curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --web-port 8787 --run-as idnet
+curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --force --web-port 8787
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1
 ```
@@ -398,7 +409,7 @@ prereleases from `develop` stay out; Linux arm64 has no official artifact and `i
 no-artifact message).
 
 The four scripts under `install/` are self-contained (safe to pipe to `sh`/`iex`, no sibling sourcing) and carry **no
-baked offers and no `?base=` parameter** (contrast the legacy page bootstraps below): each reads
+baked offers and no `?base=` parameter** (unlike the retired page bootstraps below): each reads
 `https://github.com/idchrono/id-network/releases/latest/download/manifest.json` — exactly
 `UpdateFeeds.OfficialRoot + "manifest.json"` — parses the latest version entry's artifact object for its platform with
 POSIX `awk` (no `jq`/Python dependency on the POSIX scripts) or `ConvertFrom-Json` (PowerShell), rejects a non-https
@@ -410,7 +421,7 @@ release — non-root/non-admin, unfetchable/malformed manifest, checksum mismatc
 downloaded file and names the cause plus `https://github.com/idchrono/id-network/releases/latest`; the install line
 reads `installing idnet [server] v<version> for <platform> from GitHub Releases`. PowerShell `install.ps1` takes
 `param([string]$Join = $env:IDNET_JOIN, [switch]$DryRun)` and passes `--join` / `--dry-run` to `install-service`.
-`install-openwrt.sh` reuses the legacy template's host checks BEFORE any download or host mutation (the OpenWrt 24.10+
+`install-openwrt.sh` reuses the retired page template's host checks BEFORE any download or host mutation (the OpenWrt 24.10+
 floor from `/etc/openwrt_release`, aarch64-only arch — an x86_64 router is refused explicitly since #394 — root,
 `ip-full`/iproute2, `iptables-nft`, `/dev/net/tun`,
 `ca-bundle`, `libstdcpp6`/`libgcc1`) and prefixes the absolute probes with the test-only root seam
@@ -427,29 +438,17 @@ raw paths resolving to `install/` files on `master`, every script's manifest URL
 harness in the `script-tests` job (`scripts/tests/run-all.sh`, also a release gate), the PowerShell one in
 `script-tests-windows` on a Windows runner.
 
-# Legacy page bootstraps and the https rule
+# Retired: the server-rendered page bootstraps (#461)
 
-The legacy server-rendered routes remain — no behaviour change by spec
-[#386](https://github.com/idchrono/id-network/issues/386) — but the public `/downloads/` page no longer renders the
-install block (spec #386 deleted `InstallPanel`, `installRows`, `isSecureInstallContext`, `InstallRow`, the
-`secureOverride` prop, the https-only hint and the `?demo-https=1` escape from `downloads.tsx`; the page is a release
-catalog only). The routes:
-`GET /downloads/install.sh?base=<https-root>`, `/downloads/install.ps1?base=…` — since spec
-[#234](https://github.com/idchrono/id-network/issues/234) — `/downloads/install-server.sh?base=…` and — since spec
-[#380](https://github.com/idchrono/id-network/issues/380) — `/downloads/install-openwrt.sh?base=…` (see
-[downloads endpoint](downloads-endpoint.md#install-bootstraps-specs-215-234-380)) render committed templates with the
-current per-platform offer (version, absolute URL, sha256) baked in. Each bootstrap downloads, verifies the hash and
-hands the verified file to `install-service`, so the install logic stays in the binary; a mismatch, unsupported OS,
-missing offer or non-root run aborts before anything executes. Direct URL callers still supply `?base=<https root>`
-under the original https-only contract; the offer tables and platform sets are unchanged, except the OpenWrt template
-(#387): `linux-x64`/`linux-arm64`/`osx-arm64`/`win-x64` for the client template, `server-linux-x64`/`server-linux-arm64`
-for the server template (Linux only, root, flags after `sh -s --`, no token flag — the server mints its own admin code
-at first start at 0600 in the data dir; re-running it keeps the unit and `web.env`), `openwrt-arm64` for the OpenWrt
-template (arm64-only since #387 — an x86_64 router is refused explicitly, "x86_64 targets are no longer published —
-arm64 only"; 24.10+ floor, root, `ip-full`/iproute2, `iptables-nft`, `/dev/net/tun`, `ca-bundle`,
-`libstdcpp6`/`libgcc1` verified before any download or host change — each missing dependency names its `opkg install`
-remedy). The old page rows — including the `Linux · server` note `#downloads-install-server-note` and the OpenWrt row —
-are gone with the page block; the OpenWrt router command is in `INSTALL.md` and the
+Until spec [#461](https://github.com/idchrono/id-network/issues/461) the server also rendered
+`GET /downloads/install.sh?base=<https-root>`, `/downloads/install.ps1`, `/downloads/install-server.sh` and
+`/downloads/install-openwrt.sh` from committed templates (`InstallerScripts`, `Web/installers/*`) with the current
+per-platform offer baked in (specs [#215](https://github.com/idchrono/id-network/issues/215),
+[#234](https://github.com/idchrono/id-network/issues/234), [#380](https://github.com/idchrono/id-network/issues/380));
+spec [#386](https://github.com/idchrono/id-network/issues/386) had already dropped their install block from the
+public `/downloads/` page. #461 removed the downloads feature, the templates and the routes: every `/downloads/*` path
+now falls through to the server's static catch-all and answers 404. A host provisioned by a page bootstrap updates by
+re-running the `INSTALL.md` one-liner (above); the OpenWrt router command is in `INSTALL.md` and the
 [OpenWrt client](../../clients/openwrt-client.md#build-release-distribution) doc, and
 [packaging/openwrt/README.md](../../../packaging/openwrt/README.md) documents the manual ipk path
 (`opkg install ./file.ipk`, no feed hosting).
@@ -461,15 +460,16 @@ are gone with the page block; the OpenWrt router command is in `INSTALL.md` and 
   OpenWrt procd unit `/etc/init.d/idnet` (the self-update restart seam, #380); install
   paths as in the table above; state dirs unchanged. Installs created by the retired shell installers are updated in
   place by the new verbs.
-- `idnet-server publish-release` (see [downloads endpoint](downloads-endpoint.md)) and `idnet-server restore`
-  (`sudo idnet-server restore <archive>.tar.gz`, host-side) replace the deploy script's publishing and restore steps;
-  `scripts/build.sh --release` emits the canonical artifact names + `.release-stamp` the command consumes — since spec
-  #234 that includes the `idnet-server-linux-x64` / `-linux-arm64` copies (COPIED, so `install-service` still finds the
-  original `idnet-server` in the release dir), and since spec #380 the `idnet-client-openwrt-arm64` musl
-  artifact (arm64-only since #387; cross-compiled on every pass unless `--no-openwrt`).
+- `idnet-server restore` (`sudo idnet-server restore <archive>.tar.gz`, host-side) replaces the deploy script's
+  restore step; the publishing step (`idnet-server publish-release`) was itself removed by #461 — releases are
+  published by CI to GitHub Releases ([official update feed](official-update-feed.md)). `scripts/build.sh --release`
+  still emits the canonical artifact names + `.release-stamp` — including the `idnet-server-linux-x64` /
+  `-linux-arm64` copies (COPIED, so `install-service` still finds the original `idnet-server` in the release dir) and
+  the `idnet-client-openwrt-arm64` musl artifact (arm64-only since #387; cross-compiled on every pass unless
+  `--no-openwrt`).
 - **Retired (spec #215):** `scripts/install-service-linux.sh`, `install-service-macos.sh`,
   `install-service-windows.ps1`, `deploy-client-node.sh`, `deploy-server.sh` and their build-reuse test. Developers
   install from a local build with `scripts/build.sh` and run the binary directly (no service registration); bulk
   client provisioning over ssh uses the GitHub one-liner
   `ssh host 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join …'`
-  (the legacy `ssh host 'curl -fsSL https://<server>/downloads/install.sh?base=… | sudo sh'` still works by direct URL).
+  (the server-rendered `https://<server>/downloads/install.sh?base=…` form is gone since #461).

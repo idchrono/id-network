@@ -476,59 +476,25 @@ public class ControlSessionTests
         return frame;
     }
 
-    // ---- update-signing key in the registration (spec #210) -----------------------------------------
+    // ---- update fields in the registration (spec #210 → receive-only since spec #461) ---------------------------
 
     [Fact]
-    public async Task Registration_Carries_The_Update_Sign_Key_And_Omits_It_Without_A_Holder()
+    public async Task Registration_Carries_No_Update_Announcement_And_No_Update_Sign_Key()
     {
+        // Spec #461: the server hosts no client downloads any more — it never stamps an announcement or an update-signing
+        // key into Registered; both fields stay in the record only so a new client keeps parsing an OLD server's frames.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        const string Hex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        await using var fx = MeshServerFixture.Create();
+        var (cfg, kp) = fx.Mint("plain-reg");
+        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "plain-reg", cts.Token);
+        Assert.NotNull(reg);
+        Assert.Null(reg!.Update);
+        Assert.Null(reg.UpdateSignPublicHex);
+        conn.Dispose();
 
-        await using (var fx = MeshServerFixture.Create(updateSignPublicKey: () => Hex))
-        {
-            var (cfg, kp) = fx.Mint("signed-reg");
-            var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "signed-reg", cts.Token);
-            Assert.NotNull(reg);
-            Assert.Equal(Hex, reg!.UpdateSignPublicHex); // the client learns the key that signs the manifest it will verify
-            conn.Dispose();
-        }
-
-        // No key wired (downloads off, or an older server): the field is absent on the wire and null on parse — the pre-#213 shape.
-        await using (var plain = MeshServerFixture.Create())
-        {
-            var (cfg, kp) = plain.Mint("plain-reg");
-            var (conn, reg, _) = await ControlClient.RawRegisterAsync(plain.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "plain-reg", cts.Token);
-            Assert.NotNull(reg);
-            Assert.Null(reg!.UpdateSignPublicHex);
-            conn.Dispose();
-        }
-    }
-
-    [Fact]
-    public async Task MeshNode_Learns_The_Update_Key_And_A_ReRegistration_Refreshes_It()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var key = new string('a', 64);
-        await using var fx = MeshServerFixture.Create(updateSignPublicKey: () => key); // the closure re-reads per registration, like the store
-        var (tunNode, tunPeer) = LoopbackTun.CreatePair();
-        using var _peer = tunPeer; // hold the tunnel's other end open for the test's lifetime
-        await using var node = fx.Node(tunNode);
-
-        await node.StartAsync(cts.Token);
-        Assert.NotNull(node.OverlayIp); // registered
-        Assert.Equal(key, node.UpdateSignPublicHex); // learned from this registration's Registered
-
-        // Rotation on the server: the next registration carries the new key — MeshNode is the client-side rotation carrier.
-        key = new string('b', 64);
-        Assert.True(fx.Server.EvictMember(node.NodeIdHex)); // drop the control link; the supervisor re-registers
-
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (node.UpdateSignPublicHex != key && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(50, cts.Token);
-        }
-
-        Assert.Equal(key, node.UpdateSignPublicHex); // refreshed — never un-set, always the last key the wire carried
+        var wire = System.Text.Encoding.UTF8.GetString(ControlFraming.Serialize(reg)); // null fields are omitted on the wire, never sent as null
+        Assert.DoesNotContain("\"update\"", wire, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("updateSignPublicHex", wire, StringComparison.OrdinalIgnoreCase);
     }
 }
 

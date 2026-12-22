@@ -10,9 +10,9 @@ The package owns:
 
 - `src/themes.css` — the design tokens: the one token home for both SPAs (colour palette + the
   spacing/type/card metrics). The apps' `style.css` files start where the tokens end and just use them.
-  From plan #66 P7 the public `join.html`/`downloads.html` pages import it through their `.tsx` entries
-  and keep only layout in their inline sheets — no palette lives outside this file any more (hex only
-  here; decision 8: those pages are light-aware now).
+  From plan #66 P7 the public `join.html` page imports it through its `.tsx` entry
+  and keeps only layout in its inline sheet — no palette lives outside this file any more (hex only
+  here; decision 8: the page is light-aware now).
 - `src/ui.css` — the shared component rules (button / input / `.field`): what was identical in the two
   legacy `style.css` files, moved verbatim. Anything that diverged stays in the owning app as an override.
   The two `.sparkline` rules ([plan #61](https://github.com/idchrono/id-network/issues/61)) live here too;

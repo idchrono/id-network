@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Updates;
 using IdNet.Core;
 using IdNet.Core.Updates;
@@ -13,7 +14,8 @@ namespace IdNet.Tests;
 /// <summary>Spec #378 on desktop: the built-in official feed as an update source end to end. The release-signing seed
 /// is never committed, so every test swaps <see cref="UpdateFeeds.ReleasePublicKeyHexOverride"/> for the shared test
 /// key pair — the same value the whole suite stands up — and signs the official-feed manifests with its seed; the
-/// verification path exercised here (PinFor → VerifyOffer layer 2) is byte-for-byte the one the built-in key runs.
+/// verification path exercised here (VerifyOffer's signature layer against <see cref="UpdateFeeds.ReleasePublicKeyHex"/>) is
+/// byte-for-byte the one the built-in key runs.
 /// Covers: the fresh-install offer landing + unattended install through the carried URL (AC2), the broken/foreign/
 /// unsigned-signature reject (AC4), the pre-change settings migration into the feed (AC5, the app half) and the
 /// linux-arm64 no-artifact outcome (AC9).</summary>
@@ -120,7 +122,7 @@ public class OfficialFeedUpdateTests
         try
         {
             var installs = new List<string>(); // recorder Installer — CI never replaces a binary or restarts anything
-            // NO PinnedKeyProvider and NO announcement: the fresh-install path — the feed key is the only vouch left.
+            // The fresh-install path — the release key is the only vouch (spec #461: no announcement, no profile pin exist any more).
             var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => UpdateFeeds.OfficialRoot };
             svc.ManifestFetcher = _ => Task.FromResult<string?>(manifestJson); // the feed's manifest over the seam; the artifact download rides the real pipeline at the carried URL
             svc.AutoUpdateEnabled = () => false; // keep the fire-and-forget landing out of the check-only assertions below…
@@ -206,7 +208,7 @@ public class OfficialFeedUpdateTests
     // ---- AC5 (the app half): the pre-change settings file migrates into the official feed ------------------------------
 
     [Fact]
-    public async Task A_Pre_Change_Settings_File_Migrates_To_The_Official_Feed_And_An_Announcement_Re_Sets_The_Source()
+    public async Task A_Pre_Change_Settings_File_Migrates_To_The_Official_Feed()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-official-feed-").FullName;
         DesktopApp? app = null;
@@ -218,7 +220,7 @@ public class OfficialFeedUpdateTests
             var fetched = new ConcurrentQueue<string>();
             app = new DesktopApp(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"), Path.Combine(dir, "routing.json"),
                 updateSettingsPath: settingsPath, connectionStatePath: Path.Combine(dir, "connection-state.json"),
-                updateCheckInterval: TimeSpan.FromHours(6), // only the start-of-life check and the announcement's wake fire here
+                updateCheckInterval: TimeSpan.FromHours(6), // only the start-of-life check fires here
                 manifestFetcher: url => { fetched.Enqueue(url); return Task.FromResult<string?>(TestManifests.Json(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "aa"))); }); // every answer not-newer: nothing lands, nothing rejects
 
             await ControlClient.WaitUntilAsync(() => fetched.Contains(UpdateFeeds.OfficialRoot + "manifest.json"), CancellationToken.None, 10_000); // the migration dropped the source → the FIRST check hit the official feed…
@@ -227,12 +229,11 @@ public class OfficialFeedUpdateTests
             using (var doc = JsonDocument.Parse(File.ReadAllText(settingsPath)))
             {
                 Assert.False(doc.RootElement.TryGetProperty("source", out _));                        // dropped once, observable on disk…
-                Assert.Equal(1, doc.RootElement.GetProperty("feedEpoch").GetInt32());                 // …the epoch stamped without waiting for a save
+                Assert.Equal(UpdateSettings.CurrentFeedEpoch, doc.RootElement.GetProperty("feedEpoch").GetInt32()); // …the (spec #461) epoch stamped without waiting for a save
             }
 
-            app.UpdateSettings.SetSource("https://new-server.example.com/downloads/"); // the next server announcement's path re-sets the source through the existing SetSource…
-            await ControlClient.WaitUntilAsync(() => fetched.Contains("https://new-server.example.com/downloads/manifest.json"), CancellationToken.None, 10_000); // …and the new root is checked at once
-            Assert.Equal("https://new-server.example.com/downloads/", app.UpdateSettings.Source);
+            await app.CheckForUpdatesNowAsync(); // spec #461: nothing re-sets a source any more — every later check reads the official feed too
+            Assert.All(fetched.ToArray(), url => Assert.Equal(UpdateFeeds.OfficialRoot + "manifest.json", url));
         }
         finally { app?.Dispose(); Directory.Delete(dir, true); }
     }
