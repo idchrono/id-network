@@ -178,6 +178,72 @@ public sealed class ServerWebHostCliTests
     }
 
     [Fact]
+    public async Task Settings_WebHost_That_Cannot_Bind_Falls_Back_To_Loopback_And_Keeps_Serving()
+    {
+        var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
+        try
+        {
+            // Spec #409: 192.0.2.1 (TEST-NET-1) is parsed as an IP literal but no interface of this host carries it;
+            // before the fix Server's web.Start() threw and Serve returned 1 (a systemd crash loop with the UI gone).
+            File.WriteAllText(Path.Combine(data, "settings.json"), """{"settings":{"webHost":"192.0.2.1"}}""");
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"],
+                ("IDNET_WEB_TOKEN", Token));
+
+            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:", StringComparison.Ordinal), 45_000), run.Dump());
+            Assert.False(run.HasExited); // the process keeps serving instead of exiting 1
+
+            var output = run.OutSnapshot();
+            var banner = output.First(l => l.Contains("web ui    : http://127.0.0.1:", StringComparison.Ordinal));
+            var port = BannerPort(banner);
+            var errorLine = output.FirstOrDefault(l => l.Contains("web bind: cannot listen on 192.0.2.1:", StringComparison.Ordinal));
+            Assert.NotNull(errorLine);
+            Assert.Contains("serving the admin ui on 127.0.0.1", errorLine);
+            Assert.Contains("fix or clear the bind address on the server access card, then restart", errorLine);
+            Assert.DoesNotContain(output, l => l.Contains("reachable beyond loopback", StringComparison.Ordinal)); // the effective bind is loopback
+
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            var resp = await http.GetAsync($"http://127.0.0.1:{port}/");
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            Assert.Contains("mesh control", await resp.Content.ReadAsStringAsync());
+
+            using var get = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/settings/bind");
+            get.Headers.Authorization = new("Bearer", Token);
+            using var bindResp = await http.SendAsync(get);
+            Assert.Equal(HttpStatusCode.OK, bindResp.StatusCode);
+            using var doc = JsonDocument.Parse(await bindResp.Content.ReadAsStringAsync());
+            var root = doc.RootElement;
+            Assert.Equal("192.0.2.1", root.GetProperty("host").GetString());
+            Assert.Equal("127.0.0.1", root.GetProperty("effectiveHost").GetString());
+            Assert.True(root.GetProperty("restartRequired").GetBoolean());
+            Assert.True(root.TryGetProperty("bindError", out var bindErrorProp));
+            Assert.Equal(JsonValueKind.String, bindErrorProp.ValueKind);
+            Assert.False(string.IsNullOrWhiteSpace(bindErrorProp.GetString()));
+
+            // Spec #409 AC: once another value is saved, bindError is absent from GET /api/settings/bind.
+            using (var put = new HttpRequestMessage(HttpMethod.Put, $"http://127.0.0.1:{port}/api/settings/bind"))
+            {
+                put.Headers.Authorization = new("Bearer", Token);
+                put.Content = new StringContent("""{"host":"127.0.0.2"}""", System.Text.Encoding.UTF8, "application/json");
+                using var putResp = await http.SendAsync(put);
+                Assert.Equal(HttpStatusCode.NoContent, putResp.StatusCode);
+            }
+
+            using var get2 = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/settings/bind");
+            get2.Headers.Authorization = new("Bearer", Token);
+            using var bindResp2 = await http.SendAsync(get2);
+            Assert.Equal(HttpStatusCode.OK, bindResp2.StatusCode);
+            using var doc2 = JsonDocument.Parse(await bindResp2.Content.ReadAsStringAsync());
+            Assert.Equal("127.0.0.2", doc2.RootElement.GetProperty("host").GetString());
+            Assert.False(doc2.RootElement.TryGetProperty("bindError", out _));
+            Assert.False(run.HasExited);
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    [Fact]
     public async Task Settings_Trust_Proxy_Seed_Reaches_The_Live_Api_After_Boot()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -412,6 +478,8 @@ public sealed class ServerWebHostCliTests
         }
 
         public int ExitCode => _proc.ExitCode;
+
+        public bool HasExited => _proc.HasExited;
 
         public List<string> OutSnapshot() => [.. _out];
 

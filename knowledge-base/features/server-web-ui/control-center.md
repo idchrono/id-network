@@ -4,8 +4,11 @@ title: Server web UI Control Center
 description: 'The server admin SPA and its public join page after #155 (the public downloads page left with #461): every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
 sources:
+  - id: spec-409
+    resource: https://github.com/idchrono/id-network/issues/409
+    title: 'A saved bind address the host cannot bind crash-looped the whole server — the server access card''s bind section shows a `bind failed` notice (`#bind-failed`) in place of the restart notice when GET /api/settings/bind carries `bindError`; demo switch IDNET_UI_DEMO_BIND=failed and the OverviewBindFailed story'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — the Maintenance tab trades the downloads panel for the Server updates card (strip: server build · archives), the public /downloads/ page and its demo routes/switches go, IDNET_UI_DEMO_SERVERUPDATE added, Server/Composites renders six surfaces'
@@ -80,7 +83,7 @@ credential to one click on "Sign in" (a rejected submit keeps the gate visible, 
 
 | Tab | Composition |
 |---|---|
-| Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy, plus the #334 exit line: `exit node — on (this host NATs the mesh's internet)` / `awaiting gateway approval in Devices` / `degraded: <reason>`) → **server access** `Panel` (#236, below the mesh card: bind-address field with a `restart required` notice, trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
+| Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy, plus the #334 exit line: `exit node — on (this host NATs the mesh's internet)` / `awaiting gateway approval in Devices` / `degraded: <reason>`) → **server access** `Panel` (#236, below the mesh card: bind-address field with a `restart required` notice, or the `bind failed` notice `#bind-failed` (#409) when this boot could not bind the saved address and fell back to loopback — it replaces the restart notice and names the saved address, the reason and the address serving — trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
 | Logs | `PageHeader` → one full-width `Panel` holding the kit `LogConsole` with `compactTime`, `showCount` and `toolbarActions={<LogManagement mode="toolbar">}` (one toolbar row: search, level chips, line count, a `Switch` for follow, download, `.gz`, clean 7 d) → a second `Panel` with the log-level control (`GET/PUT /api/logs/level`) outside that row |
 | Access | `PageHeader` → `SummaryStrip` of live states (2FA only; the child reports its loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) |
 | Maintenance | `PageHeader` ("this server's own updates, the data-directory archives and the disk's debris") → `SummaryStrip` (`maint-server` **server build** — the running stamp, toned by the update state — · `maint-archives` **archives**) → the **Server updates** card (`ServerUpdatePanel`, spec [#461](https://github.com/idchrono/id-network/issues/461) — [server self-update](server-self-update.md); it replaced the downloads panel) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) → the temporary-files card (#237 S4) |
@@ -108,6 +111,7 @@ IDNET_UI_DEMO_DEVICES=none      # no device has joined yet
 IDNET_UI_DEMO_SECURITY=pending  # unconfirmed 2FA setup (QR); =on enables it
 IDNET_UI_DEMO_LOGS=none         # empty log file
 IDNET_UI_DEMO_BACKUPS=none      # no archive
+IDNET_UI_DEMO_BIND=failed       # server access card bind section: restart (saved 0.0.0.0 under a loopback socket) | failed (saved 192.0.2.1 with bindError, loopback serving, the bind-failed notice; #409); default clean
 IDNET_UI_DEMO_SERVERUPDATE=available  # Server updates card: current (default) | available | error | unavailable (the pre-#461 idnet unit) | updating
 IDNET_UI_DEMO_EXIT=pending      # built-in exit line: pending (claim advertised, unapproved) | degraded (NAT failed); default on
 ```
@@ -121,13 +125,17 @@ or `npm test`).
 - `scripts/ui-visual-check-server.mjs` captures the four tabs, the gate and the three join states at 1440 and 390 from
   the demo (the public downloads capture left with #461); `UI_SERVER_UPDATE_CONFIRM=1`, run against an
   `IDNET_UI_DEMO_SERVERUPDATE=available` demo, adds `maintenance-server-update-confirm` — the restart confirm the
-  **Update** press opens; the captures and mock-vs-implementation sheets are written to
+  **Update** press opens; `UI_TABS=overview UI_SHOT_SUFFIX=bind-failed` against an `IDNET_UI_DEMO_BIND=failed` demo
+  captures the server access card's bind-failed notice instead of overwriting the default shots (#409); the captures
+  and mock-vs-implementation sheets are written to
   `.tmp/docs/design/155-server-control-center/` — task scratch under the ignored `.tmp/`, never committed.
 - `page-style-guard.test.ts` fails if `style.css` returns, if the entry imports a non-kit stylesheet, if a public entry
   gains `<style>`, if a page imports its own CSS, or if a retired legacy class appears in a `className`.
 - `Server/Composites` in Storybook renders the six surfaces (Overview, Logs, Access, Maintenance, TokenGate, Join) from
   the same fixtures (`storybook/demoApi.ts`), plus the Maintenance server-update states (available, error, unavailable,
-  updating); the card's own primitive story is `Server/ServerUpdatePanel`.
+  updating) and the Overview bind states — `OverviewBindRestart` and, since #409, `OverviewBindFailed` (the saved
+  address could not be bound, loopback serving, the `bind failed` notice); the card's own primitive story is
+  `Server/ServerUpdatePanel`.
 
 # Dependencies
 

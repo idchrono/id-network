@@ -17,6 +17,7 @@
 //   IDNET_UI_DEMO_BACKUPS=none      no archive yet
 // Spec #236 task 04 adds the settings-card states:
 //   IDNET_UI_DEMO_BIND=restart      a saved 0.0.0.0 under a loopback socket — the bind section shows the restart notice
+//   IDNET_UI_DEMO_BIND=failed       a saved 192.0.2.1 the host could not bind — loopback serving, the card shows the bind-failed notice (spec #409)
 //   IDNET_UI_DEMO_TRUST=env         trust-proxy pinned by IDNET_WEB_TRUST_PROXY — the list and its editor are locked
 //   IDNET_UI_DEMO_TEMP=none         the Maintenance temporary-files card starts clean — nothing listed, nothing to clean
 // Spec #334 adds the built-in exit role's card states:
@@ -328,7 +329,7 @@ export default function demoPlugin(): Plugin {
         security: envSwitch("IDNET_UI_DEMO_SECURITY", ["off", "pending", "on"] as const, "off"),
         logs: envSwitch("IDNET_UI_DEMO_LOGS", ["full", "none"] as const, "full"),
         backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none"] as const, "full"),
-        bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart"] as const, "clean"),
+        bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart", "failed"] as const, "clean"),
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
         temp: envSwitch("IDNET_UI_DEMO_TEMP", ["full", "none"] as const, "full"),
         exit: envSwitch("IDNET_UI_DEMO_EXIT", ["on", "pending", "degraded"] as const, "on"),

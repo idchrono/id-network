@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using IdNet.Core.Coordination;
 using IdNet.Core.Settings;
+using IdNet.Server;
 using IdNet.Server.Net;
 using IdNet.Server.Web;
 using Xunit;
@@ -52,13 +53,13 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
 
     private sealed record Fixture(WebServer Web, HttpClient Http, SettingsStore Settings, ProxyTrustState Trust, PublicAddress Address);
 
-    private Fixture Start(bool withSettings = true, PublicAddress? address = null)
+    private Fixture Start(bool withSettings = true, PublicAddress? address = null, ServerNodeState? node = null)
     {
         var settings = withSettings ? SettingsStore.Open(SettingsPath) : null;
         var trust = new ProxyTrustState(null);
         var detector = address ?? PublicAddress.Create(null, new HttpClient(new NullHttp()));
         var opts = new WebOptions(0, Token, _registry, _clients,
-            ServerAddress: detector, Settings: settings, TrustProxy: trust, SetPublicIp: detector.SetPin);
+            ServerAddress: detector, Settings: settings, TrustProxy: trust, SetPublicIp: detector.SetPin, ServerNode: node);
         var web = new WebServer(opts);
         _servers.Add(web);
         web.Start();
@@ -127,7 +128,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
 
         Assert.False(File.Exists(SettingsPath) && File.ReadAllText(SettingsPath).Contains("webHost")); // every rejection left the store untouched (the file may not even exist yet)
 
-        using (var put = await f.Http.SendAsync(Req(HttpMethod.Put, "/api/settings/bind", """{"host":"192.168.5.5"}""")))
+        using (var put = await f.Http.SendAsync(Req(HttpMethod.Put, "/api/settings/bind", """{"host":"127.0.0.2"}""")))
         {
             Assert.Equal(HttpStatusCode.NoContent, put.StatusCode);
         }
@@ -140,6 +141,39 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         var g = await SendAsync(f.Http, Req(HttpMethod.Get, "/api/settings/bind"));
         Assert.Equal("127.0.0.1", g.GetProperty("host").GetString());
         Assert.False(g.GetProperty("restartRequired").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Bind_Rejects_An_Address_This_Server_Does_Not_Have_And_Its_Own_Overlay_Ip()
+    {
+        var node = new ServerNodeState();
+        node.SetUp(IPAddress.Parse("100.64.0.7"));
+        var f = Start(node: node);
+
+        using (var res = await f.Http.SendAsync(Req(HttpMethod.Put, "/api/settings/bind", """{"host":"192.0.2.1"}""")))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            var error = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString();
+            Assert.StartsWith("bad 'host' — 192.0.2.1 is not an address of this server (it has: ", error);
+        }
+
+        Assert.False(File.Exists(SettingsPath) && File.ReadAllText(SettingsPath).Contains("webHost")); // the rejection left the store untouched
+
+        using (var res = await f.Http.SendAsync(Req(HttpMethod.Put, "/api/settings/bind", """{"host":"100.64.0.7"}""")))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            var error = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString();
+            Assert.Equal("bad 'host' — 100.64.0.7 is this server's mesh address, which the mesh listener already serves; use 0.0.0.0 to cover it from the primary listener, or keep loopback", error);
+        }
+
+        Assert.False(File.Exists(SettingsPath) && File.ReadAllText(SettingsPath).Contains("webHost"));
+
+        // 0.0.0.0, any loopback and null stay accepted (the pre-#409 contract).
+        foreach (var ok in new[] { """{"host":"0.0.0.0"}""", """{"host":"127.0.0.2"}""", """{"host":null}""" })
+        {
+            using var res = await f.Http.SendAsync(Req(HttpMethod.Put, "/api/settings/bind", ok));
+            Assert.Equal(HttpStatusCode.NoContent, res.StatusCode);
+        }
     }
 
     [Fact]

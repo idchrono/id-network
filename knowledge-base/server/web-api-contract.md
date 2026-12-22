@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
 sources:
+  - id: spec-409
+    resource: https://github.com/idchrono/id-network/issues/409
+    title: 'A saved bind address the host cannot bind crash-looped the whole server — PUT /api/settings/bind validates the address on save (400 for a non-local address, the node''s own overlay IP, `::` without IPv6) and a boot that cannot bind falls back to loopback with an Error line and `bindError` on GET /api/settings/bind instead of exit 1'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — the /api/downloads area, GET/PUT /api/downloads/source|config, the public /downloads/* routes and the SSE downloads event removed (/api/downloads/{**rest} answers 404); GET /api/server/update, POST /api/server/update/check|run and the SSE server-update record added; the join config no longer carries updateSignPublicHex; only the backup-vs-data directory rule remains'
@@ -193,11 +196,14 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - Plain HTTP (no TLS), bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (since
   [#236](https://github.com/idchrono/id-network/issues/236) the old flag/env moved to the `webHost` key in
   `<data>/settings.json`, edited via [GET/PUT /api/settings/bind](#get--put-apisettingsbind--admin-bind-address-236)):
-  it moves the primary bind to an explicit IP or `0.0.0.0`, is read at **startup only** (a Kestrel listener cannot
-  rebind — the card answers `restartRequired`), and costs one startup Warn since the traffic stays plain HTTP —
-  and, once the embedded server node is registered, also binds the **node's overlay IP** (reachable by mesh members
-  over the overlay; a wildcard primary bind covers that endpoint instead of opening a second listener). The token — and
-  2FA, when enabled — still guards every `/api/*` route.
+  it moves the primary bind to an explicit IP **this host carries** or `0.0.0.0` (the card refuses any other value
+  when it is saved — [#409](https://github.com/idchrono/id-network/issues/409)), is read at **startup only** (a Kestrel listener cannot
+  rebind — the card answers `restartRequired`), and costs one startup Warn since the traffic stays plain HTTP; a saved
+  non-loopback address that no longer binds at boot (a moved DHCP lease, a removed interface) falls back to loopback with one
+  Error line and `bindError` on the card instead of exiting — and, once the embedded server node is registered, also
+  binds the **node's overlay IP** (reachable by mesh members over the overlay; a wildcard primary bind covers that
+  endpoint instead of opening a second listener). The token — and 2FA, when enabled — still guards every `/api/*`
+  route.
 - **Behind a reverse proxy** (trust list in [GET/PUT /api/settings/trust-proxy](#get--put-apisettingstrust-proxy--forwarded-headers-trust-list-236)
   or the env `IDNET_WEB_TRUST_PROXY` hard-override; plan admin-public-exposure-hardening task 04, made live by #236):
   `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
@@ -880,10 +886,30 @@ The primary Kestrel bind (settings key `webHost`); the flag/env channel is gone.
 ```
 
 `host` is what the NEXT start binds (the saved value, else the running one), `effectiveHost` the socket answering
-today, `restartRequired` true while the two disagree. `PUT { "host": "0.0.0.0" }` persists the canonical IP literal
-and answers `204` — there is nothing live to echo; `{ "host": null }`/blank clears it (loopback again next start);
-an unparsable host → `400 bad 'host' — expected an IP literal (e.g. "0.0.0.0", "192.168.1.5", "::")` with the store
-untouched. No restart-from-UI mechanism exists — the card states the value applies on `systemctl restart idnet-server`.
+today, `restartRequired` true while the two disagree, and `bindError` (omitted unless set) the reason the saved value
+could not be bound this boot — present only while the boot's fallback failure names the saved host (#409):
+
+```json
+{ "host": "192.0.2.1", "effectiveHost": "127.0.0.1", "restartRequired": true, "bindError": "Cannot assign requested address" }
+```
+
+`PUT { "host": "0.0.0.0" }` persists the canonical IP literal and answers `204` — there is nothing live to echo;
+`{ "host": null }`/blank clears it (loopback again next start). The value is validated when it is saved (#409): beyond
+any loopback address and `0.0.0.0`, `PUT` accepts `::` only where `Socket.OSSupportsIPv6`, and any other address only
+when an interface of this host carries it (`NetworkInterface.GetAllNetworkInterfaces()` → unicast addresses) and it
+is not the embedded node's own overlay IP. Every refusal is a `400` that leaves the store untouched (`bad 'host' — …`):
+an unparsable host (`expected an IP literal (e.g. "0.0.0.0", "192.168.1.5", "::")`), `::` without IPv6 (`:: cannot be
+bound on this server (IPv6 is not available)`), the mesh address (`<ip> is this server's mesh address, which the mesh
+listener already serves; use 0.0.0.0 to cover it from the primary listener, or keep loopback`) and any address the
+host does not carry (`<ip> is not an address of this server (it has: <list>)`). No restart-from-UI mechanism exists —
+the card states the value applies on `systemctl restart idnet-server`.
+
+**Boot fallback (#409).** A saved non-loopback address the host can no longer bind (a moved DHCP lease, a removed
+interface) does not exit the server: `Program.cs` logs one Error `web bind: cannot listen on <ip>:<port> (<reason>) — serving the
+admin ui on 127.0.0.1; fix or clear the bind address on the server access card, then restart`, starts the primary
+listener on `127.0.0.1` instead (the banner, the `ssh -L` hint and the beyond-loopback Warn follow the effective
+host), and records the failure as `WebBindFailure` on `WebOptions.BindFailure`; the mesh listener wires to that
+fallback instance as before. A failure of the loopback fallback itself (the port is taken) stays fatal (exit 1).
 
 ### GET / PUT /api/settings/trust-proxy — forwarded-headers trust list (#236)
 
@@ -1098,7 +1124,7 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy); the #315 directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook left with #461) — `UpdateConfig` throws `ArgumentException` (→ 400), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` (→ 409 on create; any other run failure, `InvalidDataException` from a corrupt interval/keep or an archive write included, stays a 500) |
 | GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run | `ServerUpdateService` (`WebOptions.ServerUpdate`, spec #461): `Snapshot()` / `CheckAsync` (single-flight) / `ApplyAsync` (apply gate → `UpdateHttp.DownloadVerifiedAsync` → `SelfReplace.ReplaceExecutable` → `RequestShutdown`) → `ServerUpdateApplyResult(Status, Snapshot, Error?)` |
 | /api/downloads/{**rest} (any method) | REMOVED (#461) — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
-| GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
+| GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin, #236); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback), validated on save (`NetworkInterface.GetAllNetworkInterfaces()` unicast addresses, `Socket.OSSupportsIPv6`, the node's `OverlayIp` — 400 otherwise) and, when the saved non-loopback address cannot be bound, answered on a `127.0.0.1` fallback with `WebOptions.BindFailure` → `bindError` (#409); env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console; store per sqlite-storage-and-server-dashboard) |
 | GET /api/logs/download | same sources via lazy `ILogStore.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
 | GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |

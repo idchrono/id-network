@@ -48,6 +48,10 @@ export const OverviewBindRestart: Story = {
     name: "Overview · bind restart required",
     render: () => <AdminSurface demo={{ bind: "restart" }}><OverviewPage /></AdminSurface>,
 };
+export const OverviewBindFailed: Story = {
+    name: "Overview · bind failed (fallback to loopback)",
+    render: () => <AdminSurface demo={{ bind: "failed" }}><OverviewPage /></AdminSurface>,
+};
 export const OverviewTrustEnvPinned: Story = {
     name: "Overview · trust list env-pinned",
     render: () => <AdminSurface demo={{ trustProxy: "env" }}><OverviewPage /></AdminSurface>,

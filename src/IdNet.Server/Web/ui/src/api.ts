@@ -133,6 +133,7 @@ export interface BindSettings {
     host: string; // what the NEXT start binds (the saved value, or the running one while nothing is saved)
     effectiveHost: string; // what the running Kestrel socket actually listens on — it cannot rebind live
     restartRequired: boolean; // true while the saved value differs from the running one
+    bindError?: string; // why the saved value could not be bound this boot (omitted unless the boot fell back to loopback)
 }
 
 // GET /api/settings/bind — the admin bind address view (loopback unless widened; a public bind goes behind TLS + 2FA).
