@@ -3,7 +3,7 @@
 // create/save/delete call loadBackups() instead of openBackups(). Restore stays a host-side operation (:462-464).
 import { useEffect, useState } from "react";
 import type { BackupsResponse, CreateBackupResult } from "../types";
-import { Button, EmptyState, Field, fmtBytes, Input, ModalFooter, Panel, ShaCell, Switch, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
+import { Button, EmptyState, Field, fmtBytes, InlineNotice, Input, ModalFooter, Panel, ShaCell, Switch, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied); #412: the backup-dir-unavailable warn notice is the kit InlineNotice
 import { useAdmin } from "../store";
 
 // Plan #81 item 10: the form seeds once, on the first payload; a later store.backupsData refresh (backup SSE frame,
@@ -102,6 +102,13 @@ export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse
                 safety-copies the data dir, extracts the archive, fixes ownership and restarts — the server keeps writing the very
                 files a restore overwrites, which is why it is run from the host, not from this ui.
             </details>
+            {/* #412: a configured backup dir that is missing or unmarked (an unmounted disk) — the server keeps the
+                index but refuses writes; the operator text rides GET /api/backups as directoryProblem. */}
+            {data.directoryProblem ? (
+                <InlineNotice id="backups-dir-problem" tone="warn" title="backup directory unavailable">
+                    {data.directoryProblem}
+                </InlineNotice>
+            ) : null}
             <Switch id="backups-enabled" block checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} ariaLabel="run scheduled backups" label="run scheduled backups" />
             <Field label="interval (hours)">
                 <Input type="number" min={1} max={8760} value={form.intervalHours} onChange={(e) => setForm({ ...form, intervalHours: e.target.value })} />

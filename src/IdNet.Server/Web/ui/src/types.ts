@@ -93,6 +93,10 @@ export interface BackupsResponse {
     config: BackupConfig;
     running: boolean; // true while a snapshot is in flight — "create now" stays disabled on it (app.js:483)
     backups: BackupEntry[];
+    // #412: operator text when the backup dir is unavailable (a configured dir that is missing or unmarked — an
+    // unmounted disk). Omitted while the dir is fine (the server's null-ignoring serializer); the page renders it
+    // as a warn notice and POST /api/backups answers 409 with the same text.
+    directoryProblem?: string | null;
 }
 
 export interface CreateBackupResult {

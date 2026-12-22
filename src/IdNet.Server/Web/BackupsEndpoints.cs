@@ -29,7 +29,9 @@ internal static class BackupsEndpoints
                 return ApiResults.Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
             }
 
-            return ApiResults.Ok(ctx, new { config = b.Config, running = b.Running, backups = b.List() });
+            // #412: directoryProblem is additive — null (omitted by the serializer's null-ignoring contract) while the
+            // effective backup dir is fine; the operator text when a configured dir is missing or unmarked.
+            return ApiResults.Ok(ctx, new { config = b.Config, running = b.Running, backups = b.List(), directoryProblem = b.DirectoryProblem });
         });
 
         app.MapPatch("/api/backups/config", async (HttpContext ctx) =>
@@ -57,7 +59,8 @@ internal static class BackupsEndpoints
         });
 
         // Create now: blocks until the snapshot is done (201 with the row) or 409 while one is already running
-        // (the single-flight gate) or when the persisted backup dir breaks the directory rules (spec #315). Large data dirs take a while — the UI keeps its button disabled for the round trip.
+        // (the single-flight gate), when the persisted backup dir breaks the directory rules (spec #315), or when the
+        // configured backup dir is unavailable — missing or unmarked, an unmounted disk (#412). Large data dirs take a while — the UI keeps its button disabled for the round trip.
         app.MapPost("/api/backups", async (HttpContext ctx) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
@@ -77,7 +80,7 @@ internal static class BackupsEndpoints
 
             try { return ApiResults.Ok(ctx, new { backup = await b.CreateAsync(ctx.RequestAborted) }, StatusCodes.Status201Created); }
             catch (InvalidOperationException) { return ApiResults.Err(ctx, "a backup is already running", StatusCodes.Status409Conflict); }
-            catch (BackupDirectoryRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // spec #315: a persisted backup dir the directory rules forbid — nothing was written; any other failure stays a 500
+            catch (BackupDirectoryRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // spec #315 / #412: a persisted backup dir the directory rules forbid, or an unavailable one — nothing was written; any other failure stays a 500
             catch (OperationCanceledException) { throw; } // client went away — ASP.NET handles the abort
         });
 
@@ -102,7 +105,7 @@ internal static class BackupsEndpoints
             // The fileName is server-generated (idnet-backup-<digits>.tar.gz) — safe to quote verbatim.
             ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"{info.FileName}\"";
             return Results.File(
-                new FileStream(Path.Combine(b.BackupDirectory, info.FileName), FileMode.Open, FileAccess.Read, FileShare.Read),
+                new FileStream(Path.Combine(b.EffectiveDirectoryPath, info.FileName), FileMode.Open, FileAccess.Read, FileShare.Read), // #412: the side-effect-free path — a download never creates the backup dir
                 "application/gzip");
         });
 

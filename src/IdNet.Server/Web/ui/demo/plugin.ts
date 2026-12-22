@@ -15,6 +15,8 @@
 //   IDNET_UI_DEMO_SECURITY=pending  a 2FA setup is issued but unconfirmed (QR panel); =on 2FA enabled
 //   IDNET_UI_DEMO_LOGS=none         an empty log file
 //   IDNET_UI_DEMO_BACKUPS=none      no archive yet
+//   IDNET_UI_DEMO_BACKUPS=unavailable  the configured backup dir is gone (unmounted disk) — the Backups page shows
+//                                      the "backup directory unavailable" warn notice above its form (#412)
 // Spec #236 task 04 adds the settings-card states:
 //   IDNET_UI_DEMO_BIND=restart      a saved 0.0.0.0 under a loopback socket — the bind section shows the restart notice
 //   IDNET_UI_DEMO_BIND=failed       a saved 192.0.2.1 the host could not bind — loopback serving, the card shows the bind-failed notice (spec #409)
@@ -328,7 +330,7 @@ export default function demoPlugin(): Plugin {
         devices: envSwitch("IDNET_UI_DEMO_DEVICES", ["full", "none"] as const, "full"),
         security: envSwitch("IDNET_UI_DEMO_SECURITY", ["off", "pending", "on"] as const, "off"),
         logs: envSwitch("IDNET_UI_DEMO_LOGS", ["full", "none"] as const, "full"),
-        backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none"] as const, "full"),
+        backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none", "unavailable"] as const, "full"),
         bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart", "failed"] as const, "clean"),
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
         temp: envSwitch("IDNET_UI_DEMO_TEMP", ["full", "none"] as const, "full"),
