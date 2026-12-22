@@ -9,6 +9,9 @@ sources:
   - id: spec-412
     resource: https://github.com/idchrono/id-network/issues/412
     title: 'Server: a corrupt backups.json stops startup; an unmounted backup dir loses its index — quarantine, re-index, report the dir unavailable (backups.json.corrupt quarantine + re-index on load, out-of-range interval/keep reset to defaults, .idnet-backup-dir marker gating a configured dir, index kept + writes refused while unavailable, GET /api/backups directoryProblem)'
+  - id: spec-411
+    resource: https://github.com/idchrono/id-network/issues/411
+    title: 'Server: an unopenable idnet.db crash-loops the server in ServerLog.Initialize — degrade to ring-only logging with one Warn'
   - id: spec-409
     resource: https://github.com/idchrono/id-network/issues/409
     title: 'A saved bind address the host cannot bind crash-looped the whole server — PUT /api/settings/bind validates the address on save (only loopback, 0.0.0.0, :: with IPv6 or an address this host carries, never the node''s own overlay IP) and a boot that cannot bind falls back to loopback with one Error line and `bindError` instead of exiting'
@@ -539,7 +542,13 @@ returns **201** with the real `…/join/{token}` joinLink format minting a fresh
 `GET /api/logs`) and persists them through the shared `ILogStore` seam into **`<data>/idnet.db`** — a SQLite database
 in WAL mode (`SqliteLogStore`, table `logs`; 7-day retention pruned at open and each UTC day rollover; no daily size
 cap). The same file also holds `traffic_monthly` and `host_samples` (own store instances per table; see
-[Dashboard](#dashboard-traffic--host-metrics)). Info and above still mirror to stdout (journald); debug never leaves
+[Dashboard](#dashboard-traffic--host-metrics)). An open failure there is **never fatal**
+([#411](https://github.com/idchrono/id-network/issues/411)): `ServerLog.Initialize` is total — a corrupted
+`idnet.db`, root ownership left by a manual `sudo` run, a lock held by a stray process or a full disk while the WAL
+is set up leaves the run in the pre-attach posture (no writer, `Store` null, journald + the 500-entry ring only,
+which `GET /api/logs` already serves) with exactly one Warn naming the file and the cause, and the run continues;
+nothing is repaired or quarantined (the same file holds the two tables above, so the operator decides), and a restart
+after the file is fixed re-attaches the store. Info and above still mirror to stdout (journald); debug never leaves
 for the journal. Level precedence: `--log-level LEVEL` > env `IDNET_LOG_LEVEL` > `<data>/settings.json` (`"logLevel"`)
 > built-in default **`warn`** (the server ships quiet since [#236](https://github.com/idchrono/id-network/issues/236) — debug is opt-in; the client binaries keep `debug` via `AppLog.ClientDefaultLevel`); flag/env are hard overrides for the boot, an invalid value exits 2 before the data dir is
 touched. The level is **realtime**: `GET/PUT /api/logs/level` moves the switch without a restart and persists via

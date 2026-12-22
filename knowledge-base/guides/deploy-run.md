@@ -270,9 +270,9 @@ keytool -list -v -keystore idnet-release.p12 -alias idnet-release   # -> the cer
    [#210 trust gate](../features/client-updates/client-self-update.md#trust-model-one-origin-the-official-feeds-manifest)),
    so the APK key alone cannot push an update.
 3. **Commit the certificate's SHA-256** as `IDNET_ANDROID_CERT_SHA256` in `.github/workflows/release.yml` (the build
-   step's `env:`; public, colons and upper case accepted). The workflow ships it empty and **fails closed** until it is
-   committed (`::error::IDNET_ANDROID_CERT_SHA256 in .github/workflows/release.yml is empty …`) — no APK is published
-   whose signer nothing pins.
+   step's `env:`; public, colons and upper case accepted). The workflow **fails closed** while the value is empty
+   (`::error::IDNET_ANDROID_CERT_SHA256 in .github/workflows/release.yml is empty …`) — no APK is published whose
+   signer nothing pins. Minted 2026-12-22: the digest is committed and both secrets exist.
 
 Until the secrets exist a release run stops at the keystore step (`::error::the secret IDNET_ANDROID_KEYSTORE_B64 … is
 not set`) and publishes nothing. The workflow reads the digest from the **tagged commit**, so the first release-signed
