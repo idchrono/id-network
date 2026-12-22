@@ -4,8 +4,11 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:21:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T15:00:00+05:00 }
 sources:
+  - id: spec-405
+    resource: https://github.com/idchrono/id-network/issues/405
+    title: 'Release APKs are signed with one persistent release key; a local build is debug-signed, so the two refuse to update each other'
   - id: spec-388
     resource: https://github.com/idchrono/id-network/issues/388
     title: 'Rename the Android APK artifact to idnet-client-android.apk — the build + adb install lines and the build.sh source title carry the new name'
@@ -183,8 +186,11 @@ Notes:
 - With several devices attached (emulator + phone), address one explicitly: `adb -s emulator-5554 …` /
   `adb -s <serial> …`, or `export ANDROID_SERIAL=<serial>` for the session (`dotnet build -t:Run` honours
   `-p:AdbTarget=-s <serial>`).
-- `INSTALL_FAILED_UPDATE_INCOMPATIBLE` = the installed APK was signed with another debug key (built on another
-  machine). `adb uninstall network.idnet.app` first — this wipes profiles, so re-import afterwards.
+- `INSTALL_FAILED_UPDATE_INCOMPATIBLE` = the installed APK was signed with another key — another machine's debug
+  key, or the release key of a published APK (spec [#405](https://github.com/idchrono/id-network/issues/405): releases
+  are signed with the persistent release key, a local build with this machine's debug key). `adb uninstall
+  network.idnet.app` first — this wipes profiles, so re-import afterwards. A phone that should keep updating from
+  releases must run the release's own APK, never a local build ([APK release signing](deploy-run.md#apk-release-signing-spec-405)).
 - **"My code never runs" after an incremental edit** = a silently stale packaged APK. `rm -rf src/IdNet.Client.Droid/{bin,obj}`
   then re-publish, and md5-compare the artifact against the one pulled off the device; for test iterations prefer
   `adb uninstall` over `-r` (stale assemblies survive `-r`).

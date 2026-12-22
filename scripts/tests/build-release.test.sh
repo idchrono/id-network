@@ -7,8 +7,11 @@
 # stub whose `publish` writes RID-stamped fake binaries into the -o dir, so the assertions cover the release layout
 # without a real build — the canonical client AND server names, the surviving idnet-server (install-service keeps
 # needing it), the .release-stamp RID set merged across the two Linux passes, and the OpenWrt
-# client's per-arch rename. Prints PASS/FAIL per check; exits non-zero when any check fails. CI runs it (with every
-# other harness) through scripts/tests/run-all.sh.
+# client's per-arch rename. The Android cases (A1-A6, spec #405) add a fake SDK (platforms/android-36 + a scripted
+# build-tools/36.0.0/apksigner) and drive the APK block: release-signing inputs, the versionCode derived from the stamp,
+# the post-publish signer check, the debug-signed fallback, and A6's --sign-android without --android and no Android
+# SDK -> fatal, no APK. Prints PASS/FAIL per check; exits non-zero when any
+# check fails. CI runs it (with every other harness) through scripts/tests/run-all.sh.
 
 set -uo pipefail
 
@@ -33,8 +36,24 @@ make_sandbox() {
   cat > "$W/bin/dotnet" <<'STUB'
 #!/bin/sh
 # Fake dotnet: `publish <proj> … -o <out> … -r <rid>` writes a RID-stamped fake binary named for the project.
+# `workload list` names the android workload; the Droid project's publish logs its arguments (and whether the env:
+# passwords MSBuild would read are set — never their values) and writes a fake *-Signed.apk where the real one lands.
+if [ "$1" = "workload" ] && [ "$2" = "list" ]; then
+  echo "android                    36.1.2/10.0.100        SDK 10.0.100"
+  exit 0
+fi
 [ "$1" = "publish" ] || exit 0
 proj="$2"
+case "$proj" in
+  *IdNet.Client.Droid.csproj)
+    echo "fake publish android args: $*" >> "${FAKE_LOG:-/dev/null}"
+    if [ -n "${IDNET_ANDROID_KEYSTORE_PASS:-}" ] && [ "${IDNET_ANDROID_KEY_PASS:-}" = "$IDNET_ANDROID_KEYSTORE_PASS" ]; then
+      echo "fake publish android env: key pass = store pass" >> "${FAKE_LOG:-/dev/null}"
+    fi
+    mkdir -p src/IdNet.Client.Droid/bin/Release/net10.0-android
+    printf 'fake apk\n' > src/IdNet.Client.Droid/bin/Release/net10.0-android/network.idnet.app-Signed.apk
+    exit 0 ;;
+esac
 shift 2
 out=""
 rid=""
@@ -240,6 +259,150 @@ chmod +x "$W/bin/unzip"
 FAKE_ZIP_SRC="" RUN_PATH="$W/bin" run_win "$CASE"
 check "wintun: no hash tool fails closed" '[ $RC -ne 0 ] && grep -q "sha256sum" "$W/stderr" && grep -q "shasum" "$W/stderr"'
 check "wintun: no hash tool fails closed — no cache file, no Windows dotnet publish" '[ ! -e "$W/src/IdNet.Client.Windows/wintun.dll" ] && ! grep -q "idnet-client-win.exe" "$W/log"'
+
+# ---- Android cases (spec #405): release signing, versionCode, the signer check, the debug fallback ------------------
+# A fake SDK under the sandbox (ANDROID_HOME) holds platforms/android-36 and a scripted build-tools/36.0.0/apksigner
+# whose `verify --print-certs` reports the release certificate (FAKE_CERT=release, default) or the SDK debug one
+# (FAKE_CERT=debug). Every run starts from a clean signing environment: the host's IDNET_ANDROID_* never leak in.
+
+RELEASE_SHA="3f1c0de5a7b9e2d4c6f8a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1"
+OTHER_SHA="0000000000000000000000000000000000000000000000000000000000000001"
+RELEASE_SHA_COLONS="$(printf '%s' "$RELEASE_SHA" | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//')"   # keytool's own spelling
+SECRET="s3cr3t-Pa55-405-never-printed"
+
+make_android_sandbox() { # make_sandbox + the fake SDK + a keystore file (its bytes are never read: the fake dotnet signs)
+  make_sandbox
+  local W="$WORK/case$CASE"
+  mkdir -p "$W/sdk/platforms/android-36" "$W/sdk/build-tools/36.0.0"
+  cat > "$W/sdk/build-tools/36.0.0/apksigner" <<STUB
+#!/bin/sh
+# Fake apksigner: \`verify --print-certs <apk>\` prints the signer FAKE_CERT names — release (default) or debug.
+echo "fake apksigner \$*" >> "\${FAKE_LOG:-/dev/null}"
+if [ "\${FAKE_CERT:-release}" = debug ]; then
+  echo "Signer #1 certificate DN: CN=Android Debug, O=Android, C=US"
+  echo "Signer #1 certificate SHA-256 digest: 6bb0dff90c1e2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3bdea771af"
+else
+  echo "Signer #1 certificate DN: CN=idnet release"
+  echo "Signer #1 certificate SHA-256 digest: $RELEASE_SHA"
+fi
+echo "Signer #1 certificate SHA-1 digest: 0123456789abcdef0123456789abcdef01234567"
+STUB
+  chmod +x "$W/sdk/build-tools/36.0.0/apksigner"
+  printf 'fake keystore\n' > "$W/idnet-release.p12"
+}
+
+ANDROID_ENV=()
+run_android() { # $1 = case number, rest = build.sh args; ANDROID_ENV = the signing inputs (NAME=value words) for this run
+  local n="$1"; shift
+  local W="$WORK/case$n"
+  env -u IDNET_ANDROID_KEYSTORE -u IDNET_ANDROID_KEY_ALIAS -u IDNET_ANDROID_KEYSTORE_PASS -u IDNET_ANDROID_KEY_PASS \
+      -u IDNET_ANDROID_CERT_SHA256 -u ANDROID_SDK_ROOT \
+      PATH="$W/bin:$PATH" FAKE_LOG="$W/log" ANDROID_HOME="$W/sdk" ${ANDROID_ENV[@]+"${ANDROID_ENV[@]}"} \
+    bash "$W/scripts/build.sh" --no-macos --no-windows --no-openwrt --release -r linux-x64 --out "$W/out" "$@" \
+    > "$W/stdout" 2> "$W/stderr"
+  RC=$?
+}
+
+signing_env() { # $1 = case dir -> ANDROID_ENV = every signing input, the pin in keytool's colon/uppercase spelling
+  ANDROID_ENV=(IDNET_ANDROID_KEYSTORE="$1/idnet-release.p12" IDNET_ANDROID_KEY_ALIAS=idnet-release
+               IDNET_ANDROID_KEYSTORE_PASS="$SECRET" IDNET_ANDROID_CERT_SHA256="$RELEASE_SHA_COLONS")
+}
+
+has_arg() { grep "fake publish android args:" "$1/log" | grep -qF -- " $2"; }   # $1 = case dir, $2 = one exact argument
+no_publish() { ! grep -q "fake publish" "$1/log"; }                              # nothing at all was published
+version_code() { sed -n 's/.*-p:ApplicationVersion=\([0-9][0-9]*\).*/\1/p' "$1/log" | tail -1; }
+
+# ---- A1: every signing input + --sign-android -> the MSBuild signing properties, versionCode, no password anywhere ---
+make_android_sandbox
+W="$WORK/case$CASE"
+signing_env "$W"
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A1 signed: the release build succeeds and the APK lands in --out" '[ $RC -eq 0 ] && [ -f "$W/out/idnet-client-android.apk" ]'
+check "A1 signed: the Droid publish gets the keystore, alias and env: password properties" 'has_arg "$W" "-p:AndroidKeyStore=true" && has_arg "$W" "-p:AndroidSigningKeyStore=$W/idnet-release.p12" && has_arg "$W" "-p:AndroidSigningKeyAlias=idnet-release" && has_arg "$W" "-p:AndroidSigningStorePass=env:IDNET_ANDROID_KEYSTORE_PASS" && has_arg "$W" "-p:AndroidSigningKeyPass=env:IDNET_ANDROID_KEY_PASS"'
+check "A1 signed: apk package format and versionCode 1591580 from the stamp" 'has_arg "$W" "-p:AndroidPackageFormats=apk" && has_arg "$W" "-p:ApplicationVersion=1591580"'
+check "A1 signed: the key password defaults to the keystore password (exported for MSBuild)" 'grep -q "fake publish android env: key pass = store pass" "$W/log"'
+check "A1 signed: the password value is in none of stdout, stderr or the logged arguments" '! grep -qF "$SECRET" "$W/stdout" && ! grep -qF "$SECRET" "$W/stderr" && ! grep -qF "$SECRET" "$W/log"'
+check "A1 signed: the signer check ran and the output says release-signed" 'grep -q "fake apksigner verify --print-certs" "$W/log" && grep -q "release-signed" "$W/stdout"'
+
+# ---- A2: --sign-android with an input missing, or a keystore that is no readable file -> refused before any publish --
+make_android_sandbox
+W="$WORK/case$CASE"
+ANDROID_ENV=()
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A2 missing: no signing input at all is refused, naming every missing one, nothing published" '[ $RC -ne 0 ] && grep -q "IDNET_ANDROID_KEYSTORE " "$W/stderr" && grep -q "IDNET_ANDROID_KEY_ALIAS" "$W/stderr" && grep -q "IDNET_ANDROID_KEYSTORE_PASS" "$W/stderr" && no_publish "$W"'
+signing_env "$W"
+ANDROID_ENV=("${ANDROID_ENV[0]}" "${ANDROID_ENV[2]}")   # the alias left out
+: > "$W/log"
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A2 missing: a missing alias is refused, naming it, nothing published" '[ $RC -ne 0 ] && grep -q "missing: IDNET_ANDROID_KEY_ALIAS" "$W/stderr" && no_publish "$W"'
+: > "$W/log"
+run_android "$CASE" --android --version 2026.12.21.0620
+check "A2 missing: some but not all inputs are refused even without --sign-android, nothing published" '[ $RC -ne 0 ] && grep -q "missing: IDNET_ANDROID_KEY_ALIAS" "$W/stderr" && no_publish "$W"'
+signing_env "$W"
+ANDROID_ENV[0]="IDNET_ANDROID_KEYSTORE=$W/no-such.p12"
+: > "$W/log"
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A2 missing: a keystore path that does not exist is refused, nothing published" '[ $RC -ne 0 ] && grep -q "IDNET_ANDROID_KEYSTORE .*no-such.p12.* is not a readable file" "$W/stderr" && no_publish "$W"'
+mkdir -p "$W/a-dir.p12"
+ANDROID_ENV[0]="IDNET_ANDROID_KEYSTORE=$W/a-dir.p12"
+: > "$W/log"
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A2 missing: a keystore path that is a directory is refused, nothing published" '[ $RC -ne 0 ] && grep -q "is not a readable file" "$W/stderr" && no_publish "$W"'
+
+# ---- A3: versionCode from the stamp — monotonic across a year end, seconds dropped, a non-stamp only unsigned --------
+make_android_sandbox
+W="$WORK/case$CASE"
+ANDROID_ENV=()
+run_android "$CASE" --android --version 2026.12.31.2359
+code_a="$(version_code "$W")"
+: > "$W/log"
+run_android "$CASE" --android --version 2027.01.01.0000
+code_b="$(version_code "$W")"
+check "A3 versionCode: 2026.12.31.2359 is lower than 2027.01.01.0000" '[ -n "$code_a" ] && [ -n "$code_b" ] && [ "$code_a" -lt "$code_b" ]'
+: > "$W/log"
+run_android "$CASE" --android --version 2026.12.21.062059
+check "A3 versionCode: the local stamp 2026.12.21.062059 yields 1591580 (seconds dropped)" '[ $RC -eq 0 ] && [ "$(version_code "$W")" = 1591580 ]'
+signing_env "$W"
+: > "$W/log"
+run_android "$CASE" --android --sign-android --version dev
+check "A3 versionCode: --version dev with --sign-android is refused before any publish" '[ $RC -ne 0 ] && grep -q "dev" "$W/stderr" && no_publish "$W"'
+ANDROID_ENV=()
+: > "$W/log"
+run_android "$CASE" --android --version dev
+check "A3 versionCode: --version dev without --sign-android builds with versionCode 1 and a note" '[ $RC -eq 0 ] && [ "$(version_code "$W")" = 1 ] && grep -q "versionCode 1" "$W/stderr"'
+
+# ---- A4: the signer check — a debug certificate or a digest other than the pin -> refused, no APK in --out ----------
+make_android_sandbox
+W="$WORK/case$CASE"
+signing_env "$W"
+ANDROID_ENV+=(FAKE_CERT=debug)
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A4 signer: a CN=Android Debug signer is refused and leaves no APK in --out" '[ $RC -ne 0 ] && grep -q "CN=Android Debug" "$W/stderr" && [ ! -e "$W/out/idnet-client-android.apk" ]'
+signing_env "$W"
+ANDROID_ENV[3]="IDNET_ANDROID_CERT_SHA256=$OTHER_SHA"
+printf 'stale apk from an earlier run\n' > "$W/out/idnet-client-android.apk"
+: > "$W/log"
+run_android "$CASE" --android --sign-android --version 2026.12.21.0620
+check "A4 signer: a SHA-256 other than the pin is refused and leaves no APK in --out (an older one removed)" '[ $RC -ne 0 ] && grep -q "$RELEASE_SHA" "$W/stderr" && grep -q "$OTHER_SHA" "$W/stderr" && [ ! -e "$W/out/idnet-client-android.apk" ]'
+
+# ---- A5: no signing inputs (the PR release-build job, local builds) -> a debug-signed APK that says so --------------
+make_android_sandbox
+W="$WORK/case$CASE"
+ANDROID_ENV=()
+run_android "$CASE" --android --version 2026.12.21.0620
+check "A5 debug: the build succeeds with the APK in --out" '[ $RC -eq 0 ] && [ -f "$W/out/idnet-client-android.apk" ]'
+check "A5 debug: no signing properties, still the stamp versionCode" '! has_arg "$W" "-p:AndroidKeyStore=true" && ! grep -q "AndroidSigning" "$W/log" && has_arg "$W" "-p:ApplicationVersion=1591580"'
+check "A5 debug: it prints that the APK is debug-signed and not for distribution" 'grep -q "DEBUG-signed" "$W/stdout" && grep -q "not for distribution" "$W/stdout"'
+
+# ---- A6: --sign-android without --android and no Android toolchain -> fatal, not an auto-mode skip -----------------
+# The SDK's platforms/ is removed and HOME points into the sandbox, so no host SDK ($HOME/Android…) is found either.
+make_android_sandbox
+W="$WORK/case$CASE"
+rm -rf "$W/sdk/platforms"
+signing_env "$W"
+ANDROID_ENV+=(HOME="$W")
+run_android "$CASE" --sign-android --version 2026.12.21.0620
+check "A6 no toolchain: --sign-android alone exits non-zero naming the missing toolchain, no APK published" '[ $RC -ne 0 ] && grep -q "toolchain missing" "$W/stderr" && ! grep -q "fake publish android" "$W/log" && [ ! -e "$W/out/idnet-client-android.apk" ]'
 
 echo
 if [ "$FAILS" -eq 0 ]; then

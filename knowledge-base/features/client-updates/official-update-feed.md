@@ -4,8 +4,11 @@ title: Official update feed (GitHub Releases)
 description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — since spec #461 the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the #210 signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the #210 signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server (spec #386), and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T15:00:00+05:00 }
 sources:
+  - id: spec-405
+    resource: https://github.com/idchrono/id-network/issues/405
+    title: 'The release APK is signed with ONE persistent release keystore: the second release secret pair IDNET_ANDROID_KEYSTORE_B64 / IDNET_ANDROID_KEYSTORE_PASS, the public certificate SHA-256 committed in release.yml, build.sh --sign-android; the release fails closed without them'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'Client updates come only from GitHub Releases: the official feed becomes the one update source (clients and the server''s own self-update), verified against the built-in release key only; the server''s release hosting, announcement and per-deployment signing key are removed'
@@ -47,7 +50,7 @@ sources:
     title: Docs-contract + static script assertions (README/INSTALL.md commands, raw paths exist, manifest URL equals UpdateFeeds.OfficialRoot + manifest.json, no {{…}} placeholders, install-service logic) plus scripts/tests/github-install.test.sh and .ps1 runtime harnesses
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain), the dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), ONE build.sh --release pass, the manifest signing, gh release create release/* (dotfiles stay out; stable adds --latest, a dev tag --prerelease --latest=false)
+    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain), the dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from the IDNET_ANDROID_KEYSTORE_B64 secret, ONE build.sh --release --android --sign-android pass (signer pinned by the committed IDNET_ANDROID_CERT_SHA256; empty → fails closed), the keystore deleted, the manifest signing, gh release create release/* (dotfiles stay out; stable adds --latest, a dev tag --prerelease --latest=false)
   - id: issue-210
     resource: https://github.com/idchrono/id-network/issues/210
     title: 'Client updates: signed downloads manifest — offer/hash must be vouched, not self-attested (the signature format the official feed still uses)'
@@ -193,8 +196,11 @@ every `develop` commit an ancestor of `master`, so `merge-base --is-ancestor` pu
 60-minute job ceiling. Steps: checkout (full history) + tag-shape guard → channel guard → setup-dotnet from the root
 `global.json` + `dotnet workload install android` → `dotnet test tests/IdNet.Tests -c Release` (`TMPDIR` pinned to the
 runner-owned temp dir) → setup-node 24 + `npm ci` + the two vitest suites → `scripts/tests/run-all.sh` (the hermetic
-script harnesses: the `build.sh --release` layout, the GitHub install bootstraps, `open-firewall.sh`) → ONE
-`./scripts/build.sh --release --version "$TAG" --android --out release` pass → the manifest tool signs with
+script harnesses: the `build.sh --release` layout, the GitHub install bootstraps, `open-firewall.sh`) → the APK release
+keystore decoded from the `IDNET_ANDROID_KEYSTORE_B64` secret (unset → `::error::`, the run fails) → ONE
+`./scripts/build.sh --release --version "$TAG" --android --sign-android --out release` pass (signer pinned by the
+committed `IDNET_ANDROID_CERT_SHA256`; empty → the step fails before building) → the keystore file deleted
+(`if: always()`) → the manifest tool signs with
 `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" --latest release/*` (a **dev** tag gets `--prerelease
 --latest=false` instead). Release assets: the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
 `release/*` leaves dotfiles out, because GitHub renames an asset whose name starts with a dot (`.release-stamp` used to
@@ -204,7 +210,8 @@ the same tag. The workflow never deploys to the VPS: the server installs a new r
 
 Pull requests (and every push to `develop`) are verified by a separate `.github/workflows/ci.yml`: the same dotnet,
 vitest and script-harness gates (plus the `install.ps1` harness on a Windows runner) and ONE
-`build.sh --release --android` pass over every platform, but **NO manifest signing and NO release publishing**.
+`build.sh --release --android` pass over every platform, but **NO manifest signing, NO APK release signing (its APK
+is debug-signed — `ci.yml` holds no secrets) and NO release publishing**.
 
 # Hard requirement: a public repository
 
@@ -226,6 +233,21 @@ single trust anchor of every device: there is no per-server key to fall back on.
 - **Rotation:** the manifest carries a single `signature` field; a clean rotation needs a future build that follows a
   `nextKey` carrier. Decision: a long-lived key; rotation only through a multi-step migration (ship the `nextKey`-aware
   build first, rotate after adoption).
+
+# Release secrets
+
+| Secret | What it holds | Read by | Public counterpart in the repository |
+|---|---|---|---|
+| `IDNET_RELEASE_SIGN_KEY` | the release key's 32-byte Ed25519 seed (64 hex) | `tools/IdNet.ReleaseManifest` — signs `manifest.json` | `UpdateFeeds.OfficialReleasePublicKeyHex` |
+| `IDNET_ANDROID_KEYSTORE_B64` | base64 of the APK release keystore `idnet-release.p12` (PKCS12, alias `idnet-release`) — spec [#405](https://github.com/idchrono/id-network/issues/405) | the keystore step → `$RUNNER_TEMP/idnet-release.p12` (`umask 077`, deleted `if: always()`) → `build.sh --sign-android` | `IDNET_ANDROID_CERT_SHA256` in `release.yml` (the certificate's SHA-256) |
+| `IDNET_ANDROID_KEYSTORE_PASS` | that keystore's password (PKCS12 has one; it also serves as the key password) | `build.sh`, handed to MSBuild only as `env:IDNET_ANDROID_KEYSTORE_PASS` | — |
+
+All three are minted once by the operator ([deploy-run](../../guides/deploy-run.md#release-via-github-actions-the-official-client-update-feed-spec-378))
+and kept in the offline backup together; a missing APK secret or an empty committed digest fails the release closed
+— nothing is published. The APK key is not a trust anchor of updates (the manifest signature is): it only decides
+whether Android installs a release over the phone's current install in place
+([client self-update](client-self-update.md#android)). A lost APK keystore forces every phone through the one-time
+uninstall + re-join again; scoping these secrets to a separate job is tracked outside #405.
 
 # GitHub install scripts (spec #386)
 

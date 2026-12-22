@@ -66,6 +66,8 @@ public class ApkUpdateFlowTests
 
         Assert.NotNull(text);
         Assert.Contains("signing key", text);
+        Assert.Contains("uninstalling idnet deletes this device's profile", text); // #405: the way out costs the node key —
+        Assert.Contains("needs a new join link", text);                            // say so before the user uninstalls
         Assert.EndsWith("INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match", text); // the system's own reason travels verbatim
     }
 
