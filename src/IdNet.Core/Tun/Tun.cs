@@ -54,32 +54,68 @@ public sealed class LoopbackTun : ITun
 /// <summary>Real Linux TUN device via /dev/net/tun + the TUNSETIFF ioctl. Requires CAP_NET_ADMIN.</summary>
 public sealed class LinuxTun : ITun
 {
+    // libc (Linux; values identical on x86_64 and arm64, as LinuxAppScopeWatcher relies on)
     private const int O_RDWR = 0x2;
-    private const int O_CLOEXEC = 0x200_000;        // octal 02000000 on glibc (x86_64/aarch64)
+    private const int O_CLOEXEC = 0x80000;          // octal 02000000
+    private const int EFD_NONBLOCK = 0x800;         // O_NONBLOCK
+    private const int EFD_CLOEXEC = 0x80000;        // O_CLOEXEC
+    private const short POLLIN = 0x1;
+    private const short POLLERR = 0x8;
+    private const short POLLHUP = 0x10;
+    private const short POLLNVAL = 0x20;
+    private const int EINTR = 4;
     private static readonly nuint TUNSETIFF = 0x400454CA;   // _IOW('T', 202, int)
     private const ushort IFF_TUN = 0x0001;
     private const ushort IFF_NO_PI = 0x1000;        // raw IP packets only (no extra protocol-info header)
     private const int MtuMax = 65_535;              // upper bound for a single IP packet handed up by the stack: read-buffer cap and sysfs-unreadable fallback size
+    private static readonly TimeSpan ReaderJoinTimeout = TimeSpan.FromSeconds(2);
+    private static readonly byte[] WakeValue = BitConverter.GetBytes(1UL); // the eventfd counter increment, native byte order
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
+    }
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string pathname, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
     [DllImport("libc", SetLastError = true)] private static extern int ioctl(int fd, nuint request, byte[] ifr);
     [DllImport("libc", SetLastError = true)] private static extern nint read(int fd, byte[] buf, nuint count);
     [DllImport("libc", SetLastError = true)] private static extern nint write(int fd, byte[] buf, nuint count);
+    [DllImport("libc", SetLastError = true)] private static extern int eventfd(uint initval, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern unsafe int poll(PollFd* fds, nuint nfds, int timeout);
 
     public string Name { get; }
-    private int _fd;                 // -1 once disposed (Interlocked-guarded)
+    private int _fd;                 // -1 once closed (set under _writeLock by CloseDescriptors)
+    private int _wakeFd;             // eventfd polled next to _fd: Wake() interrupts the reader's poll; -1 once closed
+    private int _stopping;           // 1 once Dispose started: the reader leaves and closing is due
+    private int _disposed;           // Dispose runs once
+    private int _closed;             // CloseDescriptors runs once
+    private Task? _reader;           // the reader Dispose joins before closing the descriptors
+    private int _readerThreadId;     // the reader's managed thread, 0 once it stops (ids are recycled): a Dispose from inside onPacket must not join itself
     private readonly object _writeLock = new();
     private readonly Action<string>? _diag; // optional diag sink (wired to AppLog.Debug by hosts; null = silent)
+
+    /// <summary>Test seam (spec #408): a device over an already-open descriptor (e.g. a pipe's read end) — no
+    /// /dev/net/tun, no root. Takes ownership of <paramref name="fd"/> and creates its own wake eventfd.</summary>
+    internal LinuxTun(int fd, string name, Action<string>? diag = null)
+    {
+        _diag = diag;
+        Name = name;
+        _wakeFd = CreateWakeFd(fd);
+        _fd = fd;
+    }
 
     /// <param name="desiredName">Interface name (kernel assigns an index if it ends in %d).</param>
     /// <param name="diag">Receives diagnostic lines (e.g. read-buffer resizes); hosts log them at debug level.</param>
     public LinuxTun(string desiredName = "idnet%d", Action<string>? diag = null)
     {
         _diag = diag;
-        // O_RDWR only. We deliberately omit O_CLOEXEC (its value is arch-specific and easy to get wrong;
-        // leaking the fd across exec is irrelevant here) so an incorrect flag bit can't corrupt open().
-        int fd = open("/dev/net/tun", O_RDWR);
+        // Close-on-exec: a process spawned while the device is open (the non-service self-update starts its successor
+        // before this instance tears down) must not inherit the descriptor and keep the device alive.
+        int fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
         if (fd < 0)
         {
             int err = Marshal.GetLastWin32Error();
@@ -105,7 +141,24 @@ public sealed class LinuxTun : ITun
 
         int nul = Array.IndexOf(ifr, (byte)0, 0, 16);
         Name = System.Text.Encoding.ASCII.GetString(ifr, 0, nul < 0 ? 16 : nul);
+        _wakeFd = CreateWakeFd(fd);
         _fd = fd;
+    }
+
+    /// <summary>The wake eventfd for the reader's poll. The reader never runs without a way to wake it: on failure the
+    /// device descriptor is closed and the open fails.</summary>
+    private static int CreateWakeFd(int fd)
+    {
+        int wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (wakeFd < 0)
+        {
+            // Capture errno BEFORE close() — a successful close overwrites it with 0.
+            int err = Marshal.GetLastWin32Error();
+            close(fd);
+            throw new TunException(err, $"eventfd for the tun reader's wakeup failed ({Describe(err)})");
+        }
+
+        return wakeFd;
     }
 
     /// <summary>Translate common TUN open/TUNSETIFF errno values into an actionable hint.</summary>
@@ -120,23 +173,94 @@ public sealed class LinuxTun : ITun
         _ => $"errno={err}",
     };
 
-    public Task RunAsync(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct) =>
-        // Blocking read() needs a dedicated OS thread so it never starves the ThreadPool.
-        Task.Factory.StartNew(() => ReaderLoop(onPacket, ct), CancellationToken.None,
-            TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+    public Task RunAsync(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct)
+    {
+        // Blocking poll()/read() needs a dedicated OS thread so it never starves the ThreadPool. The task is published
+        // before it starts, so a Dispose that runs while the reader may already poll always sees it and joins it.
+        var reader = new Task(() => ReaderLoop(onPacket, ct), CancellationToken.None,
+            TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach);
+        Interlocked.Exchange(ref _reader, reader);
+        reader.Start(TaskScheduler.Default);
+        return reader;
+    }
 
     private void ReaderLoop(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct)
     {
+        int myThreadId = Environment.CurrentManagedThreadId;
+        Volatile.Write(ref _readerThreadId, myThreadId);
+        try
+        {
+            // Spec #408: a close() from another thread does not abort a read() already blocked on the descriptor (the
+            // parked call keeps the device attached), so the reader polls the device next to a wake eventfd instead.
+            // Disposed before the finally below closes the descriptors, so no late callback writes into a closed one.
+            using var wakeOnCancel = ct.Register(Wake);
+            ReadUntilStopped(onPacket, ct);
+        }
+        finally
+        {
+            // The runtime recycles managed thread ids: clear only our own (a newer reader may already have published
+            // its own), so a stale id can never make a Dispose skip the join of a fresh reader.
+            Interlocked.CompareExchange(ref _readerThreadId, 0, myThreadId);
+            if (Volatile.Read(ref _stopping) != 0)
+            {
+                CloseDescriptors(); // Dispose gave up waiting for us (or ran before we started): the descriptors close here
+            }
+        }
+    }
+
+    private void ReadUntilStopped(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct)
+    {
         // Size the buffer from the interface's actual MTU (+4 B headroom); fall back to the full 65 535 when sysfs is unreadable.
         var buf = new byte[TryReadInterfaceMtu(Name, out var mtu) ? BufferSizeForMtu(mtu) : MtuMax];
+        var drain = new byte[sizeof(ulong)];
         var warnedFullBuffer = false;
-        while (!ct.IsCancellationRequested && Volatile.Read(ref _fd) >= 0)
+        while (Volatile.Read(ref _stopping) == 0 && !ct.IsCancellationRequested)
         {
-            int n = (int)read(_fd, buf, (nuint)buf.Length);
+            int fd = Volatile.Read(ref _fd);
+            int wakeFd = Volatile.Read(ref _wakeFd);
+            if (fd < 0 || wakeFd < 0)
+            {
+                break;
+            }
+
+            if (PollTwo(fd, wakeFd, out short tunEvents, out short wakeEvents) < 0)
+            {
+                if (Marshal.GetLastWin32Error() == EINTR)
+                {
+                    continue;
+                }
+
+                break; // poll itself failed -> exit cleanly
+            }
+
+            if ((wakeEvents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+            {
+                break; // the wake descriptor itself is unusable -> never spin on it
+            }
+
+            if (wakeEvents != 0)
+            {
+                // Woken by Dispose or the token: the loop condition ends the reader. A stale wake (a token cancelled
+                // under an earlier RunAsync) is drained and the reader polls on.
+                _ = read(wakeFd, drain, (nuint)drain.Length);
+                continue;
+            }
+
+            if ((tunEvents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+            {
+                break; // device deleted or hung up -> RunAsync completes and the engine's tunnel-death watcher reconnects
+            }
+
+            if ((tunEvents & POLLIN) == 0)
+            {
+                continue;
+            }
+
+            // The reader is the only consumer, so this read returns at once; the descriptor stays blocking for Write.
+            int n = (int)read(fd, buf, (nuint)buf.Length);
             if (n < 0)
             {
-                const int EINTR = 4;
-                if (Marshal.GetLastWin32Error() == EINTR && !ct.IsCancellationRequested && Volatile.Read(ref _fd) >= 0)
+                if (Marshal.GetLastWin32Error() == EINTR)
                 {
                     continue;
                 }
@@ -215,13 +339,84 @@ public sealed class LinuxTun : ITun
         }
     }
 
+    /// <summary>Wakes, joins (2 s) and only then closes: the last close of a non-persistent TUN descriptor makes the
+    /// kernel remove the interface. Idempotent.</summary>
     public void Dispose()
     {
-        int fd = Interlocked.Exchange(ref _fd, -1); // closing unblocks the reader's read() with EBADF
-        if (fd >= 0)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
-            close(fd);
+            return;
         }
+
+        Interlocked.Exchange(ref _stopping, 1); // full fence: a reader published after this sees it before its first poll
+        Wake();
+
+        // Join the reader unless this is its own thread (a Dispose from inside onPacket would wait for itself; that
+        // thread is not in poll/read, so closing here is safe). Bounded — a callback stuck past 2 s keeps the reader.
+        var readerEnded = true;
+        if (Volatile.Read(ref _reader) is { } reader && Volatile.Read(ref _readerThreadId) != Environment.CurrentManagedThreadId)
+        {
+            try { readerEnded = reader.Wait(ReaderJoinTimeout); } catch { /* it ended with a fault — the pump watcher's to report */ }
+        }
+
+        if (readerEnded)
+        {
+            CloseDescriptors();
+        }
+        else
+        {
+            _diag?.Invoke("tun: reader still busy after 2 s — the device closes when it returns");
+        }
+    }
+
+    /// <summary>Interrupts the reader's poll. Under <see cref="_writeLock"/> and only while the eventfd is open, so a late
+    /// cancellation callback never writes into a closed (or reused) descriptor number.</summary>
+    private void Wake()
+    {
+        lock (_writeLock)
+        {
+            int fd = Volatile.Read(ref _wakeFd);
+            if (fd >= 0)
+            {
+                _ = write(fd, WakeValue, (nuint)WakeValue.Length);
+            }
+        }
+    }
+
+    /// <summary>Closes the device and the wake eventfd, once. Under <see cref="_writeLock"/>, so a concurrent
+    /// <see cref="Write"/> never touches a closed or reused descriptor number.</summary>
+    private void CloseDescriptors()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
+        {
+            return;
+        }
+
+        lock (_writeLock)
+        {
+            int fd = Interlocked.Exchange(ref _fd, -1);
+            if (fd >= 0)
+            {
+                close(fd);
+            }
+
+            int wakeFd = Interlocked.Exchange(ref _wakeFd, -1);
+            if (wakeFd >= 0)
+            {
+                close(wakeFd);
+            }
+        }
+    }
+
+    private static unsafe int PollTwo(int fd, int wakeFd, out short tunEvents, out short wakeEvents)
+    {
+        var fds = stackalloc PollFd[2];
+        fds[0] = new PollFd { Fd = fd, Events = POLLIN };
+        fds[1] = new PollFd { Fd = wakeFd, Events = POLLIN };
+        int rc = poll(fds, 2, -1); // no timeout: the eventfd wakes it; nfds_t is unsigned long
+        tunEvents = fds[0].Revents;
+        wakeEvents = fds[1].Revents;
+        return rc;
     }
 }
 

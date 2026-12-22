@@ -4,8 +4,11 @@ title: System architecture
 description: 'High-level system overview: server and client binaries, components, two-plane design (UDP or TCP data-link data plane), threading model, overlay addressing.'
 tags: [architecture, overview]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T15:15:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00Z }
 sources:
+  - id: spec-408
+    resource: https://github.com/idchrono/id-network/issues/408
+    title: 'Linux: LinuxTun.Dispose never wakes its blocked reader, so idnetN outlives the session — wake via eventfd + poll, join, then close'
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt): full-tunnel gateway for the home LAN on the shared Client.Core — procd/UCI service, LuCI hybrid, musl publish'
@@ -95,7 +98,7 @@ Node → server → node: the relay — every frame goes to the server, which fo
 Nothing is pinned to a specific thread; concurrency comes from independent loops that communicate through concurrent collections (`ConcurrentDictionary`) and per-peer locks. On the **server**: one `AcceptLoopAsync` spawns a fire-and-forget `HandleControlAsync` per TCP connection, plus a single `UdpLoopAsync`; a connection whose first frame is a `data-link` hello becomes a `DataLinkLoopAsync` (reader) with its own writer task draining a bounded per-link queue. Registry mutations take `_gate`; broadcasts are best-effort (a vanished peer is cleaned up by its own read loop).
 
 On a **node**, after registration completes (`StartAsync` returns), these run concurrently:
-- the TUN reader — on Linux a dedicated blocking thread inside `LinuxTun.RunAsync` (so it never starves the ThreadPool);
+- the TUN reader — on Linux a dedicated thread inside `LinuxTun.RunAsync` (so it never starves the ThreadPool), blocked in `poll()` on the TUN descriptor and a wake eventfd that `Dispose` (or the token) signals before the descriptor is closed ([node-agent](node-agent.md#tun-device-tuncs));
 - `UdpReceiveLoopAsync` — decrypts inbound frames and writes them into the TUN;
 - `ControlReadLoopAsync` — applies directory updates;
 - `WhoAmILoopAsync` — re-probes our public endpoint every 10 s so the server's relay target for us stays fresh (tcp transport: no probe, heartbeat only);
