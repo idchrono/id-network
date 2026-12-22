@@ -194,7 +194,21 @@ job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, 
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`; the server-rendered bootstrap and
 `update-server.sh` harnesses were deleted with their subjects in #461)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
-fails on any gate result other than success; a new gate only joins its `needs`). The repository ruleset (`develop` +
+fails on any gate result other than success; a new gate only joins its `needs`). The five Linux gates (including
+`verify`) run on the repository's **self-hosted runner** `ubuntu-dev` through `runs-on: [self-hosted, linux, x64, idnet]`
+— the runner is registered at repository level, installed as the systemd service
+`actions.runner.idchrono-id-network.ubuntu-dev.service`, and carries the labels `self-hosted`, `Linux`, `X64`,
+`ubuntu-2604`, `docker`, `idnet` (workflows target the `idnet` label so the tasks only land on this host, never on
+another self-hosted runner added later). One runner instance serves one job at a time, so those gates queue behind
+each other instead of running in parallel; `script-tests-windows` stays on GitHub-hosted `windows-latest` and
+`release.yml` stays on `ubuntu-latest` (it is the job that carries the `IDNET_RELEASE_SIGN_KEY` signing secret). Since
+the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
+only after the maintainer approves it, never automatically on the host. `web-ui-tests` pins `NPM_CONFIG_CACHE` to the
+runner-owned `/home/idchrono/actions-runner/.npm-cache`: `setup-node` keys its npm cache by the cache directory's
+absolute path, so the GitHub-hosted cache (under `/home/runner`) never restores on the self-hosted host — and the
+host's `~/.npm` is the developer's multi-gigabyte cache, which the post step uploaded whole on the first run (a 2.5 GB
+upload that stalled the queued gates; the run was cancelled). With the dedicated cache dir `setup-node` saves and
+restores the repo's ~50 MB cache on this host, and the developer's `~/.npm` stays out of CI. The repository ruleset (`develop` +
 `master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
 workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
 PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every

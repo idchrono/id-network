@@ -9,6 +9,11 @@ name: ci
 # to require in a branch ruleset — green only while every gate succeeded. Wall-clock ≈ the slowest gate (the
 # dotnet suite).
 #
+# Runner: the Linux gates run on the repository's self-hosted runner labelled `idnet` ([self-hosted, linux, x64, idnet])
+# instead of GitHub-hosted `ubuntu-latest`. One runner instance serves one job at a time, so those gates queue behind
+# each other (the Windows gate on `windows-latest` still runs alongside them). release.yml stays on `ubuntu-latest`:
+# it is the job that holds the release signing secret.
+#
 # The .NET SDK comes from global.json (setup-dotnet reads it, and the dotnet CLI honours it): without that pin the
 # runner's newest preinstalled SDK (11.x) silently built everything, not the 10.0 SDK the repository is developed on.
 on:
@@ -28,7 +33,7 @@ concurrency:
 
 jobs:
   dotnet-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 30
     steps:
       # The profile-store tests chmod their temp directory 0700 and the runner's /tmp is root-owned, so TMPDIR must
@@ -60,8 +65,14 @@ jobs:
         run: dotnet test tests/IdNet.Tests -c Release
 
   web-ui-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 15
+    # setup-node's npm cache is keyed by the cache directory's absolute path, so the GitHub-hosted cache (~/.npm under
+    # /home/runner) never restores on this host — and here ~/.npm is the developer's multi-gigabyte cache, which the
+    # post step then tries to upload whole. Keep CI's npm cache in a runner-owned directory: setup-node saves and
+    # restores the repo's ~50 MB cache there, and the developer's ~/.npm stays out of CI.
+    env:
+      NPM_CONFIG_CACHE: /home/idchrono/actions-runner/.npm-cache
     steps:
       - uses: actions/checkout@v7
 
@@ -86,7 +97,7 @@ jobs:
           fi
 
   release-build:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -104,7 +115,7 @@ jobs:
   # The hermetic bash harnesses of the release and install scripts — the build.sh --release layout, the GitHub Release
   # install bootstraps, open-firewall.sh: fakes on PATH, no network, no root, seconds in total.
   script-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -130,7 +141,7 @@ jobs:
   verify:
     if: always() # run even when a gate failed/cancelled/skipped — reporting that is the aggregator's whole job
     needs: [dotnet-tests, web-ui-tests, release-build, script-tests, script-tests-windows]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 5
     steps:
       - name: Aggregator — green only when every gate succeeded
