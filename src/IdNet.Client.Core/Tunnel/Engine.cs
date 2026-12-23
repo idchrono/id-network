@@ -282,6 +282,12 @@ public sealed class Engine
     /// (<see cref="IClientPlatform.DnsRedirectUsesSystemResolver"/>). See <see cref="ProveSystemDnsRedirect"/>.</summary>
     internal Func<string, CancellationToken, Task>? SystemDnsProbeSender { get; set; }
 
+    /// <summary>Test seam for the per-attempt cancellation timer of the system-resolver proof (spec #495): null in
+    /// production arms <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> with the attempt window; a test may
+    /// suppress the timer so the explicit <c>Cancel()</c> of an abandoned lookup is isolated from the timer race. See
+    /// <see cref="ProveSystemDnsRedirect"/>.</summary>
+    internal Action<CancellationTokenSource, TimeSpan>? SystemDnsProbeAttemptTimer { get; set; }
+
     // ---- client DNS egress seams (plan dns-two-mode-unification) — production keeps the defaults; tests script them -------
 
     /// <summary>Pre-resolves the DoH provider host at connect time (before any TUN/routing/redirection exists). Null = plain
@@ -1652,7 +1658,14 @@ public sealed class Engine
                 var attemptWindow = deadline - now < SystemDnsProbeAttemptWindow ? deadline - now : SystemDnsProbeAttemptWindow;
                 var attemptDeadline = now + attemptWindow;
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(s.Cts.Token);
-                attemptCts.CancelAfter(attemptWindow);
+                if (SystemDnsProbeAttemptTimer is { } armAttemptTimer)
+                {
+                    armAttemptTimer(attemptCts, attemptWindow);
+                }
+                else
+                {
+                    attemptCts.CancelAfter(attemptWindow);
+                }
                 // Bounded twice: the OS lookup itself (a wedged resolver must not park the gate past the attempt window)
                 // and the counter poll below. A failing lookup is not a failure of the proof — the resolver's counter is the evidence.
                 Task? lookup = null;

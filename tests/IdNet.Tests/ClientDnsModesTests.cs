@@ -706,6 +706,7 @@ public sealed class ClientDnsModesTests
         engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
         var hung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var first = true;
+        engine.SystemDnsProbeAttemptTimer = static (_, _) => { }; // suppress the CancelAfter timer so only the explicit Cancel() can signal the hung lookup
         engine.SystemDnsProbeSender = (name, ct) =>
         {
             if (first)
@@ -722,7 +723,7 @@ public sealed class ClientDnsModesTests
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationActive: true }, cts.Token, 15_000);
 
-            Assert.True(hung.Task.IsCanceled); // the abandoned lookup was signalled, not merely timed out locally
+            Assert.True(hung.Task.IsCanceled); // only the explicit Cancel() could signal it: the attempt timer was suppressed
             Assert.Equal(1, platform.Count("dns-redirect"));
             await engine.DisconnectAsync();
         }
