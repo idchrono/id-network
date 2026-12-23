@@ -91,7 +91,7 @@ packaging/openwrt/               # manual ipk recipes (#380, no opkg feed hostin
 scripts/
   build.sh ui-build.sh url-scheme.sh open-firewall.sh   # build.sh: also cross-compiles the OpenWrt musl RID (linux-musl-arm64, --no-openwrt skips); the APK is release-signed from IDNET_ANDROID_* inputs (--sign-android makes it mandatory + the apksigner signer check, spec #405), else debug-signed, with a versionCode derived from the version stamp; ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI; open-firewall.sh: default-deny host firewall for the server VPS
   tests/run-all.sh   # runs every tests/*.test.sh harness (hermetic: fakes on PATH, no network, no root; Linux bash) — CI's script-tests job and the release gate call it
-  tests/build-release.test.sh tests/open-firewall.test.sh tests/install-bootstrap.test.sh tests/github-install.test.sh tests/update-server.test.sh
+  tests/build-release.test.sh tests/open-firewall.test.sh tests/github-install.test.sh tests/pre-commit.test.sh
   tests/github-install.test.ps1   # the install.ps1 harness (PowerShell 7) — CI's script-tests-windows job
   build.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), idnet:// scheme (install/deploy live in the binaries since #215)
 tools/IdNet.ReleaseManifest/        # specs #378/#386/#394 — the build-side official-feed manifest generator/signer (canonical release artifact table: 4 desktop/Android clients + the OpenWrt arm64 client + server-linux-x64 — #394 retired the openwrt-x64 row, sha256 of the released bytes, IDNET_RELEASE_SIGN_KEY seed); referenced by the test project only, never shipped and not referenced by the server
