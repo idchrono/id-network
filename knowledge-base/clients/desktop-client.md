@@ -4,11 +4,17 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:35:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:59:04+05:00 }
 sources:
+  - id: spec-415
+    resource: https://github.com/idchrono/id-network/issues/415
+    title: 'Client: a Disconnect during session setup leaves routes/NAT installed and the UI "connected" — every pump setup step and the Connected write run under the session install lock that teardown also takes'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — Profile.UpdateSignPublicHex removed (an older profiles.json key is ignored and dropped on the next save); update-settings.json keeps only autoUpdate + feedEpoch'
+  - id: spec-418
+    resource: https://github.com/idchrono/id-network/issues/418
+    title: 'Linux: the leak guard drops "this device" app-group traffic (mark 0x4946) — IDNETAPP6 gains one non-terminating MARK --set-mark 0x4946 per "this device" scope so the guard''s v6 exemption lets their IPv6 out direct; the guard-side exemption is documented in leak-guard.md'
   - id: spec-414
     resource: https://github.com/idchrono/id-network/issues/414
     title: 'Client: auto-reconnect revives the tunnel after Disconnect or Shutdown — the session swap honours every stop, a stopped loop settles idle'
@@ -347,7 +353,7 @@ sources:
     title: LinuxPlatform — session-fixed app mode in both bases, IAppFlowGateways (source-port slot → node), the "this device" rule, the slot-ceiling pair (AppExitNodeSlots capability + AppFlowSlotOverflow live list, #370), AnnounceConnect note
   - id: app-split-netconfig
     resource: src/IdNet.Core/Net/NetConfig.cs
-    title: app-mode command builders/executors (IDNETAPP/IDNETAPPS/IDNETAPPNAT/IDNETAPP6, per-scope mark restore payloads, per-slot SNAT ranges, the non-app catch-all, the "this device" MASQUERADE, rules 97 / 98)
+    title: app-mode command builders/executors (IDNETAPP/IDNETAPPS/IDNETAPPNAT/IDNETAPP6, per-scope mark restore payloads — the v6 twin's "this device" MARK for the leak guard, #418 — per-slot SNAT ranges, the non-app catch-all, the "this device" MASQUERADE, rules 97 / 98)
   - id: app-gateway-slots
     resource: src/IdNet.Client.Linux/AppGatewaySlots.cs
     title: AppGatewaySlots — slots 1–15 per distinct exit node, sticky, oldest-freed reuse, lock-free GatewayForPort, per-app marks; the slotless ids ride the snapshot (OverflowNodes, #370)
@@ -486,7 +492,10 @@ exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for 
   - If the setup fails, the tunnel stays up with only mesh traffic routed — and since plan [#148](https://github.com/idchrono/id-network/issues/148) the error line says so loudly AND names `cleanup-routing` as the remedy: this is the guard-armed / no-tunnel-default posture, never a silent one.
 
 After the routing step the lifecycle continues: overlay-IP reassignment watch (a server restart resets its allocator; the
-interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
+interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules removed, TUN closed). Every one of those
+install steps — and the `Connected` write that ends them — runs under the session's **install lock**, which the teardown takes
+too, so a stop landing mid-setup waits for the step in progress and nothing installs after the removals
+(#415 — [Graceful shutdown](#graceful-shutdown-spec-241)). The TUN/routing helpers were factored out of
 the CLI into **`IdNet.Core/Net/NetConfig.cs`** so `idnet` and `idnet-client-linux` share one implementation (table 200,
 `fwmark` 99, priority 100). The `Engine` itself never calls the kernel directly — it goes through
 **`IClientPlatform`** (`CreateTun`, `ConfigureInterface`, `SetupFullTunnel`/`TeardownFullTunnel`,
@@ -1150,7 +1159,7 @@ Chains (all from `NetConfig`, created only in app mode; marks next to idnet's ow
 | mangle `OUTPUT` (inserted at position 1, check-then-insert) | `IDNETAPP` | `-m mark ! --mark 0 -j RETURN` (idnet's own SO_MARK sockets are never re-marked) → `-p tcp ! --syn -m conntrack --ctstate NEW -j RETURN` (a flow conntrack only picks up mid-stream is never re-tagged and broken) → `-j IDNETAPPS` → seventeen exact restores `-m connmark --mark V -j MARK --set-mark V`, one per value (the sixteen slot marks + `0x4946`; every packet of a tagged connection) — never a bare `--restore-mark`, which would clobber `0x4944` |
 | (sub-chain) | `IDNETAPPS` | one rule per running scope an assigned app routes: `-m conntrack --ctstate NEW -m cgroup --path <path> -j CONNMARK --set-mark <its gateway's mark>` — only NEW connections are tagged |
 | nat `POSTROUTING` (inserted at position 1 — the exit node's `POSTROUTING` rule is a jump (`-j IDNET`, #279) that returns instead of terminating the chain, but its rules may translate traffic the app-tunnel wants to claim first, so position 1 keeps the app rules evaluating before the exit chain) | `IDNETAPPNAT` | static for the session: per slot k `-o <tun> -p tcp -m mark --mark <slot k mark> -j SNAT --to-source <overlay IP>:<range k>` and its `-p udp` twin; `-o <tun> -m mark --mark 0x4945/0xffff -j SNAT --to-source <overlay IP>` (a tunnel app's other protocols — port ranges need tcp / udp); the non-app catch-all `-o <tun> -p tcp` (and `-p udp`) `-m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source <overlay IP>:1024-5055`; `! -o <tun> -s <overlay IP> ! -d <overlay IP> -m mark --mark 0x4946 -j MASQUERADE` |
-| ip6tables filter `OUTPUT` | `IDNETAPP6` | per TUNNEL-app scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest — "this device" scopes are left out (their IPv6 follows the base, like non-app traffic) |
+| ip6tables filter `OUTPUT` | `IDNETAPP6` | per TUNNEL-app scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest; per "this device" scope one non-terminating `-m mark --mark 0 -m cgroup --path <path> -j MARK --set-mark 0x4946` — the [leak guard](../features/exit-routing/leak-guard.md) exempts that exact mark, so those apps' IPv6 leaves direct like their IPv4 instead of meeting the guard's catch-all (#418). `--mark 0` never re-marks an already-marked packet (`IDNETAPP`'s rule) and a MARK in filter OUTPUT changes no route — no IPv6 rule reads `0x4946` |
 | sysctl | — | `net.ipv4.conf.<tun>.rp_filter=2` (replies to the SNATed source arrive on the TUN) |
 
 - **Why SNAT.** A socket's first route lookup runs unmarked (the cgroup mark comes later, in mangle OUTPUT), so a rerouted
@@ -1186,7 +1195,8 @@ the into-tunnel rules. The overlay subnet route stays in `main`, so mesh peers s
 apps included.
 
 **Scope watcher** (`LinuxAppScopeWatcher`). It keeps `IDNETAPPS` / `IDNETAPP6` equal to "running app units an app assignment
-routes, each with its gateway's mark".
+routes, each with its gateway's mark" — in `IDNETAPPS` a CONNMARK set, in `IDNETAPP6` the scope's verdict (the reject pair
+for a tunnel app, the `0x4946` MARK for a "this device" one, #418).
 - It scans every `/sys/fs/cgroup/user.slice/user-*.slice/user@*.service/` subtree, descending through slices, so `app.slice`
   and nested slices are covered.
 - `AppScopeName.TryParse` maps a unit name to a desktop-id. It knows the XDG convention
@@ -1200,7 +1210,8 @@ routes, each with its gateway's mark".
   safety rescan** also re-reads the routes. When inotify cannot be initialised it falls back to a 500 ms poll.
 - The first scan and apply run synchronously at connect, so apps already running are tagged before setup returns.
 - **Atomic whole-chain rewrites.** Each change rewrites both sub-chains through `iptables-restore --noflush` /
-  `ip6tables-restore --noflush` (flush + one rule per current scope + `COMMIT`), never per-rule add/delete.
+  `ip6tables-restore --noflush` (flush + one rule per current scope in `IDNETAPPS`, the scope's verdict lines in
+  `IDNETAPP6` + `COMMIT`), never per-rule add/delete.
   - Why: under **iptables-legacy**, a rule whose cgroup directory has vanished (the scope exited) makes every later edit of
     that table fail with EINVAL, including `-D` of another rule. nft tolerates it.
   - A restore that names a path which vanished meanwhile fails as a whole and keeps the old content. The watcher warns once per
@@ -1251,8 +1262,10 @@ routes, each with its gateway's mark".
 - **Coverage gaps.** Apps started from a terminal, or by a WM that creates no app scope, are only caught through `run`. A
   second launch handed off to an already-running instance follows that instance's scope. Unit naming may change across DE releases.
 - **cgroup v1 / hybrid** hosts are unsupported.
-- **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Other apps' IPv6 —
-  "this device" apps included — is untouched.
+- **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Every other app's IPv6
+  is untouched, the "this device" apps' excepted: `IDNETAPP6` marks their scopes `0x4946` so the [leak guard](../features/exit-routing/leak-guard.md)
+  lets them out direct while a tunnel-target guard stands, exactly like their IPv4 (#418 — before that the guard's v6
+  catch-all dropped them, and a dual-stack destination waited for the client's own fallback).
 - **Only TCP/UDP carries a node.** A tunnel-assigned app's ICMP and other protocols enter the tunnel without a slot and follow the
   table walk — rows top to bottom, then the `Default`; the fragments of a pinned UDP datagram follow its first fragment.
 - **Ports.** During an app session every new non-app TCP/UDP connection leaving through the TUN gets a source port in
@@ -1403,7 +1416,25 @@ rules, a surviving Windows block).
 - **Single-flight teardown** — the first `TeardownAsync` caller owns the kernel work and publishes `Session.TeardownCompleted`; later
   callers *await the owner* instead of returning at once, so the shutdown signal never rides a race loser (the classic one:
   `Shutdown()`'s `Cts.Cancel()` wakes the pump's `finally`, which reaches `TornDown` first). The owner always completes its signal from
-  a `finally` — nobody hangs on it.
+  a `finally` — nobody hangs on it. The flip itself happens under the session's install lock (next bullet, #415).
+- **Setup and teardown share the session's install lock** (#415) — every pump setup step (the interface address, the
+  exit-node NAT, the whole routing block, the DNS bring-up, the overlay-IP reconfigure inside the reassignment watch) and
+  the **Connected publication itself** run under the per-session `Session.InstallLock` through `Engine.RunInstallStep`, and
+  `TeardownAsync`'s single-flight entry takes the same lock to flip `TornDown` — nothing else locks the session object. A
+  stop landing mid-setup therefore waits for the step in progress instead of removing beside it, and every later step sees
+  the flip (or the session's cancelled CTS) and is skipped: no route or NAT lands after the removals, and no `StateChanged`
+  frame observes Connected after the Idle one. Before #415 the pump installed unconditionally after its last cancellation
+  check, so a Disconnect / Shutdown / failure teardown during setup left the host with orphaned routes or NAT, a
+  `LocalExitRouter` nobody disposes still re-applying routes on every DNS answer, and a card frozen on "connected" for a
+  session that no longer exists until a restart or `cleanup-routing` (#148's start drain was the only cleanup). Lock order
+  is `InstallLock` → `_dnsGate` → `_gate` (`EnsureLocalDns` takes `_dnsGate` inside the step, and the frame it fires runs
+  handlers that read `_gate`); `TeardownAsync` takes `InstallLock` while holding nothing else, no code takes `InstallLock`
+  while holding `_gate` or `_dnsGate`, and the Connected frame fires **after** the lock is released so its handlers never
+  run under it. The trade-off: a wedged platform command inside a step now holds that session's teardown until it returns —
+  the bounded wait below still caps the stop, and each command keeps its own bounds. Covered by
+  `EngineSetupCancellationTests` (a recording platform parks `ConfigureInterface` / `SetupFullTunnel` /
+  `SetupExitNodeNat` on a test-controlled gate while a real session runs against a live in-process server; the three facts
+  fail on `f4a65376`).
 - **Bounded wait** — `ClientHost` blocks on the seam for `ClientHost.TeardownGrace` (**20 s**, under the Windows SCM ~30 s stop timeout,
   with room left for the SCM round-trip) **before** the stats `FinalFlush`, the app/single-instance dispose and `AppLog.DetachStore()` —
   so every final teardown line reaches the log store. A teardown wedged past the grace is logged `Error` and the exit proceeds; never a
