@@ -95,7 +95,17 @@ internal sealed class MacNetworkMonitor : IDisposable
         _callback = OnReachability; // anchor before any native call takes its address
         _self = GCHandle.Alloc(this);
         var addr = new SockaddrIn { SinLen = 16, SinFamily = AfInet }; // 0.0.0.0:0 — the default route's reachability IS the machine's networking
-        _reachability = SCNetworkReachabilityCreateWithAddress(IntPtr.Zero, ref addr);
+        try
+        {
+            _reachability = SCNetworkReachabilityCreateWithAddress(IntPtr.Zero, ref addr);
+        }
+        catch
+        {
+            // a throwing first native call (off macOS: DllNotFoundException) must not root the discarded monitor
+            _self.Free();
+            throw;
+        }
+
         if (_reachability == IntPtr.Zero)
         {
             _self.Free();
