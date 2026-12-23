@@ -9,6 +9,12 @@ sources:
   - id: spec-495
     resource: https://github.com/idchrono/id-network/issues/495
     title: 'OpenWrt: the DNS redirect proof probes `.invalid`, which dnsmasq answers locally under default `boguspriv` — probe the `.idnet` zone and retry across the dnsmasq restart'
+  - id: issue-421
+    resource: https://github.com/idchrono/id-network/issues/421
+    title: 'macOS: the network-change watch silently never starts — import SystemConfiguration/CoreFoundation by absolute framework path, log the start'
+  - id: mac-network-monitor
+    resource: src/IdNet.Client.Mac/MacNetworkMonitor.cs
+    title: 'MacNetworkMonitor — the SCNetworkReachability network-change watch: absolute /System/Library/Frameworks imports, `UnmanagedType.U1` Boolean returns, `Context.Version` as `nint`, the start/refusal log lines (#421)'
   - id: spec-386
     resource: https://github.com/idchrono/id-network/issues/386
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
@@ -154,7 +160,7 @@ shared host.
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect (every consumer session is one) |
-| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape route off the CURRENT physical gateway before every control re-dial (reads `route -n get default` — never the /1-poisoned server lookup; no-op unless a full-tunnel escape stands); `SCNetworkReachability` watch on a background run-loop → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)). Since #322 each event first calls `ReapplyDnsOverride()` — the DNS override moves to the service that now carries the default route, and the old one gets its servers back — before the host reacts |
+| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape route off the CURRENT physical gateway before every control re-dial (reads `route -n get default` — never the /1-poisoned server lookup; no-op unless a full-tunnel escape stands); `SCNetworkReachability` watch on a background run-loop → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)). Since #322 each event first calls `ReapplyDnsOverride()` — the DNS override moves to the service that now carries the default route, and the old one gets its servers back — before the host reacts. Since #421 the watch **names its own state in the log**: Info `network watch: SCNetworkReachability scheduled on 0.0.0.0 — a network change re-dials the control link` once the reachability is scheduled, and a Warn carrying the dead-link tail on every path that leaves it without a callback — the `TryStart` catch and the run-loop catch name the exception (`network watch: could not start (<exception type>: <message>) — network changes are noticed only by the dead-link deadline` and `network watch: run loop failed (<exception type>: <message>) — …`), the two scheduling refusals name the refused call (`network watch: SCNetworkReachabilitySetCallback refused — …` and `network watch: SCNetworkReachabilityScheduleWithRunLoop refused — …`) — so the fallback to the 60 s dead-link deadline is visible in `/var/log/idnet-client-mac.err.log` and the web UI's Logs page instead of silent; both frameworks load by their absolute `/System/Library/Frameworks/…` path ([Known pitfalls](#known-pitfalls)) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` / `DnsRedirectUsesSystemResolver` | the **active network service's DNS override** (`MacDnsOverride`, `true` for `DnsRedirectUsesSystemResolver`): while a forwarding session runs (since [#352](https://github.com/idchrono/id-network/issues/352) DNS egress is fixed, so every non-exit session is one), the resolver holds loopback `:53` (`MacResolverBind`) and the service's server list points at it, snapshotted to `dns-override.json` and restored on teardown; no `/etc/pf.conf` write, no pf rule (see below). `SetupDnsRedirectWithPlainEscape` is the same install — the plain-escape pf pair is retired with the `rdr` |
 | `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` loads the `PfNat` rules into `com.apple/000.idnet-nat` (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
 | `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
@@ -238,7 +244,12 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
 - **The escape goes FIRST (#177)** — `route add -host <server_ip> <gw>` precedes the two `/1` adds in
   `FullTunnelCommands`; installing the split before its escape left a window where the client's own control traffic
   rode the tunnel (FM2), and teardown+re-install did not close it on a moved network. Healing continues at runtime:
-  `MacNetworkMonitor` (SCNetworkReachability on 0.0.0.0, dedicated run-loop thread) → debounced
+  `MacNetworkMonitor` (SCNetworkReachability on 0.0.0.0, dedicated run-loop thread; since #421 it names its own state
+  in the log — Info `network watch: SCNetworkReachability scheduled on 0.0.0.0 — a network change re-dials the control
+  link` once scheduled, Warn with the dead-link tail on every path that leaves it without a callback — the
+  `TryStart` and run-loop catches naming the exception (`network watch: could not start (…)`,
+  `network watch: run loop failed (…)`), the two scheduling refusals naming the refused call
+  (`…SCNetworkReachabilitySetCallback refused…`, `…SCNetworkReachabilityScheduleWithRunLoop refused…`)) → debounced
   `Engine.ForceReconnect` → before every re-dial `RefreshControlEscape` re-reads the physical gateway from
   `route -n get default` — the `/1` split never touches the real default route, while `route -n get -inet <server>`
   is answered by the utun under it — and converges delete-then-add. Never throws, never re-adds after teardown.
@@ -515,6 +526,22 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   **.NET 10.0.13** runtime. Until the binary is built with that runtime: run with `DOTNET_TieredCompilation=0`,
   or rebuild with `scripts/build.sh --no-compress` (disables `EnableCompressionInSingleFile`).
 - **Exit-node NAT placement (fixed, macOS 26.6.2, issue [#46](https://github.com/idchrono/id-network/issues/46); superseded by #254)**: `PfNat` used to append its block — `nat` line included — at the END of `/etc/pf.conf`, which in the stock file is after Apple's `anchor "com.apple/*"` filter statement, and pf requires translation rules before filter rules, so `pfctl -f` refused the whole file ("Rules must be in order"). The fix at the time inserted the block before the first top-level filter statement; since **#254** the NAT (and guard) rules are loaded into their own runtime anchors, so the host file's section order no longer constrains us — but the lesson stays: a rule block must keep translation before filtering, and the install reads **both** `pfctl -sn` and `pfctl -sr` back so a silently dropped translation rule cannot pass as armed ([pf-nat](../features/exit-routing/pf-nat.md)). The DNS anchor that once shared this shape is retired (#322, [above](#the-pf-blocks)).
+- **Framework imports need the absolute `/System/Library/Frameworks/…` path** (`MacNetworkMonitor`, #421, 2026-12-23):
+  dyld resolves a bare leaf name (`SystemConfiguration`, `CoreFoundation`, …) only through `DYLD_LIBRARY_PATH`, the
+  working directory and the `/usr/local/lib:/usr/lib` fallback — never through `/System/Library/Frameworks` — so the
+  monitor's nine `[DllImport("SystemConfiguration")]` / `[DllImport("CoreFoundation")]` imports threw
+  `DllNotFoundException` on its first native call. `TryStart` swallowed it without a log line, so the network-change
+  watch silently never started: after every Wi-Fi/Ethernet handover the client fell back to the 60 s dead-link deadline
+  and the DNS override stayed on the old service. Every import now names the absolute framework path (the convention
+  dotnet/runtime itself uses); CF/SC `Boolean` is `unsigned char` and is marshalled
+  `[return: MarshalAs(UnmanagedType.U1)]` (the default 4-byte `bool` read the wrong byte back), and `Context.Version`
+  is `nint` — `CFIndex`, a `long` in the C struct. The watch logs its start (Info) and every failure (Warn naming the
+  exception and the dead-link fallback), and `MacNetworkMonitorTests` pins the convention —
+  `Framework_Imports_Use_Absolute_Paths` on any OS (every `DllImport` name in the assembly is a rooted path or a `lib*`
+  leaf dyld's fallback serves; the bare names fail), `TryStart_Off_MacOs_Answers_Null_And_Logs_Why` off macOS (null +
+  one Warn starting `network watch: could not start (DllNotFoundException:`) and `Every_Framework_Import_Resolves_On_MacOs`
+  on a Mac developer host (`NativeLibrary.Load` + `TryGetExport` per import); the device handover check stays manual —
+  there is no macOS CI runner.
 
 ## MVP limits
 
