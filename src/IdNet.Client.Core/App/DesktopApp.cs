@@ -650,26 +650,31 @@ public sealed class DesktopApp
     private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false only after a lift VERIFIED — spec #349). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
     private bool _guardBlockStands; // spec #349: the DISPLAY truth /api/state mirrors — false at start, true on a verified Install, converging from the VERIFIED removal result (a lift that does not verify keeps it standing; the doctor probes reality)
 
-    /// <summary>Does a connect starting NOW need the guard: this platform implements the seam and the effective
-    /// unmatched-traffic target is the tunnel — the "this device" target never guards (its internet is not the
-    /// tunnel's job to carry). #347: a LIVE full-tunnel session answers with the target FROZEN at its connect —
-    /// a saved Default moved mid-session does not lift the block (the session still runs the base it connected
-    /// with; a frozen auto is the tunnel base and keeps qualifying). Idle and exit-role sessions keep today's
-    /// behavior: the saved Default decides (an exit node ignores the table entirely).</summary>
+    /// <summary>Does a connect starting NOW need the guard: this platform implements the seam, the process is NOT in the
+    /// exit-node role and the effective unmatched-traffic target is the tunnel. #416: the exit role NEVER guards — it runs
+    /// no full tunnel, and its own and its peers' forwarded egress leave the physical interface by design. The "this
+    /// device" target never guards either (its internet is not the tunnel's job to carry). #347: a LIVE full-tunnel
+    /// session answers with the target FROZEN at its connect — a saved Default moved mid-session does not lift the block
+    /// (the session still runs the base it connected with; a frozen auto is the tunnel base and keeps qualifying). Idle
+    /// sessions: the saved Default decides.</summary>
     internal bool LeakGuardQualifies()
     {
-        if (Guard is null)
+        if (Guard is null || ExitNode)
         {
-            return false;
+            return false; // #416: the exit-node role never guards — the press/start/re-evaluation lift any standing block instead
         }
 
-        if (Engine.State is not TunnelState.Idle && !ExitNode)
+        if (Engine.State is not TunnelState.Idle)
         {
             return Engine.ConnectTarget != Gateway.Local;
         }
 
         return Routing.Default != Gateway.Local;
     }
+
+    /// <summary>#416: the reason a guard decision yields, named in the three lift lines so the log says the REAL cause —
+    /// the process runs in the exit-node role (#416: the role never guards) or the effective target is "this device" (#172).</summary>
+    private string LeakGuardYieldReason() => ExitNode ? "the exit-node role" : "the 'this device' target";
 
     /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
     /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has VERIFIED since the
@@ -722,7 +727,9 @@ public sealed class DesktopApp
     /// A standing block belongs to a standing connect DESIRE, so the start lifts it when the desire says it is debris: the
     /// effective unmatched-traffic target is "this device" (the target never guards), or no connect is wanted at all
     /// (<see cref="ConnectionStateStore.ConnectOnStart"/> false — the desire was cleared around a crash, or the desired
-    /// profile deleted, and the block outlived it). With a wanted connection on the tunnel target NOTHING is touched —
+    /// profile deleted, and the block outlived it). The exit-node role is the one exception (#416): its role check precedes
+    /// the desire gate in <see cref="LeakGuardQualifies"/>, so an exit-role start lifts a standing block even with a wanted
+    /// tunnel-target desire. With a wanted connection on the tunnel target OUTSIDE the exit role NOTHING is touched —
     /// the block is that desire's own, and only Disconnect / cleanup-routing may lift it. Never throws.</summary>
     public void ReconcileLeakGuardForLocalTarget()
     {
@@ -733,7 +740,7 @@ public sealed class DesktopApp
 
         if (!LeakGuardQualifies())
         {
-            LiftLeakGuardBlock("start with the 'this device' target found a standing block");
+            LiftLeakGuardBlock($"start with {LeakGuardYieldReason()} found a standing block");
             return;
         }
 
@@ -762,10 +769,11 @@ public sealed class DesktopApp
 
         if (!LeakGuardQualifies())
         {
-            // Plan leak-guard-yields-this-device #172: the press CONVERGES, it does not merely skip — a block armed under
-            // an earlier tunnel-target desire (or left by a dead predecessor) is debris the moment the intent says
-            // "this device", and every desired-state retry funnels here, so the orphaned-flag window is closed.
-            LiftLeakGuardBlock("the target is 'this device' while a block stood");
+            // Plan leak-guard-yields-this-device #172 (+ #416): the press CONVERGES, it does not merely skip — a block armed
+            // under an earlier tunnel-target desire (or left by a dead predecessor) is debris the moment the intent says
+            // "this device" OR the process runs in the exit-node role (#416: the role never guards), and every
+            // desired-state retry funnels here, so the orphaned-flag window is closed.
+            LiftLeakGuardBlock($"the press yields to {LeakGuardYieldReason()} while a block stood");
             return;
         }
 
@@ -841,10 +849,11 @@ public sealed class DesktopApp
         {
             if (!LeakGuardQualifies())
             {
-                // the target moved (or was found) off the tunnel path — lift whatever may stand, latched so the repeated
-                // routing events one save produces cost at most one Remove (the idle picker persist and the reconnect
-                // that lands a stored "this device" both reach here; a MID-session save does not — #347 froze the target)
-                LiftLeakGuardBlock("the effective target is off the tunnel path now");
+                // the target moved (or was found) off the tunnel path — or the process is in the exit-node role, which
+                // never guards (#416) — lift whatever may stand, latched so the repeated routing events one save produces
+                // cost at most one Remove (the idle picker persist and the reconnect that lands a stored "this device"
+                // both reach here; a MID-session save does not — #347 froze the target)
+                LiftLeakGuardBlock($"{LeakGuardYieldReason()} keeps the guard off now");
                 return;
             }
 
