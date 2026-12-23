@@ -7,10 +7,11 @@ namespace IdNet.Core.Net;
 
 /// <summary>The Linux leak guard (plan leak-guard-desktop): a named filter chain <see cref="Chain"/> jumped to from
 /// OUTPUT (and its v6 twin <see cref="ChainV6"/> in ip6tables) that drops the host's own internet egress unless it
-/// matches the allow-list — the tunnel interface, loopback, the LANs, DHCP/broadcast/multicast, and everything idnet
-/// itself sends (its sockets carry <see cref="MeshNode.SocketMark"/>, the same exemption <see cref="DnsRedirect"/>
-/// returns on, plus belt-and-braces per-address allows for the server and pinned DoH providers so raw probes from the
-/// guarded process pass even unmarked). INPUT is never touched: the machine stays reachable FROM the LAN, and replies
+/// matches the allow-list — the tunnel interface, loopback, the LANs, DHCP/broadcast/multicast, the "this device" app
+/// groups (IDNETAPP marks their packets <see cref="Rt.AppLocalMark"/>, issue #418 — the exact-mark ACCEPT keeps them
+/// out of the catch-all DROP), and everything idnet itself sends (its sockets carry <see cref="MeshNode.SocketMark"/>,
+/// the same exemption <see cref="DnsRedirect"/> returns on, plus belt-and-braces per-address allows for the server and
+/// pinned DoH providers so raw probes from the guarded process pass even unmarked). INPUT is never touched: the machine stays reachable FROM the LAN, and replies
 /// to LAN hosts are LAN-destination egress. Unlike routing, the DROP survives the death of the tunnel — that IS the
 /// point: it is installed while the connect desire stands, so a crashed session leaves the block in place, not a
 /// physical default route.
@@ -187,6 +188,7 @@ public static class LeakGuard
         rules.Add($"-t filter -A {chain} -d 224.0.0.0/4 -j ACCEPT");
         rules.Add($"-t filter -A {chain} -p udp --sport 67 --dport 68 -j ACCEPT"); // DHCP lease renewal
         rules.Add($"-t filter -A {chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j ACCEPT"); // idnet's own sockets (the DnsRedirect exemption)
+        rules.Add($"-t filter -A {chain} -m mark --mark 0x{Rt.AppLocalMark:x}/0xffffffff -j ACCEPT"); // the "this device" app groups (issue #418): IDNETAPP marks their packets 0x4946 and the rule at 98 routes them out of the physical interface — without this ACCEPT they reach the catch-all DROP while the guard stands
         foreach (var ip in servers)
         {
             rules.Add($"-t filter -A {chain} -d {ip} -p tcp --dport {policy.ControlTcpPort} -j ACCEPT");
@@ -237,6 +239,7 @@ public static class LeakGuard
 
         rules.Add($"-t filter -A {chain} -d ff00::/8 -j ACCEPT");
         rules.Add($"-t filter -A {chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j ACCEPT");
+        rules.Add($"-t filter -A {chain} -m mark --mark 0x{Rt.AppLocalMark:x}/0xffffffff -j ACCEPT"); // the "this device" app groups' IPv6 (issue #418): IDNETAPP6 marks their packets 0x4946 — the exact-mark twin of the v4 exemption
         foreach (var ip in servers)
         {
             rules.Add($"-t filter -A {chain} -d {ip} -p tcp --dport {policy.ControlTcpPort} -j ACCEPT");

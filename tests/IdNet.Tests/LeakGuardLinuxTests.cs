@@ -38,6 +38,7 @@ public class LeakGuardLinuxTests
             "-t filter -A IDNETGUARD -d 224.0.0.0/4 -j ACCEPT",
             "-t filter -A IDNETGUARD -p udp --sport 67 --dport 68 -j ACCEPT",
             "-t filter -A IDNETGUARD -m mark --mark 0x4944/0xffffffff -j ACCEPT", // idnet's own sockets
+            "-t filter -A IDNETGUARD -m mark --mark 0x4946/0xffffffff -j ACCEPT", // the "this device" app groups (issue #418): IDNETAPP marks their packets 0x4946, the rule at 98 sends them out physically
             "-t filter -A IDNETGUARD -d 203.0.113.9 -p tcp --dport 7777 -j ACCEPT",
             "-t filter -A IDNETGUARD -d 203.0.113.9 -p udp --dport 7778 -j ACCEPT",
             "-t filter -A IDNETGUARD -d 185.12.64.1 -p tcp --dport 443 -j ACCEPT",
@@ -151,6 +152,33 @@ public class LeakGuardLinuxTests
             Assert.True(i >= 0, $"the {chain} fill must jump to the v6 carve-out chain");
             Assert.Equal($"-t filter -A {chain} -j DROP", commands[i + 1]);
             Assert.DoesNotContain(commands, c => c == $"-t filter -A {chain} -j {LeakGuard.CarveChain}"); // the v4 chain never leaks into the v6 fill
+        }
+    }
+
+    [Fact] // issue #418: the "this device" app groups' packets carry Rt.AppLocalMark (0x4946) — IDNETAPP copies the
+    // connmark onto every packet and the rule at 98 routes them out of the physical interface — so the guard must ACCEPT
+    // the exact mark beside idnet's own socket mark, or they reach the catch-all DROP while the guard stands. Pinned in
+    // all four fills (both rotation slots, both families): immediately after the 0x4944 line, before the carve jump.
+    public void Fills_Exempt_The_This_Device_App_Mark_In_Both_Families()
+    {
+        foreach (var chain in new[] { LeakGuard.Chain, LeakGuard.ChainAlt })
+        {
+            var list = LeakGuard.InstallCommands(Policy(), chain).ToList();
+            var socket = list.IndexOf($"-t filter -A {chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j ACCEPT");
+            var local = list.IndexOf($"-t filter -A {chain} -m mark --mark 0x{Rt.AppLocalMark:x}/0xffffffff -j ACCEPT");
+            Assert.True(socket >= 0, $"the {chain} fill must exempt idnet's own socket mark");
+            Assert.Equal(socket + 1, local); // immediately after — the exemption never slips below the carve jump or the DROP
+            Assert.True(local < list.IndexOf($"-t filter -A {chain} -j {LeakGuard.CarveChain}"));
+        }
+
+        foreach (var chain in new[] { LeakGuard.ChainV6, LeakGuard.ChainV6Alt })
+        {
+            var list = LeakGuard.InstallCommandsV6(Policy(), chain).ToList();
+            var socket = list.IndexOf($"-t filter -A {chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j ACCEPT");
+            var local = list.IndexOf($"-t filter -A {chain} -m mark --mark 0x{Rt.AppLocalMark:x}/0xffffffff -j ACCEPT");
+            Assert.True(socket >= 0, $"the {chain} fill must exempt idnet's own socket mark");
+            Assert.Equal(socket + 1, local);
+            Assert.True(local < list.IndexOf($"-t filter -A {chain} -j {LeakGuard.CarveChainV6}"));
         }
     }
 

@@ -204,8 +204,33 @@ public class LinuxAppSplitCommandTests
             "-F IDNETAPP6\n" +
             $"-A IDNETAPP6 -p tcp -m cgroup --path \"{Scope}\" -j REJECT --reject-with tcp-reset\n" +
             $"-A IDNETAPP6 -m cgroup --path \"{Scope}\" -j REJECT\n" +
+            $"-A IDNETAPP6 -m mark --mark 0 -m cgroup --path \"{LocalScope}\" -j MARK --set-mark 0x4946\n" +
             "COMMIT\n",
-            NetConfig.AppScopeRestoreInput6(Marks((Scope, Rt.AppTunnelMark(5)), (LocalScope, Rt.AppLocalMark)))); // a "this device" app's IPv6 follows the base
+            NetConfig.AppScopeRestoreInput6(Marks((Scope, Rt.AppTunnelMark(5)), (LocalScope, Rt.AppLocalMark)))); // the "this device" app's IPv6 is MARKed 0x4946 for the leak guard (issue #418), never REJECTED
+    }
+
+    [Fact] // issue #418: without this MARK the "this device" apps' IPv6 packets carry no mark at all (IDNETAPP is
+    // v4-only) and IDNETGUARD6 drops them — IDNETAPP6 marks them 0x4946, the exact value the guard's v6 exemption
+    // matches. `--mark 0` never re-marks an already-marked packet (IDNETAPP's never-re-mark rule), the MARK is
+    // non-terminating (the guard still judges the packet), and a scope's lines follow the dictionary's order.
+    public void Scope_Restore_Marks_The_This_Device_Apps_Ipv6_For_The_Leak_Guard()
+    {
+        // a "this device" scope listed FIRST still gets its own MARK line — one per scope, in the dictionary's order
+        Assert.Equal(
+            "*filter\n" +
+            "-F IDNETAPP6\n" +
+            $"-A IDNETAPP6 -m mark --mark 0 -m cgroup --path \"{LocalScope}\" -j MARK --set-mark 0x4946\n" +
+            $"-A IDNETAPP6 -p tcp -m cgroup --path \"{Scope}\" -j REJECT --reject-with tcp-reset\n" +
+            $"-A IDNETAPP6 -m cgroup --path \"{Scope}\" -j REJECT\n" +
+            "COMMIT\n",
+            NetConfig.AppScopeRestoreInput6(Marks((LocalScope, Rt.AppLocalMark), (Scope, Rt.AppTunnelMark(5)))));
+        // …and a "this device"-only set is the flush plus the MARK lines — nothing rejected, no REJECT at all
+        Assert.Equal(
+            "*filter\n" +
+            "-F IDNETAPP6\n" +
+            $"-A IDNETAPP6 -m mark --mark 0 -m cgroup --path \"{LocalScope}\" -j MARK --set-mark 0x4946\n" +
+            "COMMIT\n",
+            NetConfig.AppScopeRestoreInput6(Marks((LocalScope, Rt.AppLocalMark))));
     }
 
     [Fact]
@@ -213,7 +238,11 @@ public class LinuxAppSplitCommandTests
     {
         Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", NetConfig.AppScopeRestoreInput(Marks()));
         Assert.Equal("*filter\n-F IDNETAPP6\nCOMMIT\n", NetConfig.AppScopeRestoreInput6(Marks()));
-        Assert.Equal("*filter\n-F IDNETAPP6\nCOMMIT\n", NetConfig.AppScopeRestoreInput6(Marks((LocalScope, Rt.AppLocalMark)))); // only "this device" scopes: nothing to reject
+        Assert.Equal(
+            "*filter\n-F IDNETAPP6\n" +
+            $"-A IDNETAPP6 -m mark --mark 0 -m cgroup --path \"{LocalScope}\" -j MARK --set-mark 0x4946\n" +
+            "COMMIT\n",
+            NetConfig.AppScopeRestoreInput6(Marks((LocalScope, Rt.AppLocalMark)))); // only "this device" scopes: marked for the leak guard (issue #418), nothing rejected
     }
 
     [Fact]
