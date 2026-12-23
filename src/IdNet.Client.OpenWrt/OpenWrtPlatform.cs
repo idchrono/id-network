@@ -27,7 +27,8 @@ namespace IdNet.Client.OpenWrt;
 /// root — exactly what the binary already required.</summary>
 public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
 {
-    // LAN bypass CIDRs of the current session: a live mode switch installs/removes them with the global rule.
+    // LAN bypass CIDRs of the current session — the IPv4 part of the router's LAN truth (#419), not the configured
+    // rows alone: setup, teardown and a live mode switch all carry this list.
     private IReadOnlyList<string>? _localSubnets;
 
     public string Name => "OpenWrt";
@@ -54,33 +55,39 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
     public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
 
     /// <summary>The fw4 zone first (#406 — fw4 rejects LAN→tunnel forwarding without it; a failure throws before any
-    /// routing, nothing to tear down), then the reused TUN base (catch-all at prio 100) plus the LAN MASQUERADE. A
-    /// killed run can leave the prio-100 slot holding more than the idempotent teardown converges, so the catch-all
-    /// re-add can die with <c>File exists</c> — drain idnet's own routing leftovers once and retry (the Linux
-    /// platform's posture).</summary>
+    /// routing, nothing to tear down), then the reused TUN base (catch-all at prio 100) plus the LAN MASQUERADE. The
+    /// LAN bypass (#419) is the IPv4 part of the router's LAN truth — its LAN interfaces minus the WAN devices,
+    /// merged with the configured rows — remembered in <see cref="_localSubnets"/> and carried by the teardown and
+    /// the live mode switch, so a router whose LAN is not the seed's 192.168.1.0/24 keeps its LAN out of the tunnel
+    /// instead of routing every LAN packet into table 200. A killed run can leave the prio-100 slot holding more
+    /// than the idempotent teardown converges, so the catch-all re-add can die with <c>File exists</c> — drain
+    /// idnet's own routing leftovers once and retry (the Linux platform's posture).</summary>
     public void SetupFullTunnel(TunnelRouting r)
     {
         EnsureFirewallZoneAction();
-        _localSubnets = r.LocalSubnets;
+        var truth = OpenWrtGateway.CaptureLanTruth(r);
+        _localSubnets = truth.WanCaptureOk ? OpenWrtGateway.BypassCidrs(truth.Cidrs) : r.LocalSubnets;
         try
         {
-            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, r.LocalSubnets, r.OverlayIp);
+            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, _localSubnets, r.OverlayIp);
         }
         catch (Exception ex) when (ex.Message.Contains("File exists", StringComparison.Ordinal))
         {
             AppLog.Warn($"full-tunnel base install hit a leftover routing rule ({ex.Message}) — draining idnet's own routing leftovers and retrying once");
             NetConfig.CleanupRouting();
-            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, r.LocalSubnets, r.OverlayIp);
+            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, _localSubnets, r.OverlayIp);
         }
 
-        OpenWrtGateway.Install(r.Interface, OpenWrtGateway.LanCidrs(r)); // SNAT forwarded LAN traffic to the router's overlay IP
+        AppLog.Info($"openwrt gateway: LAN bypass {string.Join(", ", _localSubnets ?? [])}");
+        OpenWrtGateway.Install(r.Interface, truth.Cidrs); // SNAT forwarded LAN traffic to the router's overlay IP
     }
 
-    /// <summary>Best effort, never throws: the MASQUERADE half then the reused policy-routing teardown.</summary>
+    /// <summary>Best effort, never throws: the MASQUERADE half then the reused policy-routing teardown — the bypass
+    /// rules go with the list this session remembered (the configured rows when no session ever set it).</summary>
     public void TeardownFullTunnel(TunnelRouting r)
     {
         OpenWrtGateway.RemoveMasq();
-        NetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets);
+        NetConfig.TeardownFullTunnel(r.ServerIp, _localSubnets ?? r.LocalSubnets);
     }
 
     /// <summary>Refused by NAME: the router is a full-tunnel gateway FOR its LAN, not a mesh exit node (possible later).</summary>
@@ -96,14 +103,16 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
     public string? LocalExitUnsupported => null;
 
     /// <summary>The fw4 zone first (#406 — LAN flows a row sends into the tunnel need it too), then the LOCAL base (no
-    /// catch-all) plus the LAN MASQUERADE for the into-tunnel /32s; remembers the CIDRs for a later live switch to full
-    /// tunnel.</summary>
+    /// catch-all) plus the LAN MASQUERADE for the into-tunnel /32s; remembers the LAN bypass — the IPv4 part of the
+    /// router's LAN truth (#419), the configured rows on a failed WAN capture — so a later live switch to full
+    /// tunnel installs the same rules <see cref="SetupFullTunnel"/> would have.</summary>
     public void SetupLocalExitBase(TunnelRouting r)
     {
         EnsureFirewallZoneAction();
-        _localSubnets = r.LocalSubnets;
+        var truth = OpenWrtGateway.CaptureLanTruth(r);
+        _localSubnets = truth.WanCaptureOk ? OpenWrtGateway.BypassCidrs(truth.Cidrs) : r.LocalSubnets;
         NetConfig.SetupLocalExitBase(r.Interface);
-        OpenWrtGateway.Install(r.Interface, OpenWrtGateway.LanCidrs(r));
+        OpenWrtGateway.Install(r.Interface, truth.Cidrs);
     }
 
     public void InstallGlobalTunnelDefault() => NetConfig.InstallGlobalTunnelDefault(_localSubnets);
