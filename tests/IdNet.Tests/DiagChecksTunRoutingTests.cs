@@ -245,6 +245,30 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("1 adapter(s)", verdict.Detail);
     }
 
+    [Fact] // #420: every record pending — the adapters were absent at Disconnect; nothing points at a dead resolver
+    public void WinDnsOverrideState_PendingOnlyFile_Is_Healthy_And_NamesTheAdapters()
+    {
+        var verdict = WinProbe.ParseDnsOverrideState("""{"Adapters":[{"InterfaceIndex":99,"PreviousStaticServers":["10.9.9.9"],"InterfaceGuid":"{B422DA2F-DB82-469F-A1E0-C8E80002740E}","RestorePending":true},{"InterfaceIndex":98,"PreviousStaticServers":null,"InterfaceGuid":"{0FAB50D5-2A2B-4C7C-9C1D-7E4A0B1C2D3E}","RestorePending":true}],"MarkerIp":null}""");
+
+        Assert.True(verdict.Installed); // a present file always means "something was installed"
+        Assert.True(verdict.Healthy);   // the pending records carry no MarkerIp — no resolver is pointed at anything dead
+        Assert.Contains("DNS restore pending for 2 adapter(s) absent at Disconnect", verdict.Detail);
+        Assert.Contains("{B422DA2F-DB82-469F-A1E0-C8E80002740E}", verdict.Detail); // the pending GUIDs are named…
+        Assert.Contains("{0FAB50D5-2A2B-4C7C-9C1D-7E4A0B1C2D3E}", verdict.Detail);
+        Assert.Contains("restored when the adapter returns", verdict.Detail);      // …and the doctor says what happens next
+    }
+
+    [Fact] // #420: one live record stands — the regular verdict, not the pending one
+    public void WinDnsOverrideState_MixedLiveAndPendingFile_KeepsTheRegularVerdict()
+    {
+        var verdict = WinProbe.ParseDnsOverrideState("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":["8.8.8.8"],"InterfaceGuid":"{LIVE}","RestorePending":false},{"InterfaceIndex":99,"PreviousStaticServers":null,"InterfaceGuid":"{PENDING}","RestorePending":true}],"MarkerIp":null}""");
+
+        Assert.True(verdict.Installed);
+        Assert.True(verdict.Healthy);
+        Assert.DoesNotContain("restore pending", verdict.Detail);
+        Assert.Contains("DNS override active on 2 adapter(s)", verdict.Detail);
+    }
+
     // ---- the probe's single verdict (plan full-tunnel-app-domain-rules) -------------------------------------------------
 
     [Fact]
