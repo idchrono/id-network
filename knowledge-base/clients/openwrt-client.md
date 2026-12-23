@@ -4,8 +4,11 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:35:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T18:28:38+05:00 }
 sources:
+  - id: spec-419
+    resource: https://github.com/idchrono/id-network/issues/419
+    title: 'OpenWrt: the LAN bypass knows only routing.json rows, so a non-default LAN subnet is cut off while connected — add the router''s LAN subnets'
   - id: spec-406
     resource: https://github.com/idchrono/id-network/issues/406
     title: 'OpenWrt: fw4 rejects LAN→tunnel forwarding, so the LAN is offline while connected — add an fw4 idnet zone with lan→idnet forwarding'
@@ -26,10 +29,10 @@ sources:
     title: 'Drop the OpenWrt x64 release artifact — publish arm64 only (the x64 RID/name/key leave the release pipeline, the server whitelist, the bootstrap and the client update tables; x86_64 routers get an explicit bootstrap refusal)'
   - id: platform
     resource: src/IdNet.Client.OpenWrt/OpenWrtPlatform.cs
-    title: 'OpenWrtPlatform — IClientPlatform + ILeakGuard: LinuxTun, EnsureFirewallZone first in SetupFullTunnel/SetupLocalExitBase, the reused NetConfig routing + OpenWrtGateway.Install, the dnsmasq redirect, WAN-change watch, refuse-by-name reasons, the procd self-update restart plan, install/uninstall-service (incl. fw4 zone removal), the LuCI CORS origins, cleanup-routing + leftovers probe'
+    title: 'OpenWrtPlatform — IClientPlatform + ILeakGuard: LinuxTun, EnsureFirewallZone first in SetupFullTunnel/SetupLocalExitBase, the reused NetConfig routing + OpenWrtGateway.Install, the LAN bypass list (#419 — the IPv4 part of the router''s LAN truth, remembered in _localSubnets for the teardown and the live mode switch), the dnsmasq redirect, WAN-change watch, refuse-by-name reasons, the procd self-update restart plan, install/uninstall-service (incl. fw4 zone removal), the LuCI CORS origins, cleanup-routing + leftovers probe'
   - id: gateway
     resource: src/IdNet.Client.OpenWrt/OpenWrtGateway.cs
-    title: 'OpenWrtGateway — the LAN-gateway halves: IDNETMASQ MASQUERADE + IDNETFWD/IDNETFWD6 FORWARD guard command builders, the #406 fw4 zone planner/ensure/remove (FirewallZonePlan, EnsureFirewallZone, FirewallZoneRemoveCommands), the fw4 flow-offload UCI snapshot/restore, LAN-CIDR truth, the verified guard removal and the leftovers probe'
+    title: 'OpenWrtGateway — the LAN-gateway halves: IDNETMASQ MASQUERADE + IDNETFWD/IDNETFWD6 FORWARD guard command builders, the #406 fw4 zone planner/ensure/remove (FirewallZonePlan, EnsureFirewallZone, FirewallZoneRemoveCommands), the fw4 flow-offload UCI snapshot/restore, the LAN truth (#419 — WanDevices, LanTruth, BypassCidrs, CaptureLanTruth: the router''s LAN-side subnets feed the MASQUERADE and the prio-96 bypass), the verified guard removal and the leftovers probe'
   - id: dns
     resource: src/IdNet.Client.OpenWrt/OpenWrtDns.cs
     title: OpenWrtDns — the dnsmasq upstream chain (UCI noresolv/server snapshot → install → restore), pure command builders + the openwrt-dns.json snapshot
@@ -144,10 +147,35 @@ with fw4 as a UCI **zone `idnet`** (`device 'idnet+'`) plus a `lan → idnet` fo
   any routing, so a failure throws with nothing to tear down. The zone opens no LAN→WAN path — the guard's
   DROP stands. Disconnect, the procd stop hook and `cleanup-routing` leave the zone alone: it is configuration,
   inert while no `idnet*` device exists; only `uninstall-service` removes it.
-- **MASQUERADE** — nat chain `IDNETMASQ`, hooked into POSTROUTING (check-then-insert at position 1): one
-  `-s <lan-cidr> -o <tun> -j MASQUERADE` per LAN CIDR. MASQUERADE picks the TUN's overlay IP, so the exit sees
-  the router as source. The LAN truth (`LanCidrs`) is the host's directly-connected subnets ∪ the configured
-  `LocalSubnets`, deduped in order; an unreadable interface table falls back to the configured list.
+- **LAN truth (#419)** — the ONE LAN-side subnet list of the OpenWrt session, captured once per session by
+  `OpenWrtGateway.CaptureLanTruth`: the subnets of the router's interfaces that are UP, not loopback or a
+  .NET-recognised tunnel, whose name does not start with `idnet` (the mesh TUN — .NET reports a Linux TUN as
+  `Unknown`, so the name check is the only thing that catches it) and that are not a WAN device, merged with
+  the configured `LocalSubnets` rows (the router's LANs first, `MergeLanCidrs` dedupes in order). The WAN
+  devices come from the kernel's own answer — `WanDevices` takes the name following `dev` on EVERY line of
+  `ip -4 route show default` / `ip -6 route show default` (a multipath answer's `nexthop` lines included, so a
+  multi-WAN router's secondary WAN is excluded too; fw4 zone names are operator-defined and would miss them).
+  A failed default-route capture Warns (naming the command) and the session keeps today's behaviour for that
+  session: the truth carries NO WAN exclusion and the session's bypass falls back to the configured rows — a
+  WAN subnet in the bypass would send traffic for WAN-side hosts (an upstream modem, a CGNAT range) around the
+  tunnel. An unreadable interface table falls back to the configured rows, never to "no LAN". The leak guard's
+  allow-list is NOT this list — it is built by `DesktopApp.BuildGuardPolicy` with the shared
+  `IsPhysicalLanInterface` filter (a separate surface).
+- **LAN bypass** — the prio-96 rules are the IPv4 part of the LAN truth (`BypassCidrs` — table 200 and the
+  prio-96 slot are IPv4-only), not the configured `routing.json` rows alone: `OpenWrtPlatform` remembers the
+  list in `_localSubnets` and `SetupFullTunnel` / `SetupLocalExitBase` compute it once (the configured rows on
+  a failed WAN capture), so a router whose LAN is not the seed's `192.168.1.0/24` keeps its LAN out of the
+  tunnel instead of routing every LAN packet into table 200 the moment it connects; `TeardownFullTunnel`
+  removes what the session remembered (the configured rows when no session ever set it) and the live switch to
+  full tunnel (`InstallGlobalTunnelDefault` / `RemoveGlobalTunnelDefault`) carries the same list.
+  `SetupFullTunnel` logs `openwrt gateway: LAN bypass <cidrs>` at Info. The truth is sampled at connect: a LAN
+  renumbered while connected keeps the old bypass until the next session — the same snapshot semantics the
+  MASQUERADE has.
+- **MASQUERADE** — nat chain `IDNETMASQ`, hooked into POSTROUTING (check-then-insert at position 1):
+  `MasqCommands` installs one `-s <lan-cidr> -o <tun> -j MASQUERADE` per **IPv4** CIDR of the LAN truth (the
+  `IsV4` filter — the v6 part of the truth carries no MASQUERADE rule); the live source is the session capture's
+  full merged list (`CaptureLanTruth().Cidrs`) passed to `Install`, not `LanCidrs`. MASQUERADE picks the TUN's
+  overlay IP, so the exit sees the router as source.
 - **FORWARD leak guard** — filter chains `IDNETFWD` (v4) and `IDNETFWD6` (v6), the `ILeakGuard` implementation:
   armed at the Connect desire only when the opt-in is enabled (issue #490: off by default — OpenWrt keeps
   `LeakGuardAlwaysOn` false, so the Connection settings Leak-guard toggle renders and the FORWARD guard is opt-in
@@ -356,6 +384,9 @@ state dir so a crashed run's changes are restorable; an absent snapshot means id
   To replace the single `lan → idnet` forwarding instead (this cuts the LAN off the tunnel), run
   `uci set firewall.idnet_lan.src=<zone>`; prefer adding a forwarding above. An existing forwarding
   is never rewritten; `idnet → lan` stays absent (#180) and the zone carries no masquerade (IDNETMASQ stays).
+- **Multi-WAN setups that keep default routes outside the main table** (e.g. mwan3) can leave a secondary
+  WAN's subnet in the LAN truth, so traffic addressed to that subnet goes direct around the tunnel (#419) —
+  it only concerns that subnet's own hosts, and an operator can still steer it with a `routing.json` row.
 - **`uci commit firewall` also commits the operator's staged firewall changes** — the same behaviour as the
   offload toggle; the zone plan is empty once the zone and the forwarding exist, so it happens at most once
   per install.
