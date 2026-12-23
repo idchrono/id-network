@@ -138,6 +138,11 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     /// there is no host routing/firewall state for a web action to drain here.</summary>
     public string? NetworkResetUnavailableReason => NetworkResetWhy.DesktopOnly;
 
+    /// <summary>Issue #490: the leak guard is always-on here — the block IS the blocking VpnService (a live session
+    /// interface or the black-hole stub between sessions), there is no separate guard to switch off, so the SPA hides
+    /// the toggle and Connect always arms regardless of <c>routing.json</c>'s <c>leakGuard</c> value.</summary>
+    public bool LeakGuardAlwaysOn => true;
+
     // Plan internet-filter #161 shipped a v1 CIDR-only override here; #160's DNS observation removed it — dns-forwarding
     // sessions observe through the on-fd responder (see Establish's onForwardedAnswer) and the interface's default (null)
     // lets domain entries through the write gate like on every other platform.

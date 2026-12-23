@@ -41,6 +41,7 @@ public sealed class AbortConnectingTests
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => []; // no real DNS: every DoH host drops, the session degrades to system DNS
+            App.Routing.SetLeakGuard(true); // issue #490: the guard is opt-in — this abort test pins the ARMED press
         }
 
         /// <summary>The LeakGuardLifecycleTests seam twin: a profile that passes every validation; the port names the hanging listener.</summary>

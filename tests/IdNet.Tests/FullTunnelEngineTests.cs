@@ -219,6 +219,7 @@ public sealed class FullTunnelEngineTests
         await using var fx = MeshServerFixture.Create();
         var platform = new GuardRecordingPlatform();
         using var app = new AppFixture(platform);
+        Assert.Null(app.App.Routing.SetLeakGuard(true)); // issue #490: the guard is opt-in — this test pins the ENABLED lifecycle (the frozen-target lift AC); enable BEFORE any routing save so the save's re-evaluation never lifts a "disabled" block
         Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: null)); // auto target: the guard qualifies
 
         var profile = app.AddProfile(fx);

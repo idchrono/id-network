@@ -8,6 +8,7 @@
 //   IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error|not-newer|unreachable|no-artifact npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; spec #301 adds the three no-offer outcomes; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
+//   IDNET_UI_DEMO_LEAKGUARD=on npm run dev:demo (the leak-guard opt-in toggle — fixtures.ts demoLeakGuard, issue #490; default off)
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
 //   IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo (what Diagnostics → Route trace answers for any URL — fixtures.ts demoTrace, spec #300; default ok; the sub-tab is absent on the android hosts)
 //   IDNET_UI_DEMO_RESET=ok|leftovers npm run dev:demo (what POST /api/diag/reset-network answers on an idle host — fixtures.ts demoResetState, spec #337; default ok; the demo boots connected, so the card is blocked until IDNET_UI_DEMO_PROFILES=none)
@@ -280,6 +281,8 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       if ("dohProviders" in b) return [400, { error: "dohProviders is retired — send dnsProviders (the chain kept its meaning, only the name moved)" }];
       // `rules` present → wholesale replace after validation; `default` present sets (null / "" clears to auto) — per-key tri-state like RoutingApi.
       if (b.rules !== undefined && b.rules !== null && !Array.isArray(b.rules)) return [400, { error: "rules must be an array of {id?, kind, match, action, nodeId?} rows" }];
+      // issue #490: the leak-guard opt-in — a present non-boolean is a 400 (RoutingApi's wording), null/absent keeps the stored value.
+      if (b.leakGuard !== undefined && b.leakGuard !== null && typeof b.leakGuard !== "boolean") return [400, { error: "leakGuard must be a boolean" }];
       const rules = Array.isArray(b.rules) ? (b.rules as WireRule[]) : null;
       const def = "default" in b ? String((b as { default?: unknown }).default ?? "").trim() : null;
       if (rules !== null) {
@@ -290,6 +293,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
         ...s.routing,
         ...(rules !== null ? { rules: rules.map((r) => ({ ...r, id: String(r.id ?? "").trim() || mint("r") })) } : {}), // new rows get minted ids, like the store
         ...(def !== null ? { default: def } : {}),
+        ...(typeof b.leakGuard === "boolean" ? { leakGuard: b.leakGuard } : {}),
       };
       s.routing = next;
       return [200, routingView(s.routing)];

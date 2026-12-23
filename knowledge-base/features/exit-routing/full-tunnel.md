@@ -887,8 +887,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     toolbar's Default picker writes — and toasts "exit node saved — applies at the next connect"; while a session is live
     the save also rides the shell's reconnect banner (#347 — the live-select route is gone, the session's
     target is frozen at connect).
-  - A next-connect setting saved mid-session rides the reconnect banner, whose reasons are **DNS, exit node, local subnets
-    and transport** in a fixed order (`RECONNECT_REASON_LABEL`); a table edit raises it when the `default` slot moved
+  - A next-connect setting saved mid-session rides the reconnect banner, whose reasons are **DNS, exit node, local subnets,
+    leak guard and transport** in a fixed order (`RECONNECT_REASON_LABEL`); a table edit raises it when the `default` slot moved
     (#347) or the EFFECTIVE `ip → local` row set moved (#358 — the kernel carve-out freezes at connect; the enabled rows
     compared as a SET of matches, so a reorder among them moves no carve-out and stays silent) — flow-row edits
     hot-swap live.
@@ -1065,4 +1065,4 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 
 # Leak guard
 
-Full tunnel's premise — internet rides the tunnel — is what the **leak guard** enforces in the OS firewall (plan [#123](https://github.com/idchrono/id-network/issues/123)): a full-tunnel connect arms it, the "this device" target never does (its internet is not the tunnel's job to carry) — and since [#172](https://github.com/idchrono/id-network/issues/172) the guard YIELDS to it actively: a press under that target, an idle target switch (the `RoutingSettings.Changed` event, no session needed) and a start with it as default each lift any standing block (see [leak guard](leak-guard.md)).
+Full tunnel's premise — internet rides the tunnel — is what the **leak guard** enforces in the OS firewall (plan [#123](https://github.com/idchrono/id-network/issues/123)): a full-tunnel connect arms it when the #490 opt-in is enabled (off by default; Android always-on), the "this device" target never does (its internet is not the tunnel's job to carry) — and since [#172](https://github.com/idchrono/id-network/issues/172) the guard YIELDS to it actively: a press under that target, an idle target switch (the `RoutingSettings.Changed` event, no session needed) and a start with it as default each lift any standing block (see [leak guard](leak-guard.md)).

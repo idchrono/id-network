@@ -44,6 +44,7 @@ public sealed class DisconnectStateFrameTests
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => [];
+            App.Routing.SetLeakGuard(true); // issue #490: the guard is opt-in — this fixture pins the ARMED lifecycle (the frozen hero the button faces)
         }
 
         /// <summary>A profile that passes every validation but points at a dead control port — the deterministic

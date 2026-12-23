@@ -180,6 +180,7 @@ public sealed class DiagChecksLeakGuardTests
             app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
             app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
             app.Engine.ProviderHostResolver = _ => [];
+            app.Routing.SetLeakGuard(true); // issue #490: the guard is opt-in — this wiring test pins the ARMED lifecycle
 
             var profile = app.AddProfile(new Profile
             {
