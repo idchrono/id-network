@@ -117,9 +117,10 @@ internal sealed class MacNetworkMonitor : IDisposable
     /// pre-#177 fallback (dead-link deadline) by simply having no monitor.</summary>
     public static MacNetworkMonitor? TryStart(Action onChange)
     {
+        MacNetworkMonitor? monitor = null;
         try
         {
-            var monitor = new MacNetworkMonitor(onChange);
+            monitor = new MacNetworkMonitor(onChange);
             monitor._thread = new Thread(monitor.Run) { IsBackground = true, Name = "idnet-network-watch" };
             monitor._thread.Start();
             return monitor;
@@ -129,6 +130,16 @@ internal sealed class MacNetworkMonitor : IDisposable
             // no watch is a valid state; the reconnect deadline covers the gap — but the failure has to be visible,
             // or the client silently falls back to the dead-link deadline after every network change (spec #421).
             AppLog.Warn($"network watch: could not start ({ex.GetType().Name}: {ex.Message}) — network changes are noticed only by the dead-link deadline");
+            // a monitor that got as far as construction still pins _self and holds the reachability +1 — release it
+            // through the best-effort Dispose, or every MacPlatform ??= retry leaks one pinned monitor plus one ref.
+            try
+            {
+                monitor?.Dispose();
+            }
+            catch
+            {
+                // best effort by contract — TryStart stays throw-free even if the release itself trips
+            }
             return null;
         }
     }
