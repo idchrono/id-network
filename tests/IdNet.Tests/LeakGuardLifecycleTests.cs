@@ -104,7 +104,7 @@ public sealed class LeakGuardLifecycleTests
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
-        public string? ExitNodeUnsupported => null;
+        public string? ExitNodeUnsupported { get; set; } // #416: settable — the Windows/OpenWrt refusal shape (a platform that refuses the exit role)
         public void SetupExitNodeNat() { }
         public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
         public void TeardownDnsRedirect() { }
@@ -474,6 +474,86 @@ public sealed class LeakGuardLifecycleTests
 
         Assert.Equal(1, fx.Platform.Removes); // exactly one Remove() for the debris
         Assert.Contains(AppLog.Entries(), e => e.Message.Contains("no standing connect desire found a standing block", StringComparison.Ordinal)); // and it says WHY in the log
+        app2.Engine.Shutdown();
+        app2.Dispose();
+    }
+
+    // ---- #416: the exit-node role NEVER guards ----------------------------------------------------------------------
+
+    [Fact]
+    public async Task Exit_Role_Press_Never_Arms()
+    {
+        // AC: a connect press in the exit-node role on a guard-capable platform that supports the role never calls the
+        // guard's Install — the role runs no full tunnel, so a block would cut the host's own internet (and, on macOS by
+        // rule order, the peers' forwarded egress) with nothing to protect.
+        using var fx = new Fixture();
+        fx.App.ExitNode = true; // the CLI --exit-node role, set before the press
+        var p = fx.AddDeadProfile("exit", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p)); // the connect proceeds (the platform supports the role) — the guard stays out
+        Assert.Equal(0, fx.Platform.Installs);
+        Assert.False(fx.LeakGuardFlag()); // /api/state never claims a block the exit role never installs
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the refused dial settles — no late event may arm it either
+        Assert.Equal(0, fx.Platform.Installs);
+        Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public async Task Exit_Role_Press_Lifts_Standing_Debris_Once()
+    {
+        // AC: the same press with a block standing from before CONVERGES (#172 posture, now keyed on the role): exactly
+        // one Remove, one Info line naming the exit-node role, leakGuard false — and a second press removes nothing more.
+        using var fx = new Fixture();
+        fx.App.ExitNode = true;
+        var p = fx.AddDeadProfile("exit", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(0, fx.Platform.Installs);
+        Assert.Equal(1, fx.Platform.Removes); // the process-start debris posture: the press lifts the standing block once
+        Assert.False(fx.LeakGuardFlag());
+        Assert.Contains(AppLog.Entries(), e => e.Message.Contains("the press yields to the exit-node role", StringComparison.Ordinal)); // the log names the REAL reason (#416)
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles before the retry half is observed
+        Assert.Null(fx.App.RequestConnect(p)); // a supervisor retry / repeated press: nothing stands → no Remove, no Install
+        Assert.Equal(1, fx.Platform.Removes);
+        Assert.Equal(0, fx.Platform.Installs);
+    }
+
+    [Fact]
+    public void Exit_Role_Refused_By_The_Platform_Leaves_No_Block()
+    {
+        // AC (the Windows/OpenWrt shape): ExitNodeUnsupported set → the press returns the engine's refusal and the guard
+        // never installs — #416: the arm used to run BEFORE the refusal, leaving the machine offline with no session
+        // until Disconnect. The refusal is the only outcome; the seam stays clean.
+        using var fx = new Fixture();
+        fx.Platform.ExitNodeUnsupported = "the exit-node role is deferred to v2 (scripted)";
+        fx.App.ExitNode = true;
+        var p = fx.AddDeadProfile("exit", FreeLoopbackPort());
+
+        var err = fx.App.RequestConnect(p);
+        Assert.NotNull(err); // the engine's refusal, verbatim — no half-up tunnel
+        Assert.Contains("exit-node mode is not supported", err, StringComparison.Ordinal);
+        Assert.Equal(0, fx.Platform.Installs); // the guard was never armed — the refusal left no block standing
+        Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public async Task Restart_In_Exit_Role_Lifts_The_Standing_Block_Once()
+    {
+        // AC: a start in the exit role with a STANDING connect desire (tunnel target) — the role never guards, so the
+        // start's reconcile lifts the standing block ONCE (the block belongs to a full tunnel this process never runs).
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // the previous process's life (consumer role): block armed, desire persisted
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles
+
+        var app2 = fx.Restart(); // same store: the desire stands on disk, the OS block still stands on the seam
+        app2.ExitNode = true;    // …but the service came back up in the EXIT role
+        app2.ReconcileLeakGuardForLocalTarget();
+
+        Assert.Equal(1, fx.Platform.Removes); // exactly one Remove() — the role, not the desire, is the reason
+        Assert.Contains(AppLog.Entries(), e => e.Message.Contains("start with the exit-node role found a standing block", StringComparison.Ordinal));
         app2.Engine.Shutdown();
         app2.Dispose();
     }
