@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:45:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:59:04+05:00 }
 sources:
+  - id: spec-415
+    resource: https://github.com/idchrono/id-network/issues/415
+    title: 'Client: a Disconnect during session setup leaves routes/NAT installed and the UI "connected" — every pump setup step and the Connected write run under the session install lock that teardown also takes'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — Profile.UpdateSignPublicHex removed (an older profiles.json key is ignored and dropped on the next save); update-settings.json keeps only autoUpdate + feedEpoch'
@@ -489,7 +492,10 @@ exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for 
   - If the setup fails, the tunnel stays up with only mesh traffic routed — and since plan [#148](https://github.com/idchrono/id-network/issues/148) the error line says so loudly AND names `cleanup-routing` as the remedy: this is the guard-armed / no-tunnel-default posture, never a silent one.
 
 After the routing step the lifecycle continues: overlay-IP reassignment watch (a server restart resets its allocator; the
-interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
+interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules removed, TUN closed). Every one of those
+install steps — and the `Connected` write that ends them — runs under the session's **install lock**, which the teardown takes
+too, so a stop landing mid-setup waits for the step in progress and nothing installs after the removals
+(#415 — [Graceful shutdown](#graceful-shutdown-spec-241)). The TUN/routing helpers were factored out of
 the CLI into **`IdNet.Core/Net/NetConfig.cs`** so `idnet` and `idnet-client-linux` share one implementation (table 200,
 `fwmark` 99, priority 100). The `Engine` itself never calls the kernel directly — it goes through
 **`IClientPlatform`** (`CreateTun`, `ConfigureInterface`, `SetupFullTunnel`/`TeardownFullTunnel`,
@@ -1410,7 +1416,25 @@ rules, a surviving Windows block).
 - **Single-flight teardown** — the first `TeardownAsync` caller owns the kernel work and publishes `Session.TeardownCompleted`; later
   callers *await the owner* instead of returning at once, so the shutdown signal never rides a race loser (the classic one:
   `Shutdown()`'s `Cts.Cancel()` wakes the pump's `finally`, which reaches `TornDown` first). The owner always completes its signal from
-  a `finally` — nobody hangs on it.
+  a `finally` — nobody hangs on it. The flip itself happens under the session's install lock (next bullet, #415).
+- **Setup and teardown share the session's install lock** (#415) — every pump setup step (the interface address, the
+  exit-node NAT, the whole routing block, the DNS bring-up, the overlay-IP reconfigure inside the reassignment watch) and
+  the **Connected publication itself** run under the per-session `Session.InstallLock` through `Engine.RunInstallStep`, and
+  `TeardownAsync`'s single-flight entry takes the same lock to flip `TornDown` — nothing else locks the session object. A
+  stop landing mid-setup therefore waits for the step in progress instead of removing beside it, and every later step sees
+  the flip (or the session's cancelled CTS) and is skipped: no route or NAT lands after the removals, and no `StateChanged`
+  frame observes Connected after the Idle one. Before #415 the pump installed unconditionally after its last cancellation
+  check, so a Disconnect / Shutdown / failure teardown during setup left the host with orphaned routes or NAT, a
+  `LocalExitRouter` nobody disposes still re-applying routes on every DNS answer, and a card frozen on "connected" for a
+  session that no longer exists until a restart or `cleanup-routing` (#148's start drain was the only cleanup). Lock order
+  is `InstallLock` → `_dnsGate` → `_gate` (`EnsureLocalDns` takes `_dnsGate` inside the step, and the frame it fires runs
+  handlers that read `_gate`); `TeardownAsync` takes `InstallLock` while holding nothing else, no code takes `InstallLock`
+  while holding `_gate` or `_dnsGate`, and the Connected frame fires **after** the lock is released so its handlers never
+  run under it. The trade-off: a wedged platform command inside a step now holds that session's teardown until it returns —
+  the bounded wait below still caps the stop, and each command keeps its own bounds. Covered by
+  `EngineSetupCancellationTests` (a recording platform parks `ConfigureInterface` / `SetupFullTunnel` /
+  `SetupExitNodeNat` on a test-controlled gate while a real session runs against a live in-process server; the three facts
+  fail on `f4a65376`).
 - **Bounded wait** — `ClientHost` blocks on the seam for `ClientHost.TeardownGrace` (**20 s**, under the Windows SCM ~30 s stop timeout,
   with room left for the SCM round-trip) **before** the stats `FinalFlush`, the app/single-instance dispose and `AppLog.DetachStore()` —
   so every final teardown line reaches the log store. A teardown wedged past the grace is logged `Error` and the exit proceeds; never a
