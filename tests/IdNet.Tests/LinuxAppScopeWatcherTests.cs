@@ -203,7 +203,8 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Contains($"--path \"{Firefox}\" -j CONNMARK --set-mark 0x14945", run[0].Stdin);
         Assert.Contains($"--path \"{Terminal}\" -j CONNMARK --set-mark 0x4946", run[0].Stdin);
         Assert.Contains($"--path \"{Firefox}\"", run[1].Stdin);      // IDNETAPP6: the tunnel app's IPv6 is refused…
-        Assert.DoesNotContain(Terminal, run[1].Stdin);                // …a "this device" app's follows the base
+        Assert.Contains($"-m mark --mark 0 -m cgroup --path \"{Terminal}\" -j MARK --set-mark 0x4946", run[1].Stdin); // …a "this device" app's IPv6 is MARKed 0x4946 for the leak guard (issue #418)…
+        Assert.DoesNotContain($"-m cgroup --path \"{Terminal}\" -j REJECT", run[1].Stdin); // …and never rejected: the IPv6 rejects are the tunnel apps' only
         Assert.Equal(Marks((Firefox, Rt.AppTunnelMark(1)), (Terminal, Rt.AppLocalMark)), w.InstalledMarks);
         Assert.Equal("gw-eu", _slots.GatewayForPort(Rt.AppPortRange(1).First)); // the slot the engine reads back exists before any connection is marked with it
     }

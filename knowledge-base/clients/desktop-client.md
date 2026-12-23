@@ -12,6 +12,9 @@ sources:
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — Profile.UpdateSignPublicHex removed (an older profiles.json key is ignored and dropped on the next save); update-settings.json keeps only autoUpdate + feedEpoch'
+  - id: spec-418
+    resource: https://github.com/idchrono/id-network/issues/418
+    title: 'Linux: the leak guard drops "this device" app-group traffic (mark 0x4946) — IDNETAPP6 gains one non-terminating MARK --set-mark 0x4946 per "this device" scope so the guard''s v6 exemption lets their IPv6 out direct; the guard-side exemption is documented in leak-guard.md'
   - id: spec-414
     resource: https://github.com/idchrono/id-network/issues/414
     title: 'Client: auto-reconnect revives the tunnel after Disconnect or Shutdown — the session swap honours every stop, a stopped loop settles idle'
@@ -350,7 +353,7 @@ sources:
     title: LinuxPlatform — session-fixed app mode in both bases, IAppFlowGateways (source-port slot → node), the "this device" rule, the slot-ceiling pair (AppExitNodeSlots capability + AppFlowSlotOverflow live list, #370), AnnounceConnect note
   - id: app-split-netconfig
     resource: src/IdNet.Core/Net/NetConfig.cs
-    title: app-mode command builders/executors (IDNETAPP/IDNETAPPS/IDNETAPPNAT/IDNETAPP6, per-scope mark restore payloads, per-slot SNAT ranges, the non-app catch-all, the "this device" MASQUERADE, rules 97 / 98)
+    title: app-mode command builders/executors (IDNETAPP/IDNETAPPS/IDNETAPPNAT/IDNETAPP6, per-scope mark restore payloads — the v6 twin's "this device" MARK for the leak guard, #418 — per-slot SNAT ranges, the non-app catch-all, the "this device" MASQUERADE, rules 97 / 98)
   - id: app-gateway-slots
     resource: src/IdNet.Client.Linux/AppGatewaySlots.cs
     title: AppGatewaySlots — slots 1–15 per distinct exit node, sticky, oldest-freed reuse, lock-free GatewayForPort, per-app marks; the slotless ids ride the snapshot (OverflowNodes, #370)
@@ -1156,7 +1159,7 @@ Chains (all from `NetConfig`, created only in app mode; marks next to idnet's ow
 | mangle `OUTPUT` (inserted at position 1, check-then-insert) | `IDNETAPP` | `-m mark ! --mark 0 -j RETURN` (idnet's own SO_MARK sockets are never re-marked) → `-p tcp ! --syn -m conntrack --ctstate NEW -j RETURN` (a flow conntrack only picks up mid-stream is never re-tagged and broken) → `-j IDNETAPPS` → seventeen exact restores `-m connmark --mark V -j MARK --set-mark V`, one per value (the sixteen slot marks + `0x4946`; every packet of a tagged connection) — never a bare `--restore-mark`, which would clobber `0x4944` |
 | (sub-chain) | `IDNETAPPS` | one rule per running scope an assigned app routes: `-m conntrack --ctstate NEW -m cgroup --path <path> -j CONNMARK --set-mark <its gateway's mark>` — only NEW connections are tagged |
 | nat `POSTROUTING` (inserted at position 1 — the exit node's `POSTROUTING` rule is a jump (`-j IDNET`, #279) that returns instead of terminating the chain, but its rules may translate traffic the app-tunnel wants to claim first, so position 1 keeps the app rules evaluating before the exit chain) | `IDNETAPPNAT` | static for the session: per slot k `-o <tun> -p tcp -m mark --mark <slot k mark> -j SNAT --to-source <overlay IP>:<range k>` and its `-p udp` twin; `-o <tun> -m mark --mark 0x4945/0xffff -j SNAT --to-source <overlay IP>` (a tunnel app's other protocols — port ranges need tcp / udp); the non-app catch-all `-o <tun> -p tcp` (and `-p udp`) `-m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source <overlay IP>:1024-5055`; `! -o <tun> -s <overlay IP> ! -d <overlay IP> -m mark --mark 0x4946 -j MASQUERADE` |
-| ip6tables filter `OUTPUT` | `IDNETAPP6` | per TUNNEL-app scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest — "this device" scopes are left out (their IPv6 follows the base, like non-app traffic) |
+| ip6tables filter `OUTPUT` | `IDNETAPP6` | per TUNNEL-app scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest; per "this device" scope one non-terminating `-m mark --mark 0 -m cgroup --path <path> -j MARK --set-mark 0x4946` — the [leak guard](../features/exit-routing/leak-guard.md) exempts that exact mark, so those apps' IPv6 leaves direct like their IPv4 instead of meeting the guard's catch-all (#418). `--mark 0` never re-marks an already-marked packet (`IDNETAPP`'s rule) and a MARK in filter OUTPUT changes no route — no IPv6 rule reads `0x4946` |
 | sysctl | — | `net.ipv4.conf.<tun>.rp_filter=2` (replies to the SNATed source arrive on the TUN) |
 
 - **Why SNAT.** A socket's first route lookup runs unmarked (the cgroup mark comes later, in mangle OUTPUT), so a rerouted
@@ -1192,7 +1195,8 @@ the into-tunnel rules. The overlay subnet route stays in `main`, so mesh peers s
 apps included.
 
 **Scope watcher** (`LinuxAppScopeWatcher`). It keeps `IDNETAPPS` / `IDNETAPP6` equal to "running app units an app assignment
-routes, each with its gateway's mark".
+routes, each with its gateway's mark" — in `IDNETAPPS` a CONNMARK set, in `IDNETAPP6` the scope's verdict (the reject pair
+for a tunnel app, the `0x4946` MARK for a "this device" one, #418).
 - It scans every `/sys/fs/cgroup/user.slice/user-*.slice/user@*.service/` subtree, descending through slices, so `app.slice`
   and nested slices are covered.
 - `AppScopeName.TryParse` maps a unit name to a desktop-id. It knows the XDG convention
@@ -1206,7 +1210,8 @@ routes, each with its gateway's mark".
   safety rescan** also re-reads the routes. When inotify cannot be initialised it falls back to a 500 ms poll.
 - The first scan and apply run synchronously at connect, so apps already running are tagged before setup returns.
 - **Atomic whole-chain rewrites.** Each change rewrites both sub-chains through `iptables-restore --noflush` /
-  `ip6tables-restore --noflush` (flush + one rule per current scope + `COMMIT`), never per-rule add/delete.
+  `ip6tables-restore --noflush` (flush + one rule per current scope in `IDNETAPPS`, the scope's verdict lines in
+  `IDNETAPP6` + `COMMIT`), never per-rule add/delete.
   - Why: under **iptables-legacy**, a rule whose cgroup directory has vanished (the scope exited) makes every later edit of
     that table fail with EINVAL, including `-D` of another rule. nft tolerates it.
   - A restore that names a path which vanished meanwhile fails as a whole and keeps the old content. The watcher warns once per
@@ -1257,8 +1262,10 @@ routes, each with its gateway's mark".
 - **Coverage gaps.** Apps started from a terminal, or by a WM that creates no app scope, are only caught through `run`. A
   second launch handed off to an already-running instance follows that instance's scope. Unit naming may change across DE releases.
 - **cgroup v1 / hybrid** hosts are unsupported.
-- **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Other apps' IPv6 —
-  "this device" apps included — is untouched.
+- **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Every other app's IPv6
+  is untouched, the "this device" apps' excepted: `IDNETAPP6` marks their scopes `0x4946` so the [leak guard](../features/exit-routing/leak-guard.md)
+  lets them out direct while a tunnel-target guard stands, exactly like their IPv4 (#418 — before that the guard's v6
+  catch-all dropped them, and a dual-stack destination waited for the client's own fallback).
 - **Only TCP/UDP carries a node.** A tunnel-assigned app's ICMP and other protocols enter the tunnel without a slot and follow the
   table walk — rows top to bottom, then the `Default`; the fragments of a pinned UDP datagram follow its first fragment.
 - **Ports.** During an app session every new non-app TCP/UDP connection leaving through the TUN gets a source port in

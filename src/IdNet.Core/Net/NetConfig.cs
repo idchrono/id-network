@@ -300,7 +300,8 @@ public static class NetConfig
     /// overlay source.</summary>
     public const string AppNatChain = "IDNETAPPNAT";
 
-    /// <summary>ip6tables filter OUTPUT chain: reject the tunnel apps' IPv6 (the tunnel is IPv4) so they fall back at once; rewritten like <see cref="AppScopeChain"/>.</summary>
+    /// <summary>ip6tables filter OUTPUT chain: reject the tunnel apps' IPv6 (the tunnel is IPv4) so they fall back at once, and MARK
+    /// the "this device" apps' scopes 0x4946 so the leak guard lets their IPv6 through (issue #418); rewritten like <see cref="AppScopeChain"/>.</summary>
     public const string AppV6Chain = "IDNETAPP6";
 
     private static string Hex(int value) => $"0x{value:x}";
@@ -435,14 +436,23 @@ public static class NetConfig
 
     /// <summary>The <c>ip6tables-restore --noflush</c> input that rewrites <see cref="AppV6Chain"/>: per TUNNEL-app scope a TCP reset
     /// (refused at once — the default icmp6 reject only surfaced after a SYN retransmit, spike finding 4) and a plain REJECT for the
-    /// rest. "This device" scopes are left out (plan traffic-rules-app-groups): their IPv6 follows the base like non-app traffic.</summary>
+    /// rest; per "this device" scope (issue #418) a non-terminating <c>MARK --set-mark 0x4946</c> — <c>--mark 0</c> never re-marks an
+    /// already-marked packet (IDNETAPP's rule), and a MARK in filter OUTPUT changes no route (no IPv6 rule reads 0x4946) — so the
+    /// leak guard's v6 exemption lets their IPv6 leave directly like their IPv4. Empty set = just the flush.</summary>
     public static string AppScopeRestoreInput6(IReadOnlyDictionary<string, int> scopeMarks)
     {
         var sb = new StringBuilder("*filter\n").Append($"-F {AppV6Chain}\n");
-        foreach (var (path, _) in RestoreSafe(scopeMarks).Where(s => Rt.IsAppTunnelMark(s.Mark)))
+        foreach (var (path, mark) in RestoreSafe(scopeMarks))
         {
-            sb.Append($"-A {AppV6Chain} -p tcp -m cgroup --path {path} -j REJECT --reject-with tcp-reset\n");
-            sb.Append($"-A {AppV6Chain} -m cgroup --path {path} -j REJECT\n");
+            if (Rt.IsAppTunnelMark(mark))
+            {
+                sb.Append($"-A {AppV6Chain} -p tcp -m cgroup --path {path} -j REJECT --reject-with tcp-reset\n");
+                sb.Append($"-A {AppV6Chain} -m cgroup --path {path} -j REJECT\n");
+            }
+            else if (mark == Rt.AppLocalMark)
+            {
+                sb.Append($"-A {AppV6Chain} -m mark --mark 0 -m cgroup --path {path} -j MARK --set-mark {Hex(Rt.AppLocalMark)}\n");
+            }
         }
 
         return sb.Append("COMMIT\n").ToString();
