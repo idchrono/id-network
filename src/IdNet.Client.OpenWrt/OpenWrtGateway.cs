@@ -502,13 +502,83 @@ public static class OpenWrtGateway
     /// probe on <c>includeLeakGuard</c> exactly like the FORWARD guard chains.</summary>
     public static bool OffloadLeftoversPresent() => File.Exists(OffloadSnapshotPath);
 
-    // ---- LAN CIDR truth -------------------------------------------------------------------------------------------
+    // ---- LAN truth (#419): the router's LAN-side subnets — the bypass AND the MASQUERADE ----------------------------
 
-    /// <summary>The LAN prefixes the MASQUERADE sources from: the host's directly-connected subnets ∪ the configured
-    /// <c>LocalSubnets</c> (the same LAN truth the tunnel's LAN-bypass routing and the guard's allow-list use), deduped
-    /// in order. An unreadable interface table falls back to the configured list, never to "no LAN".</summary>
-    public static IReadOnlyList<string> LanCidrs(TunnelRouting routing) =>
-        MergeLanCidrs(DirectlyConnectedCidrs(), routing.LocalSubnets);
+    /// <summary>One row of the LAN truth capture: an interface and the unicast CIDRs it holds (v4 netmasked down to
+    /// its subnet, v6 with its prefix length). The verdict — up, loopback/tunnel, <c>idnet*</c>, WAN device — belongs
+    /// to <see cref="LanTruth"/>, never to the capture.</summary>
+    public sealed record LanInterface(string Name, NetworkInterfaceType Type, OperationalStatus Status, IReadOnlyList<string> Cidrs);
+
+    /// <summary>One session's LAN truth capture: the merged CIDR list the MASQUERADE and the LAN bypass share (the
+    /// router's LAN interfaces minus the WAN devices, then the configured rows), and whether the WAN default-route
+    /// capture succeeded. On failure the list carries NO WAN exclusion (today's MASQUERADE behaviour) and the
+    /// session's bypass must fall back to the configured rows — a WAN subnet in the bypass would send traffic for
+    /// WAN-side hosts (an upstream modem, a CGNAT range) around the tunnel.</summary>
+    public sealed record LanTruthCapture(IReadOnlyList<string> Cidrs, bool WanCaptureOk);
+
+    /// <summary>The WAN devices of the main table's default routes (pure, exposed for tests): the name following
+    /// <c>dev</c> on EVERY line of <c>ip -4 route show default</c> / <c>ip -6 route show default</c> — a multipath
+    /// answer's <c>nexthop</c> lines included, so a multi-WAN router's secondary WAN is excluded too. A null capture
+    /// (the command could not run) contributes nothing. The kernel's own default routes are the verdict — fw4 zone
+    /// names are operator-defined and would miss multi-WAN setups.</summary>
+    public static IReadOnlySet<string> WanDevices(string? defaultRoutesV4, string? defaultRoutesV6)
+    {
+        var devices = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var output in new[] { defaultRoutesV4, defaultRoutesV6 })
+        {
+            foreach (var line in (output ?? "").Split('\n'))
+            {
+                var tokens = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                for (var i = 0; i + 1 < tokens.Length; i++)
+                {
+                    if (tokens[i] == "dev")
+                    {
+                        devices.Add(tokens[i + 1]); // the device name always follows `dev`; a trailing `dev` adds nothing
+                    }
+                }
+            }
+        }
+
+        return devices;
+    }
+
+    /// <summary>The router's LAN truth (pure, exposed for tests): the subnets of the interfaces that are UP, not
+    /// loopback or a .NET-recognised tunnel, whose name does not start with <c>idnet</c> (the mesh TUN — .NET reports
+    /// a Linux TUN as <see cref="NetworkInterfaceType.Unknown"/>, so the name check is the only thing that catches
+    /// it) and that are not a WAN device (<see cref="WanDevices"/>), merged with the configured rows (direct first,
+    /// as <see cref="MergeLanCidrs"/> does). This is the ONE LAN truth of the OpenWrt session: the MASQUERADE sources
+    /// from it and the LAN bypass (the prio-96 rules) is its IPv4 part — the leak guard's allow-list is built
+    /// elsewhere and is NOT this list.</summary>
+    public static IReadOnlyList<string> LanTruth(IEnumerable<LanInterface> interfaces, IReadOnlySet<string> wanDevices, IReadOnlyList<string>? configured)
+    {
+        var direct = new List<string>();
+        foreach (var ni in interfaces)
+        {
+            if (ni.Status != OperationalStatus.Up
+                || ni.Type is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
+                || ni.Name.StartsWith("idnet", StringComparison.Ordinal)
+                || wanDevices.Contains(ni.Name))
+            {
+                continue;
+            }
+
+            direct.AddRange(ni.Cidrs);
+        }
+
+        return MergeLanCidrs(direct, configured);
+    }
+
+    /// <summary>The LAN bypass CIDRs of a truth (pure, exposed for tests): the IPv4 entries IN ORDER — table 200 and
+    /// the prio-96 slot are IPv4-only (the prio-100 rule never carries v6), so the truth's v6 part stays out of the
+    /// bypass.</summary>
+    public static IReadOnlyList<string> BypassCidrs(IReadOnlyList<string> lanTruth) => [.. lanTruth.Where(IsV4)];
+
+    /// <summary>The session-facing merged-LAN-truth accessor over <see cref="CaptureLanTruth"/> (the OpenWrt
+    /// truth, #419): the router's LAN-side subnets merged with the configured <c>LocalSubnets</c> rows, v4 and v6
+    /// alike. Kept per the issue's Approach ("LanCidrs keeps its signature"); the platform consumes
+    /// <see cref="CaptureLanTruth"/> directly, and the MASQUERADE receives the truth via
+    /// <see cref="Install"/>.</summary>
+    public static IReadOnlyList<string> LanCidrs(TunnelRouting routing) => CaptureLanTruth(routing).Cidrs;
 
     /// <summary>Pure union/dedupe (exposed for tests): directly-connected first, then configured, blanks dropped,
     /// ordinal dedupe keeping first occurrence.</summary>
@@ -528,21 +598,49 @@ public static class OpenWrtGateway
         return result;
     }
 
-    /// <summary>The host's directly-connected v4/v6 subnets from its own interface table (the router's br-lan and any
-    /// other physical LAN). The tunnel's own addresses are excluded (the guard's interface exemption already covers
-    /// them); an unreadable table reads as empty.</summary>
-    internal static List<string> DirectlyConnectedCidrs()
+    /// <summary>The session capture behind <see cref="LanCidrs"/>: the interface table as <see cref="LanInterface"/>
+    /// rows, both default-route listings through the bounded <see cref="TryRun"/>, then the merged truth. A failed
+    /// default-route capture Warns (naming the command) and returns the truth WITHOUT the WAN exclusion — the
+    /// MASQUERADE keeps today's directly-connected list and the session's bypass falls back to the configured rows;
+    /// a session never runs with a half-captured WAN set.</summary>
+    public static LanTruthCapture CaptureLanTruth(TunnelRouting routing)
     {
-        var cidrs = new List<string>();
+        var interfaces = CaptureLanInterfaces();
+        var v4 = TryRun("ip", "-4 route show default");
+        var v6 = TryRun("ip", "-6 route show default");
+        if (v4 is { ExitCode: 0 } ok4 && v6 is { ExitCode: 0 } ok6)
+        {
+            return new LanTruthCapture(LanTruth(interfaces, WanDevices(ok4.StandardOutput, ok6.StandardOutput), routing.LocalSubnets), true);
+        }
+
+        foreach (var (command, result) in new[] { ("ip -4 route show default", v4), ("ip -6 route show default", v6) })
+        {
+            if (result is { ExitCode: 0 })
+            {
+                continue;
+            }
+
+            var detail = result is not { } failed ? "the command could not run"
+                : string.IsNullOrWhiteSpace(failed.StandardError) ? failed.StandardOutput.Trim() : failed.StandardError.Trim();
+            AppLog.Warn($"openwrt gateway: `{command}` failed ({detail}) — the LAN truth carries no WAN exclusion this session (the MASQUERADE keeps the directly-connected list, the LAN bypass falls back to the configured rows)");
+        }
+
+        return new LanTruthCapture(LanTruth(interfaces, new HashSet<string>(StringComparer.Ordinal), routing.LocalSubnets), false);
+    }
+
+    /// <summary>The host's interface table as LAN-truth rows (the CIDR arithmetic of the old directly-connected
+    /// probe, moved unchanged): every interface with its unicast v4/v6 subnets — link-local v6 never needs a rule
+    /// (the chain passes fe80::/10 anyway). No filtering here: the up/loopback/tunnel/<c>idnet*</c>/WAN verdicts are
+    /// the pure <see cref="LanTruth"/>'s. An unreadable table reads as whatever was collected before it failed,
+    /// logged at Debug.</summary>
+    private static List<LanInterface> CaptureLanInterfaces()
+    {
+        var interfaces = new List<LanInterface>();
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (!MacProbe.IsPhysicalLanInterface(ni.Name, ni.NetworkInterfaceType, ni.OperationalStatus))
-                {
-                    continue;
-                }
-
+                var cidrs = new List<string>();
                 foreach (var ua in ni.GetIPProperties().UnicastAddresses)
                 {
                     var a = ua.Address;
@@ -565,9 +663,11 @@ public static class OpenWrtGateway
                     }
                     else if (a.AddressFamily == AddressFamily.InterNetworkV6 && !a.IsIPv6LinkLocal && ua.PrefixLength > 0)
                     {
-                        cidrs.Add($"{a}/{ua.PrefixLength}"); // link-local v6 never needs a rule — the chain passes fe80::/10 anyway
+                        cidrs.Add($"{a}/{ua.PrefixLength}");
                     }
                 }
+
+                interfaces.Add(new LanInterface(ni.Name, ni.NetworkInterfaceType, ni.OperationalStatus, cidrs));
             }
         }
         catch (Exception ex)
@@ -575,7 +675,7 @@ public static class OpenWrtGateway
             AppLog.Debug($"openwrt gateway: interface table unreadable: {ex.Message} — LAN truth falls back to the configured LocalSubnets");
         }
 
-        return cidrs;
+        return interfaces;
     }
 
     // ---- offload snapshot persistence -----------------------------------------------------------------------------

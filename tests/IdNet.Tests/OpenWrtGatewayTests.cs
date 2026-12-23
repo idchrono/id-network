@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using IdNet.Client;
 using IdNet.Client.OpenWrt;
 using IdNet.Core.Net;
@@ -470,5 +471,79 @@ public class OpenWrtGatewayTests
         Assert.Equal(["192.168.1.0/24", "10.0.0.0/24", "172.16.0.0/12"], merged);
         Assert.Equal(["192.168.1.0/24"], OpenWrtGateway.MergeLanCidrs(["192.168.1.0/24"], null));
         Assert.Empty(OpenWrtGateway.MergeLanCidrs([], null));
+    }
+
+    // ---- LAN truth (#419): the router's LAN-side subnets — the bypass AND the MASQUERADE ---------------------------
+
+    private static OpenWrtGateway.LanInterface Iface(string name, NetworkInterfaceType type, OperationalStatus status, params string[] cidrs) =>
+        new(name, type, status, cidrs);
+
+    private static string[] Ordered(IReadOnlySet<string> devices) => [.. devices.OrderBy(d => d, StringComparer.Ordinal)];
+
+    [Fact]
+    public void Wan_Devices_Come_From_The_Main_Table_Default_Routes()
+    {
+        var v4 = "default via 203.0.113.1 dev wan proto static src 203.0.113.10\n";
+        var v6 = "default from 2001:db8:1::/48 via fe80::1 dev wan proto static metric 512 pref medium\n";
+
+        // The multipath answer: every nexthop line's dev counts too — a multi-WAN router's secondary WAN is excluded as well.
+        var multipath = "default proto static metric 20\n\tnexthop via 10.0.0.1 dev wan weight 1\n\tnexthop via 10.1.0.1 dev wwan weight 1\n";
+
+        Assert.Equal(["wan"], Ordered(OpenWrtGateway.WanDevices(v4, v6)));
+        Assert.Equal(["wan", "wwan"], Ordered(OpenWrtGateway.WanDevices(multipath, v6)));
+        Assert.Empty(OpenWrtGateway.WanDevices(null, null)); // a null capture (the command could not run) contributes nothing
+        Assert.Empty(OpenWrtGateway.WanDevices("", null));
+    }
+
+    [Fact]
+    public void Lan_Truth_Skips_Wan_Tunnel_Loopback_And_Down_Interfaces()
+    {
+        // A stock 24.10 router whose LAN is 192.168.2.0/24 (not the seed's), with a guest bridge, the WAN, the mesh
+        // TUN (.NET reports a Linux TUN as Unknown — only the name check catches it), loopback and a down spare port.
+        var interfaces = new[]
+        {
+            Iface("br-lan", NetworkInterfaceType.Ethernet, OperationalStatus.Up, "192.168.2.0/24"),
+            Iface("br-guest", NetworkInterfaceType.Ethernet, OperationalStatus.Up, "192.168.3.0/24"),
+            Iface("wan", NetworkInterfaceType.Ethernet, OperationalStatus.Up, "203.0.113.0/24"),
+            Iface("idnet0", NetworkInterfaceType.Unknown, OperationalStatus.Up, "100.64.0.0/16"),
+            Iface("lo", NetworkInterfaceType.Loopback, OperationalStatus.Up, "127.0.0.0/8"),
+            Iface("eth9", NetworkInterfaceType.Ethernet, OperationalStatus.Down, "10.9.0.0/24"),
+        };
+        var wan = OpenWrtGateway.WanDevices("default via 203.0.113.1 dev wan proto static src 203.0.113.10\n", null);
+
+        var truth = OpenWrtGateway.LanTruth(interfaces, wan, ["192.168.1.0/24"]);
+
+        Assert.Equal(["192.168.2.0/24", "192.168.3.0/24", "192.168.1.0/24"], truth); // the router's LANs first, the configured rows merged in
+    }
+
+    [Fact]
+    public void Bypass_Cidrs_Keep_Only_Ipv4_In_Order()
+    {
+        // The truth may hold v6 prefixes (a ULA on br-lan); table 200 and the prio-96 slot are IPv4-only.
+        Assert.Equal(
+            ["192.168.2.0/24", "192.168.3.0/24", "192.168.1.0/24"],
+            OpenWrtGateway.BypassCidrs(["192.168.2.0/24", "fd12::/64", "192.168.3.0/24", "192.168.1.0/24"]));
+        Assert.Empty(OpenWrtGateway.BypassCidrs(["fd12::/64", "fe80::/10"]));
+    }
+
+    [Fact]
+    public void Bypass_Adds_The_Router_Lan_And_Skips_Wan_And_Tunnel()
+    {
+        // The #419 regression pin: a stock 24.10 router with the LAN changed to 192.168.2.1/24 and the seed
+        // routing.json left alone (the single 192.168.1.0/24 local row). The bypass must carry the router's REAL
+        // LAN — the configured rows alone are the bug (every packet addressed to a 192.168.2.x client rode table
+        // 200 the moment the router connected) — and never the WAN subnet or idnet0's 100.64.0.0/16 (they would
+        // send WAN-side traffic around the tunnel). On f4a65376 the bypass is the configured rows only.
+        var interfaces = new[]
+        {
+            Iface("br-lan", NetworkInterfaceType.Ethernet, OperationalStatus.Up, "192.168.2.0/24"),
+            Iface("wan", NetworkInterfaceType.Ethernet, OperationalStatus.Up, "203.0.113.0/24"),
+            Iface("idnet0", NetworkInterfaceType.Unknown, OperationalStatus.Up, "100.64.0.0/16"),
+        };
+        var wan = OpenWrtGateway.WanDevices("default via 203.0.113.1 dev wan proto static src 203.0.113.10\n", null);
+
+        var bypass = OpenWrtGateway.BypassCidrs(OpenWrtGateway.LanTruth(interfaces, wan, ["192.168.1.0/24"]));
+
+        Assert.Equal(["192.168.2.0/24", "192.168.1.0/24"], bypass);
     }
 }
