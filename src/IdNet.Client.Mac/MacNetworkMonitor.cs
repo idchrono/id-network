@@ -8,15 +8,24 @@ namespace IdNet.Client.Mac;
 /// for free from its VpnService callbacks; desktop has no VpnService).
 /// The callback runs on a dedicated background run-loop thread; events are DELIVERED RAW — the host debounces them
 /// (bursts are the norm during a handover).
-/// Honest about its test surface: the OS binding below is unreachable off macOS (it lives in this assembly and needs
-/// a real SystemConfiguration framework), so the pure logic this task owns — the escape refresh commands and the
-/// debounce — is unit-tested, while the Wi-Fi-switch scenario is the documented on-host manual check. Construction is
-/// all-or-nothing and every entry point is throw-free by contract: a monitor that cannot start simply never fires,
-/// leaving the dead-link deadline as the fallback (the pre-#177 behavior).</summary>
+/// Honest about its test surface: the native binding below cannot resolve off macOS (it lives in this assembly and
+/// needs a real SystemConfiguration framework), so `TryStart` answers null there and logs one Warn — a path
+/// `MacNetworkMonitorTests.TryStart_Off_MacOs_Answers_Null_And_Logs_Why` unit-tests on every CI run, and the
+/// imports' absolute framework paths are guarded on any OS by `MacNetworkMonitorTests.Framework_Imports_Use_Absolute_Paths`.
+/// The pure logic this task owns — the escape refresh commands and the debounce — is unit-tested too, while the
+/// Wi-Fi-switch scenario is the documented on-host manual check. Construction is all-or-nothing and every entry
+/// point is throw-free by contract: a monitor that cannot start simply never fires, leaving the dead-link deadline
+/// as the fallback (the pre-#177 behavior).</summary>
 internal sealed class MacNetworkMonitor : IDisposable
 {
     private const int AfInet = 2; // AF_INET — and BSD sin_len counts the whole sockaddr_in: 16 bytes
     private const uint Utf8Encoding = 0x08000100; // kCFStringEncodingUTF8
+
+    // dyld resolves a bare leaf name ("SystemConfiguration") only through DYLD_LIBRARY_PATH, the working directory
+    // and the /usr/local/lib:/usr/lib fallback — never through /System/Library/Frameworks — so a framework import
+    // must carry the absolute path (the convention dotnet/runtime itself uses; spec #421).
+    private const string SystemConfigurationLib = "/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration";
+    private const string CoreFoundationLib = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SockaddrIn
@@ -31,7 +40,7 @@ internal sealed class MacNetworkMonitor : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct Context
     {
-        public int Version; // kSCNetworkReachabilityContextMenuCurrentVersion == 0
+        public nint Version; // CFIndex (long) in the C struct — kSCNetworkReachabilityContextMenuCurrentVersion == 0
         public IntPtr Info; // GCHandle to this — how the C callback finds its managed listener
         public IntPtr Retain;
         public IntPtr Release;
@@ -41,31 +50,35 @@ internal sealed class MacNetworkMonitor : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void ReachabilityCallback(IntPtr target, int flags, IntPtr info);
 
-    [DllImport("SystemConfiguration")]
+    [DllImport(SystemConfigurationLib)]
     private static extern IntPtr SCNetworkReachabilityCreateWithAddress(IntPtr allocator, ref SockaddrIn address);
 
-    [DllImport("SystemConfiguration")]
+    // CF/SC `Boolean` is an unsigned char — the default 4-byte bool marshalling would read the wrong byte back.
+    [DllImport(SystemConfigurationLib)]
+    [return: MarshalAs(UnmanagedType.U1)]
     private static extern bool SCNetworkReachabilitySetCallback(IntPtr target, ReachabilityCallback callback, ref Context context);
 
-    [DllImport("SystemConfiguration")]
+    [DllImport(SystemConfigurationLib)]
+    [return: MarshalAs(UnmanagedType.U1)]
     private static extern bool SCNetworkReachabilityScheduleWithRunLoop(IntPtr target, IntPtr runLoop, IntPtr runLoopMode);
 
-    [DllImport("SystemConfiguration")]
+    [DllImport(SystemConfigurationLib)]
+    [return: MarshalAs(UnmanagedType.U1)]
     private static extern bool SCNetworkReachabilityUnscheduleFromRunLoop(IntPtr target, IntPtr runLoop, IntPtr runLoopMode);
 
-    [DllImport("CoreFoundation")]
+    [DllImport(CoreFoundationLib)]
     private static extern IntPtr CFRunLoopGetCurrent();
 
-    [DllImport("CoreFoundation")]
+    [DllImport(CoreFoundationLib)]
     private static extern void CFRunLoopRun();
 
-    [DllImport("CoreFoundation")]
+    [DllImport(CoreFoundationLib)]
     private static extern void CFRunLoopStop(IntPtr runLoop);
 
-    [DllImport("CoreFoundation")]
+    [DllImport(CoreFoundationLib)]
     private static extern void CFRelease(IntPtr cf);
 
-    [DllImport("CoreFoundation")]
+    [DllImport(CoreFoundationLib)]
     private static extern IntPtr CFStringCreateWithCString(IntPtr alloc, byte[] cStr, uint encoding);
 
     private readonly Action _onChange;
@@ -101,9 +114,12 @@ internal sealed class MacNetworkMonitor : IDisposable
             monitor._thread.Start();
             return monitor;
         }
-        catch
+        catch (Exception ex)
         {
-            return null; // no watch is a valid state; the reconnect deadline covers the gap
+            // no watch is a valid state; the reconnect deadline covers the gap — but the failure has to be visible,
+            // or the client silently falls back to the dead-link deadline after every network change (spec #421).
+            AppLog.Warn($"network watch: could not start ({ex.GetType().Name}: {ex.Message}) — network changes are noticed only by the dead-link deadline");
+            return null;
         }
     }
 
@@ -114,17 +130,25 @@ internal sealed class MacNetworkMonitor : IDisposable
             _runLoop = CFRunLoopGetCurrent();
             _runLoopMode = CFStringCreateWithCString(IntPtr.Zero, "kCFRunLoopDefaultMode\0"u8.ToArray(), Utf8Encoding);
             var context = new Context { Version = 0, Info = GCHandle.ToIntPtr(_self) };
-            if (!SCNetworkReachabilitySetCallback(_reachability, _callback, ref context)
-                || !SCNetworkReachabilityScheduleWithRunLoop(_reachability, _runLoop, _runLoopMode))
+            if (!SCNetworkReachabilitySetCallback(_reachability, _callback, ref context))
             {
-                return; // nothing scheduled: the loop below still runs — the thread parks harmlessly until Dispose stops it
+                AppLog.Warn("network watch: SCNetworkReachabilitySetCallback refused — network changes are noticed only by the dead-link deadline");
+                return; // the thread exits: no callback was scheduled, so there is nothing for a run loop to deliver
             }
 
+            if (!SCNetworkReachabilityScheduleWithRunLoop(_reachability, _runLoop, _runLoopMode))
+            {
+                AppLog.Warn("network watch: SCNetworkReachabilityScheduleWithRunLoop refused — network changes are noticed only by the dead-link deadline");
+                return; // the thread exits: nothing was scheduled on the run loop
+            }
+
+            AppLog.Info("network watch: SCNetworkReachability scheduled on 0.0.0.0 — a network change re-dials the control link");
             CFRunLoopRun(); // until CFRunLoopStop from Dispose
         }
-        catch
+        catch (Exception ex)
         {
-            // a dying monitor must never take the process with it
+            // a dying monitor must never take the process with it — but the failure has to be visible, or the watch silently never fires (spec #421)
+            AppLog.Warn($"network watch: run loop failed ({ex.GetType().Name}: {ex.Message}) — network changes are noticed only by the dead-link deadline");
         }
     }
 
