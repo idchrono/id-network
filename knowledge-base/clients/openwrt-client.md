@@ -177,7 +177,9 @@ with fw4 as a UCI **zone `idnet`** (`device 'idnet+'`) plus a `lan → idnet` fo
   full merged list (`CaptureLanTruth().Cidrs`) passed to `Install`, not `LanCidrs`. MASQUERADE picks the TUN's
   overlay IP, so the exit sees the router as source.
 - **FORWARD leak guard** — filter chains `IDNETFWD` (v4) and `IDNETFWD6` (v6), the `ILeakGuard` implementation:
-  armed at the Connect desire, released only by Disconnect or an off-tunnel target switch. See
+  armed at the Connect desire only when the opt-in is enabled (issue #490: off by default — OpenWrt keeps
+  `LeakGuardAlwaysOn` false, so the Connection settings Leak-guard toggle renders and the FORWARD guard is opt-in
+  like the desktops), released only by Disconnect or an off-tunnel target switch. See
   [leak guard](../features/exit-routing/leak-guard.md#openwrt-the-forward-guard-380).
 - **Flow offload** — fw4 flow offloading bypasses netfilter hooks for offloaded flows, so while the guard is
   armed both UCI toggles (`firewall.@defaults[0].flow_offloading` / `flow_offloading_hw`) are set to 0,

@@ -78,6 +78,15 @@ internal static class RoutingApi
                     }
                 }
 
+                // Leak-guard opt-in (issue #490): validated like transport/direct — a present non-boolean is a 400 that saves nothing; null/absent keeps the stored value.
+                bool? leakGuard = null;
+                if (body.TryGetPropertyValue("leakGuard", out var lg) && lg is not null)
+                {
+                    if (lg.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False)) { return ApiResponse.Err("leakGuard must be a boolean", ApiStatus.BadRequest); }
+
+                    leakGuard = lg.GetValue<bool>();
+                }
+
                 // #352: the DNS egress keys (dnsMode/dnsProviders) are RETIRED — ignored without error (an old UI or
                 // script sending them changes nothing; the fixed forwarding-through-this-device's-resolver behaviour
                 // needs no input). The retired singular/plural doh keys below keep answering BY NAME as before.
@@ -171,6 +180,8 @@ internal static class RoutingApi
                 if (transport is not null) { app.Routing.SetTransport(transport); }
 
                 if (direct is not null) { app.Routing.SetDirect(direct); }
+
+                if (leakGuard is not null) { app.Routing.SetLeakGuard(leakGuard.Value); } // issue #490: the opt-in — persists alongside transport/direct
 
                 // #352: dnsMode/dnsProviders are ignored — nothing to persist (the parse block above no longer reads them).
                 // #353: observeDns is ignored too — nothing to persist.
@@ -350,6 +361,7 @@ internal static class RoutingApi
         if (app.Routing.Default is { } def) { state["default"] = def; } // "auto" is the ABSENCE of the key — a null member would emit a literal null
         state["appBlockReason"] = app.Engine.Platform.AppBlockUnsupported; // plan refuse-app-block-on-linux #285: why an app→block row is refused HERE (null = accepted) — the SPA disables the action with this hint, the appExitNodesReason pattern on the table's own surface
         state["transport"] = RoutingSettings.TransportName(app.Routing.Transport); // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
+        state["leakGuard"] = app.Routing.LeakGuard; // issue #490: the opt-in — GET always carries it (false until enabled; the SPA's switch reads it)
         // #352: the dnsMode/dnsProviders/systemDns keys are gone — DNS egress is fixed (forwarding through this device's
         // detected resolver), there is no stored choice to mirror and no UI display left for the detected servers.
         // #353: the observeDns key is gone — observation rides domain-row presence; there is no stored flag to mirror.

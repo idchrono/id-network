@@ -34,7 +34,7 @@ public sealed class LeakGuardLifecycleTests
         public readonly DesktopApp App;
         public readonly GuardPlatform Platform;
 
-        public Fixture(string? defaultExitBeforeStart = null)
+        public Fixture(string? defaultExitBeforeStart = null, bool leakGuardEnabled = true)
         {
             Dir = Directory.CreateTempSubdirectory("idnet-leak-guard-").FullName;
             Platform = new GuardPlatform();
@@ -51,6 +51,14 @@ public sealed class LeakGuardLifecycleTests
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => [];
+
+            if (leakGuardEnabled)
+            {
+                // issue #490: the guard is now opt-in (off by default) — this class pins the ENABLED lifecycle (the
+                // always-on behaviour the pre-#490 tests describe), so the default fixture opts in; the off-by-default
+                // and toggle paths pass leakGuardEnabled: false and enable the setting themselves.
+                App.Routing.SetLeakGuard(true);
+            }
         }
 
         /// <summary>A profile that passes every validation but points at a dead control port — the deterministic
@@ -105,6 +113,7 @@ public sealed class LeakGuardLifecycleTests
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported { get; set; } // #416: settable — the Windows/OpenWrt refusal shape (a platform that refuses the exit role)
+        public bool LeakGuardAlwaysOn { get; set; } // issue #490: settable — the Android always-on capability (the block IS the VPN), so the opt-in lifecycle tests can drive both hosts
         public void SetupExitNodeNat() { }
         public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
         public void TeardownDnsRedirect() { }
@@ -556,5 +565,146 @@ public sealed class LeakGuardLifecycleTests
         Assert.Contains(AppLog.Entries(), e => e.Message.Contains("start with the exit-node role found a standing block", StringComparison.Ordinal));
         app2.Engine.Shutdown();
         app2.Dispose();
+    }
+
+    // ---- issue #490: the leak-guard opt-in (off by default) ---------------------------------------------------------
+
+    [Fact]
+    public async Task Leak_Guard_Disabled_Never_Arms()
+    {
+        // AC: a fresh desktop install reads leakGuard off — the press installs no guard (no Install, no /api/state flag),
+        // and the refusal's settle never arms it either.
+        using var fx = new Fixture(leakGuardEnabled: false);
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+
+        Assert.False(fx.App.Routing.LeakGuard); // the absent routing.json key is the migration: off on upgrade
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(0, fx.Platform.Installs);
+        Assert.False(fx.LeakGuardFlag());
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        Assert.Equal(0, fx.Platform.Installs); // no late event arms it either
+        Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public async Task Toggle_On_Arms_At_The_Connect_Press()
+    {
+        // AC: toggling leak guard on in settings, then Connect — the block installs before the dial, /api/state.leakGuard true.
+        using var fx = new Fixture(leakGuardEnabled: false);
+        Assert.False(fx.App.Routing.LeakGuard);
+        Assert.Null(fx.App.Routing.SetLeakGuard(true)); // the toggle on
+        Assert.True(fx.App.Routing.LeakGuard);
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+        Assert.True(fx.LeakGuardFlag());
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the refused dial settles — the block stands through the failure, like the always-on guard before it
+        Assert.Equal(0, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public async Task Idle_Toggle_Off_Lifts_The_Standing_Block()
+    {
+        // AC: idle with a standing block (debris from a crashed guarded run), toggling off lifts it via the verified
+        // removal and restores internet — the routing Changed event re-evaluates the guard within the save itself.
+        using var fx = new Fixture();
+        Assert.Null(fx.App.Routing.SetLeakGuard(true));
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles — the block stands, idle
+        Assert.True(fx.LeakGuardFlag());
+
+        Assert.Null(fx.App.Routing.SetLeakGuard(false)); // the toggle off → the Changed event lifts within the save
+        Assert.Equal(1, fx.Platform.Removes);
+        Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public async Task Mid_Session_Toggle_Off_Is_Frozen_At_Connect()
+    {
+        // AC: with the guard enabled and a live session, toggling off does NOT lift the running session's block (the
+        // enablement froze at the connect press); after Disconnect the next Connect does not re-arm.
+        using var fx = new Fixture();
+        Assert.Null(fx.App.Routing.SetLeakGuard(true)); // enabled before the press
+        var networks = new NetworkStore(null);
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("guard-live", serverHost: "127.0.0.1");
+        int tcp = FreeLoopbackPort(), udp = FreeLoopbackPort();
+        var p = fx.App.AddProfile(new Profile
+        {
+            Name = "live",
+            Host = "127.0.0.1",
+            TcpPort = tcp,
+            UdpPort = udp,
+            ServerPubHex = cfg.ServerPubHex,
+            NodeKeyHex = cfg.NodeKeyHex,
+            Network = cfg.Network,
+        });
+
+        var server = MeshServerFixture.Create(networks, clients, serverKey, tcp, udp);
+        try
+        {
+            Assert.Null(fx.App.RequestConnect(p)); // arm #1 at the press, then the Connected edge refreshes (install #2)
+            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.Installs >= 2, CancellationToken.None, 30_000);
+            Assert.True(fx.LeakGuardFlag());
+
+            Assert.Null(fx.App.Routing.SetLeakGuard(false)); // toggled OFF mid-session — the routing Changed event runs ReevaluateLeakGuard synchronously
+            Assert.Equal(0, fx.Platform.Removes); // …but the block FROZE at connect: nothing lifts
+            Assert.True(fx.LeakGuardFlag());
+
+            fx.App.RequestDisconnect(); // the explicit intent restores plain internet
+            Assert.True(fx.Platform.Removes >= 1);
+            Assert.False(fx.LeakGuardFlag());
+
+            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 30_000); // the async teardown settles before the next press
+            Assert.Null(fx.App.RequestConnect(p)); // the setting is still off → the next connect does NOT re-arm
+            Assert.Equal(2, fx.Platform.Installs);
+            Assert.False(fx.LeakGuardFlag());
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Android_Always_On_Arms_Regardless_Of_The_Setting()
+    {
+        // AC: Android implements the guard as the blocking VpnService itself — the toggle is hidden and Connect always
+        // arms whatever routing.json's leakGuard says (absent or false).
+        using var fx = new Fixture(leakGuardEnabled: false);
+        fx.Platform.LeakGuardAlwaysOn = true; // the Android capability
+        Assert.False(fx.App.Routing.LeakGuard); // the setting is off — it must not matter on Android
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+        Assert.True(fx.LeakGuardFlag());
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles — the block stands
+        Assert.Equal(0, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag());
+
+        // …and an explicit toggle-off does not lift it either: Android has no off.
+        Assert.Null(fx.App.Routing.SetLeakGuard(false));
+        Assert.Equal(0, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public void Android_Always_On_State_Reports_The_Hidden_Toggle_Reason()
+    {
+        // AC: the always-on capability projects to the GetState seam as platform.leakGuard false + leakGuardReason — the
+        // shape the SPA reads to hide the toggle and say why (issue #490; the leakGuard:true branch is the recording
+        // host's golden, so only this always-on branch needs a dedicated pin here).
+        using var fx = new Fixture(leakGuardEnabled: false);
+        fx.Platform.LeakGuardAlwaysOn = true;
+
+        var platform = JsonSerializer.SerializeToElement(fx.App.GetState()).GetProperty("platform");
+        Assert.False(platform.GetProperty("leakGuard").GetBoolean());
+        Assert.Equal("the VPN itself is the block on this device", platform.GetProperty("leakGuardReason").GetString());
     }
 }

@@ -17,6 +17,7 @@
     "appVersion": "@app-version@",
     "platform": {
       "name": "recording",
+      "leakGuard": true,
       "exitNode": true,
       "localExit": true,
       "filterDomains": true,

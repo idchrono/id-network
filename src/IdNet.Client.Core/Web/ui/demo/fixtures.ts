@@ -54,11 +54,14 @@ const TRACE_OFF = { routeTrace: false, routeTraceReason: "route trace is desktop
 // Spec #337: the same capability pair for the manual network-settings reset — every desktop host answers true, the Android
 // hosts answer false with VpnService's reason, so the card is absent there and POST /api/diag/reset-network refuses.
 const RESET_OFF = { networkReset: false, networkResetReason: "network settings reset is desktop-only — VpnService owns the tunnel routes" } as const;
+// Issue #490: the leak-guard toggle is desktop-only — Android's block IS the VPN, so its platform answers leakGuard false
+// with the reason (the SPA hides the toggle); every desktop host answers true (the toggle renders).
+const LEAK_GUARD_OFF = { leakGuard: false, leakGuardReason: "the VPN itself is the block on this device" } as const;
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
   // spec #370: the cgroup-v2 host answers the slot ceiling — 15 SNAT port slots (Rt.AppSlots 16 − the reserved slot 0);
   // the Traffic page's capacity band reads it, the band stays away on every host without the mechanism below.
-  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, appExitNodeSlots: 15, routeTrace: true, networkReset: true },
-  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true, networkReset: true },
+  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true, appExitNodeSlots: 15, routeTrace: true, networkReset: true, leakGuard: true },
+  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false, routeTrace: true, networkReset: true, leakGuard: true },
   android: {
     name: "Android",
     localExit: false,
@@ -67,6 +70,7 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appExitNodes: true,
     ...TRACE_OFF,
     ...RESET_OFF,
+    ...LEAK_GUARD_OFF,
   },
   android9: {
     name: "Android",
@@ -77,6 +81,7 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
     ...TRACE_OFF,
     ...RESET_OFF,
+    ...LEAK_GUARD_OFF,
   },
   macos: {
     name: "macOS",
@@ -88,8 +93,9 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appPaths: true,
     routeTrace: true,
     networkReset: true,
+    leakGuard: true,
   },
-  windows: { name: "Windows", localExit: true, appExitNodes: false, routeTrace: true, networkReset: true },
+  windows: { name: "Windows", localExit: true, appExitNodes: false, routeTrace: true, networkReset: true, leakGuard: true },
 };
 
 // The routing-table seeds per IDNET_UI_DEMO_TABLE state (plan one-routing-table #283): the three postures the demo
@@ -166,6 +172,13 @@ const demoUpdate = (): UpdateResponse => {
     // spec #237 S1: the artifact is verified and on disk — the desktop panel shows Install + "vX downloaded (…) — install to apply and restart"
     return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, source, staged: true, downloading: false, stagedBytes: 47_312_896, ...autoFields };
   return { currentVersion: "2026.10.20-1a2b3c", latestVersion: version, state: "update-available", version, url, source, staged: false, downloading: false, ...autoFields };
+};
+
+// The leak-guard opt-in (`IDNET_UI_DEMO_LEAKGUARD=on npm run dev:demo`, issue #490): the routing.json `leakGuard` value the
+// Connection settings toggle reads/writes. Default off keeps the committed captures byte-for-byte comparable.
+const demoLeakGuard = (): boolean => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_LEAKGUARD : undefined;
+  return k === "on";
 };
 
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
@@ -412,6 +425,8 @@ export function createDemoState(platformKey = "linux"): DemoState {
       // session forwards through this device's detected resolver); nothing to mirror, nothing to display.
       // #353: observeDns is gone too — the capture flag retired; observation rides domain-row presence only.
       transport: "udp",
+      // issue #490: the leak-guard opt-in the Connection settings toggle reads/writes — off unless IDNET_UI_DEMO_LEAKGUARD=on.
+      leakGuard: demoLeakGuard(),
       // plan refuse-app-block-on-linux #285: every demo host answers GET /api/routing's `appBlockReason` with exactly what its real
       // platform gate answers — Linux cgroup-v2 names the kernel split, cgroup v1/hybrid keeps its no-app-list gate reason, Android 8–9
       // and Windows ride the interface default (the host's no-app-exit-node reason + the block tail); Android 10+ and macOS accept the

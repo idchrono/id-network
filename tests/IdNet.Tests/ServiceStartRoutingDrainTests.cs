@@ -211,7 +211,10 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
     [Fact]
     public async Task Tunnel_Target_With_A_Standing_Desire_Touches_The_Guard_Not()
     {
-        ConfigPaths.OverrideDirectory = _dir; // no routing.json — the auto (tunnel) default stands
+        ConfigPaths.OverrideDirectory = _dir; // the auto (tunnel) default stands
+        // issue #490: the guard is opt-in — the standing block this scenario owns was armed by a guarded run, so the
+        // setting is on. A tunnel-target start with the setting OFF would lift the block as debris (the idle-toggle-off AC).
+        File.WriteAllText(Path.Combine(_dir, "routing.json"), """{"LeakGuard":true}""");
         ProfileStore.Save([Stored("p1", "c1", new string('a', 64))], "p1");
         new ConnectionStateStore().MarkConnected("p1"); // the wanted connection the restore re-dials
 

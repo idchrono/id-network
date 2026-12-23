@@ -1,0 +1,21 @@
+{
+  "method": "PUT",
+  "path": "/api/routing",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "rules": [
+      {
+        "id": "@id@",
+        "kind": "ip",
+        "match": "192.168.1.0/24",
+        "action": "local",
+        "nodeId": null,
+        "enabled": true
+      }
+    ],
+    "appBlockReason": "choosing an exit node per app is not available on this platform — and a “block” row for an app needs exactly that flow identity",
+    "transport": "udp",
+    "leakGuard": true
+  }
+}

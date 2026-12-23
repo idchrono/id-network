@@ -248,13 +248,13 @@ export function trafficSavedMessage(platform?: PlatformInfo | null): string {
   return platform?.localExit === false ? "routing table saved — applies at the next connect" : "routing table saved — rows apply live";
 }
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", "exit-node": "exit node", subnets: "local subnets", transport: "transport" };
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", "exit-node": "exit node", subnets: "local subnets", transport: "transport", "leak-guard": "leak guard" };
 
-// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / exit node / local subnets / transport saved
-// mid-session). Empty unless connected: an idle client applies everything at its next connect anyway.
+// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / exit node / local subnets / transport /
+// leak guard saved mid-session). Empty unless connected: an idle client applies everything at its next connect anyway.
 export function reconnectReasons(s: Pick<Store, "st" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
-  return (["dns", "exit-node", "subnets", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
+  return (["dns", "exit-node", "subnets", "leak-guard", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
 }
 
 // ---- devices peer list (search / chips / sort, persisted client-side only) ----------------------

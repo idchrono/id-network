@@ -24,7 +24,7 @@ import { isNativeMode } from "./transport";
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
-export type ReconnectReason = "dns" | "exit-node" | "subnets" | "transport"; // "exit-node" is spec #347 (the target freezes at connect); "subnets" the rules table's `ip → local` rows (spec #345's LAN bypass — the card that raised it was retired by #358, the table's save inherited the signal: the kernel carve-out freezes at connect); "transport" is plan tcp-data-transport; "dns" stays as vocabulary — DNS egress is FIXED since #352, nothing saves a DNS change any more
+export type ReconnectReason = "dns" | "exit-node" | "subnets" | "transport" | "leak-guard"; // "exit-node" is spec #347 (the target freezes at connect); "subnets" the rules table's `ip → local` rows (spec #345's LAN bypass — the card that raised it was retired by #358, the table's save inherited the signal: the kernel carve-out freezes at connect); "transport" is plan tcp-data-transport; "leak-guard" is issue #490 (the opt-in freezes at connect); "dns" stays as vocabulary — DNS egress is FIXED since #352, nothing saves a DNS change any more
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
@@ -49,6 +49,7 @@ export interface Store {
   // #353: observeDns is gone — the capture flag retired; observation rides domain-row presence only.
   appBlockReason: string | null; // plan refuse-app-block-on-linux #285: why an `app → block` row is refused HERE (server truth, never PUT) — the rules editor disables the action with it as the hint; null = accepted
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
+  leakGuard: boolean; // issue #490: the leak-guard opt-in (routing.json) — off by default, arms at the next connect when on
   exitDefault: string; // the table's Default ("" = auto): the Connection page's picker and the table toolbar write the same slot
   // Plan one-routing-table #283: the ONE ordered table — every routing mechanism is a row here. {uid,id,kind,match,action,nodeId,enabled};
   // a draft until the table's Save writes it; local rows lead the flow rows (normalizeRules keeps the draft legal while editing).
@@ -182,6 +183,7 @@ export function initStore(): Store {
     // #353: no observeDns either — the capture flag is retired; observation rides domain-row presence only.
     appBlockReason: null, // plan refuse-app-block-on-linux #285: nothing refused until GET /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
+    leakGuard: false, // issue #490: off by default — the absent routing.json key; the toggle arms it at the next connect
     exitDefault: "", // auto until routing.json names a Default
     rules: [], // plan one-routing-table #283: an empty table — everything falls to the Default
     exitSaved: { rules: [], default: "" },
@@ -197,7 +199,7 @@ export function initStore(): Store {
 }
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings".
-export type RoutingSettings = Pick<Store, "transport" | "exitDefault" | "rules"> & {
+export type RoutingSettings = Pick<Store, "transport" | "exitDefault" | "rules" | "leakGuard"> & {
   // plan refuse-app-block-on-linux #285: the host's block gate reason — optional for the same hand-built-snapshot
   // reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
   appBlockReason?: string | null;
@@ -221,7 +223,7 @@ export type Action =
   | { type: "profiles"; profiles: Profile[] }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "transport" | "exitDefault">> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "transport" | "exitDefault" | "leakGuard">> }
   | { type: "routing-default-persisted"; value: string } // a Default that landed by its own immediate PUT (the Connection page): working set and snapshot move together, so the table draft never sees it as drift (plan one-routing-table #283)
   // the routing table editor (plan one-routing-table #283 — working set; nothing persists until the table's Save).
   // Rows are addressed by their client uid, never by position. The local-prefix law (local rows lead) is kept by

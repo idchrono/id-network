@@ -206,7 +206,7 @@ describe("routing rules table (plan one-routing-table #283)", () => {
   it("routing-settings fills working set AND snapshot with one array", () => {
     const b = store();
     const rows = [rule("domain", "x.com", "gateway", "g", "r1")];
-    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", transport: "udp" } });
+    const s = reducer(b, { type: "routing-settings", settings: { rules: rows, exitDefault: "block", transport: "udp", leakGuard: false } });
     expect(s.rules).toBe(rows);
     expect(s.exitSaved.rules).toBe(rows); // the array is SHARED until the first edit replaces it
     expect(s.exitDefault).toBe("block");
