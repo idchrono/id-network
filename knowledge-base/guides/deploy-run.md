@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T13:32:00Z }
 sources:
+  - id: spec-423
+    resource: https://github.com/idchrono/id-network/issues/423
+    title: 'Scripts: the pre-commit hook re-stages whole files and commits unstaged edits — refuse partially staged files the formatter would touch'
   - id: spec-405
     resource: https://github.com/idchrono/id-network/issues/405
     title: 'Release APKs are debug-signed with a new key per build, so no Android install can update in place — one persistent release keystore (IDNET_ANDROID_KEYSTORE_B64 / IDNET_ANDROID_KEYSTORE_PASS secrets, the pinned certificate SHA-256 committed in release.yml), build.sh --sign-android + the post-publish signer check, versionCode from the version stamp, the one-time uninstall of debug-signed installs'
@@ -202,8 +205,8 @@ this gate without the workload, but the suite's restore graph walks `IdNet.Clien
 job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, so the step is back), `web-ui-tests`
 (both vitest suites concurrently, Node 24), `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
---release` layout, the GitHub Release install bootstraps, `open-firewall.sh`; the server-rendered bootstrap and
-`update-server.sh` harnesses were deleted with their subjects in #461)
+--release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the `.githooks/pre-commit` hook (#423);
+the server-rendered bootstrap and `update-server.sh` harnesses were deleted with their subjects in #461)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
 fails on any gate result other than success; a new gate only joins its `needs`). The four Linux test/build gates
 (`dotnet-tests`, `web-ui-tests`, `release-build`, `script-tests`) run on the repository's **self-hosted runner**
