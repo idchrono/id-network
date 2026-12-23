@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:58:16+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:35:00+05:00 }
 sources:
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
@@ -1572,6 +1572,12 @@ the URL-scheme handler, but the scheme handler **spawns a fresh process** — so
   tail over SSE). A running instance **only imports — it never auto-connects**, so a hand-off can't yank a live
   session. A second process **without** a URL exits with a clear "already running" error (instead of a TUN/port
   clash).
+- A **self-update re-exec** child is the one second process that waits instead of refusing (#417): the old process
+  announces its PID in `IDNET_REEXEC_PARENT_PID` (`SelfInstall.ReexecStartInfo`) before it spawns the new binary and
+  exits, and the child — `SelfInstall.WaitForReexecParent` in `ClientHost`, right before the bind — waits a bounded
+  time (`ClientHost.TeardownGrace` + 10 s) for that process to release the socket, consuming the announcement so
+  nothing the client launches later inherits it; on expiry it binds anyway. The hand-over lives in
+  [client self-update](../features/client-updates/client-self-update.md).
 - A **bare** `idnet://` argument is marked a deep link (`StartOptions.ConfigFromDeepLink` — an explicit `--config FILE|URL`
   never sets it). When no running instance was reachable to take the hand-off, the process **stops where it stands**: stderr
   `error: no running client instance — start it first …`, **exit 2**, before any TUN/port/web-port work (plan #71 — the old

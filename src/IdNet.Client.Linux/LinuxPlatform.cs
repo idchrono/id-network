@@ -599,13 +599,11 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         {
             try
             {
-                var psi = new ProcessStartInfo(plan.Executable) { UseShellExecute = false }; // the environment is inherited — the re-exec keeps exactly what started this process
-                foreach (var a in plan.Args) { psi.ArgumentList.Add(a); }
-                using var spawned = Process.Start(psi)!; // not waited on: it must outlive us, and disposing the handle does not terminate the child
+                using var spawned = Process.Start(SelfInstall.ReexecStartInfo(plan))!; // not waited on: it must outlive us, and disposing the handle does not terminate the child — the start info carries the hand-over (our PID in IDNET_REEXEC_PARENT_PID), so the child waits for our exit before it binds the channel (issue #417)
             }
             catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
 
-            RaiseSigterm(); // our own SIGTERM handler does the graceful teardown + exit (ClientHost); the spawned child is a separate process and keeps running
+            SelfInstall.RaiseSigterm(); // our own SIGTERM handler does the graceful teardown + exit (ClientHost); the spawned child is a separate process and keeps running
             AppLog.Info("self-update: re-exec started, shutting down this instance");
         }
         else
@@ -1313,9 +1311,4 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             throw new Exception($"`{fileName} {arguments}` failed: {result.StandardError.Trim()}");
         }
     }
-
-    private const int Sigterm = 15; // SIGTERM (signal.h)
-
-    [DllImport("libc", SetLastError = true)] private static extern int Raise(int signal); // raise(2): the signal reaches our own PosixSignalRegistration handler, which does graceful teardown + exit — a hard exit only when delivery is impossible
-    private static void RaiseSigterm() { if (Raise(Sigterm) != 0) { Environment.Exit(Sigterm); } }
 }

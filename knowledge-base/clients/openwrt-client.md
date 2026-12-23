@@ -4,7 +4,7 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/deepseek-v4.1-flash-1214, at: 2026-12-22T16:00:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:35:00+05:00 }
 sources:
   - id: spec-406
     resource: https://github.com/idchrono/id-network/issues/406
@@ -236,8 +236,9 @@ after the import consumes the token (`ScrubBootstrapArgs`, #277).
 - **Self-update restart** — the shared `UpdateService`/`SelfInstall` pipeline (write-new + chmod 0755 +
   rename-over) with the procd seam: `/etc/init.d/idnet restart` when running as the service (init script present
   + PPID 1), else re-exec the new binary with exactly the args that started this process
-  (`OpenWrtPlatform.PlanSelfRestart`, pure and testable). See
-  [client self-update](../features/client-updates/client-self-update.md).
+  (`OpenWrtPlatform.PlanSelfRestart`, pure and testable) — the relaunch carries the #417 re-exec hand-over (the old
+  PID announced in `IDNET_REEXEC_PARENT_PID`, the child waits for this process to exit before it binds the
+  single-instance channel). See [client self-update](../features/client-updates/client-self-update.md).
 
 Operator lifecycle the OpenWrt way:
 
